@@ -1058,7 +1058,9 @@ pub async fn run_main_with_transport_options(
             installation_id,
             code_mode_session_provider,
             rpc_transport: analytics_rpc_transport(&transport),
-            remote_control_handle: Some(remote_control_handle.clone()),
+            remote_control_handle: (remote_control_startup_mode
+                != RemoteControlStartupMode::Unavailable)
+                .then(|| remote_control_handle.clone()),
             plugin_startup_tasks: matches!(
                 runtime_options.plugin_startup_tasks,
                 PluginStartupTasks::Start

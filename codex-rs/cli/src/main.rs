@@ -1368,8 +1368,7 @@ async fn dispatch_cli(
                         listen
                     };
                     let auth = auth.try_into_settings()?;
-                    let remote_control_disabled =
-                        remote_control_disabled || request_audit_jsonl.is_some();
+                    let audit_responses_requests = request_audit_jsonl.is_some();
                     if let Some(path) = request_audit_jsonl {
                         anyhow::ensure!(
                             matches!(transport, codex_app_server::AppServerTransport::Stdio),
@@ -1395,15 +1394,19 @@ async fn dispatch_cli(
                         code_mode_host_transport: code_mode_host.into(),
                         managed_daemon,
                         plugin_mcp_launch,
-                        remote_control_startup_mode: match (remote_control, remote_control_disabled)
-                        {
-                            (true, _) => {
+                        remote_control_startup_mode: match (
+                            audit_responses_requests,
+                            remote_control,
+                            remote_control_disabled,
+                        ) {
+                            (true, _, _) => codex_app_server::RemoteControlStartupMode::Unavailable,
+                            (false, true, _) => {
                                 codex_app_server::RemoteControlStartupMode::EnabledEphemeral
                             }
-                            (false, true) => {
+                            (false, false, true) => {
                                 codex_app_server::RemoteControlStartupMode::DisabledEphemeral
                             }
-                            (false, false) => {
+                            (false, false, false) => {
                                 codex_app_server::RemoteControlStartupMode::ResolvePersisted
                             }
                         },

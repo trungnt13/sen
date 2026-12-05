@@ -278,7 +278,8 @@ pub async fn start_remote_control(
         } else {
             match startup_mode {
                 RemoteControlStartupMode::ResolvePersisted => RemoteControlDesiredState::Unknown,
-                RemoteControlStartupMode::DisabledEphemeral => RemoteControlDesiredState::Disabled,
+                RemoteControlStartupMode::DisabledEphemeral
+                | RemoteControlStartupMode::Unavailable => RemoteControlDesiredState::Disabled,
                 RemoteControlStartupMode::EnabledEphemeral => {
                     normalize_remote_control_url(&config.remote_control_url)?;
                     RemoteControlDesiredState::Enabled {

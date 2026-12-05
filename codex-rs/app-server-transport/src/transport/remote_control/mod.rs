@@ -84,6 +84,7 @@ pub enum RemoteControlStartupMode {
     ResolvePersisted,
     DisabledEphemeral,
     EnabledEphemeral,
+    Unavailable,
 }
 
 /// Internal marker used by the daemon to disable remote control without requiring a new CLI flag.
