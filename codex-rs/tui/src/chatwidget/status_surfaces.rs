@@ -4,6 +4,7 @@
 //! behavior easier to review without paging through the rest of `chatwidget.rs`.
 
 use super::*;
+use crate::app_server_session::user_message_submission::same_cloud_speed;
 use crate::bottom_pane::status_line_from_segments;
 use crate::branch_summary;
 use crate::branch_summary::PullRequestLookup;
@@ -794,18 +795,17 @@ impl ChatWidget {
     /// git metadata.
     pub(super) fn status_line_value_for_item(&mut self, item: StatusLineItem) -> Option<String> {
         match item {
-            StatusLineItem::ModelName => Some(compact_model_name(self.status_model_display_name())),
-            StatusLineItem::ModelWithReasoning => Some(
-                self.model_with_reasoning_display_name(
-                    &compact_model_name(self.status_model_display_name()),
-                    &compact_reasoning_label(&self.reasoning_display_name()),
-                    self.processing_tier_display_name()
-                        .map(str::to_lowercase)
-                        .as_deref(),
-                ),
-            ),
+            StatusLineItem::ModelName => {
+                Some(compact_model_name(&self.status_model_display_name()))
+            }
+            StatusLineItem::ModelWithReasoning => {
+                Some(self.model_with_reasoning_display_name(/*compact*/ true))
+            }
             StatusLineItem::Reasoning => {
-                Some(compact_reasoning_label(&self.reasoning_display_name()))
+                let (_, effort) = self.selected_model_and_effort();
+                Some(compact_reasoning_label(
+                    &self.reasoning_display_name(effort.as_ref()),
+                ))
             }
             StatusLineItem::Profile => self
                 .status_line_config_profile()
@@ -1056,47 +1056,45 @@ impl ChatWidget {
                 self.status_line_value_for_item(StatusLineItem::Daybreak)
             }
             TerminalTitleItem::Model => Some(Self::truncate_terminal_title_part(
-                self.status_model_display_name().to_string(),
+                self.status_model_display_name(),
                 /*max_chars*/ 32,
             )),
             TerminalTitleItem::ModelWithReasoning => Some(Self::truncate_terminal_title_part(
-                self.model_with_reasoning_display_name(
-                    self.status_model_display_name(),
-                    &self.reasoning_display_name(),
-                    self.processing_tier_display_name(),
-                ),
+                self.model_with_reasoning_display_name(/*compact*/ false),
                 /*max_chars*/ 32,
             )),
-            TerminalTitleItem::Reasoning => Some(Self::truncate_terminal_title_part(
-                self.reasoning_display_name(),
-                /*max_chars*/ 32,
-            )),
+            TerminalTitleItem::Reasoning => {
+                let (_, effort) = self.selected_model_and_effort();
+                Some(Self::truncate_terminal_title_part(
+                    self.reasoning_display_name(effort.as_ref()),
+                    /*max_chars*/ 32,
+                ))
+            }
             TerminalTitleItem::TaskProgress => self.terminal_title_task_progress(),
         }
     }
 
-    pub(super) fn status_model_display_name(&self) -> &str {
-        self.cloud_picker_selection.as_ref().map_or_else(
-            || self.model_display_name(),
-            |selection| self.model_catalog.display_name(&selection.model),
-        )
+    fn status_model_display_name(&self) -> String {
+        let (model, _) = self.selected_model_and_effort();
+        self.model_display_name_for(&model).to_owned()
     }
 
-    pub(super) fn status_reasoning_effort(&self) -> Option<ReasoningEffortConfig> {
+    pub(super) fn accepted_reasoning_effort(&self) -> Option<ReasoningEffortConfig> {
         self.cloud_picker_selection.as_ref().map_or_else(
             || self.effective_reasoning_effort(),
             |selection| selection.effort.clone(),
         )
     }
 
-    fn reasoning_display_name(&self) -> String {
-        let effort = self
-            .status_state
-            .captured_step_reasoning
-            .as_ref()
-            .map(|step| step.reasoning_effort.clone())
-            .unwrap_or_else(|| self.status_reasoning_effort());
-        let label = Self::status_line_reasoning_effort_label(effort.as_ref());
+    fn reasoning_display_name(&self, selected_effort: Option<&ReasoningEffortConfig>) -> String {
+        let effort = if self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && let Some(step) = &self.status_state.captured_step_reasoning
+        {
+            step.reasoning_effort.as_ref()
+        } else {
+            selected_effort
+        };
+        let label = Self::status_line_reasoning_effort_label(effort);
         if self.system1_enabled() {
             format!(
                 "{label}·{}",
@@ -1111,25 +1109,44 @@ impl ChatWidget {
         }
     }
 
-    fn model_with_reasoning_display_name(
-        &self,
-        model_name: &str,
-        label: &str,
-        service_tier: Option<&str>,
-    ) -> String {
-        let service_tier_label = service_tier
-            .map(|tier| format!(" {tier}"))
-            .unwrap_or_default();
-        format!("{model_name} {label}{service_tier_label}")
+    fn model_with_reasoning_display_name(&self, compact: bool) -> String {
+        let (selected, effort) = self.selected_model_and_effort();
+        let model = self.model_display_name_for(&selected);
+        let label = self.reasoning_display_name(effort.as_ref());
+        let tier = self
+            .processing_tier_display_name()
+            .filter(|_| selected == self.accepted_model());
+        let (model, label, tier) = if compact {
+            (
+                compact_model_name(model),
+                compact_reasoning_label(&label),
+                tier.map(str::to_lowercase),
+            )
+        } else {
+            (model.to_owned(), label, tier.map(str::to_owned))
+        };
+        match tier {
+            Some(tier) => format!("{model} {label} {tier}"),
+            None => format!("{model} {label}"),
+        }
     }
 
     pub(super) fn processing_tier_display_name(&self) -> Option<&str> {
         let id = self.current_service_tier()?;
+        let model = self.accepted_model();
         self.model_catalog
             .models()
             .iter()
-            .find(|preset| preset.model == self.selected_model())
-            .and_then(|preset| preset.service_tiers.iter().find(|tier| tier.id == id))
+            .find(|preset| preset.model == model)
+            .and_then(|preset| {
+                preset.service_tiers.iter().find(|tier| {
+                    if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+                        same_cloud_speed(&tier.id, id)
+                    } else {
+                        tier.id == id
+                    }
+                })
+            })
             .map(|tier| tier.name.as_str())
             .or_else(|| {
                 (id == ServiceTier::Flex.request_value()

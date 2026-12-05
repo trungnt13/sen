@@ -79,7 +79,8 @@ pub(crate) struct Session {
     pub(crate) context_ids: ThreadContextIds,
     pub(crate) agent_runtime: AgentRuntimeServices,
     pub(crate) outcome_reporting: Option<AgentOutcomeReporting>,
-    pub(super) command_approval_publications: TaskTracker,
+    /// Drain accepted settings writes and command approval results before closing the rollout.
+    pub(super) approval_publications: TaskTracker,
     /// Finish saving review evidence even if the turn that recorded it is interrupted.
     pub(super) preserve_review_writes: bool,
     pub(crate) installation_id: String,
@@ -348,6 +349,7 @@ impl SessionConfiguration {
         &self,
         environment_selections: &[TurnEnvironmentSelection],
     ) -> ThreadSettingsSnapshot {
+        let collaboration_mode = self.step_settings.mode_on_resume();
         ThreadSettingsSnapshot {
             spawn_service_tier_override: self.step_settings.spawn_service_tier_override.clone(),
             model: self.step_settings.collaboration_mode.model().to_string(),
@@ -362,10 +364,10 @@ impl SessionConfiguration {
             active_permission_profile: self.active_permission_profile(),
             cwd: self.legacy_fallback_cwd.clone(),
             runtime_workspace_roots: Some(self.runtime_workspace_roots.clone()),
-            reasoning_effort: self.step_settings.collaboration_mode.reasoning_effort(),
+            reasoning_effort: collaboration_mode.reasoning_effort(),
             reasoning_summary: self.step_settings.reasoning_summary,
             personality: self.step_settings.personality,
-            collaboration_mode: self.step_settings.collaboration_mode.clone(),
+            collaboration_mode,
             disabled_plugin_ids: self.disabled_plugin_ids.clone(),
             guardian_retention: self.guardian_retention,
         }
@@ -400,7 +402,7 @@ impl SessionConfiguration {
             windows_sandbox_level: Some(self.windows_sandbox_level),
             summary: self.step_settings.reasoning_summary,
             service_tier: Some(self.step_settings.service_tier.clone()),
-            collaboration_mode: Some(self.step_settings.collaboration_mode.clone()),
+            collaboration_mode: Some(self.step_settings.mode_on_resume()),
             personality: self.step_settings.personality,
             disabled_plugin_ids: Some(self.disabled_plugin_ids.clone()),
             turn_extension_init: Some(self.turn_extension_init.clone()),
@@ -544,10 +546,30 @@ impl SessionConfiguration {
         )?;
         // Apply step settings last: the proposed permissions and environment
         // selections must be complete before deriving their validation constraints.
-        next_configuration.step_settings = Arc::new(self.step_settings.apply(
+        let mut next = self.step_settings.apply(
             &updates.step_settings,
             &next_configuration.step_settings_constraints(next_environments),
-        )?);
+        )?;
+        // Ordinary turns can echo the current effort. Only a thread edit or a
+        // different selection should replace the preference used on resume.
+        if let Some(previous) = &next.effort_before_override {
+            let current = &self.step_settings.collaboration_mode;
+            let mode = &mut next.collaboration_mode;
+            let model_changed = mode.model() != current.model();
+            if model_changed
+                && updates.step_settings.effort.is_none()
+                && updates.step_settings.collaboration_mode.is_none()
+            {
+                mode.settings.reasoning_effort.clone_from(previous);
+            }
+            if updates.persist_effort
+                || model_changed
+                || mode.settings.reasoning_effort != current.settings.reasoning_effort
+            {
+                next.effort_before_override = None;
+            }
+        }
+        next_configuration.step_settings = Arc::new(next);
         if let Some(service_tier) = &updates.service_tier_for_turn {
             let mut turn_settings = next_configuration.step_settings.as_ref().clone();
             turn_settings.service_tier = Some(service_tier.clone());
@@ -629,6 +651,8 @@ pub(crate) struct SessionSettingsUpdate {
     pub(crate) active_permission_profile: Option<ActivePermissionProfile>,
     pub(crate) windows_sandbox_level: Option<WindowsSandboxLevel>,
     pub(crate) service_tier_for_turn: Option<String>,
+    /// An explicit thread edit can make even the current temporary effort durable.
+    pub(crate) persist_effort: bool,
     /// An explicit settings reply waits for host acceptance and can retry an observed failure.
     pub(crate) host_acceptance_in_reply: bool,
     pub(crate) app_server_client_name: Option<String>,
@@ -2191,7 +2215,7 @@ impl Session {
                 context_ids,
                 agent_runtime,
                 outcome_reporting,
-                command_approval_publications: TaskTracker::new(),
+                approval_publications: TaskTracker::new(),
                 preserve_review_writes: services
                     .thread_extension_data
                     .get::<PreserveReviewWrites>()

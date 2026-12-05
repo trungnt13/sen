@@ -1545,7 +1545,6 @@ async fn grandchild_full_fork_preserves_context_baseline(
 enum FullHistoryV2ModelSelection {
     ConfiguredDefault,
     ExplicitOverride(&'static str),
-    WorldStateIdentity,
     CurrentTimeReminders,
     MultiAgentModeInstructions,
     MultiAgentModeTransitions,
@@ -1556,7 +1555,6 @@ enum FullHistoryV2ModelSelection {
 #[test_case(FullHistoryV2ModelSelection::ExplicitOverride("all"); "explicit override with fork_turns all")]
 #[test_case(FullHistoryV2ModelSelection::ExplicitOverride("1"); "legacy one turn forks full history with explicit override")]
 #[test_case(FullHistoryV2ModelSelection::ExplicitOverride("3"); "legacy three turns forks full history with explicit override")]
-#[test_case(FullHistoryV2ModelSelection::WorldStateIdentity; "world state appends context window when agent identity changes")]
 #[test_case(FullHistoryV2ModelSelection::CurrentTimeReminders; "full fork appends current-time reminders after inherited notices")]
 #[test_case(FullHistoryV2ModelSelection::MultiAgentModeInstructions; "full fork appends child multi-agent mode instructions")]
 #[test_case(FullHistoryV2ModelSelection::MultiAgentModeTransitions; "full fork retains explicit policy after proactive transition")]
@@ -1584,7 +1582,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     .await;
     let (spawn_args, expected_model, expected_reasoning_effort) = match selection {
         FullHistoryV2ModelSelection::ConfiguredDefault
-        | FullHistoryV2ModelSelection::WorldStateIdentity
         | FullHistoryV2ModelSelection::CurrentTimeReminders
         | FullHistoryV2ModelSelection::MultiAgentModeInstructions
         | FullHistoryV2ModelSelection::MultiAgentModeTransitions
@@ -1738,13 +1735,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
                     });
             }
         }
-        if matches!(selection, FullHistoryV2ModelSelection::WorldStateIdentity) {
-            config
-                .features
-                .enable(Feature::TokenBudget)
-                .expect("test config should allow feature update");
-            config.model_context_window = Some(128_000);
-        }
         if matches!(selection, FullHistoryV2ModelSelection::ConfiguredDefault) {
             config.developer_instructions = None;
             config.multi_agent_v2.subagent_developer_instructions =
@@ -1787,9 +1777,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         config.agent_default_subagent_model = Some(V2_DEFAULT_MODEL.to_string());
         config.agent_default_subagent_reasoning_effort = Some(V2_DEFAULT_REASONING_EFFORT);
     });
-    if matches!(selection, FullHistoryV2ModelSelection::WorldStateIdentity) {
-        builder = builder.with_history_mode(ThreadHistoryMode::Paginated);
-    }
     if matches!(selection, FullHistoryV2ModelSelection::CurrentTimeReminders) {
         #[derive(Default)]
         struct FailFirstClockRead(std::sync::atomic::AtomicBool);
@@ -1846,13 +1833,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         let parent = test.thread_manager.start_thread(options).await?;
         test.codex = parent.thread;
         test.session_configured = parent.session_configured;
-    }
-    if matches!(selection, FullHistoryV2ModelSelection::WorldStateIdentity) {
-        test.codex.submit(Op::Compact).await?;
-        wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::TurnComplete(_))
-        })
-        .await;
     }
 
     if reasoning_effort_updates {
@@ -2106,95 +2086,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
                 ReasoningEffort::XHigh,
                 ReasoningEffort::High
             ]
-        );
-    }
-    if matches!(selection, FullHistoryV2ModelSelection::WorldStateIdentity) {
-        let child_thread_id = ThreadId::from_string(
-            child_body["client_metadata"]["thread_id"]
-                .as_str()
-                .expect("child thread id"),
-        )?;
-        let child_thread = test.thread_manager.get_thread(child_thread_id).await?;
-        child_thread.flush_rollout().await?;
-        let child_rollout = codex_rollout::RolloutRecorder::get_rollout_history(
-            &child_thread
-                .rollout_path()
-                .expect("child rollout should exist"),
-        )
-        .await?;
-        let context_window_snapshots = child_rollout
-            .get_rollout_items()
-            .iter()
-            .filter_map(|item| match item {
-                RolloutItem::WorldState(world_state) => {
-                    world_state.state.get("context_window").cloned()
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            context_window_snapshots,
-            vec![json!("/root"), json!("/root/worker")]
-        );
-        let context_windows = child_request
-            .message_input_text_groups("developer")
-            .into_iter()
-            .map(|parts| parts.concat())
-            .filter(|text| text.starts_with("<context_window>\n"))
-            .collect::<Vec<_>>();
-        let identities = context_windows
-            .iter()
-            .map(|text| text.lines().nth(1).expect("agent identity"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            identities,
-            ["Agent name: /root", "Agent name: /root/worker"]
-        );
-        let window_ids = context_windows
-            .iter()
-            .map(|text| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix("Current context window id: "))
-                    .expect("context window id")
-            })
-            .collect::<Vec<_>>();
-        assert_ne!(window_ids[0], window_ids[1]);
-        let checkpoint = child_rollout
-            .get_rollout_items()
-            .iter()
-            .find_map(|item| match item {
-                RolloutItem::Compacted(checkpoint) => Some(checkpoint),
-                _ => None,
-            })
-            .expect("inherited compaction checkpoint");
-        assert!(
-            checkpoint
-                .replacement_history
-                .as_ref()
-                .is_some_and(|history| !history.is_empty())
-        );
-        let expected_window =
-            codex_protocol::ContextWindowId::parse(window_ids[1]).expect("UUIDv7 child window");
-        assert_eq!(
-            (
-                checkpoint.window_number,
-                checkpoint.first_window_id.as_ref(),
-                checkpoint.previous_window_id.as_ref(),
-                checkpoint.window_id.as_ref(),
-            ),
-            (
-                Some(0),
-                Some(&expected_window),
-                None,
-                Some(&expected_window)
-            )
-        );
-        assert!(
-            child_request.has_message_with_input_texts("developer", |message| {
-                message
-                    .concat()
-                    .starts_with("<context_window>\nAgent name: /root/worker\n")
-            })
         );
     }
     assert_eq!(

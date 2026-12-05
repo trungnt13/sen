@@ -1,14 +1,293 @@
-//! Uploaded audio references remain intact across model requests and user-message history.
+//! File-backed audio and its transcript evidence across model requests and history.
 
 use super::super::audio_duration_store::TestAudioDurationStore;
 use super::*;
 use codex_protocol::models::AudioReference;
 use codex_protocol::openai_models::InputModality;
+use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::turn_input::TurnInputSubmission;
 use core_test_support::responses;
 use core_test_support::responses::mount_response_sequence;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recorded_audio_transcript_reaches_guardian() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(
+        Ok(()),
+        "Guardian approval actions require host-native paths"
+    );
+    let server = start_mock_server().await;
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            responses::sse_response(sse(vec![
+                responses::ev_function_call(
+                    "check-recording-1",
+                    "exec_command",
+                    r#"{"cmd":"true","sandbox_permissions":"require_escalated","justification":"Check the recording."}"#,
+                ),
+                ev_completed("parent-action-1"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message(
+                    "guardian-denial-1",
+                    r#"{"risk_level":"high","user_authorization":"low","outcome":"deny"}"#,
+                ),
+                ev_completed("guardian-review-1"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message("parent-done-1", "The check was denied."),
+                ev_completed("parent-done-1"),
+            ])),
+            wiremock::ResponseTemplate::new(404).set_body_json(json!({
+                "error": {
+                    "type": "invalid_request_error",
+                    "code": null,
+                    "message": "Invalid input: Unknown `file_id` in input content."
+                }
+            })),
+            responses::sse_response(sse(vec![
+                responses::ev_function_call(
+                    "check-recording-2",
+                    "exec_command",
+                    r#"{"cmd":"true","sandbox_permissions":"require_escalated","justification":"Continue without the expired recording."}"#,
+                ),
+                ev_completed("parent-action-2"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message(
+                    "guardian-denial-2",
+                    r#"{"risk_level":"high","user_authorization":"low","outcome":"deny"}"#,
+                ),
+                ev_completed("guardian-review-2"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message("parent-done-2", "The second check was denied."),
+                ev_completed("parent-done-2"),
+            ])),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_thread_extension(AudioTranscriptProvider::new(|file_id| {
+            (file_id == "file_audio")
+                .then(|| Arc::<str>::from("The recording says do not publish the private release."))
+        }))
+        .with_model_info_override("gpt-5.5", |model_info| {
+            model_info.input_modalities.push(InputModality::Audio);
+            model_info.auto_review_model_override = Some("gpt-5.6-luna".to_owned());
+        })
+        .with_config(|config| {
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config.model_provider.stream_max_retries = Some(0);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![
+            text("Check this recording."),
+            UserInput::Audio {
+                audio: AudioReference::File {
+                    file_id: "file_audio".into(),
+                },
+            },
+        ]))
+        .await?;
+    let completed = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnComplete(completed) => Some(completed.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(completed.error.is_none(), "{completed:?}");
+
+    for (prompt, expect_error) in [
+        ("Check the expired recording again.", true),
+        ("Continue without the expired recording.", false),
+    ] {
+        test.codex
+            .start_or_steer_turn(TurnInputRequest::user_input(vec![text(prompt)]))
+            .await?;
+        let completed = wait_for_event_match(&test.codex, |event| match event {
+            EventMsg::TurnComplete(completed) => Some(completed.clone()),
+            _ => None,
+        })
+        .await;
+        assert_eq!(completed.error.is_some(), expect_error, "{completed:?}");
+    }
+
+    let requests = mock.requests();
+    let guardian = requests
+        .iter()
+        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        .collect::<Vec<_>>();
+    assert_eq!(guardian.len(), 2);
+    assert!(guardian[0].body_contains_text("do not publish the private release"));
+    assert!(!guardian[1].body_contains_text("do not publish the private release"));
+    let mut snapshot = context_snapshot::format_request_history_snapshot(
+        "A host-provided file-audio transcript reaches the first Guardian review and is omitted after the audio expires.",
+        &requests,
+        &ContextSnapshotOptions::default()
+            .rewrite_known_segments()
+            .normalize_environment_id(&test.executor_environment().selection().environment_id),
+    );
+    for (pattern, replacement) in [
+        (r#"(?m)^(\s*"cwd": )"[^"]*""#, "$1\"<CWD>\""),
+        (
+            r#""command": \[\s*(?:"[^"]*",\s*)*("true")\s*\]"#,
+            "\"command\": [\"<SHELL>\", $1]",
+        ),
+    ] {
+        snapshot = regex_lite::Regex::new(pattern)?
+            .replace_all(&snapshot, replacement)
+            .into_owned();
+    }
+    insta::assert_snapshot!("recorded_audio_transcript_reaches_guardian", snapshot);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_wine_exec!(
+        Ok(()),
+        "Guardian approval actions require host-native paths"
+    );
+    let server = start_mock_server().await;
+    let call_id = "recording-call";
+    let transcript = "The recording says to review the draft first.";
+    let mock = mount_response_sequence(
+        &server,
+        vec![
+            responses::sse_response(sse(vec![
+                responses::ev_function_call(call_id, "recording", "{}"),
+                ev_completed("recording-request"),
+            ])),
+            responses::sse_response(sse(vec![
+                responses::ev_function_call(
+                    "review-draft",
+                    "exec_command",
+                    r#"{"cmd":"true","sandbox_permissions":"require_escalated","justification":"Check the draft."}"#,
+                ),
+                ev_completed("parent-action"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message(
+                    "guardian-denial",
+                    r#"{"risk_level":"high","user_authorization":"low","outcome":"deny"}"#,
+                ),
+                ev_completed("guardian-review"),
+            ])),
+            responses::sse_response(sse(vec![
+                ev_assistant_message("parent-done", "The check was denied."),
+                ev_completed("parent-done"),
+            ])),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_image_store(Arc::new(TestAudioDurationStore::default()))
+        .with_thread_extension(AudioTranscriptProvider::new(move |file_id| {
+            (file_id == "file_tool_audio").then(|| Arc::<str>::from(transcript))
+        }))
+        .with_model_info_override("gpt-5.5", |model| {
+            model.input_modalities.push(InputModality::Audio);
+            model.tool_mode = Some(ToolMode::Direct);
+            model.auto_review_model_override = Some("gpt-5.6-luna".to_owned());
+        })
+        .with_config(|config| {
+            config.allow_persistent_dynamic_tool_updates = true;
+            assert!(config.features.enable(Feature::FileBackedToolAudio).is_ok());
+            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+            config.model_provider.stream_max_retries = Some(0);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.codex
+        .replace_dynamic_tools(vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
+            name: "recording".into(),
+            description: "Return an audio clip.".into(),
+            input_schema: json!({"type":"object", "properties":{}}),
+            defer_loading: false,
+        })])
+        .await?;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![text(
+            "Check the recording.",
+        )]))
+        .await?;
+    let call = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::DynamicToolCallRequest(call) => Some(call.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(call.tool, "recording");
+    test.codex
+        .submit(Op::DynamicToolResponse {
+            id: call.call_id,
+            response: DynamicToolResponse {
+                content_items: vec![DynamicToolCallOutputContentItem::InputAudio {
+                    audio_url: super::super::audio_truncation::pcm_wav_data_url(
+                        /*sample_count*/ 4_000,
+                    ),
+                }],
+                success: true,
+            },
+        })
+        .await?;
+    let completed = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnComplete(completed) => Some(completed.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(completed.error.is_none(), "{completed:?}");
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    let output = requests[1].function_call_output(call_id);
+    assert_eq!(
+        output["output"],
+        json!([{"type":"input_audio", "file_id":"file_tool_audio"}]),
+    );
+    let guardian = &requests[2];
+    assert_eq!(
+        guardian.body_json()["client_metadata"]["x-openai-subagent"],
+        "guardian",
+    );
+    assert!(guardian.body_contains_text(&format!("tool audio transcript (call {call_id:?})")));
+    assert!(guardian.body_contains_text(transcript));
+    for request in [&requests[0], &requests[1], &requests[3]] {
+        assert!(!request.body_contains_text(transcript));
+    }
+
+    let mut snapshot = context_snapshot::format_request_history_snapshot(
+        "File-backed tool audio goes to the main model and its tool-attributed transcript goes to Guardian.",
+        &requests,
+        &ContextSnapshotOptions::default()
+            .rewrite_known_segments()
+            .normalize_environment_id(&test.executor_environment().selection().environment_id),
+    );
+    for (pattern, replacement) in [
+        (r#"(?m)^(\s*"cwd": )"[^"]*""#, "$1\"<CWD>\""),
+        (
+            r#""command": \[\s*(?:"[^"]*",\s*)*("true")\s*\]"#,
+            "\"command\": [\"<SHELL>\", $1]",
+        ),
+    ] {
+        snapshot = regex_lite::Regex::new(pattern)?
+            .replace_all(&snapshot, replacement)
+            .into_owned();
+    }
+    insta::assert_snapshot!("recorded_tool_audio_transcript_reaches_guardian", snapshot);
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uploaded_audio_survives_follow_up_and_resume() -> Result<()> {

@@ -20,7 +20,7 @@ async fn owned_thread_switch_preserves_frame_until_current_history_finishes() ->
     let old_frame = last_rendered_buffer(&tui.terminal).clone();
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let next_thread = ThreadId::new();
-    app.active_thread_id = Some(next_thread);
+    app.bind_thread_view(Some(next_thread));
     app.render_thread_snapshot(
         &mut tui,
         &mut server,

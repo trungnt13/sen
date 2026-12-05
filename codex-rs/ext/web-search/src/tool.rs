@@ -47,7 +47,6 @@ use crate::schema::commands_schema;
 
 pub(crate) const WEB_NAMESPACE: &str = "web";
 pub(crate) const RUN_TOOL_NAME: &str = "run";
-const WEB_RUN_DESCRIPTION: &str = include_str!("../web_run_description.md");
 // Match the complete terminal subsection so upstream changes cannot remove unrelated text.
 const COPYRIGHT_COMPLIANCE_SUBSECTION: &str = r#"- **Copyright compliance:**
   - You must avoid providing full articles, long verbatim passages, or extensive direct quotes due to copyright concerns.
@@ -65,6 +64,7 @@ pub(crate) struct WebSearchTool {
     pub(crate) provider: SharedModelProvider,
     pub(crate) workspace_routing: Arc<WorkspaceRoutingContext>,
     pub(crate) settings: SearchSettings,
+    pub(crate) description: &'static str,
     pub(crate) supports_literature_search: bool,
     pub(crate) originator: Option<String>,
 }
@@ -87,15 +87,18 @@ impl ToolExecutor for WebSearchTool {
         };
 
         let description = if self.include_copyright_compliance {
-            WEB_RUN_DESCRIPTION
+            self.description
         } else {
-            match WEB_RUN_DESCRIPTION.strip_suffix(COPYRIGHT_COMPLIANCE_SUBSECTION) {
+            match self
+                .description
+                .strip_suffix(COPYRIGHT_COMPLIANCE_SUBSECTION)
+            {
                 Some(description) => description,
                 None => {
                     tracing::warn!(
                         "web.run Copyright compliance subsection changed; retaining full description"
                     );
-                    WEB_RUN_DESCRIPTION
+                    self.description
                 }
             }
         };

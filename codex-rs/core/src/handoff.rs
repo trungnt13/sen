@@ -220,6 +220,7 @@ pub(crate) fn copied_turns(items: Vec<RolloutItem>, thread_id: ThreadId) -> Vec<
         let turn_id = turn_id(&turn[0]);
         rollout.push(RolloutItem::EventMsg(EventMsg::TurnStarted(
             TurnStartedEvent {
+                client_turn_id: None,
                 turn_id: turn_id.clone(),
                 root_turn_id: None,
                 trace_id: None,
@@ -253,6 +254,7 @@ pub(crate) fn copied_turns(items: Vec<RolloutItem>, thread_id: ThreadId) -> Vec<
         }
         rollout.push(RolloutItem::EventMsg(EventMsg::TurnComplete(
             TurnCompleteEvent {
+                client_turn_id: None,
                 turn_id,
                 root_turn_id: None,
                 last_agent_message: None,

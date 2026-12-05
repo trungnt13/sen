@@ -208,6 +208,8 @@ pub enum Feature {
     WriteStdinApproval,
     /// Expose the built-in request_permissions tool.
     RequestPermissionsTool,
+    /// Let the root agent inspect and propose changes to live settings.
+    ConfigTools,
     /// Allow the model to request web searches that fetch live content.
     WebSearchRequest,
     /// Allow the model to request web searches that fetch cached content.
@@ -455,6 +457,8 @@ pub enum Feature {
     SkillMcpDependencyInstall,
     /// Omit descriptions from the model-visible available-skills catalog.
     OmitSkillDescriptions,
+    /// Show only the root alias for host skills with a predictable relative path.
+    CompressSkillPaths,
     /// Removed compatibility flag for shadow skill ranking.
     SkillSearch,
     /// Append skill additions and edits within a cumulative context budget.
@@ -1691,6 +1695,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        id: Feature::ConfigTools,
+        key: "config_tools",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
         id: Feature::UseLinuxSandboxBwrap,
         key: "use_linux_sandbox_bwrap",
         stage: Stage::Removed,
@@ -2283,6 +2293,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::OmitSkillDescriptions,
         key: "omit_skill_descriptions",
+        stage: Stage::Stable,
+        default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::CompressSkillPaths,
+        key: "compress_skill_paths",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

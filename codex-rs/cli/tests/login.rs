@@ -15,6 +15,9 @@ use codex_models_manager::bundled_models_response;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::shell_environment::OPENAI_FEDERATION_RULE_ID_ENV_VAR;
 use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR;
+use codex_protocol::shell_environment::OPENAI_IDENTITY_TOKEN_SOURCE_ENV_VAR;
+use codex_protocol::shell_environment::OPENAI_SPIFFE_AUDIENCE_ENV_VAR;
+use codex_protocol::shell_environment::OPENAI_SPIFFE_ID_ENV_VAR;
 use predicates::str::contains;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -31,6 +34,18 @@ fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
     let mut cmd = assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
     cmd.env("CODEX_HOME", codex_home);
     Ok(cmd)
+}
+
+fn workload_identity_command(codex_home: &Path, token_file: &Path) -> Result<assert_cmd::Command> {
+    let mut command = codex_command(codex_home)?;
+    command
+        .env_remove(CODEX_ACCESS_TOKEN_ENV_VAR)
+        .env_remove(OPENAI_SPIFFE_AUDIENCE_ENV_VAR)
+        .env_remove(OPENAI_SPIFFE_ID_ENV_VAR)
+        .env(OPENAI_IDENTITY_TOKEN_SOURCE_ENV_VAR, "file")
+        .env(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR, token_file)
+        .env(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "rule-test");
+    Ok(command)
 }
 
 fn write_file_auth_config(codex_home: &Path) -> Result<()> {
@@ -202,17 +217,12 @@ fn login_status_rejects_configured_workload_identity() -> Result<()> {
     let missing_assertion = codex_home.path().join("missing-identity-token");
 
     for login_method in ["chatgpt", "api"] {
-        let mut command = codex_command(codex_home.path())?;
-        command
-            .env_remove(CODEX_ACCESS_TOKEN_ENV_VAR)
-            .env(OPENAI_IDENTITY_TOKEN_FILE_ENV_VAR, &missing_assertion)
-            .env(OPENAI_FEDERATION_RULE_ID_ENV_VAR, "rule-test")
-            .args([
-                "-c",
-                &format!("forced_login_method=\"{login_method}\""),
-                "login",
-                "status",
-            ]);
+        let status = workload_identity_command(codex_home.path(), &missing_assertion)?.args([
+            "-c",
+            &format!("forced_login_method=\"{login_method}\""),
+            "login",
+            "status",
+        ]);
         command.assert().failure().stderr(contains(
             "Workload identity authentication is unsupported in SEN",
         ));

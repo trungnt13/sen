@@ -280,7 +280,12 @@ impl Session {
                 .model_info
                 .resolved_context_window()
                 .is_some();
-        if token_budget_enabled {
+        if token_budget_enabled
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::ContextManagement)
+        {
             let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
             world_state.add_section(TokenBudgetContext::new(
                 turn_context
@@ -564,10 +569,16 @@ impl Session {
         }
         world_state.add_section(multi_agent_mode);
         let max_concurrency = if turn_context.multi_agent_version.uses_v2_runtime() {
-            turn_context
-                .config
-                .multi_agent_v2
-                .max_concurrent_threads_per_session
+            self.services
+                .local_agent_runtime
+                .subagent_limit_override()
+                .map_or(
+                    turn_context
+                        .config
+                        .multi_agent_v2
+                        .max_concurrent_threads_per_session,
+                    |limit| limit.saturating_add(1),
+                )
         } else {
             0
         };

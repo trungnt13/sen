@@ -893,10 +893,10 @@ async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted
         root_turn_id,
         turn_id,
         reason,
-        error: _,
         started_at,
         completed_at,
         duration_ms,
+        ..
     }) = second.msg
     else {
         panic!("expected turn aborted event");
@@ -4420,6 +4420,7 @@ async fn record_initial_history_forked_hydrates_previous_turn_settings() {
             codex_protocol::protocol::TurnStartedEvent {
                 turn_attribution: None,
                 turn_id: turn_id.clone(),
+                client_turn_id: None,
                 root_turn_id: None,
                 trace_id: None,
                 started_at: None,
@@ -4442,6 +4443,7 @@ async fn record_initial_history_forked_hydrates_previous_turn_settings() {
             codex_protocol::protocol::TurnCompleteEvent {
                 root_turn_id: None,
                 turn_id,
+                client_turn_id: None,
                 last_agent_message: None,
                 error: None,
                 started_at: None,
@@ -5143,6 +5145,7 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -6315,6 +6318,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
                 TurnCompleteEvent {
                     root_turn_id: None,
                     turn_id,
+                    client_turn_id: None,
                     last_agent_message: None,
                     error: None,
                     started_at: None,
@@ -6771,6 +6775,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -6986,7 +6991,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
         outcome_reporting: None,
-        command_approval_publications: tokio_util::task::TaskTracker::new(),
+        approval_publications: tokio_util::task::TaskTracker::new(),
         preserve_review_writes: false,
         installation_id: "11111111-1111-4111-8111-111111111111".to_string(),
         tx_event,
@@ -7133,6 +7138,7 @@ async fn make_session_with_config_and_rx(
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -7277,6 +7283,7 @@ async fn make_session_with_history_source_and_agent_control_and_rx(
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -9077,6 +9084,7 @@ where
         step_settings: Arc::new(StepSettings {
             request_country: RequestCountry::default(),
             collaboration_mode,
+            effort_before_override: None,
             reasoning_summary: config.model_reasoning_summary,
             service_tier: None,
             spawn_service_tier_override: None,
@@ -9291,7 +9299,7 @@ where
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
         outcome_reporting: None,
-        command_approval_publications: tokio_util::task::TaskTracker::new(),
+        approval_publications: tokio_util::task::TaskTracker::new(),
         preserve_review_writes: false,
         installation_id: "11111111-1111-4111-8111-111111111111".to_string(),
         tx_event,
@@ -11047,6 +11055,10 @@ async fn build_initial_context_adds_multi_agent_v2_subagent_usage_hint_as_develo
         .features
         .enable(Feature::TokenBudget)
         .expect("test config should allow token budget");
+    config
+        .features
+        .enable(Feature::ContextManagement)
+        .expect("test config should allow context management");
 
     let initial_context = build_initial_context(&session, &turn_context).await;
 
@@ -11429,6 +11441,7 @@ async fn build_initial_context_uses_retained_step_after_model_change() {
             Vec::new(),
             |config| {
                 config.features.enable(Feature::TokenBudget).unwrap();
+                config.features.enable(Feature::ContextManagement).unwrap();
                 config.features.enable(Feature::IncrementalTools).unwrap();
             },
         )

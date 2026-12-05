@@ -36,9 +36,12 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadGoalStatus;
 use codex_protocol::protocol::TokenUsageInfo;
+use codex_tools::CREATE_GOAL_TOOL_NAME;
+use codex_tools::GOALS_NAMESPACE;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
 use codex_tools::ToolExposure;
 use codex_tools::ToolName;
+use codex_tools::UPDATE_GOAL_TOOL_NAME;
 
 use crate::accounting::BudgetLimitedGoalDisposition;
 use crate::accounting::GoalAccountingState;
@@ -49,8 +52,6 @@ use crate::metrics::GoalMetrics;
 use crate::runtime::ActiveGoalStopReason;
 use crate::runtime::GoalRuntimeConfig;
 use crate::runtime::GoalRuntimeHandle;
-use crate::spec::CREATE_GOAL_TOOL_NAME;
-use crate::spec::UPDATE_GOAL_TOOL_NAME;
 use crate::steering::budget_limit_steering_item;
 use crate::tool::GoalToolExecutor;
 
@@ -507,7 +508,8 @@ where
                 input.tool_name,
                 input.outcome,
             );
-            if input.tool_name.is_default_namespace()
+            let goal_namespace = input.tool_name.namespace.as_deref() == Some(GOALS_NAMESPACE);
+            if goal_namespace
                 && input.tool_name.name == CREATE_GOAL_TOOL_NAME
                 && matches!(input.outcome, ToolCallOutcome::Completed { success: true })
             {
@@ -526,8 +528,7 @@ where
             }
             let should_count_for_goal_progress =
                 tool_attempt_counts_for_goal_progress(input.outcome)
-                    && !(input.tool_name.is_default_namespace()
-                        && input.tool_name.name == UPDATE_GOAL_TOOL_NAME);
+                    && !(goal_namespace && input.tool_name.name == UPDATE_GOAL_TOOL_NAME);
             if !should_count_for_goal_progress {
                 return;
             }

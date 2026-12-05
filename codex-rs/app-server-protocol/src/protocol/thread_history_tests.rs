@@ -71,6 +71,7 @@ fn turn_started(turn_id: &str) -> EventMsg {
     EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: turn_id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         trace_id: None,
         started_at: None,
@@ -83,6 +84,7 @@ fn turn_completed(turn_id: &str) -> EventMsg {
     EventMsg::TurnComplete(TurnCompleteEvent {
         root_turn_id: None,
         turn_id: turn_id.to_string(),
+        client_turn_id: None,
         started_at: None,
         last_agent_message: None,
         error: None,
@@ -364,6 +366,7 @@ fn review_mode_items_replay_without_turn_started() {
         EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: None,
             turn_id: Some("discarded-turn".into()),
+            client_turn_id: None,
             started_at: None,
             reason: TurnAbortReason::Replaced,
             error: None,
@@ -1085,6 +1088,7 @@ fn marks_turn_as_interrupted_when_aborted() {
         EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: None,
             turn_id: Some("turn-1".into()),
+            client_turn_id: None,
             started_at: None,
             reason: TurnAbortReason::Replaced,
             error: None,
@@ -2065,6 +2069,7 @@ fn active_turn_summary_preserves_selection_and_completed_metadata() {
     builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: "turn-1".into(),
+        client_turn_id: None,
         root_turn_id: None,
         trace_id: None,
         started_at: Some(100),
@@ -2137,6 +2142,7 @@ fn active_turn_summary_preserves_selection_and_completed_metadata() {
     builder.handle_event(&EventMsg::TurnComplete(TurnCompleteEvent {
         root_turn_id: None,
         turn_id: "turn-1".into(),
+        client_turn_id: None,
         started_at: Some(100),
         last_agent_message: None,
         error: None,
@@ -2161,9 +2167,11 @@ fn active_turn_summary_preserves_selection_and_completed_metadata() {
 fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
     let mut builder = ThreadHistoryBuilder::new();
     assert_eq!(builder.active_turn_metadata_snapshot(), None);
+    let client_turn_id = "caller:history-turn/01";
     builder.handle_event(&EventMsg::TurnStarted(TurnStartedEvent {
         turn_attribution: None,
         turn_id: "turn-1".into(),
+        client_turn_id: Some(client_turn_id.into()),
         root_turn_id: Some("root-turn".into()),
         trace_id: None,
         started_at: Some(100),
@@ -2175,6 +2183,7 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
         token_usage: None,
         turn_id: "turn-1".into(),
         root_turn_id: Some("root-turn".into()),
+        client_turn_id: Some(client_turn_id.into()),
         error: None,
         status: TurnStatus::InProgress,
         started_at: Some(100),
@@ -2191,9 +2200,10 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
         expected.root_turn_id
     );
 
-    builder.handle_event(&EventMsg::TurnComplete(TurnCompleteEvent {
+    let completed = builder.handle_event_with_changes(&EventMsg::TurnComplete(TurnCompleteEvent {
         root_turn_id: None,
         turn_id: "turn-1".into(),
+        client_turn_id: Some(client_turn_id.into()),
         started_at: Some(100),
         last_agent_message: None,
         error: None,
@@ -2204,6 +2214,7 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
     expected.status = TurnStatus::Completed;
     expected.completed_at = Some(102);
     expected.duration_ms = Some(2_000);
+    assert_eq!(completed.changed_turns, vec![expected.clone()]);
     assert_eq!(
         builder.active_turn_metadata_snapshot(),
         Some(expected.clone())
@@ -2366,6 +2377,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
         EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: Some(10),
@@ -2376,6 +2388,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
         EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-b".into(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: Some(30),
@@ -2386,6 +2399,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
         EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             started_at: Some(10),
             last_agent_message: None,
             error: Some(ErrorEvent {
@@ -2467,6 +2481,7 @@ fn late_turn_aborted_does_not_interrupt_active_turn() {
         EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: None,
             turn_id: Some("turn-a".into()),
+            client_turn_id: None,
             started_at: None,
             reason: TurnAbortReason::Replaced,
             error: None,
@@ -2840,6 +2855,7 @@ fn turn_complete_with_embedded_error_marks_turn_failed() {
         EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             root_turn_id: None,
             trace_id: None,
             started_at: Some(10),
@@ -2850,6 +2866,7 @@ fn turn_complete_with_embedded_error_marks_turn_failed() {
         EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             started_at: Some(10),
             last_agent_message: None,
             error: Some(ErrorEvent {
@@ -3146,6 +3163,7 @@ fn changed_rollout_item_reports_new_item_snapshot() {
                 token_usage: None,
                 turn_id: "rollout-0".into(),
                 root_turn_id: None,
+                client_turn_id: None,
                 status: TurnStatus::Completed,
                 error: None,
                 started_at: None,
@@ -3237,6 +3255,7 @@ fn changed_rollout_item_reports_turn_completion_metadata() {
         EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             root_turn_id: Some("root-turn".into()),
             trace_id: None,
             started_at: Some(10),
@@ -3252,6 +3271,7 @@ fn changed_rollout_item_reports_turn_completion_metadata() {
                 token_usage: None,
                 turn_id: "turn-a".into(),
                 root_turn_id: Some("root-turn".into()),
+                client_turn_id: None,
                 status: TurnStatus::InProgress,
                 error: None,
                 started_at: Some(10),
@@ -3267,6 +3287,7 @@ fn changed_rollout_item_reports_turn_completion_metadata() {
         EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             started_at: None,
             last_agent_message: None,
             error: None,
@@ -3284,6 +3305,7 @@ fn changed_rollout_item_reports_turn_completion_metadata() {
                 token_usage: None,
                 turn_id: "turn-a".into(),
                 root_turn_id: Some("root-turn".into()),
+                client_turn_id: None,
                 status: TurnStatus::Completed,
                 error: None,
                 started_at: Some(10),
@@ -3331,6 +3353,7 @@ fn changed_rollout_items_dedupe_updated_item_snapshots() {
                 token_usage: None,
                 turn_id: "rollout-0".into(),
                 root_turn_id: None,
+                client_turn_id: None,
                 status: TurnStatus::Completed,
                 error: None,
                 started_at: None,
@@ -3349,6 +3372,7 @@ fn changed_rollout_items_dedupe_turn_metadata_snapshots() {
         RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
             turn_attribution: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             root_turn_id: Some("root-turn".into()),
             trace_id: None,
             started_at: Some(10),
@@ -3358,6 +3382,7 @@ fn changed_rollout_items_dedupe_turn_metadata_snapshots() {
         RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
             root_turn_id: None,
             turn_id: "turn-a".into(),
+            client_turn_id: None,
             started_at: None,
             last_agent_message: None,
             error: None,
@@ -3375,6 +3400,7 @@ fn changed_rollout_items_dedupe_turn_metadata_snapshots() {
                 token_usage: None,
                 turn_id: "turn-a".into(),
                 root_turn_id: Some("root-turn".into()),
+                client_turn_id: None,
                 status: TurnStatus::Completed,
                 error: None,
                 started_at: Some(10),

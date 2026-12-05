@@ -349,6 +349,9 @@ use self::session::Session;
 use self::session::SessionConfiguration;
 use self::session::SessionSettingsCommit;
 pub(crate) use self::session::SessionSettingsUpdate;
+pub(crate) use self::step_activation::LiveTurn;
+pub(crate) use self::step_activation::ProposedSettings;
+pub(crate) use self::step_activation::SettingsOutcome;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
 use self::turn::PreparedToolRecommendations;
@@ -1476,6 +1479,7 @@ impl Session {
             step_settings: Arc::new(StepSettings {
                 request_country,
                 collaboration_mode,
+                effort_before_override: None,
                 reasoning_summary: config.model_reasoning_summary,
                 service_tier,
                 spawn_service_tier_override,
@@ -3318,6 +3322,7 @@ impl Session {
         let event = TurnStartedEvent {
             turn_attribution: (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
             turn_id: turn_context.sub_id.clone(),
+            client_turn_id: turn_context.client_turn_id.clone(),
             root_turn_id: Some(turn_context.root_turn_id()),
             trace_id: turn_context.trace_id.clone(),
             started_at: turn_context.turn_timing_state.started_at_unix_secs().await,
@@ -4754,7 +4759,7 @@ impl Session {
             .config
             .features
             .enabled(Feature::FileBackedToolAudio);
-        if file_backed {
+        let transcript_provider = if file_backed {
             Box::pin(file_audio::prepare_new_items(
                 &mut items,
                 self.services.image_store.as_ref(),
@@ -4763,8 +4768,16 @@ impl Session {
                 with_serialization_allowance(model_info.truncation_policy.into()).token_budget(),
             ))
             .await;
-        }
+            self.services
+                .thread_extension_data
+                .get::<AudioTranscriptProvider>()
+        } else {
+            None
+        };
         for envelope in &mut items {
+            if let Some(provider) = &transcript_provider {
+                audio_transcript_capture::capture_tool_audio(provider, envelope);
+            }
             let item = std::sync::Arc::make_mut(&mut envelope.item);
             if !file_backed {
                 prepare_audio_response_items(std::slice::from_mut(item));
@@ -5355,10 +5368,28 @@ impl Session {
             extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
+            if turn_context.config.use_search_mcp == Some(true) {
+                extension_data.insert(codex_api::SearchMcpSettings {
+                    allowed_domains: turn_context
+                        .config
+                        .web_search_config
+                        .as_ref()
+                        .and_then(|search| search.filters.as_ref())
+                        .and_then(|filters| filters.allowed_domains.clone()),
+                    ephemeral: turn_context.config.ephemeral,
+                });
+            }
             extension_data.insert_arc(
                 self.host_skills_for_step(&turn_context, &environments)
                     .await,
             );
+            if turn_context
+                .config
+                .features
+                .enabled(Feature::CompressSkillPaths)
+            {
+                extension_data.insert(codex_skills_extension::CompressSkillPaths);
+            }
             // Only skill discovery may use a turn's temporary file access. Plugin servers and
             // hooks use the session inventory because they can outlive the step.
             let turn_skill_discovery =
@@ -6153,6 +6184,10 @@ impl Session {
         }
         // This is full-context metadata. Steady-state context diffs should not re-emit it.
         if turn_context.config.features.enabled(Feature::TokenBudget)
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::ContextManagement)
             && step_context
                 .settings
                 .model_info
@@ -6696,18 +6731,22 @@ impl Session {
         if only_world_state_changed {
             return Ok(());
         }
-        // Persist one `TurnContextItem` per real user turn so resume/lazy replay can recover the
-        // latest durable baseline even when this turn emitted no model-visible context diffs.
-        // Checkpoint current thread-owned settings after the first turn's context:
-        // the step may predate an acknowledged update or use executor-owned permissions.
-        // Serialize with settings updates so an older checkpoint cannot supersede a newer one.
-        let _settings_guard = if should_inject_full_context {
+        // TurnContext records what ran and also seeds resume metadata. Checkpoint
+        // the durable settings on the first turn (which may use executor-owned
+        // permissions) and while a temporary effort differs from what should resume.
+        let checkpoint = should_inject_full_context
+            || turn_context
+                .initial_settings
+                .selected()
+                .effort_before_override
+                .is_some();
+        let _settings_guard = if checkpoint {
             Some(thread_settings::acquire_persistence_lock(self).await)
         } else {
             None
         };
         let mut rollout_items = vec![RolloutItem::TurnContext(turn_context_item.clone())];
-        if should_inject_full_context {
+        if checkpoint {
             rollout_items.push(RolloutItem::EventMsg(
                 thread_settings::applied_event(self).await,
             ));

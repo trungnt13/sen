@@ -55,7 +55,7 @@ impl App {
         self.handle_thread_event_now_recovering_file_changes(event)
             .await;
         if let Some(mut prompt) = automatic_title_prompt
-            && let Some(thread_id) = self.active_thread_id
+            && let Some(thread_id) = self.active_thread_id()
         {
             if prompt.request.expected_name.is_none() {
                 prompt.request.expected_name = app_server
@@ -86,7 +86,7 @@ impl App {
         }
         let settings = &self.local_settings.auto_rename;
         if !settings.enabled
-            || self.active_thread_id.is_some_and(|thread_id| {
+            || self.active_thread_id().is_some_and(|thread_id| {
                 self.threads
                     .pending_thread_titles
                     .contains_key(&(thread_id, ThreadTitleDestination::ExplicitAutoRename))
@@ -97,7 +97,7 @@ impl App {
         let ThreadBufferedEvent::Notification(notification) = event else {
             return None;
         };
-        let thread_id = self.active_thread_id?;
+        let thread_id = self.active_thread_id()?;
         if settings.auto_update
             && let ServerNotification::ItemCompleted(item) = notification.as_ref()
             && (self.chat_widget.thread_name().is_none()

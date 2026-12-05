@@ -98,6 +98,8 @@ Use PRs against `main` for implementation, documentation, and syncs. The lead ow
 
 After an authorized merge, the PR owner must complete cleanup before reporting integration done. Merge approval covers safe removal of disposable PR-only artifacts. It does not grant unrelated cleanup or override retention and deployment rules. Cleanup is not automatic.
 
+Verify [Desktop SSH teardown](../.agents/skills/sen-desktop-ssh-test/references/setup.md#teardown-gate) when each test ends, not during post-merge cleanup.
+
 1. Verify the PR merged and the changes are in local `main`. Before changes, inspect status, worktrees, leases, and processes. A closed but unmerged PR is not eligible. After squash or rebase, verify changes rather than assuming ancestry.
 2. Inventory task artifacts, including delegated work: build outputs and caches, test binaries, private test homes, scratch files, temporary servers, branches, and worktrees. Check paths, ownership, consumers, and dependencies. Names and age do not prove disposal is safe. Do not sweep `.agents`, `/tmp`, shared targets, or other tasks by glob.
 3. Keep a private record of commands, checks, source and binary identity, and required rollouts and logs before removing duplicates. Keep failed logs through triage, requested evidence, and binaries needed for handoff, rollback, release, or a running backend. Record what remains, why, and who or what permits cleanup. Never commit credentials or personal history.
@@ -230,7 +232,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `30df62b823e62280a9a3bfc8624c693ae2c640cb`, 2026-12-04. Subject: Add a managed allowlist for inference providers (#65776).
+Last incorporated commit: `dba4920b862478979ea97a4cc77b9e0a4fd8b0af`, 2026-12-05. Subject: Clarify disconnect messages when no Codex turn is running (#65945).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
