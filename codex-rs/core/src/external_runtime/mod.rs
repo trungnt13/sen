@@ -408,9 +408,6 @@ async fn run_conversation(
             runtime.bridge.shutdown().await?;
             lease.runtime = None;
         }
-        if agy && let Some(runtime) = &lease.runtime {
-            runtime.checkpoint.validate_completed()?;
-        }
         let needs_binding = lease.runtime.is_some();
         let input_rejection = |error| {
             if needs_binding && native_runtime != NativeRuntime::ClaudeCode {
@@ -560,10 +557,15 @@ async fn run_conversation(
                 (None, Err(error)) => return Err(error.into()),
             };
             drop(original_history);
-            if native_runtime == NativeRuntime::CursorAgent {
-                checkpoint.validate_version()?;
-            } else {
+            if native_runtime == NativeRuntime::ClaudeCode {
                 checkpoint.validate_completed()?;
+            } else {
+                checkpoint.validate_version()?;
+            }
+            if agy && matches!(session_start, SessionStart::Resume { .. }) {
+                // AGY owns its transcript. Send new input, regardless of the prior turn's result.
+                checkpoint.input_count = messages.len();
+                checkpoint.input_prefix = input_prefix(&messages)?;
             }
             checkpoint.validate_live(
                 &settings.model_info.slug,
@@ -577,7 +579,7 @@ async fn run_conversation(
                 // The user can resend a request; never replay saved inputs with uncertain delivery.
                 checkpoint.input_count = messages.len();
                 checkpoint.input_prefix = input_prefix(&messages)?;
-            } else if (agy || native_runtime == NativeRuntime::CursorAgent)
+            } else if native_runtime == NativeRuntime::CursorAgent
                 && matches!(session_start, SessionStart::Resume { .. })
             {
                 anyhow::ensure!(
@@ -854,10 +856,29 @@ async fn run_conversation(
                             .publish_tools(step)
                             .await
                             .map_err(input_rejection)?;
+                        let resumed = !process.session_id().is_empty();
                         process
                             .prepare_turn(cancellation.clone())
                             .await
                             .map_err(input_rejection)?;
+                        let native_id = process.session_id();
+                        if runtime.checkpoint.session_id != native_id {
+                            runtime.checkpoint.session_id = native_id.to_owned();
+                            runtime.checkpoint.agy_usage = Some([0; 4]);
+                            if resumed {
+                                session
+                                    .send_event(
+                                        turn,
+                                        EventMsg::Warning(WarningEvent {
+                                            message: "Antigravity's saved conversation was unavailable. Continuing in this SEN chat with a new Antigravity conversation."
+                                                .to_owned(),
+                                        }),
+                                    )
+                                    .await;
+                            }
+                        } else if runtime.checkpoint.in_flight {
+                            runtime.checkpoint.agy_usage = None;
+                        }
                     }
                     Ok::<(), anyhow::Error>(())
                 }

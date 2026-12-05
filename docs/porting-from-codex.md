@@ -415,7 +415,7 @@ Run AGY with its own thread-owned HOME and neutral workspace. Do not copy standa
 
 - Configure only the private, authenticated SEN MCP bridge with eager `exec` and `wait` tools. Keep the bearer out of agent instructions and remove the private MCP file when done. Do not use the Gemini API, enterprise auth, or AI credit overages.
 - The generated agent excludes default prompt sections and regular AGY tools. AGY may still offer native task and resource tools. Print mode auto-approves permission requests and is not a sandbox: require a saved Full Access main chat without Guardian, managed execution, or strict Code Mode Only. Native AGY models cannot be selected or inherited by subagents.
-- Print accepts text only. Do not expose native manual compaction. Preserve completed print conversations at the exact SEN input boundary and never replay an uncertain turn. Older AGY threads remain readable but need a new chat for inference. Provide portable handoffs without loading an old native conversation.
+- Print accepts text only. Do not expose native manual compaction. Reuse the print conversation for warm and cold turns, including after failure. Send new input without replaying the failed turn. If AGY no longer has the conversation, start a new native conversation in the same SEN chat and keep the SEN transcript. Older AGY threads remain readable but need a new chat for inference. Provide portable handoffs without loading an old native conversation.
 
 ### Cursor Agent thread runtime
 

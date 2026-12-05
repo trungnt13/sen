@@ -62,7 +62,6 @@ struct PreparedTurn {
     process: ExternalProcess,
     _mcp_config: PrivateFile,
     _login: PrivateFile,
-    id: String,
 }
 
 impl AgyRuntime {
@@ -171,30 +170,6 @@ impl AgyRuntime {
             .to_str()
             .context("Antigravity requires a UTF-8 workspace path")?;
         let settings = json!({"useG1Credits": false, "trustedWorkspaces": [workspace]});
-        let mut command = isolated_command("agy", &self.workspace);
-        pass_network_env(&mut command)?;
-        command
-            .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
-            .args([
-                "--agent",
-                AGENT_NAME,
-                "--model",
-                &self.model,
-                "--effort",
-                &self.effort,
-                "--dangerously-skip-permissions",
-                "--disable-slash-commands",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "-p=",
-                "--settings",
-            ])
-            .arg(settings.to_string());
-        if !self.conversation_id.is_empty() {
-            command.args(["--conversation", &self.conversation_id]);
-        }
         // Keep the bridge bearer out of the agent definition and native trajectory.
         let mcp_config = PrivateFile::replace(
             self.workspace.join(".agents/mcp_config.json"),
@@ -202,28 +177,59 @@ impl AgyRuntime {
         )
         .context("writing the private Antigravity MCP configuration")?;
         let login = link_native_login(&self.workspace.join(HOME_DIR))?;
-        let mut process =
-            ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
-                .context("starting Antigravity print mode (requires agy on PATH)")?;
-        let started = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn was not submitted")),
-            id = self.confirm_init(&mut process) => id,
-        };
-        let id = match started {
-            Ok(id) => id,
-            Err(error) => {
-                process.kill().await;
-                return Err(error);
+        loop {
+            let mut command = isolated_command("agy", &self.workspace);
+            pass_network_env(&mut command)?;
+            command
+                .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+                .args([
+                    "--agent",
+                    AGENT_NAME,
+                    "--model",
+                    &self.model,
+                    "--effort",
+                    &self.effort,
+                    "--dangerously-skip-permissions",
+                    "--disable-slash-commands",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "-p=",
+                    "--settings",
+                ])
+                .arg(settings.to_string());
+            if !self.conversation_id.is_empty() {
+                command.args(["--conversation", &self.conversation_id]);
             }
-        };
-        self.prepared = Some(PreparedTurn {
-            process,
-            _mcp_config: mcp_config,
-            _login: login,
-            id,
-        });
-        Ok(())
+            let mut process =
+                ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
+                    .context("starting Antigravity print mode (requires agy on PATH)")?;
+            let started = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn was not submitted")),
+                id = self.confirm_init(&mut process) => id,
+            };
+            match started {
+                Ok(Some(id)) => {
+                    self.conversation_id = id;
+                    self.prepared = Some(PreparedTurn {
+                        process,
+                        _mcp_config: mcp_config,
+                        _login: login,
+                    });
+                    return Ok(());
+                }
+                Ok(None) => {
+                    process.terminate().await?;
+                    self.conversation_id.clear();
+                }
+                Err(error) => {
+                    process.kill().await;
+                    return Err(error);
+                }
+            }
+        }
     }
 
     #[tracing::instrument(skip_all)]
@@ -242,12 +248,11 @@ impl AgyRuntime {
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn interrupted")),
-            result = read_turn(&mut prepared.process, &prepared.id, frame, &events) => result,
+            result = read_turn(&mut prepared.process, &self.conversation_id, frame, &events) => result,
         };
         let cleanup = prepared.process.terminate().await;
         let result = result?;
         cleanup.context("cleaning up Antigravity print mode")?;
-        self.conversation_id = prepared.id;
         Ok(ExternalTurnOutcome {
             result: Some(result),
             interrupted: false,
@@ -267,17 +272,23 @@ impl AgyRuntime {
     }
 
     #[tracing::instrument(skip_all)]
-    async fn confirm_init(&mut self, process: &mut ExternalProcess) -> Result<String> {
+    async fn confirm_init(&self, process: &mut ExternalProcess) -> Result<Option<String>> {
         let frame = timeout(Duration::from_secs(/*secs*/ 60), process.frames.recv())
             .await
             .context("Antigravity print setup timed out")?
             .context("Antigravity reader stopped before init")??;
-        if frame["event"] == "result"
-            && frame["result"]["error"] == "authentication failed or timed out"
-        {
-            bail!(
-                "Antigravity could not use your native login; check it in native agy on the SEN host, then retry"
-            );
+        if frame["event"] == "result" {
+            let error = &frame["result"]["error"];
+            if error == "authentication failed or timed out" {
+                bail!(
+                    "Antigravity could not use your native login; check it in native agy on the SEN host, then retry"
+                );
+            }
+            if !self.conversation_id.is_empty()
+                && *error == format!("conversation \"{}\" not found", self.conversation_id)
+            {
+                return Ok(None);
+            }
         }
         ensure!(
             frame["event"] == "init",
@@ -301,7 +312,7 @@ impl AgyRuntime {
                     .is_some_and(|cwd| Path::new(cwd) == self.workspace),
             "Antigravity did not confirm the requested model, agent, permissions, and workspace"
         );
-        Ok(id.to_owned())
+        Ok(Some(id.to_owned()))
     }
 }
 

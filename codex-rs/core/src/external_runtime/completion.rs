@@ -241,11 +241,6 @@ pub(super) fn save_reconciled_checkpoint(
             },
         ),
         RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
-            if let RuntimeProcess::Agy(process) = &runtime.runtime
-                && successful
-            {
-                checkpoint.session_id = process.session_id().to_owned();
-            }
             checkpoint.in_flight = !successful;
             checkpoint.fork_point = None;
             linkage.save(checkpoint, path)
