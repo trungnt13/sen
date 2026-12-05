@@ -2516,6 +2516,10 @@ pub struct TurnCompleteEvent {
     #[ts(optional)]
     pub root_turn_id: Option<String>,
     pub turn_id: String,
+    /// Opaque identifier supplied by the caller when starting this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_turn_id: Option<String>,
     pub last_agent_message: Option<String>,
     /// Terminal error details when the turn completed unsuccessfully.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2547,6 +2551,10 @@ pub struct TurnStartedEvent {
     #[ts(optional)]
     pub turn_attribution: Option<crate::turn_input::TurnAttribution>,
     pub turn_id: String,
+    /// Opaque identifier supplied by the caller when starting this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_turn_id: Option<String>,
     /// ID of the originating turn in the root thread; equals `turn_id` for root turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -4934,6 +4942,10 @@ pub struct TurnAbortedEvent {
     #[ts(optional)]
     pub root_turn_id: Option<String>,
     pub turn_id: Option<String>,
+    /// Opaque identifier supplied by the caller when starting this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_turn_id: Option<String>,
     pub reason: TurnAbortReason,
     /// Optional error describing why the turn was interrupted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6864,6 +6876,20 @@ mod tests {
     }
 
     #[test]
+    fn turn_complete_event_deserializes_without_client_turn_id() -> Result<()> {
+        let event: EventMsg = serde_json::from_value(json!({
+            "type": "task_complete",
+            "turn_id": "turn-1",
+        }))?;
+        let EventMsg::TurnComplete(event) = event else {
+            panic!("expected turn complete event");
+        };
+        assert_eq!(event.turn_id, "turn-1");
+        assert_eq!(event.client_turn_id, None);
+        Ok(())
+    }
+
+    #[test]
     fn turn_aborted_event_deserializes_without_turn_id() -> Result<()> {
         let event: EventMsg = serde_json::from_value(json!({
             "type": "turn_aborted",
@@ -6874,10 +6900,11 @@ mod tests {
             EventMsg::TurnAborted(TurnAbortedEvent {
                 turn_id,
                 root_turn_id,
+                client_turn_id,
                 reason,
                 ..
             }) => {
-                assert_eq!((turn_id, root_turn_id), (None, None));
+                assert_eq!((turn_id, root_turn_id, client_turn_id), (None, None, None));
                 assert_eq!(reason, TurnAbortReason::Interrupted);
             }
             _ => panic!("expected turn_aborted event"),

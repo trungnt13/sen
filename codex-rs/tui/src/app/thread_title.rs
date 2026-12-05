@@ -144,7 +144,9 @@ impl App {
             })
             .map(|title| title.chars().take(max_title_chars).collect::<String>());
         if let Some(title) = &fallback_title {
-            self.chat_widget
+            self.thread_views
+                .current_mut()
+                .chat_widget
                 .display_thread_name(thread_id, title.clone());
         }
         let model = automatic_settings

@@ -1132,6 +1132,7 @@ impl Session {
             EventMsg::TurnAborted(TurnAbortedEvent {
                 root_turn_id: Some(turn_context.root_turn_id()),
                 turn_id: Some(turn_context.sub_id.clone()),
+                client_turn_id: turn_context.client_turn_id.clone(),
                 reason,
                 error,
                 started_at,
@@ -1149,6 +1150,7 @@ impl Session {
             EventMsg::TurnComplete(TurnCompleteEvent {
                 root_turn_id: Some(turn_context.root_turn_id()),
                 turn_id: turn_context.sub_id.clone(),
+                client_turn_id: turn_context.client_turn_id.clone(),
                 last_agent_message,
                 error,
                 started_at,
@@ -1438,6 +1440,7 @@ impl Session {
         let event = EventMsg::TurnAborted(TurnAbortedEvent {
             root_turn_id: Some(task.turn_context.root_turn_id()),
             turn_id: Some(task.turn_context.sub_id.clone()),
+            client_turn_id: task.turn_context.client_turn_id.clone(),
             reason,
             error,
             started_at,

@@ -51,7 +51,7 @@ async fn session_lookup_distinguishes_missing_and_unreadable_rollouts() -> color
     insta::assert_snapshot!(message, @"thread/read failed: failed to read thread: thread-store internal error: failed to read session metadata <rollout>: thread-store internal error: failed to read session metadata <rollout>: rollout at <rollout> is empty (code -32603)");
 
     let current = ThreadId::new();
-    app.active_thread_id = Some(current);
+    app.bind_thread_view(Some(current));
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let control = app
         .handle_event(
@@ -61,7 +61,7 @@ async fn session_lookup_distinguishes_missing_and_unreadable_rollouts() -> color
         )
         .await?;
     assert!(matches!(control, AppRunControl::Continue));
-    assert_eq!(app.active_thread_id, Some(current));
+    assert_eq!(app.active_thread_id(), Some(current));
     assert!(next_history_message(&mut events).contains("thread/read failed"));
     server.shutdown().await?;
     Ok(())
@@ -159,7 +159,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
     ] {
         if app.chat_widget.config_ref().model_provider_id == "alt" {
             Box::pin(app.archive_current_thread(&mut tui, &mut server)).await?;
-            assert!(app.active_thread_id.is_none());
+            assert!(app.active_thread_id().is_none());
             app.handle_app_server_event(
                 &server,
                 codex_app_server_client::AppServerEvent::ServerNotification(Box::new(
@@ -383,7 +383,7 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
             }
         }
         assert_eq!(requests, ["account/read"]);
-        assert_eq!(app.active_thread_id, Some(id));
+        assert_eq!(app.active_thread_id(), Some(id));
         assert_eq!(
             (
                 app.chat_widget.has_chatgpt_account(),
@@ -476,10 +476,10 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
         .expect("start quota recovery");
 
     for from_task_list in [false, true] {
-        let previous = app.active_thread_id.expect("active thread");
+        let previous = app.active_thread_id().expect("active thread");
         if from_task_list {
             Box::pin(app.archive_current_thread(&mut tui, &mut server)).await?;
-            assert!(app.active_thread_id.is_none());
+            assert!(app.active_thread_id().is_none());
             assert_eq!(app.chat_widget.config_ref().model_provider_id, "openai");
         }
         Box::pin(app.start_fresh_session(
@@ -493,7 +493,7 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
         app.drain_active_thread_events(&mut tui, &mut server)
             .await?;
         assert_ne!(
-            app.active_thread_id.expect("/new opened a thread"),
+            app.active_thread_id().expect("/new opened a thread"),
             previous
         );
         assert_eq!(app.chat_widget.config_ref().model_provider_id, "openai");
@@ -1424,7 +1424,7 @@ async fn replacement_failure_keeps_current_task_and_restores_input() -> Result<(
         )
         .await;
         assert_eq!(app.chat_widget.thread_id(), Some(current));
-        assert_eq!(app.active_thread_id, Some(current));
+        assert_eq!(app.active_thread_id(), Some(current));
         assert!(app.active_thread_rx().is_some());
         assert_eq!(app.config, original_config);
         assert_eq!(
@@ -1500,7 +1500,7 @@ async fn replacement_failure_keeps_current_task_and_restores_input() -> Result<(
                 "on-request"
             );
             assert_eq!(app.config, original_config);
-            assert_eq!(app.active_thread_id, Some(current));
+            assert_eq!(app.active_thread_id(), Some(current));
             assert!(app.active_thread_rx().is_some());
             assert_eq!(app.chat_widget.thread_id(), Some(current));
             assert_eq!(
@@ -1657,7 +1657,7 @@ async fn start_accepts_a_shared_id_but_resume_requires_the_requested_id() -> Res
     assert_eq!(recorded_params(&requests, "thread/resume").len(), 1);
     assert!(recorded_params(&requests, "turn/start").is_empty());
     assert_eq!(backends.displayed_owner(), owner);
-    assert_eq!(app.active_thread_id, Some(current));
+    assert_eq!(app.active_thread_id(), Some(current));
     assert_eq!(app.runtime_approval_policy_override, Some(policy));
     assert_eq!(app.chat_widget.composer_text_with_pending(), draft);
     // A loaded thread can need a settings write to confirm --approve-for-me.
@@ -3022,8 +3022,7 @@ async fn cloud_switch_wait_keeps_draft_editable_without_submitting_to_local() ->
         .composer
         .queue
         .push(crate::key_hint::plain(KeyCode::Char('q')));
-    app.chat_widget
-        .apply_keymap_update(codex_config::types::TuiKeymap::default(), &app.keymap);
+    app.update_chat_keymap(codex_config::types::TuiKeymap::default());
     while operations.try_recv().is_ok() {}
     let mut tui = crate::tui::test_support::make_test_tui()?;
     let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
