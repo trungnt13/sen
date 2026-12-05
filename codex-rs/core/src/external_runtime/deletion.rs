@@ -8,13 +8,14 @@ pub(crate) fn ensure_no_runtime_owner(
     codex_home: &Path,
     thread_ids: &[ThreadId],
 ) -> io::Result<()> {
-    lock_runtime_data(codex_home, thread_ids).map(drop)
+    let directory = super::native_runtime_directory(codex_home)?;
+    lock_runtime_data(&directory, thread_ids).map(drop)
 }
 
 // Runs after rollout removal, while thread-store writer ownership excludes native startup.
 pub(crate) fn delete_thread_data(codex_home: &Path, thread_ids: &[ThreadId]) -> io::Result<()> {
-    let locks = lock_runtime_data(codex_home, thread_ids)?;
-    let directory = codex_home.join("claude-runtime");
+    let directory = super::native_runtime_directory(codex_home)?;
+    let locks = lock_runtime_data(&directory, thread_ids)?;
     let owners: HashSet<String> = locks
         .iter()
         .map(|(thread_id, _)| thread_id.to_string())
@@ -59,10 +60,9 @@ pub(crate) fn delete_thread_data(codex_home: &Path, thread_ids: &[ThreadId]) -> 
 }
 
 fn lock_runtime_data(
-    codex_home: &Path,
+    directory: &Path,
     thread_ids: &[ThreadId],
 ) -> io::Result<Vec<(ThreadId, Option<fs::File>)>> {
-    let directory = codex_home.join("claude-runtime");
     let mut locks = Vec::with_capacity(thread_ids.len());
     let mut seen = HashSet::new();
     for thread_id in thread_ids {

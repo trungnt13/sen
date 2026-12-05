@@ -1,4 +1,4 @@
-//! Run persistent sessions with the Claude CLI and Cursor SDK.
+//! Run native Antigravity, Claude Code, and Cursor sessions.
 //! Callers serialize turns and provide each runtime's tool boundary.
 
 mod agy;
@@ -22,7 +22,6 @@ pub use claude_steering::ClaudeSteering;
 pub use cursor::CursorEffortRejected;
 pub use cursor::CursorOptions;
 pub use cursor::CursorResume;
-pub use cursor::CursorRunFailed;
 pub use cursor::CursorRuntime;
 
 use serde_json::Value;
@@ -57,6 +56,35 @@ impl std::fmt::Display for ExternalTurnFailure {
 }
 
 impl std::error::Error for ExternalTurnFailure {}
+
+pub struct NativeRunFailed {
+    message: &'static str,
+    result: Value,
+}
+
+impl NativeRunFailed {
+    fn new(message: &'static str, result: Value) -> Self {
+        Self { message, result }
+    }
+
+    pub fn result(&self) -> &Value {
+        &self.result
+    }
+}
+
+impl std::fmt::Display for NativeRunFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message)
+    }
+}
+
+impl std::fmt::Debug for NativeRunFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl std::error::Error for NativeRunFailed {}
 
 pub struct ExternalTurnOutcome {
     pub result: Option<Value>,

@@ -5,6 +5,7 @@ use super::*;
 use crate::bottom_pane::SelectionSecondaryAction;
 use crate::keymap::ListAction;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
+use codex_protocol::openai_models::NativeRuntime;
 
 /// A final Astra selection whose model transition must be checked while the app applies it.
 #[derive(Debug)]
@@ -81,8 +82,7 @@ impl ChatWidget {
             .or(catalog_provider)
             .or(thread_provider);
         current_provider != target_provider
-            || codex_protocol::openai_models::is_native_runtime_model(current_model)
-            || codex_protocol::openai_models::is_native_runtime_model(model)
+            || NativeRuntime::model_change_requires_new_thread(current_model, model)
     }
 
     pub(crate) fn confirm_model_session(

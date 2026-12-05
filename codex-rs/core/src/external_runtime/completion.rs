@@ -2,7 +2,7 @@ use super::ConfirmedInterrupt;
 use super::ExternalSession;
 use super::Linkage;
 use super::RuntimeProcess;
-use super::cursor::reported_usage;
+use super::cursor;
 use super::events;
 use crate::session::TokenUsageContext;
 use crate::session::session::Session;
@@ -29,7 +29,6 @@ pub(super) async fn complete_response(
     let failure = outcome.failure;
     let has_result = outcome.result.is_some();
     let result = outcome.result.unwrap_or(Value::Null);
-    let settings = &turn.initial_settings;
     let cursor = native_runtime == NativeRuntime::CursorAgent;
     let cumulative_usage = native_runtime == NativeRuntime::ClaudeCode;
     if has_result && cumulative_usage && stream.results.is_empty() {
@@ -47,26 +46,14 @@ pub(super) async fn complete_response(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        session
-            .record_observed_response_completed(
-                turn,
-                /*sampling_settings*/ None,
-                &response_id,
-                usage.as_ref(),
-                /*usage_metadata*/ None,
-            )
-            .await;
-        if let Err(error) = session
-            .record_token_usage_info(
-                turn,
-                settings,
-                crate::client_common::SamplingUsage {
-                    provider: usage,
-                    charge: Default::default(),
-                },
-                TokenUsageContext::SpendingOnly,
-            )
-            .await
+        if let Err(error) = record_spending_usage(
+            session,
+            turn,
+            Some(&response_id),
+            usage.as_ref(),
+            TokenUsageContext::SpendingOnly,
+        )
+        .await
         {
             budget_error.get_or_insert(error);
         }
@@ -74,22 +61,16 @@ pub(super) async fn complete_response(
     if !has_result && cumulative_usage {
         runtime.usage_baseline = None;
     }
-    if cursor {
-        let usage = reported_usage(&result);
-        if has_result && usage.is_none() && !interrupted {
-            session
-                .send_event(
-                    turn,
-                    EventMsg::Warning(WarningEvent {
-                        message: "Cursor SDK did not report token usage for this response."
-                            .to_owned(),
-                    }),
-                )
-                .await;
-        }
-        budget_error = record_cursor_usage(session, turn, result["uuid"].as_str(), usage)
-            .await
-            .err();
+    if cursor || (native_runtime == NativeRuntime::Agy && has_result) {
+        budget_error = record_native_spending_usage(
+            session,
+            turn,
+            runtime,
+            &result,
+            /*warn_if_missing*/ has_result && !interrupted,
+        )
+        .await
+        .err();
     } else if cumulative_usage {
         let model_context_window = stream.context.as_ref().and_then(|context| {
             result["modelUsage"].get(&context.model)?["contextWindow"]
@@ -144,37 +125,73 @@ pub(super) async fn complete_response(
     Ok(())
 }
 
+fn agy_usage_delta(baseline: &mut Option<[i64; 4]>, result: &Value) -> Option<TokenUsage> {
+    let current = (|| {
+        let count = |key: &str| result["usage"][key].as_i64().filter(|count| *count >= 0);
+        let output = count("output_tokens")?;
+        let thinking = count("thinking_tokens").filter(|thinking| *thinking <= output)?;
+        Some([
+            count("input_tokens")?,
+            count("cache_read_tokens")?,
+            output,
+            thinking,
+        ])
+    })();
+    let [old_input, old_cached, old_output, old_thinking] = std::mem::replace(baseline, current)?;
+    let [input, cached, output, thinking] = current?;
+    let delta = |current: i64, old| current.checked_sub(old).filter(|count| *count >= 0);
+    let cached_input_tokens = delta(cached, old_cached)?;
+    let input_tokens = delta(input, old_input)?.checked_add(cached_input_tokens)?;
+    let output_tokens = delta(output, old_output)?;
+    Some(TokenUsage {
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        reasoning_output_tokens: delta(thinking, old_thinking)
+            .filter(|delta| *delta <= output_tokens)?,
+        total_tokens: input_tokens.checked_add(output_tokens)?,
+        ..Default::default()
+    })
+}
+
 #[tracing::instrument(skip_all)]
-pub(super) async fn record_cursor_usage(
+pub(super) async fn record_native_spending_usage(
     session: &Session,
     turn: &TurnContext,
-    response_id: Option<&str>,
-    usage: Option<TokenUsage>,
+    runtime: &mut ExternalSession,
+    result: &Value,
+    warn_if_missing: bool,
 ) -> CodexResult<()> {
-    if let Some(response_id) = response_id {
+    let (response_id, usage, context, missing) = match &runtime.runtime {
+        RuntimeProcess::Agy(_) => (
+            None,
+            agy_usage_delta(&mut runtime.checkpoint.agy_usage, result),
+            TokenUsageContext::AggregateSpending,
+            "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.",
+        ),
+        RuntimeProcess::Cursor(_) => (
+            result["uuid"].as_str(),
+            cursor::reported_usage(result),
+            TokenUsageContext::SpendingOnly,
+            "Cursor SDK did not report token usage for this response.",
+        ),
+        RuntimeProcess::Claude(_) => return Ok(()),
+    };
+    if warn_if_missing && usage.is_none() {
         session
-            .record_observed_response_completed(
+            .send_event(
                 turn,
-                /*sampling_settings*/ None,
-                response_id,
-                usage.as_ref(),
-                /*usage_metadata*/ None,
+                EventMsg::Warning(WarningEvent {
+                    message: missing.to_owned(),
+                }),
             )
             .await;
     }
-    let result = session
-        .record_token_usage_info(
-            turn,
-            &turn.initial_settings,
-            crate::client_common::SamplingUsage {
-                provider: usage.clone(),
-                charge: Default::default(),
-            },
-            TokenUsageContext::SpendingOnly,
-        )
-        .await;
+    let result = record_spending_usage(session, turn, response_id, usage.as_ref(), context).await;
     // Keep spending counters for the status line, but never treat them as context fill.
-    if usage.is_some() || session.token_usage_info().await.is_some() {
+    if matches!(&runtime.runtime, RuntimeProcess::Cursor(_))
+        && (usage.is_some() || session.token_usage_info().await.is_some())
+    {
         session
             .set_reported_context_usage(
                 usage.unwrap_or_default(),
@@ -183,6 +200,37 @@ pub(super) async fn record_cursor_usage(
             .await;
     }
     result
+}
+
+async fn record_spending_usage(
+    session: &Session,
+    turn: &TurnContext,
+    response_id: Option<&str>,
+    usage: Option<&TokenUsage>,
+    context: TokenUsageContext,
+) -> CodexResult<()> {
+    if let Some(response_id) = response_id {
+        session
+            .record_observed_response_completed(
+                turn,
+                /*sampling_settings*/ None,
+                response_id,
+                usage,
+                /*usage_metadata*/ None,
+            )
+            .await;
+    }
+    session
+        .record_token_usage_info(
+            turn,
+            &turn.initial_settings,
+            crate::client_common::SamplingUsage {
+                provider: usage.cloned(),
+                charge: Default::default(),
+            },
+            context,
+        )
+        .await
 }
 
 pub(super) fn save_reconciled_checkpoint(

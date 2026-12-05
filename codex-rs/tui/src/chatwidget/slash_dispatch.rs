@@ -19,6 +19,7 @@ use crate::bottom_pane::slash_commands::SlashCommandItem;
 use crate::bottom_pane::slash_commands::find_slash_command;
 use crate::goal_display::GOAL_USAGE;
 use crate::goal_files::GoalDraft;
+use codex_protocol::openai_models::NativeRuntime;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlashCommandDispatchSource {
@@ -423,6 +424,13 @@ impl ChatWidget {
             SlashCommand::Compact => {
                 if self.blocks_direct_input {
                     self.add_error_message(PARENT_OWNED_INPUT_MESSAGE.to_string());
+                    return;
+                }
+                if NativeRuntime::for_model(self.current_model()).is_some() {
+                    self.add_error_message(
+                        "Native runtimes do not support manual compaction; start a fresh thread instead"
+                            .to_string(),
+                    );
                     return;
                 }
                 self.clear_token_usage();

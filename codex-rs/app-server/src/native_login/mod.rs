@@ -19,6 +19,7 @@ use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::TurnSteerResponse;
 use codex_app_server_protocol::UserInput;
 use codex_core::CodexThread;
+use codex_core::native_runtime_directory;
 use codex_protocol::ThreadId;
 use codex_protocol::openai_models::NativeRuntime;
 use tokio::sync::Mutex;
@@ -77,11 +78,13 @@ impl NativeLogin {
         let start = text.is_some_and(|text| text.eq_ignore_ascii_case("claude login"));
         let code = text.is_some_and(claude::is_authorization_code);
         let pending_entry = self.sessions.lock().await.get(&thread_id).cloned();
-        let guard_path = thread
-            .config()
-            .await
-            .codex_home
-            .join("claude-runtime")
+        let guard_path = native_runtime_directory(thread.config().await.codex_home.as_path())
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return invalid_request(error.to_string());
+                }
+                login_guard_error()
+            })?
             .join(format!("{thread_id}.login-pending"));
         let durable_pending = match tokio::fs::symlink_metadata(&guard_path).await {
             Ok(_) => true,

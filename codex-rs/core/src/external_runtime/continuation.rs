@@ -258,7 +258,7 @@ pub(super) async fn run(
         .await;
     if !pending.is_empty() {
         let mut pending = super::materialize_native_inputs(session, turn, pending);
-        return super::run_conversation(session, turn, Some(&mut pending), cancellation).await;
+        return super::run_conversation(session, turn, &mut pending, cancellation).await;
     }
     Ok(last_message)
 }

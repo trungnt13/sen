@@ -46,7 +46,7 @@ mod mcp;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 // Claude can echo text in both message content and structured tool output.
-// Leave room for both copies and their envelope below the 1 MiB frame limit.
+// Keep room for both copies and their envelope without using the full frame budget.
 const MAX_CLAUDE_TEXT_RESULT_BYTES: u64 = 480 * 1024;
 // Reserve native metadata space below the 32 MiB image frame limit.
 const MAX_IMAGE_RESULT_BYTES: usize = 31 * 1024 * 1024;
@@ -123,19 +123,21 @@ impl ExternalMessageBridge {
                 .route("/call", post(serve_json))
         }
         .with_state(Arc::clone(&state));
-        let descriptor = json!({"url":format!("http://{}",state.authority), "token":state.token,
-            "unboundedCalls":true,
-            "timeoutMs":u64::try_from(max_wait.saturating_mul(ADMITTED_REQUESTS).saturating_add(TOOL_TIMEOUT_MARGIN).as_millis()).unwrap_or(u64::MAX)});
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new();
-        file.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            file.mode(0o600);
+        if runtime != NativeRuntime::Agy {
+            let descriptor = json!({"url":format!("http://{}",state.authority), "token":state.token,
+                "unboundedCalls":true,
+                "timeoutMs":u64::try_from(max_wait.saturating_mul(ADMITTED_REQUESTS).saturating_add(TOOL_TIMEOUT_MARGIN).as_millis()).unwrap_or(u64::MAX)});
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new();
+            file.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                file.mode(0o600);
+            }
+            file.open(directory.path().join("descriptor.json"))?
+                .write_all(&serde_json::to_vec(&descriptor)?)?;
         }
-        file.open(directory.path().join("descriptor.json"))?
-            .write_all(&serde_json::to_vec(&descriptor)?)?;
         if runtime == NativeRuntime::ClaudeCode {
             std::fs::create_dir(directory.path().join(".claude-plugin"))?;
             std::fs::create_dir(directory.path().join("hooks"))?;
@@ -185,12 +187,13 @@ impl ExternalMessageBridge {
         self.directory.path()
     }
 
-    pub(super) fn agy_mcp_server(&self) -> Value {
-        json!({
-            "name": "asm", "type": "http", "url": format!("http://{}/mcp", self.state.authority),
-            "_meta": {"antigravity": {"forceAllToolsEager": true}},
-            "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.state.token)}]
-        })
+    pub(super) fn agy_mcp_config(&self) -> Value {
+        json!({"mcpServers": {"asm": {
+            "serverUrl": format!("http://{}/mcp", self.state.authority),
+            "headers": {"Authorization": format!("Bearer {}", self.state.token)},
+            "enabledTools": mcp::CODE_MODE_TOOLS,
+            "tools": {"exec": {"eager": true}, "wait": {"eager": true}}
+        }}})
     }
 
     #[tracing::instrument(level = "trace", skip_all, err)]
@@ -242,7 +245,10 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        self.publish_tools(&step).await?;
+        // AGY discovers its tools during print startup, before binding the committed turn.
+        if self.state.runtime != NativeRuntime::Agy {
+            self.publish_tools(&step).await?;
+        }
         let mut turn = self.state.turn.lock().await;
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
@@ -267,9 +273,13 @@ impl ExternalMessageBridge {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn clear_turn(&self) -> anyhow::Result<()> {
-        let (turn, cursor_slot) = {
+        let retry_requires_drain = matches!(
+            self.state.runtime,
+            NativeRuntime::CursorAgent | NativeRuntime::Agy
+        );
+        let (turn, retained_slot) = {
             let mut slot = self.state.turn.lock().await;
-            if self.state.runtime == NativeRuntime::CursorAgent {
+            if retry_requires_drain {
                 // Keep the cancelled turn reachable if forced interruption drops the drain.
                 (slot.clone(), Some(slot))
             } else {
@@ -295,9 +305,8 @@ impl ExternalMessageBridge {
                 }
                 Ok::<_, anyhow::Error>(())
             };
-            // Cursor may reopen this chat after an unconfirmed turn. Wait for the old
-            // callbacks and worker before releasing ownership to the retry.
-            let result = if self.state.runtime == NativeRuntime::CursorAgent {
+            // A retry must not start while the previous callbacks still own the turn.
+            let result = if retry_requires_drain {
                 cleanup.await
             } else {
                 tokio::time::timeout(Duration::from_secs(/*secs*/ 5), cleanup)
@@ -305,7 +314,7 @@ impl ExternalMessageBridge {
                     .context("Native tool cleanup exceeded 5 seconds; bridge cannot be reused")
                     .and_then(std::convert::identity)
             };
-            if let Some(mut slot) = cursor_slot {
+            if let Some(mut slot) = retained_slot {
                 *slot = None;
             }
             if let Err(error) = result {

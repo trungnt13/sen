@@ -11,13 +11,14 @@ use tokio::io::AsyncReadExt;
 use tokio::io::BufReader;
 use tokio::sync::mpsc;
 
-const FRAME_LIMIT: usize = 1024 * 1024;
+const MIB: usize = 1024 * 1024;
+const FRAME_LIMIT: usize = 8 * MIB;
 // This is ASM's bounded native JSON transport budget, not a provider image limit.
-const IMAGE_FRAME_LIMIT: usize = 32 * FRAME_LIMIT;
+const IMAGE_FRAME_LIMIT: usize = 32 * MIB;
 
 #[derive(Clone, Copy)]
 pub(crate) enum FramePolicy {
-    AgyAcp,
+    AgyPrint,
     CursorSdk,
     ClaudeImages,
 }
@@ -26,7 +27,7 @@ impl FramePolicy {
     fn max_size(self) -> usize {
         match self {
             Self::ClaudeImages => IMAGE_FRAME_LIMIT,
-            Self::AgyAcp | Self::CursorSdk => FRAME_LIMIT,
+            Self::AgyPrint | Self::CursorSdk => FRAME_LIMIT,
         }
     }
 
@@ -48,21 +49,13 @@ impl FramePolicy {
             {
                 IMAGE_FRAME_LIMIT
             }
-            Self::AgyAcp | Self::ClaudeImages | Self::CursorSdk => FRAME_LIMIT,
+            Self::AgyPrint | Self::ClaudeImages | Self::CursorSdk => FRAME_LIMIT,
         }
     }
 
     pub(crate) fn input_limit(self, frame: &Value) -> usize {
         let limit = match self {
             Self::ClaudeImages => self.output_limit(frame),
-            Self::AgyAcp
-                if frame["method"] == "session/prompt"
-                    && frame["params"]["prompt"].as_array().is_some_and(|blocks| {
-                        blocks.iter().any(|block| block["type"] == "image")
-                    }) =>
-            {
-                IMAGE_FRAME_LIMIT
-            }
             Self::CursorSdk
                 if frame["type"] == "prompt"
                     && frame["blocks"].as_array().is_some_and(|blocks| {
@@ -71,11 +64,11 @@ impl FramePolicy {
             {
                 IMAGE_FRAME_LIMIT
             }
-            Self::AgyAcp | Self::CursorSdk => FRAME_LIMIT,
+            Self::AgyPrint | Self::CursorSdk => FRAME_LIMIT,
         };
         if limit == IMAGE_FRAME_LIMIT {
             // Keep the shared native image input budget. Claude may echo frames with metadata.
-            limit - FRAME_LIMIT
+            limit - MIB
         } else {
             limit
         }

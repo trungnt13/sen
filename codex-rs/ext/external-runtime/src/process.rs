@@ -165,6 +165,10 @@ impl ExternalProcess {
         stdin.flush().await.context("flushing native CLI input")
     }
 
+    pub(super) fn close_stdin(&mut self) {
+        self.stdin.take();
+    }
+
     pub(super) async fn kill(&mut self) {
         if let Err(error) = self.terminate().await {
             tracing::warn!(%error, "native descendant cleanup is incomplete");
@@ -201,7 +205,7 @@ impl ExternalProcess {
     }
 
     pub(super) async fn shutdown(&mut self) -> Result<()> {
-        self.stdin.take();
+        self.close_stdin();
         self.wait_for_exit().await;
         let cleanup = self.terminate().await;
         self.wait_for_stderr().await;

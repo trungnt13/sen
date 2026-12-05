@@ -20,6 +20,7 @@ use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::CatalogModel;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -422,14 +423,7 @@ impl StepSettings {
                 requirement_source: codex_config::RequirementSource::Unknown,
             });
         }
-        let current_claude =
-            crate::external_runtime::is_native_model(self.collaboration_mode.model());
-        let claude_model_changed =
-            current_claude && self.collaboration_mode.model() != next.collaboration_mode.model();
-        if claude_model_changed
-            || (!current_claude
-                && crate::external_runtime::is_native_model(next.collaboration_mode.model()))
-        {
+        if NativeRuntime::model_change_requires_new_thread(current_model, next_model) {
             return Err(ConstraintError::InvalidValue {
                 field_name: "Native runtime model (start a fresh thread to change)",
                 candidate: next.collaboration_mode.model().to_string(),

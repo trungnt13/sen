@@ -2742,9 +2742,10 @@ impl ThreadRequestProcessor {
 
         let (_, thread) = self.load_thread(&thread_id).await?;
         ensure_direct_input_allowed(thread.as_ref()).await?;
-        if let Some((runtime, _)) = codex_protocol::openai_models::NativeRuntime::for_model(
+        if codex_protocol::openai_models::NativeRuntime::for_model(
             &thread.config_snapshot().await.model,
-        ) && runtime != codex_protocol::openai_models::NativeRuntime::Agy
+        )
+        .is_some()
         {
             return Err(invalid_request(
                 "Native runtimes do not support manual compaction; start a fresh thread instead",

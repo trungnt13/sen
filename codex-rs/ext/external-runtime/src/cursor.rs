@@ -2,6 +2,7 @@
 
 use crate::ExternalTurnOutcome;
 use crate::InputBlock;
+use crate::NativeRunFailed;
 use crate::Prompt;
 use crate::frames::FramePolicy;
 use crate::frames::StdoutClosed;
@@ -56,24 +57,6 @@ impl std::fmt::Display for CursorEffortRejected {
 }
 
 impl std::error::Error for CursorEffortRejected {}
-
-/// Keeps the SDK result for accounting when a run fails.
-#[derive(Debug)]
-pub struct CursorRunFailed(Value);
-
-impl CursorRunFailed {
-    pub fn result(&self) -> &Value {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for CursorRunFailed {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(response_error_message(&self.0))
-    }
-}
-
-impl std::error::Error for CursorRunFailed {}
 
 pub struct CursorRuntime {
     process: ExternalProcess,
@@ -513,7 +496,9 @@ async fn read_result(
                 }
                 Some("cancelled") if events.is_none() => return Ok(frame),
                 Some("cancelled") => bail!("Cursor SDK cancelled the turn"),
-                Some("error") if events.is_some() => return Err(CursorRunFailed(frame).into()),
+                Some("error") if events.is_some() => {
+                    return Err(NativeRunFailed::new(response_error_message(&frame), frame).into());
+                }
                 Some("error") => return Err(anyhow!(response_error_message(&frame))),
                 _ => bail!("Cursor SDK returned an invalid turn result"),
             },

@@ -3571,6 +3571,7 @@ async fn record_token_usage_info_notifies_extension_contributors(
         last_token_usage: match context {
             crate::session::TokenUsageContext::Sampling { .. } => second_usage.clone(),
             crate::session::TokenUsageContext::SpendingOnly => first_usage.clone(),
+            crate::session::TokenUsageContext::AggregateSpending => TokenUsage::default(),
         },
         model_context_window: turn_context.model_context_window(),
     };
@@ -3598,7 +3599,8 @@ async fn record_token_usage_info_notifies_extension_contributors(
                     crate::session::TokenUsageContext::Sampling {
                         includes_reasoning, ..
                     } => Some(includes_reasoning),
-                    crate::session::TokenUsageContext::SpendingOnly => None,
+                    crate::session::TokenUsageContext::SpendingOnly
+                    | crate::session::TokenUsageContext::AggregateSpending => None,
                 },
                 last_token_usage: second_usage,
                 model_context_window: turn_context.model_context_window(),

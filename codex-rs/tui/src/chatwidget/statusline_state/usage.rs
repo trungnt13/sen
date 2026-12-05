@@ -2,6 +2,7 @@
 
 use super::ChatWidget;
 use crate::token_usage::TokenUsage;
+use codex_protocol::openai_models::NativeRuntime;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -102,6 +103,10 @@ impl Counts {
 impl From<&ChatWidget> for Usage {
     fn from(chat: &ChatWidget) -> Self {
         let context_window_size = chat.status_line_context_window_size();
+        let agy = matches!(
+            NativeRuntime::for_model(chat.current_model()),
+            Some((NativeRuntime::Agy, _))
+        );
         let units = |micros: i64| (micros >= 0).then_some(micros as f64 / 1_000_000.0);
         let total_cost_usd = chat.status_line_thread_cost_micros().and_then(units);
         let total_credits = chat.status_line_thread_credits_micros().and_then(units);
@@ -112,10 +117,9 @@ impl From<&ChatWidget> for Usage {
             }),
             context: Context {
                 context_window_size,
-                used_tokens: chat
-                    .token_info
-                    .as_ref()
-                    .map(|info| info.last_token_usage.tokens_in_context_window()),
+                used_tokens: chat.token_info.as_ref().and_then(|info| {
+                    (!agy).then(|| info.last_token_usage.tokens_in_context_window())
+                }),
                 used_percentage: context_window_size
                     .and_then(|_| chat.status_line_context_used_percent()),
             },

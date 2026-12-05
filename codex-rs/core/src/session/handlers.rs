@@ -410,8 +410,7 @@ async fn reject_native_operation(sess: &Session, sub_id: &str, operation: &str) 
 
 pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     let model = sess.thread_settings_snapshot().await.model;
-    let agy = model.starts_with("agy/");
-    if !agy && crate::external_runtime::is_native_model(&model) {
+    if crate::external_runtime::is_native_model(&model) {
         sess.send_event_raw(Event {
             id: sub_id,
             msg: EventMsg::Warning(WarningEvent {
@@ -459,9 +458,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         return;
     }
     // Stop the old turn before the compact task picks up the next turn's environments.
-    if !agy {
-        sess.abort_all_tasks(TurnAbortReason::Replaced).await;
-    }
+    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
     let turn_context = if local_reset {
         sess.new_turn_with_default_settings(sub_id, Default::default())
             .await
@@ -475,21 +472,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         turn_context
     };
 
-    if !agy {
-        sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
-    } else if let codex_protocol::turn_input::TurnInputSubmission::NotSubmitted { .. } = sess
-        .start_task(Arc::clone(&turn_context), Vec::new(), CompactTask)
-        .await
-    {
-        sess.send_event_raw(Event {
-            id: turn_context.sub_id.clone(),
-            msg: EventMsg::Warning(WarningEvent {
-                message: "Antigravity /compact was not started; current work was not changed"
-                    .into(),
-            }),
-        })
-        .await;
-    }
+    sess.spawn_task(turn_context, Vec::new(), CompactTask).await;
 }
 
 pub(super) async fn persist_thread_memory_mode_update(

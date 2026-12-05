@@ -10,10 +10,10 @@ use std::path::PathBuf;
 pub(super) const MISSING_CHECKPOINT: &str = "This Cursor chat has no resumable SDK checkpoint. Start a new chat; saved history remains readable.";
 
 pub(crate) fn admit(codex_home: &Path, thread_id: ThreadId, model: &str) -> Result<(), CodexErr> {
-    let path = codex_home
-        .join("claude-runtime")
-        .join(format!("{thread_id}.json"));
     let invalid = |message: &str| CodexErr::InvalidRequest(message.to_owned());
+    let path = super::native_runtime_directory(codex_home)
+        .map_err(|error| invalid(&error.to_string()))?
+        .join(format!("{thread_id}.json"));
     let bytes = fs::read(&path).map_err(|_| invalid(MISSING_CHECKPOINT))?;
     let checkpoint: Checkpoint =
         serde_json::from_slice(&bytes).map_err(|_| invalid(MISSING_CHECKPOINT))?;
