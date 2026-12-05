@@ -17,7 +17,13 @@ pub(crate) enum RequestAuditTransport {
 /// Starts process-wide capture before the standalone app server accepts requests.
 /// Records logical Responses payloads before private connector enrichment.
 pub fn start_responses_request_audit(path: &Path) -> io::Result<()> {
-    if REQUEST_AUDIT.get().is_some() {
+    if !cfg!(unix) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Responses request audit requires Unix file permissions",
+        ));
+    }
+    if responses_request_audit_active() {
         return Err(io::Error::other("Responses request audit already started"));
     }
     let mut options = OpenOptions::new();
@@ -32,6 +38,10 @@ pub fn start_responses_request_audit(path: &Path) -> io::Result<()> {
     REQUEST_AUDIT
         .set(Mutex::new(Some(file)))
         .map_err(|_| io::Error::other("Responses request audit already started"))
+}
+
+pub fn responses_request_audit_active() -> bool {
+    REQUEST_AUDIT.get().is_some()
 }
 
 pub(crate) fn record_responses_request(

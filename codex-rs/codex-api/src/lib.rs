@@ -115,6 +115,7 @@ pub use crate::images::ImageResponse;
 pub use crate::provider::Provider;
 pub use crate::provider::RetryConfig;
 pub use crate::provider::is_azure_responses_provider;
+pub use crate::request_audit::responses_request_audit_active;
 pub use crate::request_audit::start_responses_request_audit;
 pub use crate::requests::Compression;
 pub use crate::search::AllowedCaller;

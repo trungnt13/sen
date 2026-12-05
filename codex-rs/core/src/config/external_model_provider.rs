@@ -159,18 +159,16 @@ impl Config {
                 .requirements_toml()
                 .check_native_model(model)?;
         }
-        if self.model_provider.is_removed_cloud_provider() {
-            return Ok(());
+        if !self.model_provider.is_removed_cloud_provider()
+            && let Some(provider_id) = self
+                .model
+                .as_deref()
+                .and_then(|model| self.external_models.provider_for_model(model))
+        {
+            let provider_id = provider_id.to_owned();
+            self.switch_routed_model_provider(&provider_id)?;
         }
-        let Some(provider_id) = self
-            .model
-            .as_deref()
-            .and_then(|model| self.external_models.provider_for_model(model))
-        else {
-            return Ok(());
-        };
-        let provider_id = provider_id.to_owned();
-        self.switch_routed_model_provider(&provider_id)
+        self.check_responses_request_audit_route()
     }
 
     /// Applies explicit external routes, and routes unbound subagent models back to
@@ -185,12 +183,35 @@ impl Config {
         match self.resolve_subagent_model_route(model)? {
             SubagentModelRoute::BaseProvider(provider_id) => {
                 let provider_id = provider_id.to_owned();
-                self.switch_routed_model_provider(&provider_id)
+                self.switch_routed_model_provider(&provider_id)?;
+                self.check_responses_request_audit_route()
             }
             SubagentModelRoute::NativeRuntime | SubagentModelRoute::Provider(_) => {
                 self.apply_external_model_provider()
             }
         }
+    }
+
+    fn check_responses_request_audit_route(&self) -> io::Result<()> {
+        if !codex_api::responses_request_audit_active() {
+            return Ok(());
+        }
+        if self
+            .model
+            .as_deref()
+            .is_some_and(crate::external_runtime::is_native_model)
+        {
+            return Err(io::Error::other(
+                "Responses request audit does not support native runtimes",
+            ));
+        }
+        if self.model_provider.wire_api != WireApi::Responses {
+            return Err(io::Error::other(format!(
+                "Responses request audit does not support the `{}` wire API",
+                self.model_provider.wire_api,
+            )));
+        }
+        Ok(())
     }
 
     fn switch_routed_model_provider(&mut self, provider_id: &str) -> io::Result<()> {
