@@ -8,6 +8,7 @@ use crate::Prompt;
 use crate::frames::FramePolicy;
 use crate::process::ExternalProcess;
 use crate::process::StderrPolicy;
+use crate::process::TurnGuard;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -17,7 +18,6 @@ use profile::LOGIN_DIRS;
 use profile::PrivateFile;
 use profile::check_isolated_profile;
 use profile::create_directory;
-use profile::directory_exists;
 use profile::link_native_login;
 use profile::require_absent;
 use serde_json::Value;
@@ -42,32 +42,34 @@ const WORKSPACE_DIRS: [(&str, u32); 4] = [
 
 pub struct AgyOptions {
     pub workspace: PathBuf,
+    pub model: String,
+    pub effort: Option<String>,
     pub conversation_id: Option<String>,
     pub system_instructions: String,
     pub mcp_server: Value,
 }
 
 pub struct AgyRuntime {
-    workspace: PathBuf,
-    conversation_id: String,
-    prepared: Option<PreparedTurn>,
-    agent: Option<PrivateFile>,
-    mcp_server: Value,
-}
-
-struct PreparedTurn {
     process: ExternalProcess,
+    conversation_id: String,
+    _agent: PrivateFile,
     _mcp_config: PrivateFile,
     _login: PrivateFile,
 }
 
 impl AgyRuntime {
-    pub fn clear_stale_login(workspace: &Path) -> Result<()> {
-        profile::clear_stale_login(workspace)
-    }
-
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: AgyOptions) -> Result<Self> {
+        let model = options.model.as_str();
+        ensure!(
+            matches!(model, "gemini-4-hydrogen" | "gemini-4-neon"),
+            "Unknown AGY model"
+        );
+        let effort = options.effort.as_deref().unwrap_or("medium");
+        ensure!(
+            matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
+            "Unsupported AGY reasoning effort"
+        );
         if let Some(id) = &options.conversation_id {
             Uuid::parse_str(id).context("Invalid Antigravity print conversation ID")?;
         }
@@ -75,6 +77,7 @@ impl AgyRuntime {
             options.workspace.is_absolute(),
             "Antigravity requires an absolute workspace path"
         );
+        profile::clear_stale_login(&options.workspace)?;
         create_directory(&options.workspace, /*mask*/ 0o077)?;
         let workspace = options.workspace.canonicalize()?;
         for (dir, mask) in LOGIN_DIRS.into_iter().chain(WORKSPACE_DIRS) {
@@ -107,77 +110,25 @@ impl AgyRuntime {
             definition.as_bytes(),
         )
         .context("writing the private Antigravity agent")?;
-        Ok(Self {
-            workspace,
-            conversation_id: options.conversation_id.unwrap_or_default(),
-            agent: Some(agent),
-            mcp_server: options.mcp_server,
-            prepared: None,
-        })
-    }
-
-    pub fn validate_prompt(prompt: &Prompt) -> Result<()> {
-        prompt_frame(prompt).map(drop)
-    }
-
-    pub fn session_id(&self) -> &str {
-        &self.conversation_id
-    }
-
-    #[tracing::instrument(skip_all)]
-    pub async fn prepare_turn(
-        &mut self,
-        model: &str,
-        effort: Option<&str>,
-        cancel: CancellationToken,
-    ) -> Result<()> {
-        ensure!(
-            matches!(model, "gemini-4-hydrogen" | "gemini-4-neon"),
-            "Unknown AGY model"
-        );
-        let effort = effort.unwrap_or("medium");
-        ensure!(
-            matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
-            "Unsupported AGY reasoning effort"
-        );
-        ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
-        ensure!(
-            self.prepared.is_none(),
-            "Antigravity already prepared a print turn"
-        );
-        ensure!(
-            directory_exists(&self.workspace, /*mask*/ 0o077)?,
-            "Antigravity workspace is missing"
-        );
-        for (dir, mask) in LOGIN_DIRS.into_iter().chain(WORKSPACE_DIRS) {
-            ensure!(
-                directory_exists(&self.workspace.join(dir), mask)?,
-                "Antigravity workspace is incomplete"
-            );
-        }
-        ensure!(
-            git_initialized(&self.workspace),
-            "Antigravity workspace Git root is missing"
-        );
         for relative in [".agents/hooks.json", ".agents/plugins", ".gemini"] {
-            require_absent(&self.workspace.join(relative))?;
+            require_absent(&workspace.join(relative))?;
         }
-        let workspace = self
-            .workspace
-            .to_str()
-            .context("Antigravity requires a UTF-8 workspace path")?;
-        let settings = json!({"useG1Credits": false, "trustedWorkspaces": [workspace]});
+        let settings = json!({
+            "useG1Credits": false,
+            "trustedWorkspaces": [workspace.to_str().context("Antigravity requires a UTF-8 workspace path")?]
+        });
         // Keep the bridge bearer out of the agent definition and native trajectory.
         let mcp_config = PrivateFile::replace(
-            self.workspace.join(".agents/mcp_config.json"),
-            &serde_json::to_vec(&self.mcp_server)?,
+            workspace.join(".agents/mcp_config.json"),
+            &serde_json::to_vec(&options.mcp_server)?,
         )
         .context("writing the private Antigravity MCP configuration")?;
-        let home = self.workspace.join(HOME_DIR);
+        let home = workspace.join(HOME_DIR);
         check_isolated_profile(&home)?;
         let login = link_native_login(&home)?;
+        let mut resume_id = options.conversation_id.as_deref();
         loop {
-            let mut command = isolated_command("agy", &self.workspace);
+            let mut command = isolated_command("agy", &workspace);
             pass_network_env(&mut command)?;
             command
                 .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
@@ -198,30 +149,25 @@ impl AgyRuntime {
                     "--settings",
                 ])
                 .arg(settings.to_string());
-            if !self.conversation_id.is_empty() {
-                command.args(["--conversation", &self.conversation_id]);
+            if let Some(id) = resume_id {
+                command.args(["--conversation", id]);
             }
             let mut process =
                 ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
                     .context("starting Antigravity print mode (requires agy on PATH)")?;
-            let started = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn was not submitted")),
-                id = self.confirm_init(&mut process, model) => id,
-            };
-            match started {
-                Ok(Some(id)) => {
-                    self.conversation_id = id;
-                    self.prepared = Some(PreparedTurn {
+            match confirm_init(&mut process, model, &workspace, resume_id).await {
+                Ok(Some(conversation_id)) => {
+                    return Ok(Self {
                         process,
+                        conversation_id,
+                        _agent: agent,
                         _mcp_config: mcp_config,
                         _login: login,
                     });
-                    return Ok(());
                 }
                 Ok(None) => {
                     process.terminate().await?;
-                    self.conversation_id.clear();
+                    resume_id = None;
                 }
                 Err(error) => {
                     process.kill().await;
@@ -231,6 +177,18 @@ impl AgyRuntime {
         }
     }
 
+    pub fn validate_prompt(prompt: &Prompt) -> Result<()> {
+        prompt_frame(prompt).map(drop)
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.conversation_id
+    }
+
+    pub fn has_exited(&mut self) -> Result<bool> {
+        Ok(self.process.try_exit_status()?.is_some())
+    }
+
     #[tracing::instrument(skip_all)]
     pub async fn run_turn(
         &mut self,
@@ -238,22 +196,25 @@ impl AgyRuntime {
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
     ) -> Result<ExternalTurnOutcome> {
-        let mut prepared = self
-            .prepared
-            .take()
-            .context("Antigravity print turn was not prepared")?;
         ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
         let frame = prompt_frame(prompt)?;
+        let mut guard = TurnGuard {
+            pid: self.process.child.id(),
+            armed: true,
+            marker: self.process.marker.clone(),
+            birth: self.process.birth,
+        };
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn interrupted")),
-            result = read_turn(&mut prepared.process, &self.conversation_id, frame, &events) => result,
+            _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity print turn interrupted")),
+            result = read_turn(&mut self.process, &self.conversation_id, frame, &events) => result,
         };
-        let cleanup = prepared.process.terminate().await;
-        let result = result?;
-        cleanup.context("cleaning up Antigravity print mode")?;
+        if result.is_err() {
+            self.process.kill().await;
+        }
+        guard.armed = false;
         Ok(ExternalTurnOutcome {
-            result: Some(result),
+            result: Some(result?),
             interrupted: false,
             submitted_steering_count: 0,
             failure: None,
@@ -262,61 +223,57 @@ impl AgyRuntime {
 
     #[tracing::instrument(skip_all)]
     pub async fn shutdown(&mut self) -> Result<()> {
-        let result = match self.prepared.take() {
-            Some(mut prepared) => prepared.process.terminate().await,
-            None => Ok(()),
-        };
-        self.agent.take();
-        result
+        self.process.shutdown().await
     }
+}
 
-    #[tracing::instrument(skip_all)]
-    async fn confirm_init(
-        &self,
-        process: &mut ExternalProcess,
-        model: &str,
-    ) -> Result<Option<String>> {
-        let frame = timeout(Duration::from_secs(/*secs*/ 60), process.frames.recv())
-            .await
-            .context("Antigravity print setup timed out")?
-            .context("Antigravity reader stopped before init")??;
-        if frame["event"] == "result" {
-            let error = &frame["result"]["error"];
-            if error == "authentication failed or timed out" {
-                bail!(
-                    "Antigravity could not use your native login; check it in native agy on the SEN host, then retry"
-                );
-            }
-            if !self.conversation_id.is_empty()
-                && *error == format!("conversation \"{}\" not found", self.conversation_id)
-            {
-                return Ok(None);
-            }
+#[tracing::instrument(skip_all)]
+async fn confirm_init(
+    process: &mut ExternalProcess,
+    model: &str,
+    workspace: &Path,
+    resume_id: Option<&str>,
+) -> Result<Option<String>> {
+    let frame = timeout(Duration::from_secs(/*secs*/ 60), process.frames.recv())
+        .await
+        .context("Antigravity print setup timed out")?
+        .context("Antigravity reader stopped before init")??;
+    if frame["event"] == "result" {
+        let error = &frame["result"]["error"];
+        if error == "authentication failed or timed out" {
+            bail!(
+                "Antigravity could not use your native login; check it in native agy on the SEN host, then retry"
+            );
         }
-        ensure!(
-            frame["event"] == "init",
-            "Antigravity print mode did not initialize"
-        );
-        let id = frame["conversation_id"]
-            .as_str()
-            .context("Antigravity print init omitted its conversation ID")?;
-        Uuid::parse_str(id).context("Invalid Antigravity print conversation ID")?;
-        ensure!(
-            self.conversation_id.is_empty() || self.conversation_id == id,
-            "Wrong Antigravity print conversation ID"
-        );
-        let init = &frame["init"];
-        ensure!(
-            init["permission_mode"] == "always-proceed"
-                && init["model"] == model
-                && init["agent"] == AGENT_NAME
-                && init["cwd"]
-                    .as_str()
-                    .is_some_and(|cwd| Path::new(cwd) == self.workspace),
-            "Antigravity did not confirm the requested model, agent, permissions, and workspace"
-        );
-        Ok(Some(id.to_owned()))
+        if let Some(id) = resume_id
+            && *error == format!("conversation \"{id}\" not found")
+        {
+            return Ok(None);
+        }
     }
+    ensure!(
+        frame["event"] == "init",
+        "Antigravity print mode did not initialize"
+    );
+    let id = frame["conversation_id"]
+        .as_str()
+        .context("Antigravity print init omitted its conversation ID")?;
+    Uuid::parse_str(id).context("Invalid Antigravity print conversation ID")?;
+    ensure!(
+        resume_id.is_none_or(|expected| expected == id),
+        "Wrong Antigravity print conversation ID"
+    );
+    let init = &frame["init"];
+    ensure!(
+        init["permission_mode"] == "always-proceed"
+            && init["model"] == model
+            && init["agent"] == AGENT_NAME
+            && init["cwd"]
+                .as_str()
+                .is_some_and(|cwd| Path::new(cwd) == workspace),
+        "Antigravity did not confirm the requested model, agent, permissions, and workspace"
+    );
+    Ok(Some(id.to_owned()))
 }
 
 #[tracing::instrument(skip_all)]
@@ -327,7 +284,6 @@ async fn read_turn(
     events: &mpsc::Sender<Value>,
 ) -> Result<Value> {
     process.write_frame(prompt).await?;
-    process.close_stdin();
     let send = async |frame| {
         events
             .send(frame)
@@ -381,14 +337,6 @@ async fn read_turn(
     ensure!(
         result["status"] == "SUCCESS",
         "Antigravity did not complete the print turn"
-    );
-    let status = process
-        .wait_for_exit()
-        .await
-        .context("Antigravity print process did not exit after its result")?;
-    ensure!(
-        status.success(),
-        "Antigravity print process exited with {status}"
     );
     let response = result["response"]
         .as_str()

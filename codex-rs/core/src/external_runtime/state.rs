@@ -258,6 +258,8 @@ impl ExternalSession {
             let path = saved_checkpoint_path.context("Antigravity requires a saved SEN chat")?;
             let options = codex_external_runtime::AgyOptions {
                 workspace: path.with_extension("agy-workspace"),
+                model: model.to_owned(),
+                effort: checkpoint.effort.clone(),
                 conversation_id,
                 system_instructions,
                 mcp_server: bridge.agy_mcp_config(),

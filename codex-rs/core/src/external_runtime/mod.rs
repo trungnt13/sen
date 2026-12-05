@@ -76,10 +76,10 @@ pub(crate) fn is_native_model(model: &str) -> bool {
 #[tracing::instrument(skip_all)]
 pub(crate) async fn abort(session: &Session) {
     let preserve = match RuntimeLease::take(&session.external_runtime) {
-        Ok(lease) => lease.runtime.as_ref().is_some_and(|runtime| {
-            // An AGY runtime can own a staged print process even before input is committed.
-            runtime.foreground_idle && !matches!(&runtime.runtime, RuntimeProcess::Agy(_))
-        }),
+        Ok(lease) => lease
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.foreground_idle),
         Err(error) => {
             tracing::warn!(%error, "Native abort could not inspect runtime");
             false
@@ -291,7 +291,7 @@ async fn run_conversation(
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
     let settings = &turn.initial_settings;
-    let (native_runtime, native_model) = NativeRuntime::for_model(&settings.model_info.slug)
+    let (native_runtime, _) = NativeRuntime::for_model(&settings.model_info.slug)
         .context("not a native runtime model")?;
     let runtime_name = native_runtime.display_name();
     let agy = native_runtime == NativeRuntime::Agy;
@@ -399,11 +399,15 @@ async fn run_conversation(
             && matches!(runtime.linkage, Linkage::Saved)
             && match &mut runtime.runtime {
                 RuntimeProcess::Cursor(process) => process.has_exited()?,
-                RuntimeProcess::Agy(_) => false,
+                RuntimeProcess::Agy(process) => {
+                    runtime.checkpoint.model != settings.model_info.slug
+                        || runtime.checkpoint.effort != effort
+                        || process.has_exited()?
+                }
                 RuntimeProcess::Claude(_) => false,
             }
         {
-            // Revalidate the clean linkage before admitting the next user message.
+            // Reopen the saved native conversation when the process can no longer serve this turn.
             runtime.runtime.shutdown().await?;
             runtime.bridge.shutdown().await?;
             lease.runtime = None;
@@ -456,11 +460,6 @@ async fn run_conversation(
                 .open(directory.join(format!("{}.lock", session.thread_id())))?;
             lock.try_lock()
                 .context("native session is already owned by another SEN process")?;
-            if agy {
-                codex_external_runtime::AgyRuntime::clear_stale_login(
-                    &checkpoint_path.with_extension("agy-workspace"),
-                )?;
-            }
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
             let (mut checkpoint, session_start, linkage) = match (
@@ -562,7 +561,10 @@ async fn run_conversation(
             };
             drop(original_history);
             if agy {
+                checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
+                checkpoint.cwd.clone_from(&cwd);
+                checkpoint.effort.clone_from(&effort);
                 if matches!(session_start, SessionStart::Resume { .. }) {
                     // AGY owns its transcript. Send new input, regardless of the prior turn's result.
                     checkpoint.input_count = messages.len();
@@ -625,6 +627,9 @@ async fn run_conversation(
                         cancellation.clone(),
                     )
                     .await?;
+            } else if agy {
+                // Antigravity discovers the eager bridge tools during native startup.
+                bridge.publish_tools(&prepared.step).await?;
             }
             let message = match native_runtime {
                 NativeRuntime::ClaudeCode => Some(
@@ -648,7 +653,8 @@ async fn run_conversation(
             let usage_baseline = (native_runtime == NativeRuntime::ClaudeCode
                 && matches!(&session_start, SessionStart::New { .. }))
             .then(Default::default);
-            let mut runtime = ExternalSession::spawn_runtime(
+            let agy_resuming = agy && matches!(&session_start, SessionStart::Resume { .. });
+            let spawn_runtime = ExternalSession::spawn_runtime(
                 &bridge,
                 session.get_prompt_base_instructions().await.text,
                 if thread_spawn_child {
@@ -660,8 +666,34 @@ async fn run_conversation(
                 &checkpoint,
                 session_start,
                 matches!(linkage, Linkage::Saved).then_some(checkpoint_path.as_path()),
-            )
-            .await?;
+            );
+            let mut runtime = if agy {
+                spawn_runtime
+                    .or_cancel(cancellation)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Antigravity turn was not submitted"))??
+            } else {
+                spawn_runtime.await?
+            };
+            if let RuntimeProcess::Agy(process) = &runtime {
+                if checkpoint.session_id != process.session_id() {
+                    checkpoint.session_id = process.session_id().to_owned();
+                    checkpoint.agy_usage = Some([0; 4]);
+                    if agy_resuming {
+                        session
+                            .send_event(
+                                turn,
+                                EventMsg::Warning(WarningEvent {
+                                    message: "Antigravity's saved conversation was unavailable. Continuing in this SEN chat with a new Antigravity conversation."
+                                        .to_owned(),
+                                }),
+                            )
+                            .await;
+                    }
+                } else if checkpoint.in_flight {
+                    checkpoint.agy_usage = None;
+                }
+            }
             if cursor_retry {
                 session
                     .send_event(
@@ -734,7 +766,6 @@ async fn run_conversation(
             let decision_effort = &mut decision_effort;
             let decision_eligible = &mut decision_eligible;
             let cwd = &cwd;
-            let step = prepared_step.as_ref();
             let model = &settings.model_info.slug;
             let admit = move |context_items: &[ResponseItem], injections: &[ResponseItem]| {
                 let generated = input_messages(context_items.iter().chain(injections));
@@ -762,7 +793,6 @@ async fn run_conversation(
                         )?;
                     }
                     messages.extend(generated);
-                    let mut send_agy_prompt = false;
                     validate_pending_prompt(
                         session,
                         &messages[runtime.checkpoint.input_count..],
@@ -774,7 +804,6 @@ async fn run_conversation(
                             }
                             RuntimeProcess::Cursor(process) => process.validate_prompt(prompt),
                             RuntimeProcess::Agy(_) => {
-                                send_agy_prompt = !matches!(prompt, codex_external_runtime::Prompt::Text(text) if text.trim().is_empty());
                                 codex_external_runtime::AgyRuntime::validate_prompt(prompt)
                             }
                         },
@@ -862,42 +891,6 @@ async fn run_conversation(
                         tracing::debug!(runtime_name, effort = ?requested, "Native effort confirmed");
                         runtime.checkpoint.effort = requested;
                         linkage.save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-                    } else if send_agy_prompt
-                        && let RuntimeProcess::Agy(process) = &mut runtime.runtime
-                    {
-                        runtime
-                            .bridge
-                            .publish_tools(step)
-                            .await
-                            .map_err(input_rejection)?;
-                        let resumed = !process.session_id().is_empty();
-                        process
-                            .prepare_turn(native_model, requested.as_deref(), cancellation.clone())
-                            .await
-                            .map_err(input_rejection)?;
-                        runtime.checkpoint.format_version =
-                            Checkpoint::format_version_for(native_runtime);
-                        runtime.checkpoint.model.clone_from(model);
-                        runtime.checkpoint.cwd.clone_from(cwd);
-                        runtime.checkpoint.effort = requested;
-                        let native_id = process.session_id();
-                        if runtime.checkpoint.session_id != native_id {
-                            runtime.checkpoint.session_id = native_id.to_owned();
-                            runtime.checkpoint.agy_usage = Some([0; 4]);
-                            if resumed {
-                                session
-                                    .send_event(
-                                        turn,
-                                        EventMsg::Warning(WarningEvent {
-                                            message: "Antigravity's saved conversation was unavailable. Continuing in this SEN chat with a new Antigravity conversation."
-                                                .to_owned(),
-                                        }),
-                                    )
-                                    .await;
-                            }
-                        } else if runtime.checkpoint.in_flight {
-                            runtime.checkpoint.agy_usage = None;
-                        }
                     }
                     Ok::<(), anyhow::Error>(())
                 }
