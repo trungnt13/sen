@@ -782,9 +782,22 @@ impl Session {
                 && environment.permission_profile() == &PermissionProfile::Disabled,
             "Antigravity requires explicit Full Access"
         );
+        let layers = &config.config_layer_stack;
         anyhow::ensure!(
-            config.config_layer_stack.requirements_toml().is_empty(),
-            "Antigravity cannot run with managed requirements"
+            layers.requirements_toml().is_empty()
+                && !layers.layers_low_to_high().any(|layer| {
+                    matches!(
+                        layer.name,
+                        ConfigLayerSource::Mdm { .. }
+                            | ConfigLayerSource::EnterpriseManaged { .. }
+                            | ConfigLayerSource::LegacyManagedConfigTomlFromFile { .. }
+                            | ConfigLayerSource::LegacyManagedConfigTomlFromMdm
+                    ) && layer
+                        .config
+                        .as_table()
+                        .is_some_and(|table| !table.is_empty())
+                }),
+            "Antigravity cannot run with managed configuration or requirements"
         );
         let cwd = environment.selection.cwd.to_abs_path()?;
         Ok(AbsolutePathBuf::try_from(

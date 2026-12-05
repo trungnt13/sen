@@ -273,9 +273,13 @@ impl ExternalMessageBridge {
 
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn clear_turn(&self) -> anyhow::Result<()> {
-        let (turn, cursor_slot) = {
+        let retry_requires_drain = matches!(
+            self.state.runtime,
+            NativeRuntime::CursorAgent | NativeRuntime::Agy
+        );
+        let (turn, retained_slot) = {
             let mut slot = self.state.turn.lock().await;
-            if self.state.runtime == NativeRuntime::CursorAgent {
+            if retry_requires_drain {
                 // Keep the cancelled turn reachable if forced interruption drops the drain.
                 (slot.clone(), Some(slot))
             } else {
@@ -301,9 +305,8 @@ impl ExternalMessageBridge {
                 }
                 Ok::<_, anyhow::Error>(())
             };
-            // Cursor may reopen this chat after an unconfirmed turn. Wait for the old
-            // callbacks and worker before releasing ownership to the retry.
-            let result = if self.state.runtime == NativeRuntime::CursorAgent {
+            // A retry must not start while the previous callbacks still own the turn.
+            let result = if retry_requires_drain {
                 cleanup.await
             } else {
                 tokio::time::timeout(Duration::from_secs(/*secs*/ 5), cleanup)
@@ -311,7 +314,7 @@ impl ExternalMessageBridge {
                     .context("Native tool cleanup exceeded 5 seconds; bridge cannot be reused")
                     .and_then(std::convert::identity)
             };
-            if let Some(mut slot) = cursor_slot {
+            if let Some(mut slot) = retained_slot {
                 *slot = None;
             }
             if let Err(error) = result {

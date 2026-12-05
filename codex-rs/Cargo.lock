@@ -2932,7 +2932,6 @@ dependencies = [
  "anyhow",
  "codex-utils-pty",
  "libc",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",

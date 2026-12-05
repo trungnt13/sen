@@ -74,12 +74,17 @@ use crate::tasks::SessionTaskResult;
 
 pub fn native_runtime_directory(codex_home: &Path) -> io::Result<PathBuf> {
     // Keep using legacy state until it can be moved with all runtimes stopped.
+    let current = codex_home.join("native-runtime");
     let legacy = codex_home.join("claude-runtime");
     match std::fs::symlink_metadata(&legacy) {
-        Ok(_) => Ok(legacy),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(codex_home.join("native-runtime"))
-        }
+        Ok(_) => match std::fs::symlink_metadata(&current) {
+            Ok(_) => Err(io::Error::other(
+                "Both claude-runtime and native-runtime exist in CODEX_HOME. Stop all SEN processes using this home and reconcile the native state directories before retrying.",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(legacy),
+            Err(error) => Err(error),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(current),
         Err(error) => Err(error),
     }
 }
