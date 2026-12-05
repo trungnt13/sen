@@ -46,8 +46,14 @@ pub(super) async fn complete_response(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        if let Err(error) =
-            record_spending_usage(session, turn, Some(&response_id), usage.as_ref()).await
+        if let Err(error) = record_spending_usage(
+            session,
+            turn,
+            Some(&response_id),
+            usage.as_ref(),
+            TokenUsageContext::SpendingOnly,
+        )
+        .await
         {
             budget_error.get_or_insert(error);
         }
@@ -156,15 +162,17 @@ pub(super) async fn record_native_spending_usage(
     result: &Value,
     warn_if_missing: bool,
 ) -> CodexResult<()> {
-    let (response_id, usage, missing) = match &runtime.runtime {
+    let (response_id, usage, context, missing) = match &runtime.runtime {
         RuntimeProcess::Agy(_) => (
-            Some(uuid::Uuid::new_v4().to_string().into()),
+            None,
             agy_usage_delta(&mut runtime.checkpoint.agy_usage, result),
+            TokenUsageContext::AggregateSpending,
             "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.",
         ),
         RuntimeProcess::Cursor(_) => (
-            result["uuid"].as_str().map(std::borrow::Cow::Borrowed),
+            result["uuid"].as_str(),
             cursor::reported_usage(result),
+            TokenUsageContext::SpendingOnly,
             "Cursor SDK did not report token usage for this response.",
         ),
         RuntimeProcess::Claude(_) => return Ok(()),
@@ -179,9 +187,11 @@ pub(super) async fn record_native_spending_usage(
             )
             .await;
     }
-    let result = record_spending_usage(session, turn, response_id.as_deref(), usage.as_ref()).await;
+    let result = record_spending_usage(session, turn, response_id, usage.as_ref(), context).await;
     // Keep spending counters for the status line, but never treat them as context fill.
-    if usage.is_some() || session.token_usage_info().await.is_some() {
+    if matches!(&runtime.runtime, RuntimeProcess::Cursor(_))
+        && (usage.is_some() || session.token_usage_info().await.is_some())
+    {
         session
             .set_reported_context_usage(
                 usage.unwrap_or_default(),
@@ -197,6 +207,7 @@ async fn record_spending_usage(
     turn: &TurnContext,
     response_id: Option<&str>,
     usage: Option<&TokenUsage>,
+    context: TokenUsageContext,
 ) -> CodexResult<()> {
     if let Some(response_id) = response_id {
         session
@@ -217,7 +228,7 @@ async fn record_spending_usage(
                 provider: usage.cloned(),
                 charge: Default::default(),
             },
-            TokenUsageContext::SpendingOnly,
+            context,
         )
         .await
 }

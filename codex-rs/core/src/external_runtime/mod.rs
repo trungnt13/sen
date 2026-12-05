@@ -668,7 +668,6 @@ async fn run_conversation(
             let usage_baseline = (native_runtime == NativeRuntime::ClaudeCode
                 && matches!(&session_start, SessionStart::New { .. }))
             .then(Default::default);
-            let agy_resuming = agy && matches!(&session_start, SessionStart::Resume { .. });
             let spawn_runtime = ExternalSession::spawn_runtime(
                 &bridge,
                 session.get_prompt_base_instructions().await.text,
@@ -691,21 +690,8 @@ async fn run_conversation(
                 spawn_runtime.await?
             };
             if let RuntimeProcess::Agy(process) = &runtime {
-                if checkpoint.session_id != process.session_id() {
-                    checkpoint.session_id = process.session_id().to_owned();
-                    checkpoint.agy_usage = Some([0; 4]);
-                    if agy_resuming {
-                        session
-                            .send_event(
-                                turn,
-                                EventMsg::Warning(WarningEvent {
-                                    message: "Antigravity's saved conversation was unavailable. Continuing in this SEN chat with a new Antigravity conversation."
-                                        .to_owned(),
-                                }),
-                            )
-                            .await;
-                    }
-                } else if checkpoint.in_flight {
+                checkpoint.session_id = process.session_id().to_owned();
+                if checkpoint.in_flight {
                     checkpoint.agy_usage = None;
                 }
             }

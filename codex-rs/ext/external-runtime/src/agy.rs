@@ -126,59 +126,57 @@ impl AgyRuntime {
         let home = workspace.join(HOME_DIR);
         check_isolated_profile(&home)?;
         let login = link_native_login(&home)?;
-        let mut resume_id = options.conversation_id.as_deref();
-        loop {
-            let mut command = isolated_command("agy", &workspace);
-            pass_network_env(&mut command)?;
-            command
-                .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
-                .args([
-                    "--agent",
-                    AGENT_NAME,
-                    "--model",
-                    model,
-                    "--effort",
-                    effort,
-                    "--dangerously-skip-permissions",
-                    "--disable-slash-commands",
-                    "--input-format",
-                    "stream-json",
-                    "--output-format",
-                    "stream-json",
-                    "-p=",
-                    "--settings",
-                ])
-                .arg(settings.to_string());
-            if let Some(id) = resume_id {
-                command.args(["--conversation", id]);
-            }
-            let mut process =
-                ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
-                    .context("starting Antigravity print mode (requires agy on PATH)")?;
-            match confirm_init(&mut process, model, &workspace, resume_id).await {
-                Ok(Some(conversation_id)) => {
-                    return Ok(Self {
-                        process,
-                        conversation_id,
-                        _agent: agent,
-                        _mcp_config: mcp_config,
-                        _login: login,
-                    });
-                }
-                Ok(None) => {
-                    process.terminate().await?;
-                    resume_id = None;
-                }
-                Err(error) => {
-                    process.kill().await;
-                    return Err(error);
-                }
-            }
+        let resume_id = options.conversation_id.as_deref();
+        let mut command = isolated_command("agy", &workspace);
+        pass_network_env(&mut command)?;
+        command
+            .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+            .args([
+                "--agent",
+                AGENT_NAME,
+                "--model",
+                model,
+                "--effort",
+                effort,
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "-p=",
+                "--settings",
+            ])
+            .arg(settings.to_string());
+        if let Some(id) = resume_id {
+            command.args(["--conversation", id]);
         }
+        let mut process =
+            ExternalProcess::spawn(command, FramePolicy::AgyPrint, StderrPolicy::Discard)
+                .context("starting Antigravity print mode (requires agy on PATH)")?;
+        let conversation_id = match confirm_init(&mut process, model, &workspace, resume_id).await {
+            Ok(id) => id,
+            Err(error) => {
+                process.kill().await;
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            process,
+            conversation_id,
+            _agent: agent,
+            _mcp_config: mcp_config,
+            _login: login,
+        })
     }
 
     pub fn validate_prompt(prompt: &Prompt) -> Result<()> {
-        prompt_frame(prompt).map(drop)
+        let frame = prompt_frame(prompt)?;
+        ensure!(
+            serde_json::to_vec(&frame)?.len() < FramePolicy::AgyPrint.input_limit(&frame),
+            "Antigravity print input exceeds its frame limit"
+        );
+        Ok(())
     }
 
     pub fn session_id(&self) -> &str {
@@ -233,7 +231,7 @@ async fn confirm_init(
     model: &str,
     workspace: &Path,
     resume_id: Option<&str>,
-) -> Result<Option<String>> {
+) -> Result<String> {
     let frame = timeout(Duration::from_secs(/*secs*/ 60), process.frames.recv())
         .await
         .context("Antigravity print setup timed out")?
@@ -248,7 +246,9 @@ async fn confirm_init(
         if let Some(id) = resume_id
             && *error == format!("conversation \"{id}\" not found")
         {
-            return Ok(None);
+            bail!(
+                "Antigravity couldn’t find the saved conversation. Your SEN transcript is intact. Restore this chat’s AGY workspace and retry, or start a new chat."
+            );
         }
     }
     ensure!(
@@ -273,7 +273,7 @@ async fn confirm_init(
                 .is_some_and(|cwd| Path::new(cwd) == workspace),
         "Antigravity did not confirm the requested model, agent, permissions, and workspace"
     );
-    Ok(Some(id.to_owned()))
+    Ok(id.to_owned())
 }
 
 #[tracing::instrument(skip_all)]
@@ -373,12 +373,7 @@ fn prompt_frame(prompt: &Prompt) -> Result<Value> {
     } else {
         text
     };
-    let frame = json!({"event": "user", "message": {"content": text}});
-    ensure!(
-        serde_json::to_vec(&frame)?.len() < FramePolicy::AgyPrint.input_limit(&frame),
-        "Antigravity print input exceeds its frame limit"
-    );
-    Ok(frame)
+    Ok(json!({"event": "user", "message": {"content": text}}))
 }
 
 fn git_initialized(workspace: &Path) -> bool {

@@ -1203,6 +1203,20 @@ impl NativeRuntime {
             })
     }
 
+    /// Checks if a model change needs a new thread because of native conversation state.
+    /// Antigravity can reopen the same conversation with another Antigravity model.
+    pub fn model_change_requires_new_thread(current: &str, next: &str) -> bool {
+        if current == next {
+            return false;
+        }
+        let current = Self::for_model(current).map(|(runtime, _)| runtime);
+        let next = Self::for_model(next).map(|(runtime, _)| runtime);
+        !matches!(
+            (current, next),
+            (None, None) | (Some(Self::Agy), Some(Self::Agy))
+        )
+    }
+
     /// Model ID prefix without its separator, also used as the native activity server name.
     pub fn id(self) -> &'static str {
         match self {

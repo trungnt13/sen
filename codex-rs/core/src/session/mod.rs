@@ -475,6 +475,8 @@ pub(crate) enum TokenUsageContext {
         input_item_count: usize,
     },
     SpendingOnly,
+    /// Spending from cumulative counters without a latest request measurement.
+    AggregateSpending,
 }
 
 /// Which active turn can service a network approval.
@@ -2323,7 +2325,7 @@ impl Session {
 
                 // Seed usage info from the recorded rollout so UIs can show token counts
                 // immediately on resume/fork.
-                if let Some(info) = Self::last_token_info_from_rollout(&rollout_items) {
+                if let Some(info) = Self::last_token_info_from_rollout(&rollout_items, curr) {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
@@ -2369,7 +2371,10 @@ impl Session {
 
                 // Seed usage info from the recorded rollout so UIs can show token counts
                 // immediately on resume/fork.
-                if let Some(info) = Self::last_token_info_from_rollout(&rollout_items) {
+                if let Some(info) = Self::last_token_info_from_rollout(
+                    &rollout_items,
+                    &turn_context.model_info().slug,
+                ) {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
@@ -2629,14 +2634,27 @@ impl Session {
         state.set_auto_compact_window_estimated_prefill(tokens);
     }
 
-    fn last_token_info_from_rollout(rollout_items: &[RolloutItem]) -> Option<TokenUsageInfo> {
-        rollout_items.iter().rev().find_map(|item| match item {
+    fn last_token_info_from_rollout(
+        rollout_items: &[RolloutItem],
+        model: &str,
+    ) -> Option<TokenUsageInfo> {
+        let mut info = rollout_items.iter().rev().find_map(|item| match item {
             RolloutItem::EventMsg {
                 event: EventMsg::TokenCount(ev),
                 ..
             } => ev.info.clone(),
             _ => None,
-        })
+        })?;
+        if matches!(
+            NativeRuntime::for_model(model),
+            Some((NativeRuntime::Agy, _))
+        ) {
+            // Older Antigravity rollouts saved spending deltas as latest-request usage.
+            info.last_token_usage = TokenUsage::default();
+            info.last_usage_includes_reasoning = None;
+            info.model_context_window = None;
+        }
+        Some(info)
     }
 
     fn last_token_usage_record_from_rollout(
@@ -6875,13 +6893,18 @@ impl Session {
                         }
                         state.token_info()
                     }
-                    TokenUsageContext::SpendingOnly => {
+                    TokenUsageContext::SpendingOnly | TokenUsageContext::AggregateSpending => {
                         let mut info = state.token_info().unwrap_or(TokenUsageInfo {
                             total_token_usage: TokenUsage::default(),
                             last_usage_includes_reasoning: None,
                             last_token_usage: TokenUsage::default(),
                             model_context_window: turn_context.model_context_window(),
                         });
+                        if matches!(context, TokenUsageContext::AggregateSpending) {
+                            info.last_token_usage = TokenUsage::default();
+                            info.last_usage_includes_reasoning = None;
+                            info.model_context_window = None;
+                        }
                         info.total_token_usage.add_assign(token_usage);
                         state.set_token_info(Some(info.clone()));
 
