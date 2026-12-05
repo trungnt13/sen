@@ -78,7 +78,8 @@ pub fn native_runtime_directory(codex_home: &Path) -> io::Result<PathBuf> {
     let legacy = codex_home.join("claude-runtime");
     match std::fs::symlink_metadata(&legacy) {
         Ok(_) => match std::fs::symlink_metadata(&current) {
-            Ok(_) => Err(io::Error::other(
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
                 "Both claude-runtime and native-runtime exist in CODEX_HOME. Stop all SEN processes using this home and reconcile the native state directories before retrying.",
             )),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(legacy),

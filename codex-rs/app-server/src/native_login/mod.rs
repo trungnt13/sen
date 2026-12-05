@@ -79,7 +79,12 @@ impl NativeLogin {
         let code = text.is_some_and(claude::is_authorization_code);
         let pending_entry = self.sessions.lock().await.get(&thread_id).cloned();
         let guard_path = native_runtime_directory(thread.config().await.codex_home.as_path())
-            .map_err(|_| login_guard_error())?
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return invalid_request(error.to_string());
+                }
+                login_guard_error()
+            })?
             .join(format!("{thread_id}.login-pending"));
         let durable_pending = match tokio::fs::symlink_metadata(&guard_path).await {
             Ok(_) => true,
