@@ -26,13 +26,12 @@ pub(crate) async fn prepare_temporary_fork(
             "main is busy or has native background work; wait until it is idle",
         ));
     }
-    let checkpoint: Option<Checkpoint> = std::fs::read(
-        codex_home
-            .join("claude-runtime")
-            .join(format!("{}.json", parent.thread_id())),
-    )
-    .ok()
-    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let directory = super::native_runtime_directory(codex_home)
+        .map_err(|error| refuse(error.to_string().as_str()))?;
+    let checkpoint: Option<Checkpoint> =
+        std::fs::read(directory.join(format!("{}.json", parent.thread_id())))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let Some((checkpoint, fork_point)) = checkpoint
         .filter(|checkpoint| !checkpoint.in_flight)
         .and_then(|checkpoint| {

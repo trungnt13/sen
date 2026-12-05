@@ -245,7 +245,9 @@ Keep upstream per-content provenance in local history, prompt assembly, and comp
 
 ### External runtime boundary
 
-Separate SEN tool execution from native inference. Use `core/src/external_runtime` for session integration and `ext/external-runtime` for shared process, framing, and cleanup code. Share neutral start, prompt, outcome, and error types. The Claude Code, Cursor Agent, and Antigravity drivers own their protocol encoding. Across renames, preserve the legacy `claude-runtime` checkpoint directory, canonical history encoding, and checkpoint hashes.
+Separate SEN tool execution from native inference. Use `core/src/external_runtime` for session integration and `ext/external-runtime` for shared process, framing, and cleanup code. Share neutral start, prompt, outcome, and error types. The Claude Code, Cursor Agent, and Antigravity drivers own their protocol encoding. Preserve canonical history encoding and checkpoint hashes.
+
+Keep runtime state in `$CODEX_HOME/native-runtime` (`~/.codex/native-runtime` by default). SEN keeps using an existing `claude-runtime` directory until it is moved. To migrate a profile, stop all SEN processes using it and rename the entire directory (for the default home, `mv ~/.codex/claude-runtime ~/.codex/native-runtime`). Do not run the move if the destination already exists. Keep the directory intact so checkpoint links, locks, and provider state stay together.
 
 Delete all thread-private runtime files (linkage, diagnostics, login markers) only with exclusive runtime ownership. Keep native conversation history. In opt-in failure diagnostics, record bounded CLI versions from protocol initialization. Do not launch extra CLIs or gate admission on versions.
 

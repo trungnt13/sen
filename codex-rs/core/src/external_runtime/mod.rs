@@ -39,7 +39,10 @@ pub(crate) use state::RuntimeSlot;
 use state::SessionStart;
 
 use serde_json::Value;
+use std::io;
 use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -68,6 +71,18 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTaskResult;
+
+pub fn native_runtime_directory(codex_home: &Path) -> io::Result<PathBuf> {
+    // Keep using legacy state until it can be moved with all runtimes stopped.
+    let legacy = codex_home.join("claude-runtime");
+    match std::fs::symlink_metadata(&legacy) {
+        Ok(_) => Ok(legacy),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(codex_home.join("native-runtime"))
+        }
+        Err(error) => Err(error),
+    }
+}
 
 pub(crate) fn is_native_model(model: &str) -> bool {
     codex_protocol::openai_models::is_native_runtime_model(model)
@@ -448,7 +463,7 @@ async fn run_conversation(
             } else {
                 None
             };
-            let directory = turn.config.codex_home.join("claude-runtime");
+            let directory = native_runtime_directory(turn.config.codex_home.as_path())?;
             std::fs::create_dir_all(&directory)?;
             let checkpoint_path = directory
                 .join(format!("{}.json", session.thread_id()))
