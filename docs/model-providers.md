@@ -9,7 +9,7 @@ To keep those concerns decoupled, SEN separates model setup into **three configu
 | Where do requests go, and how do I authenticate? | **Provider** (`[model_providers.<id>]`, or a `NativeRuntime` prefix). Multiple models can share one connection. |
 | What can this model do? | **Catalog** (`ModelInfo`). Owns capabilities, context limits, reasoning levels, tool mode, and prompt metadata. |
 | Which provider should handle this model? | **Route** (`[external_models."<canonical-slug>"]`, optional). Binds a canonical model ID to a provider ID. |
-| Should I see it in the picker? | **Derived view** (`ModelPreset`), with an optional `[model_picker_visibility]` preference. Hiding a model does not disable explicit selection or resume; showing it does not grant access ([porting-from-codex.md](porting-from-codex.md#catalog-bound-model-providers)). |
+| Should I see it in the picker? | **Derived view** (`ModelPreset`), with an optional `[model_picker_visibility]` preference. Hiding a model does not disable explicit selection or resume; showing it does not grant access (see [catalog-bound routing](#catalog-bound-model-providers)). |
 
 ## Why routes stay separate from metadata
 
@@ -33,13 +33,13 @@ Binding `lab-model-v2` does not duplicate endpoint config, copy context-window m
 
 ```toml
 # =============================================================================
-# 1. BASE CASE (OpenAI + shipped Fireworks / Gemini / Claude / Cursor)
+# 1. BASE CASE (OpenAI + shipped Fireworks / Gemini / Claude / Cursor / Antigravity)
 # =============================================================================
 # Nothing below is required for defaults.
 # - OpenAI models work via ChatGPT login or OPENAI_API_KEY.
 # - Fireworks (deepseek-v4.1-flash, glm-5.3) works by setting FIREWORKS_API_KEY.
 # - Gemini (gemini-4-neon) works by setting GEMINI_API_KEY.
-# - Claude Code / Cursor Agent native models work when their CLIs are installed.
+# - Claude Code and Antigravity use their official CLIs; Cursor Agent uses the Cursor SDK.
 #
 # Select models by exact catalog ID:
 model = "gpt-6.2-sol"          # or e.g. "accounts/fireworks/models/glm-5p3", "claude-code/opus-5-5"
@@ -155,7 +155,7 @@ Defines transport and authentication: `base_url`, `wire_api` (`responses`, `chat
 - **Built-in provider override rules:**
   - `openai` is **not** fully replaceable: its built-in identity, inference routing, and authentication are retained, and `[model_providers.openai]` only accepts an allowed ChatGPT-host `model_catalog_url` and `standalone_web_search_provider` ([lib.rs](../codex-rs/model-provider-info/src/lib.rs)).
   - Shipped third-party defaults (`fireworks`, `gemini`) are inserted only if not already configured, so a user-defined table for those IDs replaces the shipped definition in full ([config/mod.rs](../codex-rs/core/src/config/mod.rs)).
-- **Native runtimes** (`claude-code/…`, `cursor-agent/…`) are identified from the canonical slug prefix (`NativeRuntime::for_model`) and cannot specify an HTTP `model_provider` ([external_models.rs](../codex-rs/models-manager/src/external_models.rs)).
+- **Native runtimes** (`claude-code/…`, `cursor-agent/…`, `agy/…`) are identified from the canonical slug prefix (`NativeRuntime::for_model`) and cannot specify an HTTP `model_provider` ([external_models.rs](../codex-rs/models-manager/src/external_models.rs)).
 
 ### 2. Catalog (`ModelInfo`, selected by provider configuration)
 
@@ -191,6 +191,183 @@ Keep these two seams in mind when mixing custom providers with the default OpenA
 1. **Global `model_catalog_json` vs. per-provider `model_catalog_url`:** Top-level `model_catalog_json` applies globally and replaces OpenAI's bundled and remote `/models` discovery unless you include OpenAI models in that file or isolate it in a `--profile`. To keep OpenAI discovery live while using an extra provider, prefer `model_catalog_url` on `[model_providers.<id>]` plus `[external_models."<slug>"]` bindings; note that `model/list` on the default `openai` provider does not aggregate other providers' `model_catalog_url` entries into the OpenAI picker, though bound models remain directly selectable (e.g. `-m lab-model-v2`) and appear when targeting that provider.
 2. **Per-provider override asymmetry:** `[model_providers.openai]` keeps built-in auth/routing, `[model_providers.fireworks]` replaces the shipped definition in full and allows rebinding, and `[model_providers.gemini]` replaces the shipped definition in full while requiring `gemini_interactions` + `x-goog-api-key` and disallowing rebinds to other provider IDs.
 
+## Provider implementation rules
+
+### Catalog-bound model providers
+
+- With `load_external_models_json = true`, supplement custom `model_catalog_json` with bundled entries. Exact IDs already in the custom JSON retain their metadata. With `false`, omit bundled entries from discovery, not routing.
+- User `[external_models."<canonical model ID>"]` tables accept only `model_provider`. A routing table does not create a catalog row or change its metadata. Allow definitions in user config and user profiles only, not project config or session overrides.
+- For a custom local catalog, use `model_catalog_json` with complete entries to add models or replace metadata. When using `model_catalog_url`, the provider catalog owns discovery, metadata, and admission.
+- Use exact catalog IDs for model selection and keep native runtime selection separate. Persist the canonical model and provider. If an override rebinds a saved model to a different provider, do not send the existing history there. Preserve managed provider requirements. Do not infer routing from slashes or remote catalog metadata. Keep endpoints and credentials in user provider configuration.
+- SEN ships Fireworks Responses and Gemini Interactions endpoints. Set `FIREWORKS_API_KEY` or `GEMINI_API_KEY` in the app-server environment; no provider table is required. A configured provider table replaces its shipped definition in full. The model picker omits routes blocked by provider config, managed policy, or missing required environment credentials; it does not probe entitlement or service health.
+- DeepSeek V4.1 Flash 1017 selects `fireworks`, without a profile or custom role. Default to 300,000 context tokens; allow explicit overrides through 1,000,000. Use Code Mode only. Encode `exec` as a function only on the Fireworks Responses wire; keep canonical calls and saved history as Code Mode. Default to Standard. Route `ultrafast` through the Ultra-fast router without changing the saved model.
+- GLM 5.3 selects `fireworks`. Use Code Mode only on Responses, with Standard as the only catalog tier. Apply ordinary resume admission, with no exception for chats saved under another provider.
+- Gemini 4 Neon selects `gemini`. A custom `[model_providers.gemini]` must retain `wire_api = "gemini_interactions"` and supply the key through the `x-goog-api-key` environment header. Do not rebind bundled Gemini models or bind `external_models` entries to other `gemini_interactions` provider IDs. Default to direct tools. Honor `code_mode` and `code_mode_only` for SEN-owned execution. Keep the wire text-only. Always send `store: false`: it disables stored Interactions, not provider abuse-monitoring logs. Replay opaque thought steps only on Gemini. Do not send OpenAI credentials or Responses Lite fields.
+- Set `[model_picker_visibility]` by exact catalog slug. For example, `"gemini-4-neon" = false` hides Gemini without disabling explicit selection or resume. `true` shows an eligible hidden catalog entry; it cannot add an entry or bypass access checks. Unlisted slugs retain their catalog visibility.
+- Show catalog display names in the picker; use canonical IDs for Claude Code and Cursor Agent selection. Do not add HTTP bindings or change native selection. Fork context into the selected model when a picker change needs a new runtime. Blank sessions start fresh; existing same-provider in-place changes stay in place.
+- Admit valid bound/native inputs and resumes independently of the global HTTP-provider default. Validate saved and requested identities separately. Overrides do not exempt unrelated saved chats. Require the current provider definition and valid config. Preserve mandatory policy, config errors, missing-provider checks, and history/runtime boundaries. Classify routes by in-memory bindings or runtime detection, not discovery. For unbound API models, keep upstream saved-provider admission.
+- For user-spawned children from a catalog-bound third-party provider, resolve selected models through one shared subagent route check. Native runtimes and explicit bindings keep their routes. An unbound model selected by the caller or child defaults routes to the configured non-bound base HTTP provider (default `openai`), subject to managed requirements and the destination catalog. Inheritance alone never selects a different provider. If the base provider is catalog-bound, missing, or unsupported, reject unbound selections instead of guessing a provider. Advertise base models and context windows from the destination's loaded or bundled catalog without fetching from it or refreshing its credentials. Adding a route to OpenAI does not close its catalog. Preserve ordinary main and internal worker routing.
+- Keep upstream catalog/API model types. Hidden bundled entries remain explicitly selectable. See the [subagent fork rules](porting-from-codex.md#subagent-context-windows-reasoning-defaults-service-tiers-and-picker) and [portable handoff rules](porting-from-codex.md#saved-forks-and-upstream-sides) for shared SEN policies.
+
+For example, with a provider named `lab` already configured and a complete `lab-model-v2` entry in `lab-models.json`:
+
+```toml
+model_catalog_json = "lab-models.json"
+
+[external_models."lab-model-v2"]
+model_provider = "lab"
+```
+
+Select it with `codex -m lab-model-v2`. Restart the server and TUI after changing model routes on a remote backend.
+
+Any provider can select independent OpenAI authentication for standalone search. For example, set `standalone_web_search_provider = "openai"` in `[model_providers.fireworks]`. Resolve the override from the selected model's current provider, including catalog bindings and model switches. A match enables the existing standalone path without a global flag. Disabled search, provider capabilities, and MCP/backend exclusions still apply. Reuse the upstream extension, native defaults, and existing tool-output/history path. Do not silently fall back between services. Send the usual recent context to the selected OpenAI backend. A matching non-OpenAI provider exposes the ordinary `web_run` executor: namespaced Fireworks calls did not produce dispatchable function calls in the live check. Native OpenAI keeps `web.run`.
+
+For Fireworks, defer MCP/app and desktop dynamic tools in the harness. Discover them with an ordinary function call. Expose only selected tools on later requests. Keep explicitly direct-only namespaces. Do not send native tool-search items or undiscovered schemas to Fireworks. Keep native tool search where supported. On resume, resolve discovered tools against current permissions.
+
+### Retired cloud providers
+
+SEN does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud Vertex AI providers. Keep legacy provider config and saved history readable, keep credential redaction and logout, and preserve the non-Bedrock GovCloud probe reply. Do not silently replace a retired provider with another route. Custom Responses endpoints can still use environment-key or command-backed bearer auth. Gemini Interactions is separate and remains supported.
+
+### Model catalog ownership
+
+- Keep [`codex-rs/models-manager/models.json`](../codex-rs/models-manager/models.json) upstream-owned. Accept upstream sync changes. Do not freeze it or make personal/fork edits.
+- Keep personal edits only in `/home/trungnt13/codes/tngo-workflow/configs/model-catalogs/models.json`, never in the built-in catalog.
+
+### Session HTTP transport reuse
+
+Reuse one model HTTP transport per session through the route-aware pool. Rebuild on changes to resolved client factory, endpoint, redirect policy, auth owner, runtime, or default headers. Resolve auth and check routing and policy per request. Token refresh alone keeps connections. Keep TLS, CA, proxy, cookie, redirect, and managed-destination policy. Exclude auxiliary clients and WebSocket lifetime.
+
+### Content-provenance wire compatibility
+
+Keep upstream per-content provenance in local history, prompt assembly, and compaction. Until deployed endpoint support is established, omit only `content_item_metadata` from shared ordinary Responses HTTP/WebSocket request copies, including Responses Lite. Keep other internal metadata and the original prompt. Responses Lite does not guarantee support. This withholds server-side per-part attribution; it does not enable full wire provenance.
+
+## Native model runtimes
+
+### External runtime boundary
+
+Separate SEN tool execution from native inference. Use `core/src/external_runtime` for session integration and `ext/external-runtime` for shared process, framing, and cleanup code. Share neutral start, prompt, outcome, and error types. The Claude Code, Cursor Agent, and Antigravity drivers own their protocol encoding. Across renames, preserve the legacy `claude-runtime` checkpoint directory, canonical history encoding, and checkpoint hashes.
+
+Delete all thread-private runtime files (linkage, diagnostics, login markers) only with exclusive runtime ownership. Keep native conversation history. In opt-in failure diagnostics, record bounded CLI versions from protocol initialization. Do not launch extra CLIs or gate admission on versions.
+
+### Native transport limits
+
+- For Claude Code, Cursor Agent, and Antigravity, cap each ordinary JSON frame at 8 MiB in either direction. This is a SEN transport limit, not a provider context or output limit. The separate 1 MiB native MCP HTTP request cap is unchanged.
+- For supported image frames, cap input at 31 MiB and Claude image echo/replay at 32 MiB.
+
+### Native System1 adaptation
+
+See the fork guide for shared [System1 settings and cadence](porting-from-codex.md#system1).
+
+- Native Claude Code and Cursor use the same opt-in mode, but only `turn_start`, without warmup or mid-turn adaptation. Native Decisions uses validated input without SEN `UserPromptSubmit` filtering of text or enabled images. Intersect configured bounds and pinned model choices with native control support. Cursor must advertise choices on the active session. Keep configured effort without a decision. An accepted decision is not a settings receipt. Confirm effort on the same native session before submitting input or reporting it active. Abort before submission if confirmation fails.
+
+### Claude Code thread runtime
+
+Claude and Cursor share SEN tool execution, process ownership, framing, checkpoints, and cleanup. Keep provider authentication and wire adapters separate. Do not duplicate execution loops.
+
+**Selection and settings**
+
+- Explicit `claude-code/<model>` selects official persistent `claude -p` for mains and SEN children. At launch, expand versioned `sonnet-`/`opus-` suffixes to native `claude-` names. Pass others unchanged. Keep saved IDs. Other models retain upstream inference.
+- Allow SEN-only workspace-root, config, and capability metadata updates. Keep the original native executor/cwd unless starting a fresh thread.
+- Keep upstream `models.json` unchanged. Bundle native entries in [`external_models.json`](../codex-rs/models-manager/external_models.json). `load_external_models_json` defaults to `true`; `false` hides entries without blocking explicit selection. Append entries to default catalogs, including cached/remote catalogs. Override duplicate IDs without changing cached payloads. Provider-owned catalogs ignore the flag and stay authoritative. Custom catalogs honor it and retain duplicate-ID metadata. Native model/effort access stays native-owned; metadata grants no access.
+- Show CC entries without OpenAI login. Do not mark them API-supported to bypass filtering. Keep ordinary model defaults.
+- Discard inherited config/profile tiers for native sessions. Only Default passes explicit request/session-flag tier validation. Reject unsupported persistent or turn-only tier changes before committing settings. Keep OpenAI tier resolution.
+- On picker runtime entry/exit or native model change, require confirmation. Fork a new session with portable history. Keep the source session and defaults.
+- Same-model/provider effort changes keep the conversation and saved model defaults. At the next idle boundary, apply native control, require confirmation, then save effort before input. Keep process, session ID, and history; never rebuild context. On cold resume, restore saved effort before requested changes. Reject unsupported changes before prompting, without fallback.
+- Preserve cache-relevant context without promising keys or hit rates. Claude cache-prefix preservation depends on server-controlled `per_turn_effort_active`.
+- For SEN children, use available catalog effort defaults/support. Unlisted native IDs work without OpenAI fallback metadata. If a role changes the external model, replace only inherited parent effort with the new catalog default. Leave it unset without metadata. Validate explicit spawn, role, and configured subagent effort. Do not discard unsupported choices. Same-model roles keep inherited effort. Keep OpenAI role behavior.
+- Even with custom descriptions or hidden catalogs, V2 spawn descriptions explain that native or cross-provider spawns require `fork_turns="none"`.
+
+**Ownership and input**
+
+- SEN owns Claude tool execution, permissions, instructions, skills, agents, queues, display, and process lifecycle. Persistent Claude owns subscription inference, native conversation state, and compaction. Cursor uses the same SEN execution boundary and its own SDK inference and conversation state.
+- Use canonical SEN base/project/role instructions, skills, environment context, and tool guidance. Deliver stable initial context once and subsequent changes incrementally. Keep durable accounting across warm turns and new-session cold resume. Never rewrite history, replay completed tools, or redeliver bridge results as context.
+- Preserve explicit queued plaintext context, user input, images, and agent communication. Warn and skip encrypted injections; do not forward ciphertext. Keep Page filtering separate from genuine user input.
+- Only for SEN-launched Claude, disable native tools, MCP servers, skills, instruction discovery, and unrelated plugins. Admit only the SEN bridge extension. Verify effective capabilities before inference. Fail closed on unexpected tools or unsupported launches. Never fall back to native execution. Keep personal settings, native installation, and standalone behavior unchanged.
+- Keep subscription auth and managed policy. Do not use minimal launch mode that requires API-key billing. Separate native context-window and child cache settings from tool ownership.
+- Manually review new instruction items over 1K tokens. Matching schemas do not prove instruction or execution parity. Claude receives the base as its system prompt and incremental developer/user context as labeled user-frame content. Labels do not grant native developer-role precedence. Validate relevant behavior without claiming identical instruction hierarchies.
+
+**Communication and display**
+
+- Claude mains, children, and eligible Sides use ordinary SEN's canonical router and Code Mode worker under existing permissions and Side restrictions. Adapt only protocol schemas/results. Do not duplicate registries, inference loops, or tools.
+- Keep bridge entrypoints stable. Resolve discovery and execution against current authorized capabilities. Keep deferred discovery, parallel Code Mode, yield/wait, cancellation, approvals, structured errors, and supported media results. Matching inventories do not prove provider-hosted capability parity.
+- Own the captured step, dispatch worker, cancellation, and result accounting across turns and continuations. Stop/drain owned calls before marking linkage clean. Record each call/result once. Never automatically retry uncertain side effects.
+- Share local transport and cleanup, with separate protocol adapters. Keep credentials in owner-only descriptors, never prompts/argv. Require no external JavaScript/Python runtime. Claude plugin names may resemble MCP names, but dispatch uses the local JSON bridge. Measure helper overhead before adding persistent transport complexity.
+- Send board notices only to running turns through the supported collaboration tools. Never wake idle children.
+- For busy Claude children, queue UUID-stamped user input without Send now or another interrupt. Deliver at a tool boundary without rejecting running tools. Require `system/init` capability `interrupt_send_now_v1`; otherwise deliver at turn boundaries. Persist input before submission. Reconcile every submitted command before clean idle. Submit input handed over at the idle boundary before ending the turn. Idle `send_message` stays queue-only; keep Codex delivery. For urgent redirection, use `interrupt_agent`, then `followup_task`, with normal interrupt safeguards.
+- Claude's native `session_state_changed` idle signal governs completion with a successful result and reconciled queued input. Do not veto it with `background_tasks_changed`: the snapshot includes nonblocking shells, and draining them need not emit idle again. Keep background-work restrictions on settings changes, forks, and auth recovery. Notifications grant no authority. Plain interrupt leaves background shells running; keep confirmation rules. A notification result answers new input only after that input succeeds, not from a turn between SEN turns.
+- One owner consumes Claude events throughout the loaded session and serializes input and control. Project native continuations promptly in a separate internal SEN activity/turn. Do not send native prompts, invent user input, or reopen completed turns. Append history and count usage once. Idle with only background shells accepts input normally. Root input during autonomous continuation waits for its next idle boundary. Keep capability-gated child steering. Own consumer shutdown and cleanup. Do not tail transcripts or add readers.
+- Show native tool/skill/task events in existing MCP cells for streaming, disclosure, grouping, and replay. They are not execution/context items. Attribute native child activity without SEN threads. Preserve failures and avoid duplicate bridge events. Count distinct observed native child tasks in completed-turn `ag`, deduplicated across lifecycle/replay. Do not inflate active ancestor counts with history.
+
+**Login and permissions**
+
+- Resolve `claude` through PATH. Keep native subscription login. Do not extract subscription credentials or implicitly enable API billing. Strip API-key, cloud-provider, and login-profile selectors from SEN-launched processes. Route questions through available SEN tools under normal child restrictions.
+- Use deterministic subscription login over shared app-server chat requests/responses, without Desktop changes. Explicit `claude login` starts Claude subscription sign-in in any main chat, including GPT parents, without changing models. Children cannot start interactive login.
+- Keep exchanges display-only, outside model history/rollouts. Intercept replies before ingestion, history, hooks, or inference. Send codes only to the official Claude login subprocess. Keep them out of model requests, logs, and rollouts. Client drafts/recall are accepted.
+- Fail closed on expiry/interruption. Give unrecognized replies fixed restart instructions, without normal ingestion. Only explicit non-secret actions exit or restart login. Keep a code-free pending marker across backend restart/resume, without codes, OAuth state, or checkpoint changes. Keep output private and errors fixed. Verify subscription auth without Console/API key/cloud fallback.
+- Login never authorizes replay or uncertain-checkpoint recovery. Apply SEN permissions, sandbox, and approvals to native-runtime bridge calls.
+- Claude uses `--dangerously-skip-permissions` and `--permission-prompts none` for its isolated bridge, not to grant SEN tool permissions. Keep managed policy. Reject unexpected native approvals. Route ordinary SEN approvals through SEN.
+
+**Recovery and cleanup**
+
+- Keep one CLI process per loaded Claude session, private native linkage, and unfinished-turn state. Resume known-clean sessions created under SEN-owned execution. Reject pre-bridge linkage without migration or replay. Never automatically replay uncertain submitted input or completed tools. Other execution errors need explicit recovery. Error text cannot clear older unfinished checkpoints.
+- Foreground completion and warm input eligibility do not establish durable recovery safety. Keep linkage uncertain while background work can produce continuations, protocol activity is unresolved, or native output is unpersisted. Mark it clean only after confirmed reconciliation and rollout flush. Never replay input to recover uncertain state.
+- UUID-stamp native input. After SEN interrupt, retain the process only with matching successful acknowledgement, explicit empty queued-input receipt, explicit idle, and stopped observed native children. Persist clean linkage before another turn. On missing confirmation, timeout, disconnect, or forced abort, kill the owned group and keep linkage dirty. Give bounded cleanup grace only to external tasks.
+- Track native task ID and latest run ID. Resumes keep task IDs with later-sorting run IDs. Starts or terminals with older or missing run IDs cannot replace or clear a newer run.
+- Resume aborted-streaming/aborted-tools results only after SEN-requested interrupt, the submitted UUID's cancelled-command receipt, and confirmed cleanup above. Continue with new input. Do not assume tools had no effects.
+- A structured Claude auth failure is failed but resumable only after command reconciliation, confirmed idle, and no uncertain tools/children. Persist consumed input and clean linkage before reporting failure. After login, accept only new input.
+- A structured Claude usage-limit failure (`api_error: usage_limit_reached`) on submitted input is likewise failed but resumable, even after tool work. Require the error result, reconciled commands, confirmed idle, and no live native agents or background work. Report separately from auth. Keep the idle process running: a temporary side fork cannot be started again. After reset, accept only new input. Other provider errors need explicit recovery.
+- Bound frames, stderr, and cleanup waits. Kill only owned processes, preserve primary failures, and retain diagnostics only by request. Record pre-cleanup state separately from final exit status, including whether the CLI had stopped.
+- Give each native CLI a unique inherited ownership marker. Combine markers and verified live ancestry to identify detached tools after CLI exit. Never signal SEN's process group. With unreadable environments, require verified ancestry; unrelated processes such as SSH sessions must not fail cleanup. Cleanup is not sandboxing: processes can escape by clearing markers and leaving observable ancestry.
+
+**Images and lifecycle**
+
+- Forward user images as typed blocks in text/image order. Preserve delivery checkpoints. Reuse processing for inline data/local attachments. Injected SEN context remains plaintext-only. Keep prepared image bytes inline in native history without OpenAI uploads/replay transformations.
+- Validate before recording input or advancing checkpoints. Apply the [native transport limits](#native-transport-limits).
+- Explicitly reject unsupported history forks, rollback, runtime switches, and native-only operations. Suppress native prewarm and title inference. Native memory extraction can summarize saved SEN transcripts.
+- Claude saved forks and attached Side chats use cross-provider portable history, with their own persistent sessions. Do not clone source runtime files or private state.
+- For compatible idle same-model temporary Claude Sides, require a clean session without background work. Keep the native cutoff: use `--resume-session-at` with verified assistant UUID. Use portable history for active or historical snapshots. Keep temporary Side processes in memory and unload on close. Cursor does not support temporary portable Side.
+- External threads use only Default collaboration, never guardian review. Keep mandatory managed-execution restrictions. Native turns have no total deadline. Keep cancellation and bounded cleanup during tool/background-agent work. Do not cap prompts by approximate tokens or truncate instructions. Claude manages context within transport limits.
+
+**SEN-only Claude launch configuration**
+
+`[native_runtimes.claude_code]` applies only to SEN-launched Claude processes: roots, children, Side, and cold resume. Require the SEN bridge for every launch. Never modify Claude user/project settings, skill files, installation, or authentication. Native managed policy and mandatory SEN child/Side restrictions remain authoritative.
+
+- `page_context` is `inherit` (default), `when_present` or `off`. Filter only queued Page snapshot/instruction blocks, not user messages or unrelated context. `when_present` omits Page context only when queued snapshots explicitly show no Page and native history has no earlier Page context. Keep clearing snapshots after forwarding a Page. Missing or malformed snapshots preserve context. Leave Cursor and saved history unchanged.
+- Capture launch settings per process. Config edits do not restart live processes or change loaded Page filtering. Cold launch/resume uses current config. Saved native prompt snapshots may still retain earlier context.
+
+**Claude context and usage**
+
+- Set native `--autocompact` windows from explicit child role limits, otherwise exact V2 `subagent_model_context_windows`. Reject values outside 100000–1000000 tokens. Set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in child environment and flag settings. Explicit values override inherited environment/user/project settings, not native managed policy. Unmatched children keep native defaults/environment.
+- New roots use explicit `model_context_window` with the same range and precedence. If unset, keep native defaults/environment. Catalog metadata never sets it. Bind the window to linkage. Changes need a new child chat; mains/forks keep the main's original window.
+- The window is soft, not a hard capacity or exact trigger. Native capacity clamps it; output reserves and compaction headroom reduce it. Keep native compaction controls without restoring disabled skills, tools, or customizations. Base context fill on native model capacity, not the configured window.
+- Report checked process deltas from native cumulative model counters. First cold-resume usage and missing/reset counters are unknown, not zero. Warn that SEN totals/token budgets are partial. Thinking is part of output, not an extra charge. Calculate context fill from latest main request input/native capacity, not cumulative billing or children. Hide unknown metrics. Cache rate is that request's cached input share.
+- Require stream-json result then session-idle completion. Verified protocol target: 2.1.296; queued delivery/background continuation: 2.1.309. Revalidate upgrades.
+- Require bounded real Claude-main and SEN-parent/Claude-child checks with the intended installed CLI. For Desktop tools, validate in Desktop. Use the cheapest suitable live model. Do not replace installed binaries or global profiles for tests. Distinguish verified SEN capabilities, provider-only behavior, and untested lifecycle behavior.
+
+### Antigravity thread runtime
+
+Explicit `agy/gemini-*` models use the official Antigravity CLI in headless print mode. Reuse the personal native login by symlinking only `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` for the lifetime of the print process. AGY owns login reads, writes, and refresh; SEN does not open or parse the login file; AGY reports authentication failures. Remove only the private link or a local replacement, never the source. Clear leftover private login state when starting a process after a crash. This path uses the default native file location; it does not read keyrings or alternate auth roots.
+
+Run AGY with its own thread-owned HOME and neutral workspace. Do not copy standalone AGY settings, rules, plugins, skills, hooks, projects, or histories. Supply SEN instructions through the generated agent. SEN tools still run in the chat's actual environment.
+
+- Configure only the private, authenticated SEN MCP bridge with eager `exec` and `wait` tools. Keep the bearer out of agent instructions and remove the private MCP file when done. Do not use the Gemini API, enterprise auth, or AI credit overages.
+- The generated agent excludes default prompt sections and regular AGY tools. AGY may still offer native task and resource tools. Print mode auto-approves permission requests and is not a sandbox: require a saved local Full Access main chat without managed requirements. Warn once per chat that AGY built-ins are outside SEN approvals, Guardian, strict Code Mode Only, project trust, and shell or network policy. SEN tools still follow their normal policy. Native AGY models cannot be selected or inherited by subagents.
+- Print accepts text only. Do not expose native manual compaction. Keep one streaming print process per loaded chat. Reopen its saved native conversation after shutdown or failure, or when the model or effort changes. Do not validate saved SEN input fingerprints. Send new input without replaying the failed turn. If AGY no longer has the conversation, start a new native conversation in the same SEN chat and keep the SEN transcript. Do not migrate ACP conversations. Provide portable handoffs without loading an old native conversation.
+
+### Cursor Agent thread runtime
+
+Explicit `cursor-agent/<model>` selects the local Cursor SDK for main chats and SEN children. Reuse the Claude runtime's SEN context, tool router, Code Mode dispatch, sandbox, approvals, process cleanup, and checkpoint path. Keep canonical model IDs and saved transcript readers. Do not start the legacy CLI driver or convert its checkpoints.
+
+- The SEN backend needs Node.js 22.13 or newer and `@cursor/sdk` `1.x` (`>= 1.5.2, < 2.0.0`). Install the latest compatible `1.x` SDK with `npm install --prefix "$HOME/.local/share/asm/cursor-sdk" --ignore-scripts "@cursor/sdk@^1.5.2"`. SEN resolves the ESM entrypoint through Node's package resolver inside the package directory and checks required SDK exports at load time. An absolute `ASM_CURSOR_SDK_ROOT` overrides that trusted install directory. Never load the package from the chat workspace or install it on demand.
+- Export `CURSOR_API_KEY` in the SEN backend's environment before it starts. Use it explicitly for local SDK calls. Do not read shell profiles from SEN, inherit the key in tool executions, pass it in arguments, or persist/log it. `cursor login` only explains backend setup; it does not accept a credential. Do not fall back to subscription or cloud execution.
+- With `https_proxy` or `HTTPS_PROXY` set, use Node's runtime proxy support (Node 24.14+, 25.4+, or newer). Select HTTP/1.1 before Cursor's model catalog privacy check and retain it for local agents. Apply the same `NO_PROXY` rules as SEN's HTTP client to Cursor SDK destinations, including subdomains and IP subnets. Do not fall back to a direct connection when the proxy fails or the SDK requests HTTP/2 for a destination that requires the proxy. Keep the SEN tool bridge direct on loopback and leave proxy settings for the rest of SEN unchanged. With no HTTPS proxy, leave transport selection to the SDK.
+- Use only custom callbacks for the shared authenticated SEN tool bridge. Give the SDK an empty virtual filesystem and no ambient local settings or project MCP; offer only the MCP capability needed for the registered callbacks. Do not expose native shell, file, or subagent tools. The SEN router applies the normal permissions and child gates. Drain or cancel SEN tool work before releasing a turn; never automatically retry an uncertain call.
+- Default all Cursor models to Code Mode. Use `exec` and `wait` for Code Mode and keep `direct_tool` only for discovering or invoking direct-only SEN tools. Do not list tools for a greeting or duplicate Code Mode schemas in direct-tool discovery.
+- Cursor keeps its built-in system prompt. Send SEN base instructions once as labeled context because custom system prompts require account enablement. Use the common path for project and role instructions, skills, queued plaintext context, and supported attachments. Labels do not establish system-prompt precedence.
+- Validate model parameters and effort against the authenticated SDK catalog at runtime, not during picker startup. Reject unsupported selections rather than silently dropping parameters. Preserve normal-speed defaults. Keep SDK context fill and throughput unavailable; report only returned token counts.
+- Keep the local agent for warm follow-ups. Store its SDK state in private thread storage under the native ownership lock. After a successful turn, cold resume requires the exact saved input boundary and the same Cursor model, local agent, and SDK checkpoint. Do not enable native history forks. Saved transcripts remain readable. Thread deletion removes the private store; ephemeral chats keep it temporary. Cancellation must stop the owned SDK process and its dependent work before releasing linkage.
+- An unconfirmed saved turn does not block retry. On the next message, reopen the same local agent from its latest verified SDK state with a fresh SEN tool bridge and normal permissions; do not preempt a live SDK owner. Send only new input, with no automatic replay. Warn that resending a request can repeat earlier tool actions. This applies to loaded and reopened chats; Claude recovery and successful Cursor checkpoint validation are unchanged.
+
 ## Implementation Reference
 
 ```mermaid
@@ -198,7 +375,7 @@ flowchart TD
     V["Derived View: ModelPreset &amp; UI<br/>model/list + [model_picker_visibility]"]
     R["Route: [external_models.'&lt;canonical-slug&gt;']<br/>slug -&gt; optional provider ID"]
     C["Catalog: ModelInfo (keyed by slug)<br/>model_catalog_json | Gemini bundled | remote /models + bundled fallback"]
-    P["Provider / Runtime<br/>[model_providers.&lt;id&gt;] (responses | chat_completions | gemini_interactions)<br/>or NativeRuntime (claude-code/..., cursor-agent/...)"]
+    P["Provider / Runtime<br/>[model_providers.&lt;id&gt;] (responses | chat_completions | gemini_interactions)<br/>or NativeRuntime (claude-code/..., cursor-agent/..., agy/...)"]
 
     V -->|"projects &amp; filters by slug"| C
     V -->|"reads provider binding"| R
