@@ -594,6 +594,11 @@ struct AppServerCommand {
     /// Load frozen cloud skills from a JSON snapshot instead of a live skill service.
     #[arg(long, value_name = "PATH")]
     cloud_skills_snapshot: Option<PathBuf>,
+
+    /// Record sensitive Responses request bodies in a new JSONL file (stdio only).
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["startup_mode", "remote_control", "managed_daemon"])]
+    request_audit_jsonl: Option<PathBuf>,
+
     /// Omit to run the app server; specify a subcommand for tooling.
     #[command(subcommand)]
     subcommand: Option<AppServerSubcommand>,
@@ -1317,6 +1322,7 @@ async fn dispatch_cli(
             let AppServerCommand {
                 startup_config,
                 cloud_skills_snapshot,
+                request_audit_jsonl,
                 subcommand,
                 code_mode_host,
                 strict_config: app_server_strict_config,
@@ -1328,6 +1334,10 @@ async fn dispatch_cli(
                 analytics_default_enabled,
                 auth,
             } = app_server_cli;
+            anyhow::ensure!(
+                request_audit_jsonl.is_none() || subcommand.is_none(),
+                "--request-audit-jsonl requires the standalone app server"
+            );
             let strict_config = app_server_strict_config || root_strict_config;
             reject_strict_config_for_app_server_subcommand(strict_config, subcommand.as_ref())?;
             reject_remote_mode_for_app_server_subcommand(
@@ -1358,6 +1368,20 @@ async fn dispatch_cli(
                         listen
                     };
                     let auth = auth.try_into_settings()?;
+                    let remote_control_disabled =
+                        remote_control_disabled || request_audit_jsonl.is_some();
+                    if let Some(path) = request_audit_jsonl {
+                        anyhow::ensure!(
+                            matches!(transport, codex_app_server::AppServerTransport::Stdio),
+                            "--request-audit-jsonl requires the stdio transport"
+                        );
+                        codex_api::start_responses_request_audit(&path).map_err(|err| {
+                            anyhow::anyhow!(
+                                "failed to create Responses request audit at {}: {err}",
+                                path.display()
+                            )
+                        })?;
+                    }
                     if managed_daemon
                         && matches!(
                             &transport,

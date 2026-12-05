@@ -14,6 +14,8 @@ use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbeFailureSt
 use crate::error::ApiError;
 use crate::provider::Provider;
 use crate::rate_limits::parse_rate_limit_event;
+use crate::request_audit::RequestAuditTransport;
+use crate::request_audit::record_responses_request;
 use crate::responses_headers::json_headers_to_http_headers;
 use crate::safety_buffering::treatment_from_headers;
 use crate::sse::ResponsesStreamEvent;
@@ -569,6 +571,10 @@ impl ResponsesWebsocketConnection {
             connection_reused,
         };
         let request_text = Utf8Bytes::from(serialize_websocket_request(&request)?);
+        record_responses_request(
+            RequestAuditTransport::Websocket,
+            request_text.as_str().as_bytes(),
+        )?;
         on_encoded(request_text.as_ref());
         let enriched = with_tool_results(request_text.as_str(), &ws_request.tool_results);
         let private = enriched.is_some();

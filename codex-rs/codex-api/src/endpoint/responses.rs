@@ -5,6 +5,8 @@ use crate::common::with_tool_results;
 use crate::endpoint::session::EndpointSession;
 use crate::error::ApiError;
 use crate::provider::Provider;
+use crate::request_audit::RequestAuditTransport;
+use crate::request_audit::record_responses_request;
 use crate::requests::Compression;
 use crate::requests::chat::build_chat_request;
 use crate::requests::gemini::build_gemini_request;
@@ -188,6 +190,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
         let body = EncodedJsonBody::encode(&request)
             .map_err(|e| ApiError::Stream(format!("failed to encode responses request: {e}")))?;
 
+        record_responses_request(RequestAuditTransport::Http, body.as_bytes())?;
         on_encoded(body.shared_bytes());
         let mut headers = extra_headers;
         if let Some(ref thread_id) = thread_id {
@@ -246,6 +249,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
     ) -> Result<ResponseStream, ApiError> {
         let body = EncodedJsonBody::encode(&body)
             .map_err(|e| ApiError::Stream(format!("failed to encode responses request: {e}")))?;
+        record_responses_request(RequestAuditTransport::Http, body.as_bytes())?;
         self.stream_encoded(body, extra_headers, compression, turn_state)
             .await
     }
