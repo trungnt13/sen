@@ -123,8 +123,8 @@ fn resolve_model_command(chat: &ChatWidget, args: &str) -> Result<ModelCommand, 
     }
     let model_name = args
         .model
-        .as_deref()
-        .unwrap_or_else(|| chat.selected_model());
+        .clone()
+        .unwrap_or_else(|| chat.selected_model_and_effort().0);
     let Some(model) = chat
         .model_catalog
         .models()

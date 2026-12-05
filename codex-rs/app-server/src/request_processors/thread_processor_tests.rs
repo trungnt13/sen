@@ -907,6 +907,7 @@ mod thread_processor_behavior_tests {
     fn collect_resume_override_mismatches_includes_service_tier() {
         let cwd = test_path_buf("/tmp").abs();
         let request = ThreadResumeParams {
+            use_search_mcp: None,
             thread_id: "thread-1".to_string(),
             history: None,
             path: None,
@@ -1510,6 +1511,7 @@ mod thread_processor_behavior_tests {
                 &EventMsg::TurnStarted(codex_protocol::protocol::TurnStartedEvent {
                     turn_attribution: None,
                     turn_id: "turn-1".to_string(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     trace_id: None,
                     started_at: None,

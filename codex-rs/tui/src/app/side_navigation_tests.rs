@@ -18,7 +18,7 @@ async fn navigation_discards_temporary_side_only_when_returning_to_its_parent() 
         (parent, side, None),
         (elsewhere, parent, None),
     ] {
-        app.active_thread_id = Some(active);
+        app.bind_thread_view(Some(active));
         assert_eq!(app.side_thread_to_discard_after_switch(target), expected);
     }
 }

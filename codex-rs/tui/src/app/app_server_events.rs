@@ -199,7 +199,11 @@ impl App {
                         .is_none_or(|owner| owner == app_server_client.backend_id())
                 {
                     if !channel.recovered_cloud_history
-                        && self.chat_widget.needs_question_answer_history()
+                        && self
+                            .thread_views
+                            .current()
+                            .chat_widget
+                            .needs_question_answer_history()
                     {
                         return;
                     }
@@ -1007,7 +1011,7 @@ impl App {
         }
         if let Some(thread_id) = thread_id
             && self.primary_thread_id != Some(thread_id)
-            && self.active_thread_id != Some(thread_id)
+            && self.active_thread_id() != Some(thread_id)
             && !unsupported_request
             && !background_voice
             && let Some(requests) = self

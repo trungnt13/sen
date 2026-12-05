@@ -51,7 +51,7 @@ async fn subagent_picker_shows_configured_model_effort_and_tier() {
     let fast_id = ThreadId::from_string("00000000-0000-0000-0000-000000000002").unwrap();
     let standard_id = ThreadId::from_string("00000000-0000-0000-0000-000000000003").unwrap();
     app.primary_thread_id = Some(root_id);
-    app.active_thread_id = Some(root_id);
+    app.bind_thread_view(Some(root_id));
     for thread_id in [root_id, fast_id, standard_id] {
         app.threads.agent_navigation.upsert(
             thread_id, /*agent_nickname*/ None, /*agent_role*/ None,

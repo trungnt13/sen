@@ -314,8 +314,11 @@ impl McpManager {
                 }
             }
             if context.config().features.enabled(Feature::Plugins) {
-                for plugin_id in contributor.hosted_plugin_ids(context) {
+                for (plugin_id, display_name) in contributor.hosted_plugins(context) {
                     if !explicitly_disabled_plugin_ids.contains(&plugin_id) {
+                        selected
+                            .hosted_plugin_display_names
+                            .insert(plugin_id.clone(), display_name);
                         selected.plugins.push(SelectedPluginIdentity {
                             selected_root_id: None,
                             plugin_id: CatalogPluginIdentity::Remote {
@@ -382,6 +385,7 @@ impl McpManager {
         let mut selected_plugin_connector_sources = Vec::new();
         let mut selected_plugin_registrations = Vec::new();
         let mut selected_plugins = Vec::new();
+        let mut hosted_plugin_display_names = HashMap::new();
         let mut disabled_plugin_roots = Vec::new();
         let mut thread_disabled_plugin_ids = explicitly_disabled_plugin_ids.to_vec();
         let mut overlays = Vec::new();
@@ -516,6 +520,8 @@ impl McpManager {
                     } => {
                         if config.features.enabled(Feature::Plugins) {
                             if !explicitly_disabled_plugin_ids.contains(&plugin_id) {
+                                hosted_plugin_display_names
+                                    .insert(plugin_id.clone(), plugin_display_name.clone());
                                 selected_plugins.push(SelectedPluginIdentity {
                                     selected_root_id: None,
                                     plugin_id: CatalogPluginIdentity::Remote {
@@ -624,6 +630,7 @@ impl McpManager {
             plugins_available,
             selected_plugins: SelectedPluginSnapshot {
                 plugins: selected_plugins,
+                hosted_plugin_display_names,
                 disabled_plugin_roots,
                 disabled_plugin_ids: thread_disabled_plugin_ids,
             },
