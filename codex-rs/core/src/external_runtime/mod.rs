@@ -620,24 +620,24 @@ async fn run_conversation(
                     .await?;
             }
             let message = match native_runtime {
-                NativeRuntime::ClaudeCode => {
-                    "Claude Code supplies inference and conversation state. SEN owns tools, instructions, skills, sandbox and approvals."
-                }
-                NativeRuntime::CursorAgent => {
-                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context fill and output speed are unavailable."
-                }
-                NativeRuntime::Agy => {
-                    "Antigravity runs in a private print profile. Its built-in task and resource tools are not controlled by SEN approvals."
-                }
+                NativeRuntime::ClaudeCode => Some(
+                    "Claude Code supplies inference and conversation state. SEN owns tools, instructions, skills, sandbox and approvals.",
+                ),
+                NativeRuntime::CursorAgent => Some(
+                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context fill and output speed are unavailable.",
+                ),
+                NativeRuntime::Agy => None,
             };
-            session
-                .send_event(
-                    turn,
-                    EventMsg::Warning(WarningEvent {
-                        message: message.to_owned(),
-                    }),
-                )
-                .await;
+            if let Some(message) = message {
+                session
+                    .send_event(
+                        turn,
+                        EventMsg::Warning(WarningEvent {
+                            message: message.to_owned(),
+                        }),
+                    )
+                    .await;
+            }
             let usage_baseline = (native_runtime == NativeRuntime::ClaudeCode
                 && matches!(&session_start, SessionStart::New { .. }))
             .then(Default::default);
@@ -942,12 +942,24 @@ async fn run_conversation(
         runtime.checkpoint.input_count = messages.len();
         runtime.checkpoint.input_prefix = input_prefix(&messages)?;
         drop(messages);
+        let warn_agy = agy && !runtime.checkpoint_path.try_exists()?;
         runtime.foreground_idle = false;
         runtime.checkpoint.in_flight = true;
         runtime.checkpoint.fork_point = None;
         runtime
             .linkage
             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+        if warn_agy {
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(WarningEvent {
+                        message: "Antigravity print mode runs its built-in tools outside SEN approvals, Guardian, strict Code Mode Only, project trust, and shell or network policies. SEN tools still follow SEN policies."
+                            .to_owned(),
+                    }),
+                )
+                .await;
+        }
         runtime.initial_context = None;
         if native_runtime != NativeRuntime::ClaudeCode {
             let mut baseline = session
