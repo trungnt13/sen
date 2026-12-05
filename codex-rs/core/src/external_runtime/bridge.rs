@@ -46,7 +46,7 @@ mod mcp;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 // Claude can echo text in both message content and structured tool output.
-// Leave room for both copies and their envelope below the 1 MiB frame limit.
+// Keep room for both copies and their envelope without using the full frame budget.
 const MAX_CLAUDE_TEXT_RESULT_BYTES: u64 = 480 * 1024;
 // Reserve native metadata space below the 32 MiB image frame limit.
 const MAX_IMAGE_RESULT_BYTES: usize = 31 * 1024 * 1024;

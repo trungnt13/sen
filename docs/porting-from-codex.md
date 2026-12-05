@@ -385,7 +385,8 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 **Images and lifecycle**
 
 - Forward user images as typed blocks in text/image order. Preserve delivery checkpoints. Reuse processing for inline data/local attachments. Injected SEN context remains plaintext-only. Keep prepared image bytes inline in native history without OpenAI uploads/replay transformations.
-- Validate before recording input or advancing checkpoints. Limit image input frames to 31 MiB, echoed/replay frames to 32 MiB, and ordinary text/control frames to 1 MiB. These are SEN transport limits, not provider limits.
+- Validate before recording input or advancing checkpoints. Limit image input frames to 31 MiB and Claude image echo/replay frames to 32 MiB.
+- For Claude Code, Cursor Agent, and Antigravity, cap each ordinary JSON frame at 8 MiB in either direction. This is a SEN transport limit, not a provider context or output limit. The separate 1 MiB native MCP HTTP request cap is unchanged.
 - Explicitly reject unsupported history forks, rollback, runtime switches, and native-only operations. Suppress native prewarm and title inference. Native memory extraction can summarize saved SEN transcripts.
 - Claude saved forks and attached Side chats use cross-provider portable history, with their own persistent sessions. Do not clone source runtime files or private state.
 - For compatible idle same-model temporary Claude Sides, require a clean session without background work. Keep the native cutoff: use `--resume-session-at` with verified assistant UUID. Use portable history for active or historical snapshots. Keep temporary Side processes in memory and unload on close. Cursor does not support temporary portable Side.

@@ -11,9 +11,10 @@ use tokio::io::AsyncReadExt;
 use tokio::io::BufReader;
 use tokio::sync::mpsc;
 
-const FRAME_LIMIT: usize = 1024 * 1024;
+const MIB: usize = 1024 * 1024;
+const FRAME_LIMIT: usize = 8 * MIB;
 // This is ASM's bounded native JSON transport budget, not a provider image limit.
-const IMAGE_FRAME_LIMIT: usize = 32 * FRAME_LIMIT;
+const IMAGE_FRAME_LIMIT: usize = 32 * MIB;
 
 #[derive(Clone, Copy)]
 pub(crate) enum FramePolicy {
@@ -67,7 +68,7 @@ impl FramePolicy {
         };
         if limit == IMAGE_FRAME_LIMIT {
             // Keep the shared native image input budget. Claude may echo frames with metadata.
-            limit - FRAME_LIMIT
+            limit - MIB
         } else {
             limit
         }
