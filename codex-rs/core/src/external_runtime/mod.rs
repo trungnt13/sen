@@ -291,7 +291,7 @@ async fn run_conversation(
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
     let settings = &turn.initial_settings;
-    let (native_runtime, _) = NativeRuntime::for_model(&settings.model_info.slug)
+    let (native_runtime, native_model) = NativeRuntime::for_model(&settings.model_info.slug)
         .context("not a native runtime model")?;
     let runtime_name = native_runtime.display_name();
     let agy = native_runtime == NativeRuntime::Agy;
@@ -545,7 +545,11 @@ async fn run_conversation(
                             messaging: !agy,
                             in_flight: false,
                             input_count,
-                            input_prefix: input_prefix(&messages[..input_count])?,
+                            input_prefix: if agy {
+                                String::new()
+                            } else {
+                                input_prefix(&messages[..input_count])?
+                            },
                             fork_point: None,
                             cursor_checkpoint: None,
                             agy_usage: agy.then(Default::default),
@@ -557,23 +561,26 @@ async fn run_conversation(
                 (None, Err(error)) => return Err(error.into()),
             };
             drop(original_history);
-            if native_runtime == NativeRuntime::ClaudeCode {
-                checkpoint.validate_completed()?;
+            if agy {
+                checkpoint.model.clone_from(&settings.model_info.slug);
+                if matches!(session_start, SessionStart::Resume { .. }) {
+                    // AGY owns its transcript. Send new input, regardless of the prior turn's result.
+                    checkpoint.input_count = messages.len();
+                }
             } else {
-                checkpoint.validate_version()?;
+                if native_runtime == NativeRuntime::ClaudeCode {
+                    checkpoint.validate_completed()?;
+                } else {
+                    checkpoint.validate_version()?;
+                }
+                checkpoint.validate_live(
+                    &settings.model_info.slug,
+                    bound_auto_compact_window(thread_spawn_child, auto_compact_window, &checkpoint),
+                    &cwd,
+                    /*messaging*/ true,
+                    &messages,
+                )?;
             }
-            if agy && matches!(session_start, SessionStart::Resume { .. }) {
-                // AGY owns its transcript. Send new input, regardless of the prior turn's result.
-                checkpoint.input_count = messages.len();
-                checkpoint.input_prefix = input_prefix(&messages)?;
-            }
-            checkpoint.validate_live(
-                &settings.model_info.slug,
-                bound_auto_compact_window(thread_spawn_child, auto_compact_window, &checkpoint),
-                &cwd,
-                /*messaging*/ !agy,
-                &messages,
-            )?;
             let cursor_retry = native_runtime == NativeRuntime::CursorAgent && checkpoint.in_flight;
             if cursor_retry {
                 // The user can resend a request; never replay saved inputs with uncertain delivery.
@@ -734,17 +741,26 @@ async fn run_conversation(
                 async move {
                     let generated = generated?;
                     let mut messages = input_messages(session.clone_history().await.raw_items())?;
-                    runtime.checkpoint.validate_live(
-                        model,
-                        bound_auto_compact_window(
-                            thread_spawn_child,
-                            auto_compact_window,
-                            &runtime.checkpoint,
-                        ),
-                        cwd,
-                        /*messaging*/ !agy,
-                        &messages,
-                    )?;
+                    if agy {
+                        if first_prompt && needs_binding {
+                            runtime.checkpoint.input_count = messages.len();
+                        } else {
+                            runtime.checkpoint.input_count =
+                                runtime.checkpoint.input_count.min(messages.len());
+                        }
+                    } else {
+                        runtime.checkpoint.validate_live(
+                            model,
+                            bound_auto_compact_window(
+                                thread_spawn_child,
+                                auto_compact_window,
+                                &runtime.checkpoint,
+                            ),
+                            cwd,
+                            /*messaging*/ true,
+                            &messages,
+                        )?;
+                    }
                     messages.extend(generated);
                     let mut send_agy_prompt = false;
                     validate_pending_prompt(
@@ -811,8 +827,9 @@ async fn run_conversation(
                         .as_ref()
                         .map(ToString::to_string)
                         .or_else(|| effort.clone());
-                    if runtime.checkpoint.effort != requested
-                        || (first_prompt && decision_effort.is_some())
+                    if !agy
+                        && (runtime.checkpoint.effort != requested
+                            || (first_prompt && decision_effort.is_some()))
                     {
                         // An unsent handoff has no checkpoint to resume yet.
                         let linkage = runtime
@@ -837,11 +854,7 @@ async fn run_conversation(
                                 process.set_effort(requested.as_deref()).await?;
                                 changed
                             }
-                            RuntimeProcess::Agy(_) => {
-                                return Err(input_rejection(anyhow::anyhow!(
-                                    "AGY effort is fixed for this conversation; start a new chat or use a portable handoff"
-                                )));
-                            }
+                            RuntimeProcess::Agy(_) => unreachable!(),
                         };
                         if changed && decision_effort.is_some() {
                             session.record_native_system1_effort_change();
@@ -849,8 +862,9 @@ async fn run_conversation(
                         tracing::debug!(runtime_name, effort = ?requested, "Native effort confirmed");
                         runtime.checkpoint.effort = requested;
                         linkage.save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-                    }
-                    if send_agy_prompt && let RuntimeProcess::Agy(process) = &mut runtime.runtime {
+                    } else if send_agy_prompt
+                        && let RuntimeProcess::Agy(process) = &mut runtime.runtime
+                    {
                         runtime
                             .bridge
                             .publish_tools(step)
@@ -858,9 +872,14 @@ async fn run_conversation(
                             .map_err(input_rejection)?;
                         let resumed = !process.session_id().is_empty();
                         process
-                            .prepare_turn(cancellation.clone())
+                            .prepare_turn(native_model, requested.as_deref(), cancellation.clone())
                             .await
                             .map_err(input_rejection)?;
+                        runtime.checkpoint.format_version =
+                            Checkpoint::format_version_for(native_runtime);
+                        runtime.checkpoint.model.clone_from(model);
+                        runtime.checkpoint.cwd.clone_from(cwd);
+                        runtime.checkpoint.effort = requested;
                         let native_id = process.session_id();
                         if runtime.checkpoint.session_id != native_id {
                             runtime.checkpoint.session_id = native_id.to_owned();
@@ -940,7 +959,11 @@ async fn run_conversation(
             first_prompt = false;
         }
         runtime.checkpoint.input_count = messages.len();
-        runtime.checkpoint.input_prefix = input_prefix(&messages)?;
+        if agy {
+            runtime.checkpoint.input_prefix.clear();
+        } else {
+            runtime.checkpoint.input_prefix = input_prefix(&messages)?;
+        }
         drop(messages);
         let warn_agy = agy && !runtime.checkpoint_path.try_exists()?;
         runtime.foreground_idle = false;

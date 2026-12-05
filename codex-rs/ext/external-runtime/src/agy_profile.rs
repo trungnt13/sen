@@ -2,11 +2,9 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
-use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
 use std::fs;
-use std::io::BufReader;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
@@ -21,7 +19,6 @@ use std::path::PathBuf;
 
 pub(super) const HOME_DIR: &str = ".sen-home";
 const TOKEN_NAME: &str = "antigravity-oauth-token";
-const CLI_DIRS: [&str; 2] = [".gemini", "antigravity-cli"];
 
 pub(super) const LOGIN_DIRS: [(&str, u32); 3] = [
     (HOME_DIR, 0o077),
@@ -44,48 +41,42 @@ pub(super) fn clear_stale_login(workspace: &Path) -> Result<()> {
 }
 
 pub(super) fn link_native_login(home: &Path) -> Result<PrivateFile> {
+    #[cfg(unix)]
+    {
+        let native_home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .context("Antigravity requires the native login HOME on the SEN host")?;
+        let target = native_home.join(".gemini/antigravity-cli").join(TOKEN_NAME);
+        let login_error = "SEN needs a file-backed Antigravity login at ~/.gemini/antigravity-cli/antigravity-oauth-token on the SEN host";
+        ensure!(
+            fs::metadata(&target).context(login_error)?.is_file(),
+            "{login_error}"
+        );
+        let link = home.join(".gemini/antigravity-cli").join(TOKEN_NAME);
+        std::os::unix::fs::symlink(target, &link)
+            .context("linking the native Antigravity login")?;
+        Ok(PrivateFile(link))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home;
+        bail!("Antigravity supports Linux and macOS only")
+    }
+}
+
+pub(super) fn check_isolated_profile(home: &Path) -> Result<()> {
     let admin = match std::env::consts::OS {
         "macos" => "/Library/Application Support/Antigravity/admin_settings.json",
         "linux" => "/etc/antigravity/admin_settings.json",
         _ => bail!("Antigravity supports Linux and macOS only"),
     };
     ensure!(
-        !Path::new(admin).try_exists()?
-            && !std::env::vars_os().any(|(key, _)| {
-                let key = key.as_encoded_bytes();
-                key.starts_with(b"AGY_LLM_GATEWAY_")
-                    || matches!(
-                        key,
-                        b"ANTIGRAVITY_GEMINI_DIR"
-                            | b"ANTIGRAVITY_APP_DATA_DIR"
-                            | b"ANTIGRAVITY_CONFIG_REL_DIR"
-                    )
-            }),
-        "Antigravity enterprise or custom login settings are present"
+        !Path::new(admin).try_exists()?,
+        "Antigravity system settings apply outside the isolated SEN profile"
     );
-    let mut native = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .context("Antigravity requires the native login HOME on the SEN host")?;
-    let sign_in = "Open native agy on the SEN host and sign in to your personal Google account.";
-    for part in CLI_DIRS {
-        native.push(part);
-        ensure!(directory_exists(&native, /*mask*/ 0o022)?, "{sign_in}");
-    }
-    let target = native.join(TOKEN_NAME);
-    #[derive(Deserialize)]
-    struct LoginKind {
-        auth_method: String,
-    }
-    let file = open_owned_file(&target, /*mask*/ 0o077)?.context(sign_in)?;
-    let login: LoginKind = serde_json::from_reader(BufReader::new(file))
-        .context("invalid native Antigravity login")?;
-    ensure!(
-        login.auth_method == "consumer",
-        "Antigravity requires a file-backed personal login. {sign_in}"
-    );
-    let gemini = home.join(CLI_DIRS[0]);
-    let cli = gemini.join(CLI_DIRS[1]);
+    let gemini = home.join(".gemini");
+    let cli = gemini.join("antigravity-cli");
     let settings = read_config(&cli.join("settings.json"))?;
     ensure!(
         settings
@@ -110,15 +101,7 @@ pub(super) fn link_native_login(home: &Path) -> Result<PrivateFile> {
             }
         }
     }
-    #[cfg(unix)]
-    {
-        let link = cli.join(TOKEN_NAME);
-        std::os::unix::fs::symlink(target, &link)
-            .context("linking the native Antigravity login")?;
-        Ok(PrivateFile(link))
-    }
-    #[cfg(not(unix))]
-    bail!("Antigravity supports Linux and macOS only")
+    Ok(())
 }
 
 fn open_owned_file(path: &Path, mask: u32) -> Result<Option<fs::File>> {

@@ -15,6 +15,7 @@ use anyhow::ensure;
 use profile::HOME_DIR;
 use profile::LOGIN_DIRS;
 use profile::PrivateFile;
+use profile::check_isolated_profile;
 use profile::create_directory;
 use profile::directory_exists;
 use profile::link_native_login;
@@ -41,8 +42,6 @@ const WORKSPACE_DIRS: [(&str, u32); 4] = [
 
 pub struct AgyOptions {
     pub workspace: PathBuf,
-    pub model: String,
-    pub effort: Option<String>,
     pub conversation_id: Option<String>,
     pub system_instructions: String,
     pub mcp_server: Value,
@@ -50,8 +49,6 @@ pub struct AgyOptions {
 
 pub struct AgyRuntime {
     workspace: PathBuf,
-    model: String,
-    effort: String,
     conversation_id: String,
     prepared: Option<PreparedTurn>,
     agent: Option<PrivateFile>,
@@ -71,18 +68,6 @@ impl AgyRuntime {
 
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: AgyOptions) -> Result<Self> {
-        ensure!(
-            matches!(
-                options.model.as_str(),
-                "gemini-4-hydrogen" | "gemini-4-neon"
-            ),
-            "Unknown AGY model"
-        );
-        let effort = options.effort.unwrap_or_else(|| "medium".to_owned());
-        ensure!(
-            matches!(effort.as_str(), "low" | "medium" | "high" | "xhigh" | "max"),
-            "Unsupported AGY reasoning effort"
-        );
         if let Some(id) = &options.conversation_id {
             Uuid::parse_str(id).context("Invalid Antigravity print conversation ID")?;
         }
@@ -124,8 +109,6 @@ impl AgyRuntime {
         .context("writing the private Antigravity agent")?;
         Ok(Self {
             workspace,
-            model: options.model,
-            effort,
             conversation_id: options.conversation_id.unwrap_or_default(),
             agent: Some(agent),
             mcp_server: options.mcp_server,
@@ -142,7 +125,21 @@ impl AgyRuntime {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn prepare_turn(&mut self, cancel: CancellationToken) -> Result<()> {
+    pub async fn prepare_turn(
+        &mut self,
+        model: &str,
+        effort: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        ensure!(
+            matches!(model, "gemini-4-hydrogen" | "gemini-4-neon"),
+            "Unknown AGY model"
+        );
+        let effort = effort.unwrap_or("medium");
+        ensure!(
+            matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
+            "Unsupported AGY reasoning effort"
+        );
         ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
         ensure!(
             self.prepared.is_none(),
@@ -176,7 +173,9 @@ impl AgyRuntime {
             &serde_json::to_vec(&self.mcp_server)?,
         )
         .context("writing the private Antigravity MCP configuration")?;
-        let login = link_native_login(&self.workspace.join(HOME_DIR))?;
+        let home = self.workspace.join(HOME_DIR);
+        check_isolated_profile(&home)?;
+        let login = link_native_login(&home)?;
         loop {
             let mut command = isolated_command("agy", &self.workspace);
             pass_network_env(&mut command)?;
@@ -186,9 +185,9 @@ impl AgyRuntime {
                     "--agent",
                     AGENT_NAME,
                     "--model",
-                    &self.model,
+                    model,
                     "--effort",
-                    &self.effort,
+                    effort,
                     "--dangerously-skip-permissions",
                     "--disable-slash-commands",
                     "--input-format",
@@ -208,7 +207,7 @@ impl AgyRuntime {
             let started = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity turn was not submitted")),
-                id = self.confirm_init(&mut process) => id,
+                id = self.confirm_init(&mut process, model) => id,
             };
             match started {
                 Ok(Some(id)) => {
@@ -272,7 +271,11 @@ impl AgyRuntime {
     }
 
     #[tracing::instrument(skip_all)]
-    async fn confirm_init(&self, process: &mut ExternalProcess) -> Result<Option<String>> {
+    async fn confirm_init(
+        &self,
+        process: &mut ExternalProcess,
+        model: &str,
+    ) -> Result<Option<String>> {
         let frame = timeout(Duration::from_secs(/*secs*/ 60), process.frames.recv())
             .await
             .context("Antigravity print setup timed out")?
@@ -305,7 +308,7 @@ impl AgyRuntime {
         let init = &frame["init"];
         ensure!(
             init["permission_mode"] == "always-proceed"
-                && init["model"] == self.model
+                && init["model"] == model
                 && init["agent"] == AGENT_NAME
                 && init["cwd"]
                     .as_str()
