@@ -11,6 +11,9 @@ struct SkillFrontmatter {
     description: Option<String>,
     #[serde(default)]
     metadata: SkillFrontmatterMetadata,
+    // Keep an invalid fallback from rejecting an otherwise valid skill.
+    #[serde(default, rename = "disable-model-invocation")]
+    disable_model_invocation: Option<serde_yaml::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -25,6 +28,7 @@ pub struct ParsedSkillFrontmatter {
     pub name: String,
     pub description: String,
     pub short_description: Option<String>,
+    pub disable_model_invocation: Option<bool>,
 }
 
 /// Error produced while parsing or validating `SKILL.md` metadata.
@@ -88,6 +92,10 @@ pub fn parse_skill_frontmatter_metadata(
         name,
         description,
         short_description,
+        disable_model_invocation: parsed
+            .disable_model_invocation
+            .as_ref()
+            .and_then(serde_yaml::Value::as_bool),
     })
 }
 

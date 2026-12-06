@@ -5,6 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 use codex_file_system::ExecutorFileSystem;
+use codex_skills::SkillPolicy;
 use codex_skills::parse_skill_frontmatter_metadata;
 use codex_skills::parse_skill_metadata;
 use futures::StreamExt;
@@ -280,7 +281,10 @@ fn parse_root(
                     path: location.root.clone(),
                 }),
             dependencies: metadata.dependencies,
-            policy: metadata.policy,
+            policy: SkillPolicy::with_frontmatter_fallback(
+                metadata.policy,
+                parsed.disable_model_invocation,
+            ),
         });
     }
     let content = if let (Some(plugin), Some(mut files)) = (location.plugin, discovery.plugin) {
