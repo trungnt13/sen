@@ -9,6 +9,8 @@ use super::*;
 use codex_protocol::approvals::ElicitationAction;
 use codex_protocol::approvals::ElicitationRequest;
 use codex_protocol::approvals::ElicitationRequestEvent;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::ThreadSettingsOverrides;
 use core_test_support::responses::sse_completed;
 use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
@@ -61,26 +63,35 @@ async fn confirmation(test: &TestCodex) -> ElicitationRequestEvent {
     .await
 }
 
-#[test_case::test_case(""; "tools off")]
+#[test_case::test_case("", false; "tools off")]
 #[test_case::test_case(
-    r#"
+    r#"approval_policy = "on-request"
 [features]
 config_tools = true
 [[skills.config]]
 name = "match-settings-to-the-task"
 enabled = false
-"#; "skill disabled"
+"#, true; "skill disabled"
 )]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn settings_skill_respects_disabled_tools_and_skills(config: &str) -> Result<()> {
+async fn concurrency_hint_follows_config_tools_even_when_skill_is_disabled(
+    config: &str,
+    expect_hint: bool,
+) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session_with_config(config).await?;
     let mock = core_test_support::responses::mount_sse_once(&server, sse_completed("done")).await;
     test.submit_text_turn("Plan the review.").await?;
-    assert!(
-        !mock
-            .single_request()
-            .body_contains_text("match-settings-to-the-task")
+    let request = mock.single_request();
+    assert!(!request.body_contains_text("- match-settings-to-the-task"));
+    assert_eq!(
+        request.has_message_with_input_texts("developer", |texts| {
+            texts.iter().any(|text| {
+                text.starts_with("<multi_agent_guidance>")
+                    && text.contains("This limit is configurable. If the task would benefit from more slots or the user requests them, consult the match-settings-to-the-task skill if available.")
+            })
+        }),
+        expect_hint
     );
     Ok(())
 }
@@ -186,7 +197,7 @@ text({reasoning_effort, max_concurrent_subagents});"#),
     );
 
     let requests = mock.requests();
-    assert!(requests[0].body_contains_text("match-settings-to-the-task"));
+    assert!(requests[0].body_contains_text("- match-settings-to-the-task"));
     // The snapshot normalizes role instructions. Check the new count includes the lead.
     assert!(requests[1].body_contains_text("9 available concurrency slots"));
     insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(

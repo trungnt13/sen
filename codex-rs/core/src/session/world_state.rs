@@ -14,6 +14,7 @@ use crate::context::world_state::AppsInstructionsState;
 use crate::context::world_state::CollaborationModeState;
 use crate::context::world_state::CompactPermissionsState;
 use crate::context::world_state::ContextWindowGuidanceState;
+use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::ManagedDeveloperInstructionsState;
@@ -33,6 +34,8 @@ use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::format_agent_paths;
+use crate::mcp_tool_call::allows_mcp_elicitation;
+use crate::tools::handlers::ENVIRONMENT_INFO_TOOL_NAME;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_extension_api::WorldStateContributionInput;
 use codex_features::Feature;
@@ -429,7 +432,21 @@ impl Session {
         }
         if turn_context.config.include_environment_context {
             world_state.host_roster_reader = self.host_roster_reader(turn_context).cloned();
-            let current_date = if turn_context.config.include_environment_context_time {
+            let mode = if turn_context
+                .config
+                .features
+                .enabled(Feature::DeferEnvironmentContext)
+                && step_context
+                    .tool_router
+                    .exposes_tool(&ToolName::plain(ENVIRONMENT_INFO_TOOL_NAME))
+            {
+                EnvironmentContextMode::Roster
+            } else {
+                EnvironmentContextMode::Inline
+            };
+            let current_date = if mode == EnvironmentContextMode::Inline
+                && turn_context.config.include_environment_context_time
+            {
                 self.read_clock_for_context(turn_context, "environment_date")
                     .await?
                     .map(|current_time| {
@@ -455,6 +472,7 @@ impl Session {
                     &step_context.environments,
                     current_date,
                     /*mapping*/ None,
+                    mode,
                 )
                 .await?
                 .with_subagents(environment_subagents),
@@ -582,7 +600,16 @@ impl Session {
         } else {
             0
         };
-        world_state.add_section(MultiAgentGuidanceState(max_concurrency));
+        let can_change_concurrency = self.supports_subagent_limit_update(turn_context)
+            && allows_mcp_elicitation(step_context.settings.approval_policy())
+            && step_context
+                .extension_data
+                .get::<codex_skills_extension::ShowSettingsSkill>()
+                .is_some();
+        world_state.add_section(MultiAgentGuidanceState {
+            max_concurrency,
+            can_change_concurrency,
+        });
         let spawn_tool = match turn_context.multi_agent_version {
             MultiAgentVersion::Disabled | MultiAgentVersion::V1 => None,
             MultiAgentVersion::V2 | MultiAgentVersion::V3 => turn_context

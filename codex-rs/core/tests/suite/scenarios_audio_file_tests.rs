@@ -2,12 +2,12 @@
 
 use super::super::audio_duration_store::TestAudioDurationStore;
 use super::*;
+use codex_core::config::Constrained;
+use codex_core::context::AudioTranscriptProvider;
+use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::AudioReference;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::protocol::AskForApproval;
-use codex_protocol::protocol::ThreadHistoryMode;
-use codex_protocol::protocol::ThreadSettingsOverrides;
-use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::turn_input::TurnInputSubmission;
 use core_test_support::responses;
 use core_test_support::responses::mount_response_sequence;

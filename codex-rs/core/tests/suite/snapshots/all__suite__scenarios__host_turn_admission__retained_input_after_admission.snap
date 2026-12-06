@@ -18,8 +18,12 @@ Scenario: The admitted turn receives input retained after denial and interruptio
     <turn_aborted>
     The user interrupted the previous turn on purpose. Any running unified exec processes may still be runni...mands were aborted, they may have partially executed. [hash=8a46c957943b77f4]
     </turn_aborted>
-05:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+05:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 06:message/user:
     <ENVIRONMENT_CONTEXT>
 07:message/user:

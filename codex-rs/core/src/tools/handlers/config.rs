@@ -246,11 +246,7 @@ impl ToolExecutor<ToolInvocation> for ConfigTool {
             {
                 updatable.push(EFFORT);
             }
-            if can_confirm
-                && turn.multi_agent_version.uses_v2_runtime()
-                && runtime.supports_subagent_limit_update()
-                && session.host_turn_admission().is_none()
-            {
+            if can_confirm && session.supports_subagent_limit_update(turn) {
                 updatable.push(LIMIT);
             }
 

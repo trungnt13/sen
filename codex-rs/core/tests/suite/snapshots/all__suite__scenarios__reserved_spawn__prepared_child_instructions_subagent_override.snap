@@ -16,17 +16,16 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=0c37bcd85b078e4f):
-        - namespace/functions; hash=9ed376cb5471d2a4
+00:additional_tools/developer (2; hash=82a1cf40dca77902):
+        - namespace/functions; hash=14ba3a667eecd893
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
     Keep the custom base instructions.
-02:message/developer[2]:
+02:message/developer[3]:
     [01] Explain the reasoning behind your findings.
     [02] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
@@ -45,6 +44,10 @@ Settings:
         - ["gh", "pr", "check"]
         - ["cargo", "test"]
         </permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <multi_agent_mode>
     Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-ag...k for sub-agents, delegation, or parallel agent work. [hash=6e1e1baf5a87faf5]
@@ -74,14 +77,13 @@ Settings: relative to window 1
   prompt_cache_key: "<PROMPT_CACHE_KEY 2>"
   reasoning: {"context":"all_turns","effort":"medium"}
 -- request 3 (turn) --
-00:additional_tools/developer (1; hash=fe9802a872585d3d):
-        - namespace/functions; hash=00888e5943719c91
+00:additional_tools/developer (1; hash=4e1b03c507b85ff0):
+        - namespace/functions; hash=e2791cf3af5776aa
           - custom/exec
           - function/wait
-          - function/request_user_input
 01:message/developer:
     Keep the custom base instructions.
-02:message/developer[2]:
+02:message/developer[3]:
     [01] Report worker findings concisely.
     [02] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
@@ -100,6 +102,10 @@ Settings: relative to window 1
         - ["gh", "pr", "check"]
         - ["cargo", "test"]
         </permissions instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <multi_agent_mode>
     Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-ag...k for sub-agents, delegation, or parallel agent work. [hash=6e1e1baf5a87faf5]

@@ -13,6 +13,7 @@ Scenario: Code Mode forwards MCP text and image blocks to the model in their ori
     [02] <tools>
         Deferred tool namespaces:
         - mcp__rmcp: Use these tools to exercise the rmcp test server.
+        - message_user: Ask the user questions.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
