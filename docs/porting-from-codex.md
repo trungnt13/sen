@@ -526,15 +526,10 @@ Update setup-managed profiles for these three settings only after a supporting C
 - Recognize remote Desktop Side chats only by the complete shipped Desktop 26.1027.51404 developer block. Unknown wording keeps ordinary behavior. For fork prompt injection, recognize the complete shipped Side boundary at the start of its user message, alone or followed by a paragraph separator. Treat appended reference paragraphs as opaque context. Keep the signed Desktop bundle and API shapes. Handle model, effort, and tier through ordinary thread and turn settings.
 - `/side` and `/btw` use the upstream storage-aware lifecycle for GPT and Claude. Save and attach eligible workspace Side chats; otherwise keep them temporary. Cursor does not support Side. Preserve upstream navigation, saved-chat reopening, archive, and rename.
 - Side uses normal permissions and approvals, without extra question-only, non-mutating inspection, or explicit-mutation/escalation gates. In both boundary and developer instructions, keep inherited history reference-only, wait for a new request, prohibit subagents, and retain storage-specific attachment restrictions. Temporary Side cannot attach a worktree. Attached Side follows upstream workspace attachment rules.
-- In Side, `/sendlast [extra message]` sends the raw last completed assistant reply plus optional text as main user input. Add no prefix and change no navigation or settings. Atomically start or steer main. Reject, never truncate, complete items above 10,000 UTF-8 bytes. Require manual review on changes: items can exceed 1K tokens.
-- In idle Side, `/fork [name]` saves an independent ordinary conversation:
-  - No navigation, pairing changes, or automatic work. Copy available inherited context and Side history. After paginated main compacts, do not recover older raw entries outside model context.
-  - Persist current model/effort/tier through resume. Append durable ordinary-role context; never rewrite history.
-  - Default to `<main title> (fork)` or `Untitled (fork)`. Keep explicit names.
-  - Keep raw replay in memory only for temporary root forks. Normally append only new items. Copy retained history only on explicit save. Temporary chats stay pathless and unlisted until saved.
+- Keep temporary Side chats pathless and unlisted. Keep their inherited replay in memory and append only new items.
 - Remove `/parallel`. Existing saved parallel chats remain ordinary threads with unchanged IDs, history, permissions, and reference-only boundaries. Do not rewrite history, restore pairs, attach counterparts, or delete saved conversations.
 - Remove legacy `/parallel` display metadata readers and transcript trimming. Display canonical ordinary history for existing saved chats. Do not migrate, rewrite, or clean up personal metadata files.
-- Keep upstream Side lifecycle, attached workspace sides, and tab controls. Keep temporary Side restrictions and the `/sendlast` and non-navigating `/fork` exceptions above. Stock clients see ordinary threads through unchanged APIs. Files and explicit global config stay shared.
+- Keep upstream Side lifecycle, attached workspace sides, and tab controls. Stock clients see ordinary threads through unchanged APIs. Files and explicit global config stay shared.
 
 ### Recap session ID
 

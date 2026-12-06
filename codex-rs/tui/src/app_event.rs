@@ -70,12 +70,6 @@ use codex_protocol::models::ActivePermissionProfile;
 
 use crate::history_cell::HistoryCell;
 
-#[derive(Debug)]
-pub(crate) enum SideConversationAction {
-    SendLast { text: String },
-    Fork { name: Option<String> },
-}
-
 /// Global voice controls always apply to the one call's owner.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum VoiceControl {
@@ -569,10 +563,6 @@ pub(crate) enum AppEvent {
         parent: ThreadId,
         request: uuid::Uuid,
         result: Result<Box<crate::app_server_session::SidebarFork>, String>,
-    },
-
-    SideConversationAction {
-        action: SideConversationAction,
     },
 
     SideChatRemovalFinished {

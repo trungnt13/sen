@@ -290,7 +290,6 @@ mod server_version_notice;
 mod session_lifecycle;
 mod session_picker;
 mod side;
-mod side_actions;
 mod side_companion;
 mod side_focus;
 mod side_pane;

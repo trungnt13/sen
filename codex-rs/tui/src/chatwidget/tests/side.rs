@@ -393,6 +393,7 @@ async fn temporary_side_rejects_navigation_and_mutating_commands() {
         SlashCommand::New,
         SlashCommand::Clear,
         SlashCommand::Resume,
+        SlashCommand::Fork,
         SlashCommand::Worktree,
         SlashCommand::Compact,
         SlashCommand::Delete,
@@ -425,44 +426,6 @@ async fn temporary_side_rejects_navigation_and_mutating_commands() {
         assert!(op_rx.try_recv().is_err(), "{command:?}");
         assert!(!chat.bottom_pane.has_active_view(), "{command:?}");
     }
-
-    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.thread_id = Some(ThreadId::new());
-    chat.dispatch_command(SlashCommand::SendLast);
-    let errors = drain_insert_history(&mut rx);
-    assert!(lines_to_single_string(&errors[0]).contains("only available in Side"));
-    chat.set_side_conversation_active(/*active*/ true);
-    assert_eq!(chat.last_side_reply_markdown(), None);
-    chat.transcript.last_agent_markdown = Some("displayed reply".to_string());
-    chat.transcript.last_agent_source = Some("original reply".to_string());
-    assert_eq!(chat.last_side_reply_markdown(), Some("original reply"));
-
-    chat.dispatch_command(SlashCommand::Fork);
-    assert_matches!(
-        rx.try_recv(),
-        Ok(AppEvent::SideConversationAction {
-            action: crate::app_event::SideConversationAction::Fork { name: None },
-        })
-    );
-    chat.dispatch_command_with_args(SlashCommand::Fork, "saved chat".to_string(), Vec::new());
-    assert_matches!(rx.try_recv(), Ok(AppEvent::SideConversationAction {
-        action: crate::app_event::SideConversationAction::Fork { name: Some(name) },
-    }) if name == "saved chat");
-    chat.on_task_started();
-    chat.dispatch_command(SlashCommand::Fork);
-    let errors = drain_insert_history(&mut rx);
-    assert!(lines_to_single_string(&errors[0]).contains("disabled while a task is in progress"));
-    assert!(rx.try_recv().is_err());
-    chat.dispatch_command_with_args(
-        SlashCommand::SendLast,
-        "use this result".to_string(),
-        Vec::new(),
-    );
-    assert_matches!(rx.try_recv(), Ok(AppEvent::SideConversationAction {
-        action: crate::app_event::SideConversationAction::SendLast { text },
-    }) if text == "use this result");
-    assert!(op_rx.try_recv().is_err());
-    assert!(!chat.bottom_pane.has_active_view());
 }
 
 #[tokio::test]
