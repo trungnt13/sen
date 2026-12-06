@@ -47,8 +47,16 @@ fn save(path: &Path, mail: &Mailbox) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) async fn stage(session: &Session, result: &PendingAgentMessage) -> anyhow::Result<()> {
+pub(crate) async fn enqueue(
+    session: &Session,
+    result: PendingAgentMessage,
+    options: codex_protocol::turn_input::TurnStartOptions,
+) -> anyhow::Result<()> {
     if !result.is_terminal_result() || result.trigger_turn || result.id.is_none() {
+        session
+            .input_queue
+            .enqueue_mailbox_communication(result, options)
+            .await;
         return Ok(());
     }
     let (config, model) = session.config_and_model().await;
@@ -56,6 +64,10 @@ pub(crate) async fn stage(session: &Session, result: &PendingAgentMessage) -> an
         NativeRuntime::for_model(&model),
         Some((NativeRuntime::Agy, _))
     ) {
+        session
+            .input_queue
+            .enqueue_mailbox_communication(result, options)
+            .await;
         return Ok(());
     }
     let path = path(config.codex_home.as_path(), session);
@@ -63,10 +75,17 @@ pub(crate) async fn stage(session: &Session, result: &PendingAgentMessage) -> an
     if !local.messages.iter().any(|entry| entry.id == result.id) {
         local.messages.push(result.clone());
     }
-    if session.live_thread().is_some() {
-        save(&path, &merge(&local, read(&path)?))?;
-    }
-    Ok(())
+    let persisted = if session.live_thread().is_some() {
+        read(&path).and_then(|saved| save(&path, &merge(&local, saved)))
+    } else {
+        Ok(())
+    };
+    // A wait cannot offer a staged result before it enters the live wake queue.
+    session
+        .input_queue
+        .enqueue_mailbox_communication(result, options)
+        .await;
+    persisted
 }
 
 pub(super) async fn snapshot(session: &Session) -> anyhow::Result<Mailbox> {
@@ -107,10 +126,27 @@ pub(super) async fn reserve(session: &Session, ids: &[ResponseItemId]) -> anyhow
         local.offered.extend_from_slice(ids);
     }
     // The durable copy stays recoverable; the next wait must not wake for this offer.
-    session
-        .input_queue
-        .remove_delivered_agent_results(ids)
-        .await;
+    session.input_queue.remove_agent_results(ids).await;
+    Ok(())
+}
+
+pub(super) async fn release_unsent(
+    session: &Session,
+    ids: &[ResponseItemId],
+) -> anyhow::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let (config, _) = session.config_and_model().await;
+    let mut local = session.external_runtime.agy_mail.lock().await;
+    if session.live_thread().is_some() {
+        let path = path(config.codex_home.as_path(), session);
+        let mut saved = read(&path)?;
+        saved.offered.retain(|id| !ids.contains(id));
+        save(&path, &saved)?;
+    } else {
+        local.offered.retain(|id| !ids.contains(id));
+    }
     Ok(())
 }
 
@@ -130,7 +166,7 @@ fn merge(local: &Mailbox, mut saved: Mailbox) -> Mailbox {
     saved
 }
 
-pub(super) async fn confirm(
+pub(super) async fn archive_offers(
     session: &Session,
     turn: &TurnContext,
     offered: &[ResponseItemId],
@@ -173,9 +209,6 @@ pub(super) async fn confirm(
     }
     local.messages.retain(|message| !was_offered(message));
     local.offered.retain(|id| !offered.contains(id));
-    session
-        .input_queue
-        .remove_delivered_agent_results(offered)
-        .await;
+    session.input_queue.remove_agent_results(offered).await;
     Ok(recorded)
 }

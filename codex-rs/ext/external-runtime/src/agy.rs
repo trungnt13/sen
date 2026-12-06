@@ -49,6 +49,18 @@ pub struct AgyOptions {
     pub mcp_server: Value,
 }
 
+/// Cancellation stopped the Antigravity turn before any prompt write was attempted.
+#[derive(Debug)]
+pub struct AgyPromptNotSubmitted;
+
+impl std::fmt::Display for AgyPromptNotSubmitted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Antigravity turn was not submitted")
+    }
+}
+
+impl std::error::Error for AgyPromptNotSubmitted {}
+
 pub struct AgyRuntime {
     process: ExternalProcess,
     conversation_id: String,
@@ -194,7 +206,9 @@ impl AgyRuntime {
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
     ) -> Result<ExternalTurnOutcome> {
-        ensure!(!cancel.is_cancelled(), "Antigravity turn was not submitted");
+        if cancel.is_cancelled() {
+            return Err(AgyPromptNotSubmitted.into());
+        }
         let frame = prompt_frame(prompt)?;
         let mut guard = TurnGuard {
             pid: self.process.child.id(),
@@ -202,10 +216,20 @@ impl AgyRuntime {
             marker: self.process.marker.clone(),
             birth: self.process.birth,
         };
+        let mut write_attempted = false;
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity print turn interrupted")),
-            result = read_turn(&mut self.process, &self.conversation_id, frame, &events) => result,
+            _ = cancel.cancelled() => {
+                if write_attempted {
+                    Err(anyhow::anyhow!("Antigravity print turn interrupted"))
+                } else {
+                    Err(AgyPromptNotSubmitted.into())
+                }
+            }
+            result = async {
+                write_attempted = true;
+                read_turn(&mut self.process, &self.conversation_id, frame, &events).await
+            } => result,
         };
         if result.is_err() {
             self.process.kill().await;

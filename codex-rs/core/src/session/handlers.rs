@@ -191,12 +191,11 @@ pub async fn inter_agent_communication(
     start_options: codex_protocol::turn_input::TurnStartOptions,
 ) {
     let trigger_turn = communication.trigger_turn;
-    if let Err(err) = crate::external_runtime::agy_mail::stage(sess, &communication).await {
+    if let Err(err) =
+        crate::external_runtime::agy_mail::enqueue(sess, communication, start_options).await
+    {
         warn!(%err, "Could not persist AGY worker result");
     }
-    sess.input_queue
-        .enqueue_mailbox_communication(communication, start_options)
-        .await;
     crate::agent_communication::emit_agent_communication_receive(&sub_id);
     if trigger_turn
         || sess.features.enabled(Feature::WakeOnAgentMessages)

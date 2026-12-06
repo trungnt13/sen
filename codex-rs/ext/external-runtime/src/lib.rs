@@ -11,6 +11,7 @@ mod frames;
 mod process;
 
 pub use agy::AgyOptions;
+pub use agy::AgyPromptNotSubmitted;
 pub use agy::AgyRuntime;
 pub use claude::ClaudeOptions;
 pub use claude::ClaudeSession;

@@ -345,10 +345,7 @@ impl InputQueue {
             .any(|mail| predicate(&mail.communication))
     }
 
-    pub(crate) async fn remove_delivered_agent_results(
-        &self,
-        ids: &[codex_protocol::ResponseItemId],
-    ) {
+    pub(crate) async fn remove_agent_results(&self, ids: &[codex_protocol::ResponseItemId]) {
         self.mailbox_pending_mails.lock().await.retain(|entry| {
             !entry
                 .communication

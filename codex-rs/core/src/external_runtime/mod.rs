@@ -50,6 +50,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
+use codex_external_runtime::AgyPromptNotSubmitted;
 use codex_external_runtime::CursorEffortRejected;
 use codex_external_runtime::ExternalTurnFailure;
 use codex_external_runtime::NativeRunFailed;
@@ -398,7 +399,7 @@ async fn run_native_prompts(
     if agy {
         let uncertain = agy_mail::snapshot(session).await?.offered;
         if !uncertain.is_empty() {
-            agy_mail::confirm(session, turn, &uncertain).await?;
+            agy_mail::archive_offers(session, turn, &uncertain).await?;
             session.send_event(turn, EventMsg::Warning(WarningEvent {
                 message: "SEN could not confirm delivery of worker results to Antigravity. They are saved in SEN history and were not resent.".to_owned(),
             })).await;
@@ -1142,6 +1143,9 @@ async fn run_native_prompts(
                 result
             }
             Err(error) => {
+                if error.is::<AgyPromptNotSubmitted>() {
+                    agy_mail::release_unsent(session, &agy_mail_ids).await?;
+                }
                 if let Err(cleanup_error) = cleanup {
                     tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                 }
@@ -1187,7 +1191,7 @@ async fn run_native_prompts(
             if let Some(mailbox) = turn.extension_data.get::<AgyMailbox>() {
                 offered.extend(mailbox.offered());
             }
-            let recorded = agy_mail::confirm(session, turn, &offered).await?;
+            let recorded = agy_mail::archive_offers(session, turn, &offered).await?;
             if recorded != 0 {
                 runtime.checkpoint.input_count += recorded;
                 runtime
