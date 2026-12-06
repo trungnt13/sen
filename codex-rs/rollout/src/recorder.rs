@@ -28,6 +28,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::error;
 use tracing::info;
@@ -83,6 +84,7 @@ use codex_utils_path as path_utils;
 pub struct RolloutRecorder {
     tx: Sender<RolloutCmd>,
     writer_task: Arc<RolloutWriterTask>,
+    materialized: watch::Receiver<bool>,
     pub(crate) rollout_path: PathBuf,
 }
 
@@ -922,6 +924,8 @@ impl RolloutRecorder {
     ) -> std::io::Result<Self> {
         // Clone the cwd for the spawned task to collect git info asynchronously.
         let cwd = config.cwd().to_path_buf();
+        let (materialized_tx, materialized) =
+            watch::channel(matches!(&params, RolloutRecorderParams::Resume { .. }));
         let state = match params {
             RolloutRecorderParams::Create {
                 session_id,
@@ -1002,6 +1006,7 @@ impl RolloutRecorder {
                 RolloutWriterState {
                     writer: None,
                     deferred_creation: true,
+                    materialized: Some(materialized_tx),
                     pending_items: Vec::new(),
                     realtime_sync_pending: false,
                     #[cfg(unix)]
@@ -1019,6 +1024,7 @@ impl RolloutRecorder {
                 RolloutWriterState {
                     writer: Some(JsonlWriter { file }),
                     deferred_creation: false,
+                    materialized: None,
                     pending_items: Vec::new(),
                     realtime_sync_pending: false,
                     #[cfg(unix)]
@@ -1062,8 +1068,15 @@ impl RolloutRecorder {
         Ok(Self {
             tx,
             writer_task,
+            materialized,
             rollout_path,
         })
+    }
+
+    /// Becomes true once the initial rollout header and queued records are readable.
+    /// Closes without transitioning if the writer exits without saving.
+    pub fn watch_materialized(&self) -> watch::Receiver<bool> {
+        self.materialized.clone()
     }
 
     pub fn rollout_path(&self) -> &Path {
@@ -1768,6 +1781,7 @@ struct RolloutWriterState {
     writer: Option<JsonlWriter>,
     /// True until a newly created rollout is first materialized.
     deferred_creation: bool,
+    materialized: Option<watch::Sender<bool>>,
     pending_items: Vec<RolloutItem>,
     /// A sealed V1 event requires a disk barrier, even if background append drained its item.
     realtime_sync_pending: bool,
@@ -1916,6 +1930,9 @@ impl RolloutWriterState {
 
         if let Some(writer) = self.writer.as_mut() {
             writer.file.flush().await?;
+        }
+        if let Some(materialized) = self.materialized.take() {
+            materialized.send_replace(true);
         }
         Ok(())
     }

@@ -627,6 +627,20 @@ impl ThreadStateManager {
             .unwrap_or_default()
     }
 
+    pub(crate) async fn other_live_connection_ids(
+        &self,
+        creator: ConnectionId,
+    ) -> Vec<ConnectionId> {
+        self.state
+            .lock()
+            .await
+            .live_connections
+            .keys()
+            .copied()
+            .filter(|connection_id| *connection_id != creator)
+            .collect()
+    }
+
     pub(crate) async fn thread_state(&self, thread_id: ThreadId) -> Arc<Mutex<ThreadState>> {
         let mut state = self.state.lock().await;
         state.threads.entry(thread_id).or_default().state.clone()

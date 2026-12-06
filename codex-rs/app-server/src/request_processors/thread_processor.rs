@@ -1443,10 +1443,12 @@ impl ThreadRequestProcessor {
         let initial_config_warnings = Arc::clone(&self.initial_config_warnings);
         let outgoing = Arc::clone(&listener_task_context.outgoing);
         let error_request_id = request_id.clone();
+        let thread_list_state = Arc::clone(&self.thread_list_state_permit);
         let thread_start_task = async move {
             if let Err(error) = Self::thread_start_task(
                 listener_task_context,
                 thread_store,
+                thread_list_state,
                 config_manager,
                 request_id,
                 app_server_client_name,
@@ -1530,6 +1532,7 @@ impl ThreadRequestProcessor {
     async fn thread_start_task(
         listener_task_context: ListenerTaskContext,
         thread_store: Arc<dyn ThreadStore>,
+        thread_list_state: Arc<ThreadListState>,
         config_manager: ConfigManager,
         request_id: ConnectionRequestId,
         app_server_client_name: Option<String>,
@@ -1834,6 +1837,23 @@ impl ThreadRequestProcessor {
             /*has_in_progress_turn*/ false,
         );
 
+        let local_store = thread_store.as_any().downcast_ref::<LocalThreadStore>();
+        let saved_announcement = if !thread.ephemeral
+            && let Some(local_store) = local_store
+        {
+            local_store
+                .watch_rollout_materialized(thread_id)
+                .await
+                .map(|materialized| {
+                    (
+                        materialized,
+                        config_snapshot.cwd().clone(),
+                        config_snapshot.model_provider_id.clone(),
+                    )
+                })
+        } else {
+            None
+        };
         let sandbox = config_snapshot.sandbox_policy().into();
         let cwd = thread.cwd.clone();
         let active_permission_profile =
@@ -1862,6 +1882,13 @@ impl ThreadRequestProcessor {
             reasoning_effort: config_snapshot.reasoning_effort,
             multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
         };
+        let creator = request_id.connection_id;
+        // Non-local stores that create resumable threads synchronously need no local rollout wait.
+        let recipients = if !thread.ephemeral && local_store.is_none() {
+            &[]
+        } else {
+            std::slice::from_ref(&creator)
+        };
         let notif = thread_started_notification(thread);
         listener_task_context
             .outgoing
@@ -1874,12 +1901,73 @@ impl ThreadRequestProcessor {
 
         listener_task_context
             .outgoing
-            .send_server_notification(ServerNotification::ThreadStarted(notif))
+            .send_server_notification_to_connections(
+                recipients,
+                ServerNotification::ThreadStarted(notif),
+            )
             .instrument(tracing::info_span!(
                 "app_server.thread_start.notify_started",
                 otel.name = "app_server.thread_start.notify_started",
             ))
             .await;
+        if let Some((mut materialized, cwd, fallback_provider)) = saved_announcement {
+            let thread_store = Arc::downgrade(&thread_store);
+            let thread_manager = Arc::downgrade(&listener_task_context.thread_manager);
+            let outgoing = listener_task_context.outgoing;
+            let thread_state_manager = listener_task_context.thread_state_manager;
+            let thread_watch_manager = listener_task_context.thread_watch_manager;
+            tokio::spawn(async move {
+                if materialized.wait_for(|saved| *saved).await.is_err() {
+                    return;
+                }
+                let connection_ids = thread_state_manager
+                    .other_live_connection_ids(creator)
+                    .await;
+                if connection_ids.is_empty() {
+                    return;
+                }
+                let (Some(store), Some(manager)) =
+                    (thread_store.upgrade(), thread_manager.upgrade())
+                else {
+                    return;
+                };
+                // A rename or archive can materialize a draft before committing its metadata.
+                let Ok(_list_permit) = thread_list_state.acquire_exclusive().await else {
+                    return;
+                };
+                let Ok(stored) = store
+                    .read_thread(StoreReadThreadParams {
+                        thread_id,
+                        include_archived: false,
+                        include_history: false,
+                    })
+                    .await
+                else {
+                    return;
+                };
+                let Ok((mut thread, _)) =
+                    thread_from_stored_thread(stored, &fallback_provider, &cwd)
+                else {
+                    return;
+                };
+                if let Ok(loaded) = manager.get_thread(thread_id).await {
+                    apply_live_thread_settings(
+                        &mut thread,
+                        &loaded,
+                        &loaded.config_snapshot().await,
+                    );
+                }
+                thread.status = thread_watch_manager
+                    .loaded_status_for_thread(&thread.id)
+                    .await;
+                outgoing
+                    .send_server_notification_to_connections(
+                        &connection_ids,
+                        ServerNotification::ThreadStarted(thread_started_notification(thread)),
+                    )
+                    .await;
+            });
+        }
         session_telemetry.record_startup_phase(
             "thread_start_total",
             thread_start_started_at.elapsed(),

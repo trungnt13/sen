@@ -292,6 +292,15 @@ impl std::fmt::Debug for LocalThreadStore {
 }
 
 impl LocalThreadStore {
+    /// Observes the first successful rollout write without retaining the live recorder.
+    pub async fn watch_rollout_materialized(
+        &self,
+        thread_id: ThreadId,
+    ) -> Option<tokio::sync::watch::Receiver<bool>> {
+        let entries = self.live_recorders.lock().await;
+        Some(entries.get(&thread_id)?.recorder.watch_materialized())
+    }
+
     pub(crate) fn append_live_items(
         &self,
         params: AppendThreadItemsParams,

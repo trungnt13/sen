@@ -1094,6 +1094,7 @@ async fn writer_state_retries_write_error_before_reporting_flush_success() -> st
             file: tokio::fs::File::from_std(read_only_file),
         }),
         deferred_creation: false,
+        materialized: None,
         realtime_sync_pending: false,
         #[cfg(unix)]
         directories_to_sync: Vec::new(),
