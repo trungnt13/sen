@@ -51,7 +51,6 @@ pub enum SlashCommand {
     Btw,
     #[strum(serialize = "sendlast")]
     SendLast,
-    Sync,
     Copy,
     #[strum(serialize = "copyid")]
     CopyId,
@@ -157,7 +156,6 @@ impl SlashCommand {
             SlashCommand::MultiAgents => "switch between this session's subagents",
             SlashCommand::Side | SlashCommand::Btw => "start a side conversation",
             SlashCommand::SendLast => "send the last side reply to main with optional instructions",
-            SlashCommand::Sync => "replace side history with the latest main context",
             SlashCommand::Permissions => "choose what SEN is allowed to do",
             SlashCommand::Keymap => "remap TUI shortcuts",
             SlashCommand::Vim => "toggle Vim mode for the composer",
@@ -211,7 +209,6 @@ impl SlashCommand {
                 | SlashCommand::Side
                 | SlashCommand::Btw
                 | SlashCommand::SendLast
-                | SlashCommand::Sync
                 | SlashCommand::Resume
                 | SlashCommand::Rc
         )
@@ -223,7 +220,6 @@ impl SlashCommand {
             self,
             SlashCommand::Fork
                 | SlashCommand::SendLast
-                | SlashCommand::Sync
                 | SlashCommand::Copy
                 | SlashCommand::CopyId
                 | SlashCommand::Archive
@@ -286,7 +282,6 @@ impl SlashCommand {
             SlashCommand::New
             | SlashCommand::Delete
             | SlashCommand::Fork
-            | SlashCommand::Sync
             | SlashCommand::Worktree
             | SlashCommand::Init
             | SlashCommand::Compact

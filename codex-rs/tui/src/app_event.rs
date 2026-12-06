@@ -72,7 +72,6 @@ use crate::history_cell::HistoryCell;
 
 #[derive(Debug)]
 pub(crate) enum SideConversationAction {
-    Sync,
     SendLast { text: String },
     Fork { name: Option<String> },
 }

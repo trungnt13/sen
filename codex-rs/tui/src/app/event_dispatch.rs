@@ -3670,7 +3670,7 @@ impl App {
                 Box::pin(self.finish_side_creation(tui, app_server, parent, request, result)).await;
             }
             AppEvent::SideConversationAction { action } => {
-                Box::pin(self.apply_side_conversation_action(tui, app_server, action)).await?;
+                Box::pin(self.apply_side_conversation_action(app_server, action)).await?;
             }
             AppEvent::SideChatRemovalFinished { backend_id, target, request, action, result } => {
                 if backend_id == app_server.backend_id()

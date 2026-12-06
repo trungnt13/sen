@@ -1,4 +1,4 @@
-//! Preserve Side handoffs while refreshing context or saving independent forks.
+//! Forward Side replies to main and save independent forks.
 
 use super::*;
 use crate::app_event::SideConversationAction;
@@ -17,7 +17,6 @@ impl App {
     #[tracing::instrument(skip_all)]
     pub(super) async fn apply_side_conversation_action(
         &mut self,
-        tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
         action: SideConversationAction,
     ) -> Result<()> {
@@ -29,14 +28,11 @@ impl App {
                 .add_error_message("This command requires an active Side conversation.".into());
             return Ok(());
         };
-        if matches!(
-            action,
-            SideConversationAction::Sync | SideConversationAction::Fork { .. }
-        ) && self.active_turn_id_for_thread(thread_id).await.is_some()
+        if matches!(action, SideConversationAction::Fork { .. })
+            && self.active_turn_id_for_thread(thread_id).await.is_some()
         {
-            self.chat_widget.add_error_message(
-                "Wait for Side to finish before syncing or saving a fork.".into(),
-            );
+            self.chat_widget
+                .add_error_message("Wait for Side to finish before saving a fork.".into());
             return Ok(());
         }
         if self
@@ -105,96 +101,6 @@ impl App {
                     Err(error) => self
                         .chat_widget
                         .add_error_message(format!("Failed to send reply to main: {error}")),
-                }
-            }
-            SideConversationAction::Sync => {
-                let selected_profile = self.selected_server_profile(thread_id);
-                let mut fork = match app_server
-                    .sidebar_fork(
-                        self.local_settings.clone(),
-                        self.side_fork_config(),
-                        Some(self.chat_widget.session_workspace_roots().to_vec()),
-                        state.parent_thread_id,
-                        selected_profile,
-                        state.storage,
-                    )
-                    .await
-                {
-                    Ok(fork) => fork,
-                    Err(error) => {
-                        self.chat_widget.add_error_message(format!(
-                            "Failed to sync; the current conversation is unchanged: {error}"
-                        ));
-                        return Ok(());
-                    }
-                };
-                app_server.observe_sidebar_fork(&mut fork);
-                let storage = fork.storage;
-                let forked = fork.thread;
-                let replacement_id = forked.session.thread_id;
-                if let Err(error) = fork.boundary {
-                    self.discard_side_thread(app_server, replacement_id).await;
-                    self.chat_widget.add_error_message(format!(
-                        "Failed to prepare synced conversation: {error}"
-                    ));
-                    return Ok(());
-                }
-                if fork.inherited_profile
-                    && let Some(profile) = &forked.session.active_permission_profile
-                {
-                    self.threads
-                        .overview
-                        .selected_permission_profiles
-                        .insert(replacement_id, profile.id.clone());
-                }
-                {
-                    let channel = self.ensure_thread_channel(replacement_id);
-                    channel.backend_id = Some(app_server.backend_id());
-                    let mut store = channel.store.lock().await;
-                    Self::install_side_thread_snapshot(&mut store, forked.session, forked.turns);
-                }
-                let previous_storage = state.storage;
-                let mut state = state;
-                state.storage = storage;
-                let parent_thread_id = state.parent_thread_id;
-                self.threads.side_threads.insert(replacement_id, state);
-                self.upsert_agent_picker_thread(
-                    replacement_id,
-                    /*agent_nickname*/ None,
-                    /*agent_role*/ None,
-                    /*is_closed*/ false,
-                );
-                self.sync_agent_picker_thread(replacement_id);
-                self.threads
-                    .sidebars
-                    .entry(Some(parent_thread_id))
-                    .or_default()
-                    .chat_ready(replacement_id);
-                let result = self
-                    .select_agent_thread(tui, app_server, replacement_id)
-                    .await;
-                if result.is_ok() && self.current_displayed_thread_id() == Some(replacement_id) {
-                    self.discard_side_thread_in_background(app_server, thread_id)
-                        .await;
-                    self.sync_side_thread_ui();
-                    let message = match previous_storage {
-                        crate::app_server_session::SideChatStorage::Temporary => {
-                            "Synced with main; previous Side history was discarded."
-                        }
-                        crate::app_server_session::SideChatStorage::Attached => {
-                            "Synced with main; the previous Side chat remains saved."
-                        }
-                    };
-                    self.chat_widget
-                        .add_info_message(message.into(), /*hint*/ None);
-                } else {
-                    // Keep the old view until the replacement is usable.
-                    self.select_agent_thread(tui, app_server, thread_id).await?;
-                    self.discard_side_thread(app_server, replacement_id).await;
-                    self.sync_side_thread_ui();
-                    self.chat_widget.add_error_message(format!(
-                        "Failed to open synced conversation: {result:?}"
-                    ));
                 }
             }
             SideConversationAction::Fork { name } => {

@@ -428,11 +428,9 @@ async fn temporary_side_rejects_navigation_and_mutating_commands() {
 
     let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    for command in [SlashCommand::SendLast, SlashCommand::Sync] {
-        chat.dispatch_command(command);
-        let errors = drain_insert_history(&mut rx);
-        assert!(lines_to_single_string(&errors[0]).contains("only available in Side"));
-    }
+    chat.dispatch_command(SlashCommand::SendLast);
+    let errors = drain_insert_history(&mut rx);
+    assert!(lines_to_single_string(&errors[0]).contains("only available in Side"));
     chat.set_side_conversation_active(/*active*/ true);
     assert_eq!(chat.last_side_reply_markdown(), None);
     chat.transcript.last_agent_markdown = Some("displayed reply".to_string());
@@ -450,27 +448,11 @@ async fn temporary_side_rejects_navigation_and_mutating_commands() {
     assert_matches!(rx.try_recv(), Ok(AppEvent::SideConversationAction {
         action: crate::app_event::SideConversationAction::Fork { name: Some(name) },
     }) if name == "saved chat");
-    chat.dispatch_command(SlashCommand::Sync);
-    assert_matches!(
-        rx.try_recv(),
-        Ok(AppEvent::SideConversationAction {
-            action: crate::app_event::SideConversationAction::Sync,
-        })
-    );
-    chat.dispatch_command_with_args(SlashCommand::Sync, "unexpected".to_string(), Vec::new());
-    let errors = drain_insert_history(&mut rx);
-    assert!(lines_to_single_string(&errors[0]).contains("Usage: /sync"));
-    assert!(rx.try_recv().is_err());
-
     chat.on_task_started();
-    for command in [SlashCommand::Fork, SlashCommand::Sync] {
-        chat.dispatch_command(command);
-        let errors = drain_insert_history(&mut rx);
-        assert!(
-            lines_to_single_string(&errors[0]).contains("disabled while a task is in progress")
-        );
-        assert!(rx.try_recv().is_err());
-    }
+    chat.dispatch_command(SlashCommand::Fork);
+    let errors = drain_insert_history(&mut rx);
+    assert!(lines_to_single_string(&errors[0]).contains("disabled while a task is in progress"));
+    assert!(rx.try_recv().is_err());
     chat.dispatch_command_with_args(
         SlashCommand::SendLast,
         "use this result".to_string(),

@@ -355,7 +355,6 @@ mod tests {
                 SlashCommand::Fork,
                 SlashCommand::Agents,
                 SlashCommand::SendLast,
-                SlashCommand::Sync,
                 SlashCommand::Copy,
                 SlashCommand::CopyId,
                 SlashCommand::Export,

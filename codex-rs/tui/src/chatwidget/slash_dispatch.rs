@@ -527,11 +527,6 @@ impl ChatWidget {
                     },
                 });
             }
-            SlashCommand::Sync => {
-                self.app_event_tx.send(AppEvent::SideConversationAction {
-                    action: SideConversationAction::Sync,
-                });
-            }
             SlashCommand::Side | SlashCommand::Btw => {
                 self.request_empty_side_conversation(cmd);
             }
@@ -1119,11 +1114,6 @@ impl ChatWidget {
                     action: SideConversationAction::SendLast { text: args },
                 });
             }
-            SlashCommand::Sync if !trimmed.is_empty() => {
-                self.add_error_message(
-                    "Usage: /sync (replaces side history with main context)".to_string(),
-                );
-            }
             SlashCommand::Plan if !trimmed.is_empty() => {
                 let plan_available = self.apply_plan_slash_command();
                 let mut user_message = self.prepared_inline_user_message(
@@ -1517,7 +1507,6 @@ impl ChatWidget {
             | SlashCommand::Side
             | SlashCommand::Btw
             | SlashCommand::SendLast
-            | SlashCommand::Sync
             | SlashCommand::Keymap
             | SlashCommand::Agents
             | SlashCommand::MultiAgents
@@ -1542,9 +1531,7 @@ impl ChatWidget {
     }
 
     fn ensure_slash_command_allowed_in_side_conversation(&mut self, cmd: SlashCommand) -> bool {
-        if !self.active_side_conversation
-            && matches!(cmd, SlashCommand::SendLast | SlashCommand::Sync)
-        {
+        if !self.active_side_conversation && cmd == SlashCommand::SendLast {
             self.add_error_message(format!("'/{}' is only available in Side.", cmd.command()));
             self.bottom_pane.drain_pending_submission_state();
             return false;
