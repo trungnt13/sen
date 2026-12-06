@@ -296,6 +296,26 @@ async fn run_conversation(
     input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
+    let mut unsubmitted_mail = Vec::new();
+    let result =
+        run_native_prompts(session, turn, input, cancellation, &mut unsubmitted_mail).await;
+    if !unsubmitted_mail.is_empty() {
+        session
+            .input_queue
+            .restore_native_start_mail(unsubmitted_mail)
+            .await;
+    }
+    result
+}
+
+#[tracing::instrument(skip_all)]
+async fn run_native_prompts(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    input: &mut Vec<TurnInput>,
+    cancellation: &CancellationToken,
+    unsubmitted_mail: &mut Vec<crate::PendingAgentMessage>,
+) -> anyhow::Result<Option<String>> {
     let settings = &turn.initial_settings;
     let (native_runtime, _) = NativeRuntime::for_model(&settings.model_info.slug)
         .context("not a native runtime model")?;
@@ -393,6 +413,17 @@ async fn run_conversation(
                 .get_pending_input(&session.active_turn)
                 .await;
             input.extend(materialize_native_inputs(session, turn, pending));
+        } else if first_prompt {
+            *unsubmitted_mail = session
+                .input_queue
+                .take_native_start_mail(&session.active_turn, &turn.sub_id)
+                .await;
+            input.extend(
+                unsubmitted_mail
+                    .iter()
+                    .cloned()
+                    .map(TurnInput::InterAgentCommunication),
+            );
         }
         if page_context != codex_config::PageContextPolicy::Inherit {
             let history = session.clone_history().await;
@@ -895,6 +926,7 @@ async fn run_conversation(
             ))
             .await?;
         }
+        unsubmitted_mail.clear();
         for item in input.drain(..) {
             // Reject native setup or effort changes before recording input for later delivery.
             record_pending_input(
@@ -1050,10 +1082,15 @@ async fn run_conversation(
             }
         }
         stream.activity.close(session, turn).await?;
-        if native_runtime != NativeRuntime::ClaudeCode
-            && let Some(text) = cursor::complete_cursor_message(session, turn, &mut stream).await?
-        {
-            last_message = Some(text);
+        if native_runtime != NativeRuntime::ClaudeCode {
+            if result.as_ref().is_ok_and(|outcome| {
+                outcome.result.is_some() && !outcome.interrupted && outcome.failure.is_none()
+            }) {
+                stream.phase = Some(codex_protocol::models::MessagePhase::FinalAnswer);
+            }
+            if let Some(text) = cursor::complete_cursor_message(session, turn, &mut stream).await? {
+                last_message = Some(text);
+            }
         }
         let cleanup = runtime.bridge.clear_turn().await;
         let outcome = match result {
@@ -1092,7 +1129,7 @@ async fn run_conversation(
                 "Claude did not submit all recorded steering messages; explicit recovery is required"
             );
         }
-        complete_response(
+        let final_answer = complete_response(
             session,
             turn,
             runtime,
@@ -1102,14 +1139,11 @@ async fn run_conversation(
             /*generation*/ None,
         )
         .await?;
+        last_message = final_answer.or(last_message);
         drop(lease);
-        session
-            .input_queue
-            .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
-            .await;
         let (pending, _) = session
             .input_queue
-            .get_pending_input(&session.active_turn)
+            .get_pending_native_input(&session.active_turn)
             .await;
         if pending.is_empty() {
             return Ok(last_message);
