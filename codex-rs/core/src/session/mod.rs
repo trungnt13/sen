@@ -763,7 +763,6 @@ impl Session {
         &self,
         turn: &TurnContext,
     ) -> anyhow::Result<AbsolutePathBuf> {
-        let config = &turn.config;
         let environments = turn.initial_environments.refresh_readiness();
         let environment = environments
             .resolve_env(/*target*/ None)
@@ -781,23 +780,6 @@ impl Session {
             turn.initial_settings.approval_policy() == AskForApproval::Never
                 && environment.permission_profile() == &PermissionProfile::Disabled,
             "Antigravity requires explicit Full Access"
-        );
-        let layers = &config.config_layer_stack;
-        anyhow::ensure!(
-            layers.requirements_toml().is_empty()
-                && !layers.layers_low_to_high().any(|layer| {
-                    matches!(
-                        layer.name,
-                        ConfigLayerSource::Mdm { .. }
-                            | ConfigLayerSource::EnterpriseManaged { .. }
-                            | ConfigLayerSource::LegacyManagedConfigTomlFromFile { .. }
-                            | ConfigLayerSource::LegacyManagedConfigTomlFromMdm
-                    ) && layer
-                        .config
-                        .as_table()
-                        .is_some_and(|table| !table.is_empty())
-                }),
-            "Antigravity cannot run with managed configuration or requirements"
         );
         let cwd = environment.selection.cwd.to_abs_path()?;
         Ok(AbsolutePathBuf::try_from(
