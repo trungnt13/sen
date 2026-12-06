@@ -1,6 +1,5 @@
 //! Thread-scoped lifecycle for the official CLI's native conversation and tools.
 mod activity;
-pub(crate) mod agy_mail;
 mod bridge;
 mod completion;
 mod context;
@@ -11,7 +10,6 @@ mod cursor;
 mod cursor_mail;
 mod cursor_resume;
 pub(crate) use cursor_mail::CursorMailbox;
-pub(crate) use cursor_mail::NativeMailboxWake;
 mod deletion;
 mod events;
 mod fork;
@@ -19,7 +17,6 @@ mod input;
 mod messages;
 mod portable;
 mod state;
-use bridge::AgyMailbox;
 use bridge::ExternalMessageBridge;
 use cursor::record_cursor_frame;
 pub(crate) use cursor_resume::admit as admit_cursor_resume;
@@ -50,7 +47,6 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
-use codex_external_runtime::AgyPromptNotSubmitted;
 use codex_external_runtime::CursorEffortRejected;
 use codex_external_runtime::ExternalTurnFailure;
 use codex_external_runtime::NativeRunFailed;
@@ -396,15 +392,6 @@ async fn run_native_prompts(
     let mut decision_effort: Option<ReasoningEffort> = None;
     let mut decision_eligible = false;
     let mut last_message = None;
-    if agy {
-        let uncertain = agy_mail::snapshot(session).await?.offered;
-        if !uncertain.is_empty() {
-            agy_mail::archive_offers(session, turn, &uncertain).await?;
-            session.send_event(turn, EventMsg::Warning(WarningEvent {
-                message: "SEN could not confirm delivery of worker results to Antigravity. They are saved in SEN history and were not resent.".to_owned(),
-            })).await;
-        }
-    }
     loop {
         if cancellation.is_cancelled() {
             bail!("turn interrupted");
@@ -437,26 +424,6 @@ async fn run_native_prompts(
                     .cloned()
                     .map(TurnInput::InterAgentCommunication),
             );
-        }
-        let pending_agy_mail = if agy {
-            agy_mail::pending(session).await?
-        } else {
-            Vec::new()
-        };
-        let agy_mail_ids = pending_agy_mail
-            .iter()
-            .filter_map(|mail| mail.id.clone())
-            .collect::<Vec<_>>();
-        let agy_mail_items = pending_agy_mail
-            .iter()
-            .map(crate::PendingAgentMessage::to_model_input_item)
-            .collect::<Vec<_>>();
-        let agy_mail_messages = input_messages(&agy_mail_items)?;
-        if agy {
-            input.retain(|entry| {
-                !matches!(entry, TurnInput::InterAgentCommunication(mail)
-                if mail.id.as_ref().is_some_and(|id| agy_mail_ids.contains(id)))
-            });
         }
         if page_context != codex_config::PageContextPolicy::Inherit {
             let history = session.clone_history().await;
@@ -667,7 +634,6 @@ async fn run_native_prompts(
                 );
             }
             if input.is_empty()
-                && agy_mail_messages.is_empty()
                 && messages[checkpoint.input_count..]
                     .iter()
                     .all(|message| message.as_str().is_some_and(|text| text.trim().is_empty()))
@@ -824,7 +790,6 @@ async fn run_native_prompts(
             let decision_eligible = &mut decision_eligible;
             let cwd = &cwd;
             let model = &settings.model_info.slug;
-            let agy_mail_messages = &agy_mail_messages;
             let admit = move |context_items: &[ResponseItem], injections: &[ResponseItem]| {
                 let generated = input_messages(context_items.iter().chain(injections));
                 async move {
@@ -851,7 +816,6 @@ async fn run_native_prompts(
                         )?;
                     }
                     messages.extend(generated);
-                    messages.extend_from_slice(agy_mail_messages);
                     validate_pending_prompt(
                         session,
                         &messages[runtime.checkpoint.input_count..],
@@ -979,7 +943,6 @@ async fn run_native_prompts(
         let messages = input_messages(history.raw_items())?;
         drop(history);
         let mut pending_messages = messages[runtime.checkpoint.input_count..].to_vec();
-        pending_messages.extend(agy_mail_messages);
         let mut prompt = prompt_content(&pending_messages)?;
         if matches!(&prompt, codex_external_runtime::Prompt::Text(text) if text.trim().is_empty()) {
             return Ok(last_message);
@@ -989,10 +952,6 @@ async fn run_native_prompts(
             prompt = prompt_content(&pending_messages)?;
         }
         drop(pending_messages);
-        if agy {
-            turn.extension_data
-                .insert(AgyMailbox::new(agy_mail_ids.clone()));
-        }
         if needs_binding || native_runtime != NativeRuntime::ClaudeCode {
             runtime
                 .bridge
@@ -1053,9 +1012,6 @@ async fn run_native_prompts(
         if native_runtime == NativeRuntime::CursorAgent {
             turn.extension_data
                 .insert(CursorMailbox::new(runtime.checkpoint.input_count));
-        }
-        if agy {
-            agy_mail::reserve(session, &agy_mail_ids).await?;
         }
         let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
         let mut stream = events::MessageStream::default();
@@ -1143,9 +1099,6 @@ async fn run_native_prompts(
                 result
             }
             Err(error) => {
-                if error.is::<AgyPromptNotSubmitted>() {
-                    agy_mail::release_unsent(session, &agy_mail_ids).await?;
-                }
                 if let Err(cleanup_error) = cleanup {
                     tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                 }
@@ -1186,19 +1139,6 @@ async fn run_native_prompts(
             /*generation*/ None,
         )
         .await?;
-        if agy {
-            let mut offered = agy_mail_ids;
-            if let Some(mailbox) = turn.extension_data.get::<AgyMailbox>() {
-                offered.extend(mailbox.offered());
-            }
-            let recorded = agy_mail::archive_offers(session, turn, &offered).await?;
-            if recorded != 0 {
-                runtime.checkpoint.input_count += recorded;
-                runtime
-                    .linkage
-                    .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-            }
-        }
         last_message = final_answer.or(last_message);
         drop(lease);
         let (pending, _) = session

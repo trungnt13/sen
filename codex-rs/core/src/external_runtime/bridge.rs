@@ -34,7 +34,6 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::NativeMailboxWake;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::ToolPayload;
@@ -42,12 +41,8 @@ use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::turn_diff_tracker::TurnDiffTracker;
 
-#[path = "agy_tool_mail.rs"]
-mod agy_tool_mail;
 #[path = "bridge_mcp.rs"]
 mod mcp;
-
-pub(super) use agy_tool_mail::AgyMailbox;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 // Claude can echo text in both message content and structured tool output.
@@ -257,14 +252,6 @@ impl ExternalMessageBridge {
         let mut turn = self.state.turn.lock().await;
         if turn.is_some() {
             bail!("Native messaging bridge already has an active turn");
-        }
-        if matches!(
-            self.state.runtime,
-            NativeRuntime::CursorAgent | NativeRuntime::Agy
-        ) {
-            step.turn
-                .extension_data
-                .insert(NativeMailboxWake::default());
         }
         let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
         let worker = session.services.code_mode_service.start_turn_worker(
@@ -793,30 +780,12 @@ async fn invoke_message_tool(
     session
         .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
         .await;
-    if !turn.cancel.is_cancelled()
-        && step
-            .turn
-            .extension_data
-            .get::<NativeMailboxWake>()
-            .is_some_and(|wake| wake.take_wake())
+    if let Some(mailbox) = step.turn.extension_data.get::<super::CursorMailbox>()
+        && mailbox.take_wake()
+        && !turn.cancel.is_cancelled()
     {
-        match native_runtime {
-            NativeRuntime::CursorAgent => {
-                if let Some(mailbox) = step.turn.extension_data.get::<super::CursorMailbox>() {
-                    mailbox.append(&session, &step.turn, &mut body).await?;
-                    return bounded_tool_response(&body);
-                }
-            }
-            NativeRuntime::Agy => {
-                if let Some(mailbox) = step.turn.extension_data.get::<AgyMailbox>()
-                    && let Some(response) =
-                        mailbox.append(&session, &turn.cancel, &mut body).await?
-                {
-                    return Ok(response);
-                }
-            }
-            NativeRuntime::ClaudeCode => {}
-        }
+        mailbox.append(&session, &step.turn, &mut body).await?;
+        return bounded_tool_response(&body);
     }
     Ok(response)
 }
