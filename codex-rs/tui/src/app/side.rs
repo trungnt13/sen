@@ -788,16 +788,6 @@ impl App {
 
     pub(super) fn side_fork_config(&self) -> Config {
         let mut fork_config = self.current_thread_fork_config();
-        if let Some(effort) = &self.config.side_reasoning_effort {
-            fork_config.model_reasoning_effort = Some(effort.clone());
-        }
-        if let Some(tier) = &self.config.side_service_tier {
-            fork_config.service_tier = Some(
-                codex_protocol::config_types::ServiceTier::from_request_value(tier)
-                    .map(|tier| tier.request_value().to_string())
-                    .unwrap_or_else(|| tier.clone()),
-            );
-        }
         fork_config.daybreak_enabled = false;
         fork_config.side_prompt = self.config.side_prompt.clone();
         fork_config

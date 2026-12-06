@@ -1554,7 +1554,6 @@ impl ThreadRequestProcessor {
     ) -> Result<(), JSONRPCErrorError> {
         let thread_start_started_at = std::time::Instant::now();
         let side_instructions = typesafe_overrides.developer_instructions.clone();
-        let side_inherited_tier = typesafe_overrides.service_tier.clone();
         let requested_cwd = typesafe_overrides.cwd.clone();
         let mut config = config_manager
             .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
@@ -1689,20 +1688,12 @@ impl ThreadRequestProcessor {
         if !selected_capability_roots.is_empty() {
             thread_extension_init.insert(selected_capability_roots);
         }
-        let mut side_settings_initialization = super::desktop_side::apply_defaults(
+        let _ = super::desktop_side::apply_instructions(
             side_instructions.as_deref(),
             &mut config,
             &mut thread_source,
             super::desktop_side::SideOrigin::Start,
         );
-        if let Some(initialization) = side_settings_initialization.as_mut()
-            && let Some(tier) = &side_inherited_tier
-        {
-            initialization.inherited_tier = tier.clone();
-        }
-        let side_startup_tier = side_settings_initialization
-            .as_ref()
-            .and(config.service_tier.clone());
         super::app_context_filter::apply(&mut config);
         let mut start_options = StartThreadOptions::new(config);
         let reserved_thread_id = if start_options.config.ephemeral {
@@ -1792,25 +1783,13 @@ impl ThreadRequestProcessor {
         .await?;
 
         let instruction_sources = thread.legacy_instruction_sources().await;
-        let (config_snapshot, selected_service_tier) = thread
-            .resume_config_snapshot()
+        let config_snapshot = thread
+            .config_snapshot()
             .instrument(tracing::info_span!(
                 "app_server.thread_start.config_snapshot",
                 otel.name = "app_server.thread_start.config_snapshot",
             ))
             .await;
-        listener_task_context
-            .thread_state_manager
-            .thread_state(thread_id)
-            .await
-            .lock()
-            .await
-            .side_settings_initialization =
-            super::desktop_side::SideSettingsInitialization::after_startup(
-                side_settings_initialization,
-                side_startup_tier.as_deref(),
-                selected_service_tier.as_deref(),
-            );
         let mut thread = build_thread_from_loaded_snapshot(&thread, &config_snapshot)?;
         thread.project_id = project_id.clone();
         thread.daybreak_enabled = daybreak_enabled;
@@ -6153,15 +6132,12 @@ impl ThreadRequestProcessor {
             .await?
         };
 
-        let side_settings_initialization = super::desktop_side::apply_defaults(
+        let pending_side_prompt = super::desktop_side::apply_instructions(
             side_instructions.as_deref(),
             &mut options.config,
             &mut thread_source,
             super::desktop_side::SideOrigin::Fork,
         );
-        let side_startup_tier = side_settings_initialization
-            .as_ref()
-            .and(options.config.service_tier.clone());
         let fork_options = StartThreadOptions {
             attached_thread: attach_to_source,
             fork_source_provider: Some(source_thread.model_provider.clone()),
@@ -6288,7 +6264,7 @@ impl ThreadRequestProcessor {
             "thread",
         );
 
-        let (config_snapshot, selected_service_tier) = forked_thread.resume_config_snapshot().await;
+        let config_snapshot = forked_thread.config_snapshot().await;
 
         // Persistent forks materialize their own rollout. Ephemeral forks keep their replay in memory.
         let (mut thread, mut token_usage_turn_id) = if session_configured.rollout_path.is_some() {
@@ -6406,17 +6382,14 @@ impl ThreadRequestProcessor {
         };
 
         let notif = thread_started_notification(thread);
-        self.thread_state_manager
-            .thread_state(thread_id)
-            .await
-            .lock()
-            .await
-            .side_settings_initialization =
-            super::desktop_side::SideSettingsInitialization::after_startup(
-                side_settings_initialization,
-                side_startup_tier.as_deref(),
-                selected_service_tier.as_deref(),
-            );
+        if let Some(prompt) = pending_side_prompt {
+            self.thread_state_manager
+                .thread_state(thread_id)
+                .await
+                .lock()
+                .await
+                .pending_desktop_side_prompt = Some(prompt);
+        }
         let connection_id = request_id.connection_id;
         self.outgoing
             .send_response_with_thread_originator(request_id, response, thread_originator)

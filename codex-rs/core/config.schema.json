@@ -10122,13 +10122,6 @@
       "description": "Adds default instructions to temporary sides without replacing their built-in boundaries.",
       "type": "string"
     },
-    "side_reasoning_effort": {
-      "$ref": "#/definitions/ReasoningEffort"
-    },
-    "side_service_tier": {
-      "description": "Overrides the parent service tier for temporary side conversations.",
-      "type": "string"
-    },
     "skills": {
       "allOf": [
         {

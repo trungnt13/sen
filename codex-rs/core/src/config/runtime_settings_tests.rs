@@ -822,8 +822,6 @@ async fn runtime_config_defaults_model_availability_nux() {
 #[tokio::test]
 async fn runtime_config_uses_tui_raw_output_mode() {
     let toml = r#"
-        side_reasoning_effort = "low"
-
         [tui]
         raw_output_mode = true
         multiline_enter = true
@@ -839,7 +837,6 @@ async fn runtime_config_uses_tui_raw_output_mode() {
         .await
         .expect("load config");
 
-    assert_eq!(cfg.side_reasoning_effort, Some(ReasoningEffort::Low));
     assert!(cfg.tui_raw_output_mode);
     assert!(cfg.tui_multiline_enter);
     assert_eq!(
