@@ -162,7 +162,7 @@ fn model_provider_from_proto(
     }
     let id = provider.id;
     let wire_api = match (id.as_str(), proto::WireApi::try_from(provider.wire_api)) {
-        (GEMINI_PROVIDER_ID, _) => WireApi::GeminiInteractions,
+        (GEMINI_PROVIDER_ID, Ok(_)) => WireApi::GeminiInteractions,
         (_, Ok(proto::WireApi::Responses)) => WireApi::Responses,
         (_, Ok(proto::WireApi::ChatCompletions)) => WireApi::ChatCompletions,
         (_, Ok(proto::WireApi::GeminiInteractions)) => {

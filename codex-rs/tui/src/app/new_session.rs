@@ -7,6 +7,7 @@ use super::*;
 use crate::app_server_session::StartupLaunchChoices;
 use crate::app_server_session::launch_value;
 use crate::local_settings::LocalSettings;
+use codex_model_provider_info::GEMINI_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 
 pub(crate) fn has_launch_setting(
@@ -43,10 +44,19 @@ pub(super) fn overlay_model_providers(
         let built_in =
             codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None);
         for (id, definition) in providers {
-            if !built_in.contains_key(id)
-                && let Ok(mut provider) =
-                    serde_json::from_value::<ModelProviderInfo>(definition.clone())
+            if built_in.contains_key(id) {
+                continue;
+            }
+            let mut definition = definition.clone();
+            // Older SEN servers include the retired value in config/read.
+            if id == GEMINI_PROVIDER_ID
+                && let Some(fields) = definition.as_object_mut()
+                && fields.get("wire_api").and_then(serde_json::Value::as_str)
+                    == Some("gemini_interactions")
             {
+                fields.remove("wire_api");
+            }
+            if let Ok(mut provider) = serde_json::from_value::<ModelProviderInfo>(definition) {
                 provider.wire_api = provider.wire_api.for_provider(id);
                 config.model_providers.insert(id.clone(), provider);
             }
