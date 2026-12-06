@@ -253,6 +253,15 @@ impl LiveTurn {
 }
 
 impl Session {
+    pub(crate) fn supports_subagent_limit_update(&self, turn: &TurnContext) -> bool {
+        turn.multi_agent_version.uses_v2_runtime()
+            && self
+                .services
+                .local_agent_runtime
+                .supports_subagent_limit_update()
+            && self.host_turn_admission().is_none()
+    }
+
     pub(crate) async fn live_turn_settings(&self, turn_id: &str) -> Option<LiveTurn> {
         let active = self.active_turn.lock().await;
         let task = active.as_ref()?.task.as_ref()?;

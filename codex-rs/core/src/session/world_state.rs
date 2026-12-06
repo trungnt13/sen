@@ -34,6 +34,7 @@ use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::format_agent_paths;
+use crate::mcp_tool_call::allows_mcp_elicitation;
 use crate::tools::handlers::ENVIRONMENT_INFO_TOOL_NAME;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_extension_api::WorldStateContributionInput;
@@ -599,7 +600,8 @@ impl Session {
         } else {
             0
         };
-        let can_change_concurrency = max_concurrency > 0
+        let can_change_concurrency = self.supports_subagent_limit_update(turn_context)
+            && allows_mcp_elicitation(step_context.settings.approval_policy())
             && step_context
                 .extension_data
                 .get::<codex_skills_extension::ShowSettingsSkill>()

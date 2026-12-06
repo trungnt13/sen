@@ -65,7 +65,7 @@ async fn confirmation(test: &TestCodex) -> ElicitationRequestEvent {
 
 #[test_case::test_case("", false; "tools off")]
 #[test_case::test_case(
-    r#"
+    r#"approval_policy = "on-request"
 [features]
 config_tools = true
 [[skills.config]]

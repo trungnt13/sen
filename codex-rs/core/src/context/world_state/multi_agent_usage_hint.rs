@@ -118,6 +118,11 @@ impl WorldStateSection for MultiAgentGuidanceState {
         let text = if max_concurrency > 1 || can_change_concurrency {
             let settings_hint = if can_change_concurrency {
                 " This limit is configurable. If the task would benefit from more slots or the user requests them, consult the match-settings-to-the-task skill if available."
+            } else if matches!(
+                previous,
+                PreviousSectionState::Known(MultiAgentGuidanceSnapshot::Configurable { .. })
+            ) {
+                " This limit can no longer be changed through the settings tools in this session."
             } else {
                 ""
             };
