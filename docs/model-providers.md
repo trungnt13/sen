@@ -72,12 +72,11 @@ base_url = "https://proxy.example.com/fireworks/v1"
 env_key = "CORP_FIREWORKS_KEY"
 wire_api = "responses"
 
-# Shipped third-party override (`gemini`): replaces in full, MUST retain
-# wire_api = "gemini_interactions" and an `x-goog-api-key` env header.
+# Shipped third-party override (`gemini`): replaces in full and uses
+# an `x-goog-api-key` env header. The provider ID selects the transport.
 [model_providers.gemini]
 name = "Gemini (Custom Endpoint)"
 base_url = "https://gemini-proxy.example.com/v1beta"
-wire_api = "gemini_interactions"
 env_http_headers = { "x-goog-api-key" = "GEMINI_API_KEY" }
 
 # Custom third-party provider with its own remote `/models` catalog.
@@ -128,16 +127,6 @@ model_provider = "corp"
 # [external_models."gemini-4-neon"]
 # model_provider = "gemini-alt"
 
-# INVALID — no external_models entry may bind to a non-`gemini` provider with
-# wire_api = "gemini_interactions":
-# [model_providers.gemini-alt]
-# name = "Alt Gemini"
-# base_url = "https://alt.example.com/v1beta"
-# wire_api = "gemini_interactions"
-# env_http_headers = { "x-goog-api-key" = "GEMINI_API_KEY" }
-# [external_models."custom-gemini"]
-# model_provider = "gemini-alt"
-
 # INVALID — native runtime models cannot bind an HTTP `model_provider`:
 # [external_models."claude-code/opus-5-5"]
 # model_provider = "lab"
@@ -150,7 +139,7 @@ model_provider = "corp"
 
 ### 1. Provider (`[model_providers.<id>]` or `NativeRuntime`)
 
-Defines transport and authentication: `base_url`, `wire_api` (`responses`, `chat_completions`, or `gemini_interactions` in [lib.rs](../codex-rs/model-provider-info/src/lib.rs)), auth/headers, and optional `model_catalog_url`.
+Defines transport and authentication: `base_url`, `wire_api` for configurable transports, auth/headers, and optional `model_catalog_url`. The `gemini` provider ID alone selects Gemini Interactions. Remove the old `wire_api` line from `[model_providers.gemini]` in shared configs: SEN ignores valid transport selections there, but both SEN and stock Codex reject the old Gemini value. Keep the shared default on a provider stock Codex can use.
 
 - **Built-in provider override rules:**
   - `openai` is **not** fully replaceable: its built-in identity, inference routing, and authentication are retained, and `[model_providers.openai]` only accepts an allowed ChatGPT-host `model_catalog_url` and `standalone_web_search_provider` ([lib.rs](../codex-rs/model-provider-info/src/lib.rs)).
@@ -165,7 +154,7 @@ Catalog selection in [provider.rs](../codex-rs/model-provider/src/provider.rs) f
 
 1. **Unsupported/retired provider:** empty static catalog.
 2. **Explicit local catalog (`model_catalog_json`):** `StaticModelsManager` (checked *before* constructing any remote endpoint manager). When `load_external_models_json = true`, bundled external entries supplement it without overriding exact-slug entries already in the file.
-3. **`wire_api = "gemini_interactions"`:** `StaticModelsManager::for_bundled_provider("gemini")` (bundled Gemini entries).
+3. **Gemini:** `StaticModelsManager::for_bundled_provider("gemini")` (bundled Gemini entries).
 4. **Remote-capable manager (`OpenAiModelsManager`):** uses `model_catalog_url` (`with_provider_catalog()`) when configured, or OpenAI `/models` discovery/cache with bundled `models.json` (plus `external_models.json` when `load_external_models_json = true`) as fallback.
 
 If a selected model is missing from the chosen catalog, SEN synthesizes fallback metadata; fallback metadata only supplies default capabilities and is not evidence that the provider serves that model.
@@ -176,7 +165,7 @@ Overlays `model_provider` onto bundled routes (`BUNDLED_ROUTES` from [external_m
 
 - **Identity:** A `slug` identifies a catalog row; the route references a connection by **provider ID**. For a saved HTTP conversation, the durable identity is **(canonical model, provider ID)**. A provider rebind must never silently redirect existing history ([session/mod.rs](../codex-rs/core/src/session/mod.rs)).
 - **Outgoing wire model:** The canonical slug is usually sent as the API `model`, but provider wire logic may translate it—for example, Fireworks translates `accounts/fireworks/models/deepseek-v4p1-flash-1017` with `service_tier = "ultrafast"` to `accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast` without changing the saved canonical slug ([fireworks.rs](../codex-rs/core/src/client/fireworks.rs)).
-- **Gemini restriction:** Bundled Gemini models cannot be rebound away from `gemini`, and no `[external_models]` entry may bind to a non-`gemini` provider with `wire_api = "gemini_interactions"` ([external_models.rs](../codex-rs/models-manager/src/external_models.rs), [config/mod.rs](../codex-rs/core/src/config/mod.rs)).
+- **Gemini restriction:** Bundled Gemini models cannot be rebound away from `gemini` ([external_models.rs](../codex-rs/models-manager/src/external_models.rs)).
 - **Subagent routing from catalog-bound parents:** When a parent thread runs on a catalog-bound third-party provider (such as `gemini` or `fireworks`), user-spawned children resolve explicit models through one shared route check: native runtimes select their runtime, explicitly bound models select their bound provider, and unbound models route back to the user's configured non-bound base HTTP provider (default `openai`, honoring managed requirements, user profiles, and `config.toml`). The destination catalog must contain the selected model, and inheritance alone never switches providers. If the configured base provider is itself catalog-bound or unavailable, unbound child models are rejected before startup ([external_model_provider.rs](../codex-rs/core/src/config/external_model_provider.rs), [child_config.rs](../codex-rs/core/src/agent/child_config.rs)).
 
 ### 4. Derived Picker & UI View (`ModelPreset`, `[model_picker_visibility]`)
@@ -189,7 +178,7 @@ Overlays `model_provider` onto bundled routes (`BUNDLED_ROUTES` from [external_m
 Keep these two seams in mind when mixing custom providers with the default OpenAI provider:
 
 1. **Global `model_catalog_json` vs. per-provider `model_catalog_url`:** Top-level `model_catalog_json` applies globally and replaces OpenAI's bundled and remote `/models` discovery unless you include OpenAI models in that file or isolate it in a `--profile`. To keep OpenAI discovery live while using an extra provider, prefer `model_catalog_url` on `[model_providers.<id>]` plus `[external_models."<slug>"]` bindings; note that `model/list` on the default `openai` provider does not aggregate other providers' `model_catalog_url` entries into the OpenAI picker, though bound models remain directly selectable (e.g. `-m lab-model-v2`) and appear when targeting that provider.
-2. **Per-provider override asymmetry:** `[model_providers.openai]` keeps built-in auth/routing, `[model_providers.fireworks]` replaces the shipped definition in full and allows rebinding, and `[model_providers.gemini]` replaces the shipped definition in full while requiring `gemini_interactions` + `x-goog-api-key` and disallowing rebinds to other provider IDs.
+2. **Per-provider override asymmetry:** `[model_providers.openai]` keeps built-in auth/routing, `[model_providers.fireworks]` replaces the shipped definition in full and allows rebinding, and `[model_providers.gemini]` replaces the shipped definition in full while retaining the fixed Gemini transport and requiring an `x-goog-api-key` environment header.
 
 ## Provider implementation rules
 
@@ -202,7 +191,7 @@ Keep these two seams in mind when mixing custom providers with the default OpenA
 - SEN ships Fireworks Responses and Gemini Interactions endpoints. Set `FIREWORKS_API_KEY` or `GEMINI_API_KEY` in the app-server environment; no provider table is required. A configured provider table replaces its shipped definition in full. The model picker omits routes blocked by provider config, managed policy, or missing required environment credentials; it does not probe entitlement or service health.
 - DeepSeek V4.1 Flash 1017 selects `fireworks`, without a profile or custom role. Default to 300,000 context tokens; allow explicit overrides through 1,000,000. Use Code Mode only. Encode `exec` as a function only on the Fireworks Responses wire; keep canonical calls and saved history as Code Mode. Default to Standard. Route `ultrafast` through the Ultra-fast router without changing the saved model.
 - GLM 5.3 selects `fireworks`. Use Code Mode only on Responses, with Standard as the only catalog tier. Apply ordinary resume admission, with no exception for chats saved under another provider.
-- Gemini 4 Neon selects `gemini`. A custom `[model_providers.gemini]` must retain `wire_api = "gemini_interactions"` and supply the key through the `x-goog-api-key` environment header. Do not rebind bundled Gemini models or bind `external_models` entries to other `gemini_interactions` provider IDs. Default to direct tools. Honor `code_mode` and `code_mode_only` for SEN-owned execution. Keep the wire text-only. Always send `store: false`: it disables stored Interactions, not provider abuse-monitoring logs. Replay opaque thought steps only on Gemini. Do not send OpenAI credentials or Responses Lite fields.
+- Gemini 4 Neon selects `gemini`. A custom `[model_providers.gemini]` must supply the key through the `x-goog-api-key` environment header. Default to direct tools. Honor `code_mode` and `code_mode_only` for SEN-owned execution. Keep the wire text-only. Always send `store: false`: it disables stored Interactions, not provider abuse-monitoring logs. Replay opaque thought steps only on Gemini. Do not send OpenAI credentials or Responses Lite fields.
 - Set `[model_picker_visibility]` by exact catalog slug. For example, `"gemini-4-neon" = false` hides Gemini without disabling explicit selection or resume. `true` shows an eligible hidden catalog entry; it cannot add an entry or bypass access checks. Unlisted slugs retain their catalog visibility.
 - Show catalog display names in the picker; use canonical IDs for Claude Code and Cursor Agent selection. Do not add HTTP bindings or change native selection. Fork context into the selected model when a picker change needs a new runtime. Blank sessions start fresh; existing same-provider in-place changes stay in place.
 - Admit valid bound/native inputs and resumes independently of the global HTTP-provider default. Validate saved and requested identities separately. Overrides do not exempt unrelated saved chats. Require the current provider definition and valid config. Preserve mandatory policy, config errors, missing-provider checks, and history/runtime boundaries. Classify routes by in-memory bindings or runtime detection, not discovery. For unbound API models, keep upstream saved-provider admission.
@@ -377,7 +366,7 @@ flowchart TD
     V["Derived View: ModelPreset &amp; UI<br/>model/list + [model_picker_visibility]"]
     R["Route: [external_models.'&lt;canonical-slug&gt;']<br/>slug -&gt; optional provider ID"]
     C["Catalog: ModelInfo (keyed by slug)<br/>model_catalog_json | Gemini bundled | remote /models + bundled fallback"]
-    P["Provider / Runtime<br/>[model_providers.&lt;id&gt;] (responses | chat_completions | gemini_interactions)<br/>or NativeRuntime (claude-code/..., cursor-agent/..., agy/...)"]
+    P["Provider / Runtime<br/>[model_providers.&lt;id&gt;]<br/>or NativeRuntime (claude-code/..., cursor-agent/..., agy/...)"]
 
     V -->|"projects &amp; filters by slug"| C
     V -->|"reads provider binding"| R

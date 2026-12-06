@@ -3778,7 +3778,7 @@
             }
           ],
           "default": "responses",
-          "description": "Which wire protocol this provider expects."
+          "description": "Which wire protocol this provider expects. The Gemini provider ignores this setting."
         }
       },
       "type": "object"
@@ -8629,13 +8629,6 @@
           "description": "Chat Completions over HTTP at `/v1/chat/completions`.",
           "enum": [
             "chat_completions"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The Gemini Developer API at `/v1beta/interactions`.",
-          "enum": [
-            "gemini_interactions"
           ],
           "type": "string"
         }

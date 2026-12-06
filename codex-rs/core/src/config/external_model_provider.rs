@@ -1,8 +1,6 @@
 use super::Config;
-use codex_model_provider_info::GEMINI_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
-use codex_model_provider_info::WireApi;
 use codex_model_provider_info::catalog_model_provider_defaults;
 use std::io;
 
@@ -249,20 +247,9 @@ impl Config {
         self.config_layer_stack
             .requirements_toml()
             .check_model_provider(provider_id)?;
-        let provider = self.model_providers.get(provider_id).ok_or_else(|| {
+        self.model_providers.get(provider_id).ok_or_else(|| {
             io::Error::other(format!("Model provider `{provider_id}` is not configured"))
-        })?;
-        if provider_id == GEMINI_PROVIDER_ID && provider.wire_api != WireApi::GeminiInteractions {
-            return Err(io::Error::other(format!(
-                "Model provider `{provider_id}` must use `wire_api = \"gemini_interactions\"` for this model"
-            )));
-        }
-        if provider_id != GEMINI_PROVIDER_ID && provider.wire_api == WireApi::GeminiInteractions {
-            return Err(io::Error::other(format!(
-                "Gemini Interactions model routes must use `model_provider = \"{GEMINI_PROVIDER_ID}\"`"
-            )));
-        }
-        Ok(provider)
+        })
     }
 }
 
