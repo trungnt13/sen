@@ -1,5 +1,4 @@
-//! Cursor has no ASM sampling boundary inside an SDK run. Deliver mail outside the
-//! Code Mode cell, so even an unprinted or yielded wait result cannot hide it.
+//! Cursor mailbox checkpoints and the mailbox wake shared with AGY.
 
 use super::Checkpoint;
 use super::input;
@@ -20,8 +19,21 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+#[derive(Default)]
+// Surface mail on the outer tool response even when the inner wait output was not printed.
+pub(crate) struct NativeMailboxWake(AtomicBool);
+
+impl NativeMailboxWake {
+    pub(crate) fn notify_wait(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(super) fn take_wake(&self) -> bool {
+        self.0.swap(false, Ordering::AcqRel)
+    }
+}
+
 pub(crate) struct CursorMailbox {
-    woken: AtomicBool,
     progress: Mutex<Progress>,
 }
 
@@ -34,21 +46,12 @@ struct Progress {
 impl CursorMailbox {
     pub(super) fn new(input_count: usize) -> Self {
         Self {
-            woken: AtomicBool::new(false),
             progress: Mutex::new(Progress {
                 input_count,
                 input_prefix: None,
                 batches: 0,
             }),
         }
-    }
-
-    pub(crate) fn notify_wait(&self) {
-        self.woken.store(true, Ordering::Release);
-    }
-
-    pub(super) fn take_wake(&self) -> bool {
-        self.woken.swap(false, Ordering::AcqRel)
     }
 
     #[tracing::instrument(skip_all)]

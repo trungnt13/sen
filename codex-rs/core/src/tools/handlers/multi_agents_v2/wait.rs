@@ -110,7 +110,7 @@ impl Handler {
         if outcome == WaitOutcome::MailboxActivity
             && let Some(mailbox) = turn
                 .extension_data
-                .get::<crate::external_runtime::CursorMailbox>()
+                .get::<crate::external_runtime::NativeMailboxWake>()
         {
             mailbox.notify_wait();
         }

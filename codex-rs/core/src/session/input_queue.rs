@@ -345,6 +345,19 @@ impl InputQueue {
             .any(|mail| predicate(&mail.communication))
     }
 
+    pub(crate) async fn remove_delivered_agent_results(
+        &self,
+        ids: &[codex_protocol::ResponseItemId],
+    ) {
+        self.mailbox_pending_mails.lock().await.retain(|entry| {
+            !entry
+                .communication
+                .id
+                .as_ref()
+                .is_some_and(|id| ids.contains(id))
+        });
+    }
+
     pub(crate) async fn drain_mailbox(&self) -> Vec<PendingMailboxCommunication> {
         let mut pending = self.mailbox_pending_mails.lock().await;
         self.read_mailbox(&mut pending);
