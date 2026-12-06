@@ -231,7 +231,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `dba4920b862478979ea97a4cc77b9e0a4fd8b0af`, 2026-12-05. Subject: Clarify disconnect messages when no Codex turn is running (#65945).
+Last incorporated commit: `57a86aa4a619b4df16421777106c529f88d16776`, 2026-12-06. Subject: Refresh TUI image previews when terminal cell size changes (#66037).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

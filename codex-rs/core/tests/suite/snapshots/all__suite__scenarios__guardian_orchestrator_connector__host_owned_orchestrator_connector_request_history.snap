@@ -14,6 +14,7 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - message_user: Ask the user questions.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -163,6 +164,7 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
     [03] <tools>
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
+        - message_user: Ask the user questions.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

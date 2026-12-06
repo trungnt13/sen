@@ -64,15 +64,26 @@ impl WorldStateSection for MultiAgentUsageHintState {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct MultiAgentGuidanceState(pub(crate) usize);
+pub(crate) struct MultiAgentGuidanceState {
+    pub(crate) max_concurrency: usize,
+    pub(crate) can_change_concurrency: bool,
+}
 
 impl MultiAgentGuidanceState {
     pub(crate) const KIND: &'static str = "multi_agent.guidance";
 }
 
+// Keep the existing numeric checkpoint for ordinary sessions.
+#[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum MultiAgentGuidanceSnapshot {
+    Slots(usize),
+    Configurable { slots: usize },
+}
+
 impl WorldStateSection for MultiAgentGuidanceState {
     const ID: &'static str = "multi_agent_guidance";
-    type Snapshot = usize;
+    type Snapshot = MultiAgentGuidanceSnapshot;
 
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && text.starts_with("<multi_agent_guidance>")
@@ -90,18 +101,36 @@ impl WorldStateSection for MultiAgentGuidanceState {
         &self,
         previous: PreviousSectionState<'_, Self::Snapshot>,
     ) -> SectionTransition<Self::Snapshot> {
-        let max_concurrency = self.0;
-        if matches!(previous, PreviousSectionState::Known(previous) if *previous == max_concurrency)
-        {
+        let Self {
+            max_concurrency,
+            can_change_concurrency,
+        } = *self;
+        let snapshot = if can_change_concurrency {
+            MultiAgentGuidanceSnapshot::Configurable {
+                slots: max_concurrency,
+            }
+        } else {
+            MultiAgentGuidanceSnapshot::Slots(max_concurrency)
+        };
+        if matches!(previous, PreviousSectionState::Known(previous) if *previous == snapshot) {
             return (None, Vec::new());
         }
-        let text = if max_concurrency > 1 {
+        let text = if max_concurrency > 1 || can_change_concurrency {
+            let settings_hint = if can_change_concurrency {
+                " This limit is configurable. If the task would benefit from more slots or the user requests them, consult the match-settings-to-the-task skill if available."
+            } else {
+                ""
+            };
             format!(
-                "<multi_agent_guidance>There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you.</multi_agent_guidance>"
+                "<multi_agent_guidance>There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you.{settings_hint}</multi_agent_guidance>"
             )
         } else if matches!(
             previous,
-            PreviousSectionState::Unknown | PreviousSectionState::Known(2..)
+            PreviousSectionState::Unknown
+                | PreviousSectionState::Known(
+                    MultiAgentGuidanceSnapshot::Slots(2..)
+                        | MultiAgentGuidanceSnapshot::Configurable { .. }
+                )
         ) {
             "<multi_agent_guidance>The previously provided multi-agent concurrency guidance no longer applies.</multi_agent_guidance>".to_owned()
         } else {
@@ -116,7 +145,7 @@ impl WorldStateSection for MultiAgentGuidanceState {
             ),
         );
         (
-            Some(max_concurrency),
+            Some(snapshot),
             vec![WorldStateUpdate::item(fragment.into())],
         )
     }

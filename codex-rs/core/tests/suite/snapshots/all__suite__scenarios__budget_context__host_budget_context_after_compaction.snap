@@ -11,7 +11,6 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         - namespace/functions; hash=c2cdcb8626fae9fd
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
@@ -24,8 +23,12 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
-02:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+02:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
 04:message/developer:
@@ -67,7 +70,6 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         - namespace/functions; hash=c2cdcb8626fae9fd
           - custom/exec
           - function/wait
-          - function/request_user_input
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
@@ -84,8 +86,12 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
     Start planning the release.
 03:message/user:
     Continue planning.
-04:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
+04:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
 05:message/developer:
     <MULTI_AGENT_ROLE>
 06:message/developer:
