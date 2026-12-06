@@ -1,5 +1,5 @@
-//! Cursor has no ASM sampling boundary inside an SDK run. Deliver mail outside the
-//! Code Mode cell, so even an unprinted or yielded wait result cannot hide it.
+//! Cursor and Antigravity have no ASM sampling boundary inside a native run. Deliver mail
+//! outside the Code Mode cell, so even an unprinted or yielded wait result cannot hide it.
 
 use super::Checkpoint;
 use super::input;
@@ -11,6 +11,7 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use anyhow::Context;
 use anyhow::ensure;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
@@ -20,7 +21,8 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
-pub(crate) struct CursorMailbox {
+pub(crate) struct NativeMailbox {
+    runtime: NativeRuntime,
     woken: AtomicBool,
     progress: Mutex<Progress>,
 }
@@ -31,9 +33,10 @@ struct Progress {
     batches: u64,
 }
 
-impl CursorMailbox {
-    pub(super) fn new(input_count: usize) -> Self {
+impl NativeMailbox {
+    pub(super) fn new(runtime: NativeRuntime, input_count: usize) -> Self {
         Self {
+            runtime,
             woken: AtomicBool::new(false),
             progress: Mutex::new(Progress {
                 input_count,
@@ -62,7 +65,7 @@ impl CursorMailbox {
             .input_queue
             .turn_state_for_sub_id(&session.active_turn, &turn.sub_id)
             .await
-            .context("Cursor mailbox turn has stopped")?;
+            .context("Native mailbox turn has stopped")?;
         let content = body["content"]
             .as_array_mut()
             .context("Missing ASM tool result content")?;
@@ -73,7 +76,7 @@ impl CursorMailbox {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             ensure!(
                 progress.batches == 0 || progress.input_prefix.is_some(),
-                "Cursor mailbox delivery is uncertain"
+                "Native mailbox delivery is uncertain"
             );
             progress.input_count
         };
@@ -117,11 +120,11 @@ impl CursorMailbox {
         let messages = input_messages(session.clone_history().await.raw_items())?;
         for message in messages
             .get(start..)
-            .context("Cursor mailbox input history changed")?
+            .context("Native mailbox input history changed")?
         {
             let text = message
                 .as_str()
-                .context("Cursor mailbox requires text input")?;
+                .context("Native mailbox requires text input")?;
             content.push(json!({"type":"text","text":text}));
         }
         let prefix = input_prefix(&messages)?;
@@ -131,7 +134,9 @@ impl CursorMailbox {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         progress.input_count = messages.len();
         progress.input_prefix = Some(prefix);
-        body["mailBatch"] = json!(true);
+        if self.runtime == NativeRuntime::CursorAgent {
+            body["mailBatch"] = json!(true);
+        }
         Ok(())
     }
 
@@ -144,13 +149,17 @@ impl CursorMailbox {
             .progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        ensure!(
-            result["receivedMailBatches"].as_u64().unwrap_or_default() == progress.batches,
-            "Cursor SDK did not receive all mailbox results; start a new chat and check saved history"
-        );
+        if self.runtime == NativeRuntime::CursorAgent {
+            ensure!(
+                result["receivedMailBatches"].as_u64().unwrap_or_default() == progress.batches,
+                "Cursor SDK did not receive all mailbox results; start a new chat and check saved history"
+            );
+        }
         if let Some(prefix) = &progress.input_prefix {
             checkpoint.input_count = progress.input_count;
-            checkpoint.input_prefix.clone_from(prefix);
+            if self.runtime == NativeRuntime::CursorAgent {
+                checkpoint.input_prefix.clone_from(prefix);
+            }
         }
         Ok(())
     }

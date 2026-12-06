@@ -780,7 +780,7 @@ async fn invoke_message_tool(
     session
         .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
         .await;
-    if let Some(mailbox) = step.turn.extension_data.get::<super::CursorMailbox>()
+    if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
         && mailbox.take_wake()
         && !turn.cancel.is_cancelled()
     {

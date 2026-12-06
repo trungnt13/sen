@@ -97,7 +97,7 @@ pub(super) async fn complete_response(
         .send_token_count_event(turn, stream.output_tps)
         .await;
     session.flush_rollout().await?;
-    if !interrupted && let Some(mailbox) = turn.extension_data.remove::<super::CursorMailbox>() {
+    if !interrupted && let Some(mailbox) = turn.extension_data.remove::<super::NativeMailbox>() {
         mailbox.confirm(&result, &mut runtime.checkpoint)?;
     }
     let successful = !interrupted && failure.is_none();
@@ -123,9 +123,11 @@ pub(super) async fn complete_response(
     }
     budget_result?;
     // Claude workers and autonomous continuations still hand queued work over at idle.
-    let drains_mail_at_idle =
-        cumulative_usage && (generation.is_some() || turn.session_source.is_non_root_agent());
-    if !drains_mail_at_idle && stream.final_answer.is_some() {
+    let drains_mail_at_idle = native_runtime == NativeRuntime::ClaudeCode
+        && (generation.is_some() || turn.session_source.is_non_root_agent());
+    let terminal_answer = stream.final_answer.is_some()
+        || (native_runtime != NativeRuntime::ClaudeCode && has_result);
+    if !drains_mail_at_idle && terminal_answer {
         session
             .input_queue
             .defer_mailbox_delivery_to_next_turn(&session.active_turn, &turn.sub_id)

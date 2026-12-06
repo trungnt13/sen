@@ -9,7 +9,7 @@ use completion::save_reconciled_checkpoint;
 mod cursor;
 mod cursor_mail;
 mod cursor_resume;
-pub(crate) use cursor_mail::CursorMailbox;
+pub(crate) use cursor_mail::NativeMailbox;
 mod deletion;
 mod events;
 mod fork;
@@ -296,26 +296,6 @@ async fn run_conversation(
     input: &mut Vec<TurnInput>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Option<String>> {
-    let mut unsubmitted_mail = Vec::new();
-    let result =
-        run_native_prompts(session, turn, input, cancellation, &mut unsubmitted_mail).await;
-    if !unsubmitted_mail.is_empty() {
-        session
-            .input_queue
-            .restore_native_start_mail(unsubmitted_mail)
-            .await;
-    }
-    result
-}
-
-#[tracing::instrument(skip_all)]
-async fn run_native_prompts(
-    session: &Arc<Session>,
-    turn: &Arc<TurnContext>,
-    input: &mut Vec<TurnInput>,
-    cancellation: &CancellationToken,
-    unsubmitted_mail: &mut Vec<crate::PendingAgentMessage>,
-) -> anyhow::Result<Option<String>> {
     let settings = &turn.initial_settings;
     let (native_runtime, _) = NativeRuntime::for_model(&settings.model_info.slug)
         .context("not a native runtime model")?;
@@ -403,27 +383,19 @@ async fn run_native_prompts(
             *input = items;
         }
         // Automatic child starts place their assignment in the queue, not task input.
-        if needs_pending_input {
-            session
-                .input_queue
-                .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
-                .await;
+        // Drain deferred mailbox items on the first prompt so they ride with user input.
+        if needs_pending_input || first_prompt {
+            if needs_pending_input {
+                session
+                    .input_queue
+                    .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
+                    .await;
+            }
             let (pending, _) = session
                 .input_queue
                 .get_pending_input(&session.active_turn)
                 .await;
             input.extend(materialize_native_inputs(session, turn, pending));
-        } else if first_prompt {
-            *unsubmitted_mail = session
-                .input_queue
-                .take_native_start_mail(&session.active_turn, &turn.sub_id)
-                .await;
-            input.extend(
-                unsubmitted_mail
-                    .iter()
-                    .cloned()
-                    .map(TurnInput::InterAgentCommunication),
-            );
         }
         if page_context != codex_config::PageContextPolicy::Inherit {
             let history = session.clone_history().await;
@@ -926,7 +898,6 @@ async fn run_native_prompts(
             ))
             .await?;
         }
-        unsubmitted_mail.clear();
         for item in input.drain(..) {
             // Reject native setup or effort changes before recording input for later delivery.
             record_pending_input(
@@ -1009,9 +980,14 @@ async fn run_native_prompts(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             baseline.submitted = baseline.rendered.clone();
         }
-        if native_runtime == NativeRuntime::CursorAgent {
-            turn.extension_data
-                .insert(CursorMailbox::new(runtime.checkpoint.input_count));
+        if matches!(
+            native_runtime,
+            NativeRuntime::CursorAgent | NativeRuntime::Agy
+        ) {
+            turn.extension_data.insert(NativeMailbox::new(
+                native_runtime,
+                runtime.checkpoint.input_count,
+            ));
         }
         let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
         let mut stream = events::MessageStream::default();
@@ -1143,7 +1119,7 @@ async fn run_native_prompts(
         drop(lease);
         let (pending, _) = session
             .input_queue
-            .get_pending_native_input(&session.active_turn)
+            .get_pending_input(&session.active_turn)
             .await;
         if pending.is_empty() {
             return Ok(last_message);

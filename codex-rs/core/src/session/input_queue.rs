@@ -596,76 +596,19 @@ impl InputQueue {
         std::mem::take(&mut turn_state.lock().await.pending_input).items
     }
 
-    pub(crate) async fn get_pending_input(
-        &self,
-        active_turn: &Mutex<Option<ActiveTurn>>,
-    ) -> (Vec<InputQueueEntry>, TurnStartOptions) {
-        self.take_pending_input(active_turn, /*native_turn*/ false)
-            .await
-    }
-
-    pub(crate) async fn get_pending_native_input(
-        &self,
-        active_turn: &Mutex<Option<ActiveTurn>>,
-    ) -> (Vec<InputQueueEntry>, TurnStartOptions) {
-        self.take_pending_input(active_turn, /*native_turn*/ true)
-            .await
-    }
-
-    pub(crate) async fn take_native_start_mail(
-        &self,
-        active_turn: &Mutex<Option<ActiveTurn>>,
-        sub_id: &str,
-    ) -> Vec<crate::PendingAgentMessage> {
-        let Some(turn_state) = self.turn_state_for_sub_id(active_turn, sub_id).await else {
-            return Vec::new();
-        };
-        let mut state = turn_state.lock().await;
-        let items = &mut state.pending_input.items;
-        let count = items.iter().take_while(|entry| {
-            entry.additional_context.is_none()
-                && matches!(&entry.input, TurnInput::InterAgentCommunication(mail) if !mail.trigger_turn)
-        }).count();
-        items
-            .drain(..count)
-            .map(|entry| {
-                let TurnInput::InterAgentCommunication(mail) = entry.input else {
-                    unreachable!("only mailbox communications were selected")
-                };
-                mail
-            })
-            .collect()
-    }
-
-    pub(crate) async fn restore_native_start_mail(&self, mail: Vec<crate::PendingAgentMessage>) {
-        let mut pending = self.mailbox_pending_mails.lock().await;
-        for communication in mail.into_iter().rev() {
-            pending.push_front(PendingMailboxCommunication::new(
-                communication,
-                TurnStartOptions::default(),
-            ));
-        }
-    }
-
     #[expect(
         clippy::await_holding_invalid_type,
         reason = "active turn checks and turn state updates must remain atomic"
     )]
-    async fn take_pending_input(
+    pub(crate) async fn get_pending_input(
         &self,
         active_turn: &Mutex<Option<ActiveTurn>>,
-        native_turn: bool,
     ) -> (Vec<InputQueueEntry>, TurnStartOptions) {
         let (pending_input, accepts_mailbox_delivery) = {
             let mut active = active_turn.lock().await;
             match active.as_mut() {
                 Some(active_turn) => {
                     let mut turn_state = active_turn.turn_state.lock().await;
-                    // Native checkpoints cannot include turn-local items written after
-                    // the last prompt. Drain those items instead of deferring them.
-                    if native_turn && !turn_state.pending_input.items.is_empty() {
-                        turn_state.accept_mailbox_delivery_for_current_turn();
-                    }
                     let accepts_mailbox_delivery =
                         turn_state.accepts_mailbox_delivery_for_current_turn();
                     let pending_input = if accepts_mailbox_delivery {
