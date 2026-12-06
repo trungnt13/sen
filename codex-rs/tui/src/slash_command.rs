@@ -49,9 +49,6 @@ pub enum SlashCommand {
     Agents,
     Side,
     Btw,
-    #[strum(serialize = "sendlast")]
-    SendLast,
-    Sync,
     Copy,
     #[strum(serialize = "copyid")]
     CopyId,
@@ -156,8 +153,6 @@ impl SlashCommand {
             SlashCommand::Agents => "open the agent command center",
             SlashCommand::MultiAgents => "switch between this session's subagents",
             SlashCommand::Side | SlashCommand::Btw => "start a side conversation",
-            SlashCommand::SendLast => "send the last side reply to main with optional instructions",
-            SlashCommand::Sync => "replace side history with the latest main context",
             SlashCommand::Permissions => "choose what SEN is allowed to do",
             SlashCommand::Keymap => "remap TUI shortcuts",
             SlashCommand::Vim => "toggle Vim mode for the composer",
@@ -210,8 +205,6 @@ impl SlashCommand {
                 | SlashCommand::Pets
                 | SlashCommand::Side
                 | SlashCommand::Btw
-                | SlashCommand::SendLast
-                | SlashCommand::Sync
                 | SlashCommand::Resume
                 | SlashCommand::Rc
         )
@@ -221,10 +214,7 @@ impl SlashCommand {
     pub fn available_in_side_conversation(self) -> bool {
         matches!(
             self,
-            SlashCommand::Fork
-                | SlashCommand::SendLast
-                | SlashCommand::Sync
-                | SlashCommand::Copy
+            SlashCommand::Copy
                 | SlashCommand::CopyId
                 | SlashCommand::Archive
                 | SlashCommand::Agents
@@ -286,7 +276,6 @@ impl SlashCommand {
             SlashCommand::New
             | SlashCommand::Delete
             | SlashCommand::Fork
-            | SlashCommand::Sync
             | SlashCommand::Worktree
             | SlashCommand::Init
             | SlashCommand::Compact
@@ -344,8 +333,7 @@ impl SlashCommand {
             | SlashCommand::Quit
             | SlashCommand::Exit
             | SlashCommand::Side
-            | SlashCommand::Btw
-            | SlashCommand::SendLast => true,
+            | SlashCommand::Btw => true,
             SlashCommand::Rollout => true,
             SlashCommand::TestApproval => true,
             SlashCommand::Agents | SlashCommand::MultiAgents => true,

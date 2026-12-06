@@ -8,7 +8,6 @@
 use super::*;
 use crate::app::WindowsSandboxHost;
 use crate::app_event::ManagedWorktreeMode;
-use crate::app_event::SideConversationAction;
 use crate::app_event::System1Action;
 use crate::app_event::ThreadGoalSetMode;
 use crate::bottom_pane::prompt_args::parse_slash_name;
@@ -45,17 +44,6 @@ const RAW_USAGE: &str = "Usage: /raw [on|off]";
 const USAGE_CHATGPT_LOGIN_REQUIRED: &str = "Sign in with ChatGPT to use /usage.";
 
 impl ChatWidget {
-    pub(crate) fn last_side_reply_markdown(&self) -> Option<&str> {
-        if !self.active_side_conversation {
-            return None;
-        }
-        self.transcript
-            .last_agent_source
-            .as_ref()
-            .or(self.transcript.last_agent_markdown.as_ref())
-            .map(String::as_str)
-    }
-
     pub(crate) fn show_archive_confirmation(
         &mut self,
         side_thread_id: Option<ThreadId>,
@@ -401,16 +389,7 @@ impl ChatWidget {
                 self.app_event_tx.send(AppEvent::OpenResumePicker);
             }
             SlashCommand::Fork => {
-                if self.active_side_conversation {
-                    self.app_event_tx.send(AppEvent::SideConversationAction {
-                        action: SideConversationAction::Fork { name: None },
-                    });
-                } else {
-                    self.show_session_checkout_picker(
-                        ManagedWorktreeMode::Fork,
-                        /*name*/ None,
-                    );
-                }
+                self.show_session_checkout_picker(ManagedWorktreeMode::Fork, /*name*/ None);
             }
             SlashCommand::Worktree => {
                 self.show_managed_worktree_picker();
@@ -518,18 +497,6 @@ impl ChatWidget {
                 self.app_event_tx.send(AppEvent::VoiceControl {
                     thread_id: self.thread_id(),
                     control: crate::app_event::VoiceControl::Toggle,
-                });
-            }
-            SlashCommand::SendLast => {
-                self.app_event_tx.send(AppEvent::SideConversationAction {
-                    action: SideConversationAction::SendLast {
-                        text: String::new(),
-                    },
-                });
-            }
-            SlashCommand::Sync => {
-                self.app_event_tx.send(AppEvent::SideConversationAction {
-                    action: SideConversationAction::Sync,
                 });
             }
             SlashCommand::Side | SlashCommand::Btw => {
@@ -1101,27 +1068,9 @@ impl ChatWidget {
                 });
             }
             SlashCommand::Fork if !trimmed.is_empty() => {
-                if self.active_side_conversation {
-                    self.app_event_tx.send(AppEvent::SideConversationAction {
-                        action: SideConversationAction::Fork {
-                            name: Some(trimmed.to_string()),
-                        },
-                    });
-                } else {
-                    self.show_session_checkout_picker(
-                        ManagedWorktreeMode::Fork,
-                        Some(trimmed.to_string()),
-                    );
-                }
-            }
-            SlashCommand::SendLast => {
-                self.app_event_tx.send(AppEvent::SideConversationAction {
-                    action: SideConversationAction::SendLast { text: args },
-                });
-            }
-            SlashCommand::Sync if !trimmed.is_empty() => {
-                self.add_error_message(
-                    "Usage: /sync (replaces side history with main context)".to_string(),
+                self.show_session_checkout_picker(
+                    ManagedWorktreeMode::Fork,
+                    Some(trimmed.to_string()),
                 );
             }
             SlashCommand::Plan if !trimmed.is_empty() => {
@@ -1516,8 +1465,6 @@ impl ChatWidget {
             | SlashCommand::Goal
             | SlashCommand::Side
             | SlashCommand::Btw
-            | SlashCommand::SendLast
-            | SlashCommand::Sync
             | SlashCommand::Keymap
             | SlashCommand::Agents
             | SlashCommand::MultiAgents
@@ -1542,13 +1489,6 @@ impl ChatWidget {
     }
 
     fn ensure_slash_command_allowed_in_side_conversation(&mut self, cmd: SlashCommand) -> bool {
-        if !self.active_side_conversation
-            && matches!(cmd, SlashCommand::SendLast | SlashCommand::Sync)
-        {
-            self.add_error_message(format!("'/{}' is only available in Side.", cmd.command()));
-            self.bottom_pane.drain_pending_submission_state();
-            return false;
-        }
         if !self.active_side_conversation || cmd.available_in_side_conversation() {
             return true;
         }
