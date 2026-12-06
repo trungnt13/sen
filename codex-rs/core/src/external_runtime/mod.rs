@@ -568,15 +568,33 @@ async fn run_conversation(
                 }
                 (None, Err(error)) => return Err(error.into()),
             };
-            drop(original_history);
             if agy {
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
                 checkpoint.cwd.clone_from(&cwd);
                 checkpoint.effort.clone_from(&effort);
                 if matches!(session_start, SessionStart::Resume { .. }) {
-                    // AGY owns its transcript. Send new input, regardless of the prior turn's result.
-                    checkpoint.input_count = messages.len();
+                    // AGY owns its transcript. Never replay uncertain in-flight input,
+                    // but deliver unread worker mail saved to history after a clean turn.
+                    if checkpoint.in_flight {
+                        checkpoint.input_count = messages.len();
+                    } else {
+                        let trailing_mail = original_history
+                            .raw_items()
+                            .rev()
+                            .take_while(|item| {
+                                matches!(item, ResponseItem::AgentMessage { .. })
+                                    || input_messages(std::iter::once(*item))
+                                        .is_ok_and(|items| items.is_empty())
+                            })
+                            .filter(|item| matches!(item, ResponseItem::AgentMessage { .. }))
+                            .count();
+                        let min_mail_start = messages.len().saturating_sub(trailing_mail);
+                        checkpoint.input_count = checkpoint
+                            .input_count
+                            .max(min_mail_start)
+                            .min(messages.len());
+                    }
                 }
             } else {
                 if native_runtime == NativeRuntime::ClaudeCode {
@@ -592,6 +610,7 @@ async fn run_conversation(
                     &messages,
                 )?;
             }
+            drop(original_history);
             let cursor_retry = native_runtime == NativeRuntime::CursorAgent && checkpoint.in_flight;
             if cursor_retry {
                 // The user can resend a request; never replay saved inputs with uncertain delivery.

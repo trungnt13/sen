@@ -546,8 +546,22 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
             .await;
     }
     // A draining host can reject an idle root's wake and then shut down normally.
-    // Evicted workers must keep their mailbox for reload.
+    // Evicted workers must keep their mailbox for reload. Antigravity roots also
+    // save unread worker results so a cold reopen delivers them on the next turn.
+    let agy_root_results = sess
+        .input_queue
+        .has_mailbox_items_matching(|mail| {
+            mail.recipient.is_root() && mail.is_terminal_result() && mail.awaits_result_write()
+        })
+        .await
+        && matches!(
+            codex_protocol::openai_models::NativeRuntime::for_model(
+                &sess.config_and_model().await.1
+            ),
+            Some((codex_protocol::openai_models::NativeRuntime::Agy, _))
+        );
     if runtime.suspension_root().is_some()
+        || agy_root_results
         || sess
             .input_queue
             .has_mailbox_items_matching(|mail| {
