@@ -108,14 +108,11 @@ impl App {
                 }
             }
             SideConversationAction::Sync => {
-                let mut config = self.current_thread_fork_config();
-                config.daybreak_enabled = false;
-                config.side_prompt = self.config.side_prompt.clone();
                 let selected_profile = self.selected_server_profile(thread_id);
                 let mut fork = match app_server
                     .sidebar_fork(
                         self.local_settings.clone(),
-                        config,
+                        self.side_fork_config(),
                         Some(self.chat_widget.session_workspace_roots().to_vec()),
                         state.parent_thread_id,
                         selected_profile,

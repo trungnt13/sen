@@ -582,9 +582,6 @@ pub struct ConfigToml {
     pub show_raw_agent_reasoning: Option<bool>,
 
     pub model_reasoning_effort: Option<ReasoningEffort>,
-    pub side_reasoning_effort: Option<ReasoningEffort>,
-    /// Overrides the parent service tier for temporary side conversations.
-    pub side_service_tier: Option<String>,
     /// Adds default instructions to temporary sides without replacing their built-in boundaries.
     pub side_prompt: Option<String>,
     pub plan_mode_reasoning_effort: Option<ReasoningEffort>,

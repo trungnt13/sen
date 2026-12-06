@@ -7900,15 +7900,6 @@ async fn side_fork_config_inherits_parent_thread_runtime_settings() {
             ApprovalsReviewer::AutoReview,
         )
     );
-    app.config.side_reasoning_effort = Some(ReasoningEffortConfig::Low);
-    let side = app.side_fork_config();
-    assert_eq!(
-        (side.model.as_deref(), side.model_reasoning_effort),
-        (
-            Some("parent-thread-model"),
-            Some(ReasoningEffortConfig::Low)
-        )
-    );
 }
 
 #[tokio::test]
