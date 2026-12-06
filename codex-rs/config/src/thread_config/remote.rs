@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use codex_model_provider_info::GEMINI_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderCapabilities;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::WireApi;
@@ -160,14 +161,19 @@ fn model_provider_from_proto(
         ));
     }
     let id = provider.id;
-    let wire_api = match proto::WireApi::try_from(provider.wire_api) {
-        Ok(proto::WireApi::Responses) => WireApi::Responses,
-        Ok(proto::WireApi::ChatCompletions) => WireApi::ChatCompletions,
-        Ok(proto::WireApi::GeminiInteractions) => WireApi::GeminiInteractions,
-        Ok(proto::WireApi::Unspecified) => {
+    let wire_api = match (id.as_str(), proto::WireApi::try_from(provider.wire_api)) {
+        (GEMINI_PROVIDER_ID, _) => WireApi::GeminiInteractions,
+        (_, Ok(proto::WireApi::Responses)) => WireApi::Responses,
+        (_, Ok(proto::WireApi::ChatCompletions)) => WireApi::ChatCompletions,
+        (_, Ok(proto::WireApi::GeminiInteractions)) => {
+            return Err(parse_error(
+                "Gemini Interactions is exclusive to the gemini provider",
+            ));
+        }
+        (_, Ok(proto::WireApi::Unspecified)) => {
             return Err(parse_error("remote thread config omitted wire_api"));
         }
-        Err(_) => {
+        (_, Err(_)) => {
             return Err(parse_error(format!(
                 "remote thread config returned unknown wire_api: {}",
                 provider.wire_api

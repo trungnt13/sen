@@ -1231,9 +1231,11 @@ fn validate_provider_selection(
         ));
     }
     layers.requirements_toml().check_model_provider(provider)?;
-    let configured = config.configured_model_provider(provider);
     if is_removed_cloud_provider_id(provider)
-        || configured.is_some_and(ModelProviderInfo::is_removed_cloud_provider)
+        || config
+            .model_providers
+            .get(provider)
+            .is_some_and(|info| info.is_removed_cloud_provider())
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -1242,7 +1244,7 @@ fn validate_provider_selection(
             },
         ));
     }
-    if configured.is_none()
+    if !config.model_providers.contains_key(provider)
         && !catalog_model_provider_defaults().contains_key(provider)
         && !built_in_model_providers(config.openai_base_url.clone()).contains_key(provider)
     {

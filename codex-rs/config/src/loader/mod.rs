@@ -136,7 +136,6 @@ const PROJECT_LOCAL_CONFIG_DENYLIST: &[&str] = &[
     "responses_api_metadata",
     "model_provider",
     "model_providers",
-    "sen_model_providers",
     "notify",
     "profile",
     "profiles",

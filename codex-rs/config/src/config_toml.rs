@@ -41,6 +41,7 @@ use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
+use codex_model_provider_info::ModelProviderConfigById;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
@@ -497,15 +498,6 @@ pub struct ConfigToml {
     /// IDs cannot be overridden.
     #[serde(default, deserialize_with = "deserialize_model_providers")]
     pub model_providers: HashMap<String, ModelProviderInfo>,
-
-    /// SEN-only provider definitions. Use this table for transports that stock
-    /// Codex cannot read, such as Gemini Interactions or Chat Completions.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_model_providers",
-        skip_serializing_if = "HashMap::is_empty"
-    )]
-    pub sen_model_providers: HashMap<String, ModelProviderInfo>,
 
     /// Maximum total bytes of project instruction content across all selected environments.
     #[serde(default = "default_project_doc_max_bytes")]
@@ -1174,27 +1166,6 @@ impl ConfigToml {
                 ))
             })
     }
-
-    pub fn configured_model_provider(&self, id: &str) -> Option<&ModelProviderInfo> {
-        self.model_providers
-            .get(id)
-            .or_else(|| self.sen_model_providers.get(id))
-    }
-
-    /// Reject ambiguous definitions after the config layers have merged.
-    pub fn validate_model_provider_tables(&self) -> Result<(), String> {
-        if let Some(id) = self
-            .sen_model_providers
-            .keys()
-            .filter(|id| self.model_providers.contains_key(*id))
-            .min()
-        {
-            return Err(format!(
-                "Provider `{id}` is defined in both model_providers and sen_model_providers; keep it in only one table."
-            ));
-        }
-        Ok(())
-    }
 }
 
 pub fn validate_reserved_model_provider_ids(
@@ -1276,9 +1247,30 @@ fn deserialize_model_providers<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let model_providers = HashMap::<String, ModelProviderInfo>::deserialize(deserializer)?;
-    validate_model_providers(&model_providers).map_err(serde::de::Error::custom)?;
-    Ok(model_providers)
+    struct ProviderMap;
+
+    impl<'de> serde::de::Visitor<'de> for ProviderMap {
+        type Value = HashMap<String, ModelProviderInfo>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map of model provider IDs to definitions")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut providers = HashMap::new();
+            while let Some(id) = map.next_key::<String>()? {
+                let provider = map.next_value_seed(ModelProviderConfigById(&id))?;
+                providers.insert(id, provider);
+            }
+            validate_model_providers(&providers).map_err(serde::de::Error::custom)?;
+            Ok(providers)
+        }
+    }
+
+    deserializer.deserialize_map(ProviderMap)
 }
 
 #[cfg(test)]

@@ -268,10 +268,6 @@ pub(super) async fn load_exec_server_config(
         load_config_toml_with_layer_stack(fs, &codex_home, Some(&cwd), cli_overrides, options)
             .await?;
     codex_config::startup::reject_legacy_profile(&loaded.config_toml)?;
-    loaded
-        .config_toml
-        .validate_model_provider_tables()
-        .map_err(anyhow::Error::msg)?;
     let requirements = loaded.config_layer_stack.requirements();
     effective.publish(
         effective.policy().revision(),
@@ -308,7 +304,7 @@ pub(super) async fn load_exec_server_config(
             .model_providers
             .as_ref()
             .and_then(|providers| providers.value.get(id))
-            .or_else(|| loaded.config_toml.configured_model_provider(id))
+            .or_else(|| loaded.config_toml.model_providers.get(id))
     }) && matches!(
         provider.gateway_oauth.as_ref(),
         Some(gateway) if gateway.uses_credential_export()

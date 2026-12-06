@@ -36,10 +36,12 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 mod capabilities;
+mod configured_provider;
 mod gateway_oauth;
 mod oauth_session;
 pub use capabilities::ModelProviderCapabilities;
 pub use capabilities::RemoteCompactionSupport;
+pub use configured_provider::ModelProviderConfigById;
 pub use gateway_oauth::GatewayOAuthConfig;
 pub use gateway_oauth::GatewayOAuthDelivery;
 pub use gateway_oauth::GatewayOAuthSettings;
@@ -123,8 +125,15 @@ pub enum WireApi {
     #[serde(rename = "chat_completions")]
     ChatCompletions,
     /// The Gemini Developer API at `/v1beta/interactions`.
-    #[serde(rename = "gemini_interactions")]
+    #[serde(skip_serializing)]
+    #[schemars(skip)]
     GeminiInteractions,
+}
+
+impl WireApi {
+    fn is_implicit(&self) -> bool {
+        *self == Self::GeminiInteractions
+    }
 }
 
 impl fmt::Display for WireApi {
@@ -147,11 +156,10 @@ impl<'de> Deserialize<'de> for WireApi {
         match value.as_str() {
             "responses" => Ok(Self::Responses),
             "chat_completions" => Ok(Self::ChatCompletions),
-            "gemini_interactions" => Ok(Self::GeminiInteractions),
             "chat" => Err(serde::de::Error::custom(CHAT_WIRE_API_REMOVED_ERROR)),
             _ => Err(serde::de::Error::unknown_variant(
                 &value,
-                &["responses", "chat_completions", "gemini_interactions"],
+                &["responses", "chat_completions"],
             )),
         }
     }
@@ -208,8 +216,8 @@ pub struct ModelProviderInfo {
     /// Absolute path to a Google ADC credential file. For GCP, overrides
     /// GOOGLE_APPLICATION_CREDENTIALS in the auth command's environment only.
     pub credential_file: Option<PathBuf>,
-    /// Which wire protocol this provider expects.
-    #[serde(default)]
+    /// Which wire protocol this provider expects. The Gemini provider ignores this setting.
+    #[serde(default, skip_serializing_if = "WireApi::is_implicit")]
     pub wire_api: WireApi,
     /// Optional API capability overrides for a custom provider.
     /// Unspecified capabilities retain their existing provider defaults.
@@ -904,16 +912,15 @@ pub fn merge_configured_model_providers(
             });
             continue;
         }
-        if provider.wire_api == WireApi::GeminiInteractions {
-            // Managed provider definitions enter after ordinary TOML validation.
-            if model_providers.contains_key(&key) {
-                return Err(format!(
-                    "model_providers.{key}: gemini_interactions requires a custom provider ID"
-                ));
-            }
+        if key == GEMINI_PROVIDER_ID {
+            provider.wire_api = WireApi::GeminiInteractions;
             provider
                 .validate()
                 .map_err(|message| format!("model_providers.{key}: {message}"))?;
+        } else if provider.wire_api == WireApi::GeminiInteractions {
+            return Err(format!(
+                "model_providers.{key}: Gemini Interactions is exclusive to the `{GEMINI_PROVIDER_ID}` provider"
+            ));
         }
         let search_provider = provider.standalone_web_search_provider.take();
         if key == "openai" {

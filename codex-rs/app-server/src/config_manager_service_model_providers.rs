@@ -26,17 +26,6 @@ use codex_model_provider_info::is_removed_cloud_provider_name;
 use codex_model_provider_info::uses_builtin_auth;
 use std::collections::BTreeSet;
 
-const PROVIDER_TABLES: [&str; 2] = ["model_providers", "sen_model_providers"];
-
-pub(super) fn configured_provider<'a>(
-    config: &'a TomlValue,
-    id: &str,
-) -> Option<(&'static str, &'a TomlValue)> {
-    PROVIDER_TABLES
-        .into_iter()
-        .find_map(|table| Some((table, config.get(table)?.get(id)?)))
-}
-
 fn string_field(config: Option<&TomlValue>, key: &str) -> Option<String> {
     config?.get(key)?.as_str().map(str::to_owned)
 }
@@ -97,8 +86,9 @@ impl ConfigManager {
                 )
             })?;
         let effective = layers.effective_config();
-        let configured =
-            configured_provider(&effective, &provider_id).map(|(_, provider)| provider);
+        let configured = effective
+            .get("model_providers")
+            .and_then(|providers| providers.get(&provider_id));
         if string_field(configured, "name")
             .as_deref()
             .is_some_and(is_removed_cloud_provider_name)
@@ -143,9 +133,11 @@ impl ConfigManager {
             .await
             .map_err(|e| ConfigManagerError::io("failed to read providers", e))?;
         let effective = layers.effective_config();
-        super::parse_config(effective.clone())?;
         let builtins = built_in_model_providers(/*openai_base_url*/ None);
         let writable_user_layer = writable_user_layer(&layers, self.loader_overrides());
+        let configured = effective
+            .get("model_providers")
+            .and_then(TomlValue::as_table);
         let default_id = layers
             .required_model_provider()
             .or_else(|| effective.get("model_provider").and_then(TomlValue::as_str))
@@ -159,30 +151,34 @@ impl ConfigManager {
                     .is_none_or(|layer| layer.name.precedence() <= user.name.precedence())
             });
         let catalog_defaults = catalog_model_provider_defaults();
-        let ids: BTreeSet<_> = PROVIDER_TABLES
+        let ids: BTreeSet<_> = configured
             .into_iter()
-            .filter_map(|table| effective.get(table)?.as_table())
-            .flat_map(|table| table.keys().map(String::as_str))
-            .chain([OPENAI_PROVIDER_ID])
-            .chain(catalog_defaults.keys().copied())
+            .flat_map(|table| table.iter())
+            .filter(|(_, value)| {
+                !value
+                    .get("name")
+                    .and_then(TomlValue::as_str)
+                    .is_some_and(is_removed_cloud_provider_name)
+            })
+            .map(|(id, _)| id.as_str())
             // Local OSS built-ins cannot have configured provider tables.
             .filter(|id| {
                 !matches!(*id, OLLAMA_OSS_PROVIDER_ID | LMSTUDIO_OSS_PROVIDER_ID)
                     && !is_removed_cloud_provider_id(id)
-                    && !string_field(
-                        configured_provider(&effective, id).map(|(_, provider)| provider),
-                        "name",
-                    )
-                    .as_deref()
-                    .is_some_and(is_removed_cloud_provider_name)
             })
+            .chain([OPENAI_PROVIDER_ID])
+            .chain(
+                catalog_defaults
+                    .keys()
+                    .copied()
+                    .filter(|id| configured.is_none_or(|table| !table.contains_key(*id))),
+            )
             .filter(|id| layers.requirements_toml().allows_model_provider(id))
             .collect();
         let data = ids
             .into_iter()
             .map(|id| {
-                let provider_config =
-                    configured_provider(&effective, id).map(|(_, provider)| provider);
+                let provider_config = configured.and_then(|table| table.get(id));
                 let builtin = builtins.get(id).or_else(|| {
                     catalog_defaults
                         .get(id)
@@ -247,12 +243,11 @@ pub(super) fn summarize_provider(
             ProviderSettings::CustomGateway { auth }
         }
     };
-    let table = configured_provider(effective, id).map_or("model_providers", |(table, _)| table);
     let can_edit = builtin.is_none()
         && ["name", "base_url", "env_key"].into_iter().any(|field| {
             (field == "name" || !requires_rename)
                 && (field != "env_key" || !external_auth)
-                && field_is_writable(layers, writable_user_layer, table, id, field)
+                && field_is_writable(layers, writable_user_layer, id, field)
         });
     ModelProviderSummary {
         id: id.to_owned(),
@@ -275,7 +270,6 @@ pub(super) fn writable_user_layer<'a>(
 pub(super) fn field_is_writable(
     layers: &ConfigLayerStack,
     writable_user_layer: Option<&ConfigLayerEntry>,
-    table: &str,
     id: &str,
     field: &str,
 ) -> bool {
@@ -297,7 +291,7 @@ pub(super) fn field_is_writable(
         layer.name.precedence() > user.name.precedence()
             && layer
                 .config
-                .get(table)
+                .get("model_providers")
                 .and_then(|providers| providers.get(id))
                 .and_then(|provider| provider.get(field))
                 .is_some()

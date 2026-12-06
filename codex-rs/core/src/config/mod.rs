@@ -111,7 +111,6 @@ use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_NAME;
-use codex_model_provider_info::GEMINI_PROVIDER_ID;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
@@ -3686,9 +3685,6 @@ impl Config {
             ));
         }
 
-        cfg.validate_model_provider_tables()
-            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
-        cfg.model_providers.extend(std::mem::take(&mut cfg.sen_model_providers));
         validate_model_providers(&cfg.model_providers)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
         let external_models = match external_models {
@@ -4444,22 +4440,6 @@ impl Config {
                 .entry(id.to_owned())
                 .or_insert_with(|| provider.clone());
         }
-        for slug in cfg.external_models.keys() {
-            if let Some(provider_id) = external_models.provider_for_model(slug)
-                && provider_id != GEMINI_PROVIDER_ID
-                && model_providers
-                    .get(provider_id)
-                    .is_some_and(|provider| provider.wire_api == WireApi::GeminiInteractions)
-            {
-                return Err(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    format!(
-                        "external_models.{slug}: provider `{provider_id}` uses `wire_api = \"gemini_interactions\"`; Gemini Interactions routes must use `model_provider = \"{GEMINI_PROVIDER_ID}\"`"
-                    ),
-                ));
-            }
-        }
-
         model_providers.retain(|id, _| requirements_toml.allows_model_provider(id));
         let base_model_provider_id = cfg
             .model_provider
