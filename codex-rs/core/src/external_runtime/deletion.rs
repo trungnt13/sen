@@ -8,13 +8,13 @@ pub(crate) fn ensure_no_runtime_owner(
     codex_home: &Path,
     thread_ids: &[ThreadId],
 ) -> io::Result<()> {
-    let directory = super::native_runtime_directory(codex_home)?;
+    let directory = super::native_runtime_directory(codex_home);
     lock_runtime_data(&directory, thread_ids).map(drop)
 }
 
 // Runs after rollout removal, while thread-store writer ownership excludes native startup.
 pub(crate) fn delete_thread_data(codex_home: &Path, thread_ids: &[ThreadId]) -> io::Result<()> {
-    let directory = super::native_runtime_directory(codex_home)?;
+    let directory = super::native_runtime_directory(codex_home);
     let locks = lock_runtime_data(&directory, thread_ids)?;
     let owners: HashSet<String> = locks
         .iter()
