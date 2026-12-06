@@ -41,7 +41,6 @@ use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
-use codex_model_provider_info::ModelProviderConfigById;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
@@ -1244,30 +1243,12 @@ fn deserialize_model_providers<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    struct ProviderMap;
-
-    impl<'de> serde::de::Visitor<'de> for ProviderMap {
-        type Value = HashMap<String, ModelProviderInfo>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a map of model provider IDs to definitions")
-        }
-
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut providers = HashMap::new();
-            while let Some(id) = map.next_key::<String>()? {
-                let provider = map.next_value_seed(ModelProviderConfigById(&id))?;
-                providers.insert(id, provider);
-            }
-            validate_model_providers(&providers).map_err(serde::de::Error::custom)?;
-            Ok(providers)
-        }
+    let mut model_providers = HashMap::<String, ModelProviderInfo>::deserialize(deserializer)?;
+    for (id, provider) in &mut model_providers {
+        provider.wire_api = provider.wire_api.for_provider(id);
     }
-
-    deserializer.deserialize_map(ProviderMap)
+    validate_model_providers(&model_providers).map_err(serde::de::Error::custom)?;
+    Ok(model_providers)
 }
 
 #[cfg(test)]

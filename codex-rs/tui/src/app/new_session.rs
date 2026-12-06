@@ -7,8 +7,7 @@ use super::*;
 use crate::app_server_session::StartupLaunchChoices;
 use crate::app_server_session::launch_value;
 use crate::local_settings::LocalSettings;
-use codex_model_provider_info::ModelProviderConfigById;
-use serde::de::DeserializeSeed;
+use codex_model_provider_info::ModelProviderInfo;
 
 pub(crate) fn has_launch_setting(
     config: &Config,
@@ -45,8 +44,10 @@ pub(super) fn overlay_model_providers(
             codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None);
         for (id, definition) in providers {
             if !built_in.contains_key(id)
-                && let Ok(provider) = ModelProviderConfigById(id).deserialize(definition.clone())
+                && let Ok(mut provider) =
+                    serde_json::from_value::<ModelProviderInfo>(definition.clone())
             {
+                provider.wire_api = provider.wire_api.for_provider(id);
                 config.model_providers.insert(id.clone(), provider);
             }
         }

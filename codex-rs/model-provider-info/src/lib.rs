@@ -36,12 +36,10 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 mod capabilities;
-mod configured_provider;
 mod gateway_oauth;
 mod oauth_session;
 pub use capabilities::ModelProviderCapabilities;
 pub use capabilities::RemoteCompactionSupport;
-pub use configured_provider::ModelProviderConfigById;
 pub use gateway_oauth::GatewayOAuthConfig;
 pub use gateway_oauth::GatewayOAuthDelivery;
 pub use gateway_oauth::GatewayOAuthSettings;
@@ -131,6 +129,14 @@ pub enum WireApi {
 }
 
 impl WireApi {
+    pub fn for_provider(self, id: &str) -> Self {
+        if id == GEMINI_PROVIDER_ID {
+            Self::GeminiInteractions
+        } else {
+            self
+        }
+    }
+
     fn is_implicit(&self) -> bool {
         *self == Self::GeminiInteractions
     }
@@ -912,8 +918,8 @@ pub fn merge_configured_model_providers(
             });
             continue;
         }
+        provider.wire_api = provider.wire_api.for_provider(&key);
         if key == GEMINI_PROVIDER_ID {
-            provider.wire_api = WireApi::GeminiInteractions;
             provider
                 .validate()
                 .map_err(|message| format!("model_providers.{key}: {message}"))?;

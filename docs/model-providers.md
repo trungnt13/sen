@@ -139,7 +139,7 @@ model_provider = "corp"
 
 ### 1. Provider (`[model_providers.<id>]` or `NativeRuntime`)
 
-Defines transport and authentication: `base_url`, `wire_api` for configurable transports, auth/headers, and optional `model_catalog_url`. The `gemini` provider ID alone selects Gemini Interactions. Remove the old `wire_api` line from `[model_providers.gemini]` in shared configs: SEN ignores the field there, but stock Codex still parses it. Keep the shared default on a provider stock Codex can use.
+Defines transport and authentication: `base_url`, `wire_api` for configurable transports, auth/headers, and optional `model_catalog_url`. The `gemini` provider ID alone selects Gemini Interactions. Remove the old `wire_api` line from `[model_providers.gemini]` in shared configs: SEN ignores valid transport selections there, but both SEN and stock Codex reject the old Gemini value. Keep the shared default on a provider stock Codex can use.
 
 - **Built-in provider override rules:**
   - `openai` is **not** fully replaceable: its built-in identity, inference routing, and authentication are retained, and `[model_providers.openai]` only accepts an allowed ChatGPT-host `model_catalog_url` and `standalone_web_search_provider` ([lib.rs](../codex-rs/model-provider-info/src/lib.rs)).
