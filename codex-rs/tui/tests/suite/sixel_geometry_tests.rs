@@ -100,7 +100,7 @@ async fn open_preview_without_dimensions() -> Result<(PtyCodex, TempDir)> {
     )
     .await;
     terminal.wait_for_screen("Ask SEN to do anything")?;
-    terminal.wait_for_screen("GPT-5.6-Terra")?;
+    terminal.wait_for_screen("ter56")?;
     terminal.write_input(b"Show the local PNG link\r")?;
     terminal.wait_for_screen("sixel-check.png")?;
     let screen = terminal.screen_contents();
@@ -136,13 +136,15 @@ async fn open_preview_without_dimensions() -> Result<(PtyCodex, TempDir)> {
 fn paste_into_preview(terminal: &mut PtyCodex) -> Result<()> {
     terminal.write_input(b"\x1b[200~draft\x1b[201~")?;
     terminal.wait_for_screen("palette-draft")?;
+    let version = concat!("(v", env!("CARGO_PKG_VERSION"), ")");
+    let snapshot_version = format!("{:<width$}", "(v0.0.0)", width = version.len());
     insta::assert_snapshot!(
         "late_sixel_geometry",
         terminal
             .screen_contents()
             .lines()
             .filter(|line| line.contains("palette-draft") || line.contains("PNG ·"))
-            .map(str::trim_end)
+            .map(|line| line.trim_end().replace(version, &snapshot_version))
             .collect::<Vec<_>>()
             .join("\n")
     );
