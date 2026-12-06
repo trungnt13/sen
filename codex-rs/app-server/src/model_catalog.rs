@@ -122,7 +122,6 @@ impl ModelCatalog {
                         config.model_provider.clone(),
                     );
                     config.model_picker_visibility = fresh.model_picker_visibility;
-                    config.load_external_models_json = fresh.load_external_models_json;
                     config
                 }
                 CatalogReload::All => fresh,
@@ -131,7 +130,6 @@ impl ModelCatalog {
                 || config.model_provider != state.config.model_provider
                 || config.model_catalog != state.config.model_catalog
                 || config.external_models != state.config.external_models
-                || config.load_external_models_json != state.config.load_external_models_json
                 || config.features.enabled(Feature::RuntimeAgentInstances)
                     != state
                         .config

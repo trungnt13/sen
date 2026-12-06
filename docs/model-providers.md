@@ -46,13 +46,8 @@ Binding `lab-model-v2` does not duplicate endpoint config, copy context-window m
 # Select models by exact catalog ID:
 model = "gpt-6.2-sol"          # or e.g. "accounts/fireworks/models/glm-5p3", "claude-code/opus-5-5"
 
-# Optional: hide bundled external_models.json entries from picker discovery
-# while keeping their routing active when selected explicitly.
-# load_external_models_json = false
-
 # Optional (note: global — see "Using extra providers alongside OpenAI" below):
-# Replaces the startup catalog with a local JSON file (supplemented by
-# external_models.json when load_external_models_json = true).
+# Uses a local JSON file supplemented by bundled external entries.
 # model_catalog_json = "custom-models.json"
 
 
@@ -156,9 +151,9 @@ Defines model capabilities and metadata (`slug`, `display_name`, `description`, 
 Catalog selection in [provider.rs](../codex-rs/model-provider/src/provider.rs) follows a branch order rather than a remote-first merge:
 
 1. **Unsupported/retired provider:** empty static catalog.
-2. **Explicit local catalog (`model_catalog_json`):** `StaticModelsManager` (checked *before* constructing any remote endpoint manager). When `load_external_models_json = true`, bundled external entries supplement it without overriding exact-slug entries already in the file.
+2. **Explicit local catalog (`model_catalog_json`):** `StaticModelsManager` (checked *before* constructing any remote endpoint manager). Bundled external entries supplement it without overriding exact-slug entries already in the file.
 3. **Gemini:** `StaticModelsManager::for_bundled_provider("gemini")` (bundled Gemini entries).
-4. **Remote-capable manager (`OpenAiModelsManager`):** uses `model_catalog_url` (`with_provider_catalog()`) when configured, or OpenAI `/models` discovery/cache with bundled `models.json` (plus `external_models.json` when `load_external_models_json = true`) as fallback.
+4. **Remote-capable manager (`OpenAiModelsManager`):** uses `model_catalog_url` (`with_provider_catalog()`) when configured, or OpenAI `/models` discovery/cache with bundled `models.json` (plus `external_models.json`) as fallback.
 
 If a selected model is missing from the chosen catalog, SEN synthesizes fallback metadata; fallback metadata only supplies default capabilities and is not evidence that the provider serves that model.
 
@@ -187,7 +182,7 @@ Keep these two seams in mind when mixing custom providers with the default OpenA
 
 ### Catalog-bound model providers
 
-- With `load_external_models_json = true`, supplement custom `model_catalog_json` with bundled entries. Exact IDs already in the custom JSON retain their metadata. With `false`, omit bundled entries from discovery, not routing.
+- Bundled external entries supplement custom `model_catalog_json`. Exact IDs already in the custom JSON retain their metadata.
 - User `[external_models."<canonical model ID>"]` tables accept only `model_provider`. A routing table does not create a catalog row or change its metadata. Allow definitions in user config and user profiles only, not project config or session overrides.
 - For a custom local catalog, use `model_catalog_json` with complete entries to add models or replace metadata. When using `model_catalog_url`, the provider catalog owns discovery, metadata, and admission.
 - Use exact catalog IDs for model selection and keep native runtime selection separate. Persist the canonical model and provider. If an override rebinds a saved model to a different provider, do not send the existing history there. Preserve managed provider requirements. Do not infer routing from slashes or remote catalog metadata. Keep endpoints and credentials in user provider configuration.
@@ -262,7 +257,7 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 
 - Explicit `claude-code/<model>` selects official persistent `claude -p` for mains and SEN children. At launch, expand versioned `sonnet-`/`opus-` suffixes to native `claude-` names. Pass others unchanged. Keep saved IDs. Other models retain upstream inference.
 - Allow SEN-only workspace-root, config, and capability metadata updates. Keep the original native executor/cwd unless starting a fresh thread.
-- Keep upstream `models.json` unchanged. Bundle native entries in [`external_models.json`](../codex-rs/models-manager/external_models.json). `load_external_models_json` defaults to `true`; `false` hides entries without blocking explicit selection. Append entries to default catalogs, including cached/remote catalogs. Override duplicate IDs without changing cached payloads. Provider-owned catalogs ignore the flag and stay authoritative. Custom catalogs honor it and retain duplicate-ID metadata. Native model/effort access stays native-owned; metadata grants no access.
+- Keep upstream `models.json` unchanged. Bundle native entries in [`external_models.json`](../codex-rs/models-manager/external_models.json). Append entries to default catalogs, including cached/remote catalogs. Override duplicate IDs without changing cached payloads. Provider-owned catalogs stay authoritative. Custom catalogs retain their metadata for duplicate IDs. Native model/effort access stays native-owned; metadata grants no access.
 - Show CC entries without OpenAI login. Do not mark them API-supported to bypass filtering. Keep ordinary model defaults.
 - Discard inherited config/profile tiers for native sessions. Only Default passes explicit request/session-flag tier validation. Reject unsupported persistent or turn-only tier changes before committing settings. Keep OpenAI tier resolution.
 - On picker runtime entry/exit or native model change, require confirmation. Fork a new session with portable history. Keep the source session and defaults.

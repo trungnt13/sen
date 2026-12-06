@@ -1033,7 +1033,6 @@ impl ThreadManager {
                         codex_home,
                     )),
                     /*api_key_model_discovery_default*/ false,
-                    /*load_external_models_json*/ true,
                     Arc::default(),
                     codex_model_provider::ProviderAuthContext {
                         credentials: Arc::clone(&auth_manager),
@@ -1275,7 +1274,6 @@ impl ThreadManager {
             config.model_catalog.clone(),
             config.features.enabled(Feature::ApiKeyModelDiscovery),
         );
-        manager.set_load_external_models_json(config.load_external_models_json);
         manager.set_external_models(Arc::clone(&config.external_models));
         manager
     }

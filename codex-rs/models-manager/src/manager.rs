@@ -35,8 +35,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::sync::MutexGuard;
@@ -216,9 +214,6 @@ pub trait ModelsManager: fmt::Debug + Send + Sync {
     /// Update API-key discovery for this catalog and its derived catalogs.
     /// Static catalogs ignore this setting.
     fn set_api_key_model_discovery_enabled(&self, _enabled: bool) {}
-
-    /// Set startup external-model visibility. Explicit catalogs ignore this setting.
-    fn set_load_external_models_json(&self, _enabled: bool) {}
 
     /// Publish routes before sharing the manager that selects bundled models by provider.
     fn set_external_models(&self, _models: Arc<ExternalModels>) {}
@@ -447,7 +442,6 @@ pub struct OpenAiModelsManager {
     settings: ModelCatalogSettings,
     endpoint_client: SharedModelsEndpointClient,
     catalog_source: CatalogSource,
-    load_external_models_json: Arc<AtomicBool>,
     auth_manager: Option<Arc<AuthManager>>,
 }
 
@@ -455,7 +449,6 @@ pub struct OpenAiModelsManager {
 #[derive(Debug)]
 pub struct StaticModelsManager {
     source: StaticCatalogSource,
-    load_external_models_json: Option<AtomicBool>,
     auth_manager: Option<Arc<AuthManager>>,
 }
 
@@ -464,6 +457,7 @@ enum StaticCatalogSource {
     Supplied {
         models: Vec<ModelInfo>,
         origin: ModelOrigin,
+        supplement_with_external_models: bool,
     },
     BoundProvider {
         provider: String,
@@ -533,7 +527,6 @@ impl OpenAiModelsManager {
                 },
             })),
             settings,
-            load_external_models_json: Arc::new(AtomicBool::new(true)),
             endpoint_client,
             catalog_source: CatalogSource::Default,
             auth_manager,
@@ -557,7 +550,6 @@ impl StaticModelsManager {
                 provider: provider.to_owned(),
                 routes: OnceLock::new(),
             },
-            load_external_models_json: None,
             auth_manager: None,
         }
     }
@@ -572,23 +564,33 @@ impl StaticModelsManager {
             source: StaticCatalogSource::Supplied {
                 models: model_catalog.models,
                 origin,
+                supplement_with_external_models: false,
             },
-            load_external_models_json: None,
             auth_manager,
         }
     }
 
-    /// Allow the external-catalog setting to supplement a user-configured catalog.
+    /// Supplement the supplied catalog with bundled external models that do not share its IDs.
     pub fn with_external_models(mut self) -> Self {
-        self.load_external_models_json = Some(AtomicBool::new(true));
+        if let StaticCatalogSource::Supplied {
+            supplement_with_external_models,
+            ..
+        } = &mut self.source
+        {
+            *supplement_with_external_models = true;
+        }
         self
     }
 
     fn models(&self) -> Vec<ModelInfo> {
         match &self.source {
-            StaticCatalogSource::Supplied { models, .. } => {
+            StaticCatalogSource::Supplied {
+                models,
+                supplement_with_external_models,
+                ..
+            } => {
                 let mut combined = models.clone();
-                if self.supplements_bundled_models() {
+                if *supplement_with_external_models {
                     combined.extend(
                         crate::external_models::models()
                             .filter(|entry| !models.iter().any(|model| model.slug == entry.slug))
@@ -606,15 +608,9 @@ impl StaticModelsManager {
         }
     }
 
-    fn supplements_bundled_models(&self) -> bool {
-        self.load_external_models_json
-            .as_ref()
-            .is_some_and(|enabled| enabled.load(Ordering::SeqCst))
-    }
-
     fn model_origin(&self, slug: &str) -> ModelOrigin {
         match &self.source {
-            StaticCatalogSource::Supplied { models, origin }
+            StaticCatalogSource::Supplied { models, origin, .. }
                 if models.iter().any(|entry| entry.slug == slug) =>
             {
                 *origin
@@ -739,13 +735,9 @@ impl ModelsManager for OpenAiModelsManager {
             let mut catalog = state.model_catalog(selected);
             drop(state);
             outcome.record();
-            if matches!(self.catalog_source, CatalogSource::Default)
-                && self.load_external_models_json.load(Ordering::SeqCst)
-            {
+            if matches!(self.catalog_source, CatalogSource::Default) {
                 for entry in &mut catalog {
-                    if crate::external_models::models()
-                        .any(|external| external.slug == entry.model.slug)
-                    {
+                    if crate::external_models::bundled_model(&entry.model.slug).is_some() {
                         entry.origin = ModelOrigin::Bundled;
                     }
                 }
@@ -774,15 +766,9 @@ impl ModelsManager for OpenAiModelsManager {
         if matches!(self.catalog_source, CatalogSource::ExplicitProvider(_)) {
             manager = manager.with_provider_catalog();
         }
-        manager.load_external_models_json = Arc::clone(&self.load_external_models_json);
         let manager: SharedModelsManager = Arc::new(manager);
         managers.insert(originator, Arc::clone(&manager));
         Some(manager)
-    }
-
-    fn set_load_external_models_json(&self, enabled: bool) {
-        self.load_external_models_json
-            .store(enabled, Ordering::SeqCst);
     }
 
     fn set_api_key_model_discovery_enabled(&self, enabled: bool) {
@@ -848,25 +834,14 @@ impl ModelsManager for OpenAiModelsManager {
                 let selected = self.select_catalog(&entry.entry);
                 let models = &selected.models;
                 let model = match &self.catalog_source {
-                    CatalogSource::Default => {
-                        let include_bundled = self.load_external_models_json.load(Ordering::SeqCst);
-                        let bundled = if include_bundled {
-                            crate::external_models::bundled_model(model)
-                        } else {
-                            crate::external_models::bundled_provider_model(model)
-                                .map(|(_, info)| info)
-                        };
-                        bundled
-                            .or_else(|| models.iter().find(|entry| entry.slug == model))
-                            .cloned()
-                            .or_else(|| {
-                                let mut candidates = Cow::Borrowed(models.as_ref());
-                                if include_bundled {
-                                    replace_with_bundled_external_models(&mut candidates);
-                                }
-                                find_model_from_candidates(model, &candidates)
-                            })
-                    }
+                    CatalogSource::Default => crate::external_models::bundled_model(model)
+                        .or_else(|| models.iter().find(|entry| entry.slug == model))
+                        .cloned()
+                        .or_else(|| {
+                            let mut candidates = Cow::Borrowed(models.as_ref());
+                            replace_with_bundled_external_models(&mut candidates);
+                            find_model_from_candidates(model, &candidates)
+                        }),
                     CatalogSource::ExplicitProvider(_) => models
                         .iter()
                         .find(|candidate| candidate.slug == model)
@@ -874,12 +849,8 @@ impl ModelsManager for OpenAiModelsManager {
                 };
                 model.map(|model| CatalogModel {
                     origin: if matches!(self.catalog_source, CatalogSource::Default)
-                        && crate::external_models::models().any(|external| {
-                            external.slug == model.slug
-                                && (self.load_external_models_json.load(Ordering::SeqCst)
-                                    || crate::external_models::provider_for_model(&model.slug)
-                                        .is_some())
-                        }) {
+                        && crate::external_models::bundled_model(&model.slug).is_some()
+                    {
                         ModelOrigin::Bundled
                     } else {
                         entry.model_origin(&selected, &model.slug)
@@ -950,9 +921,7 @@ impl OpenAiModelsManager {
 
     fn models_for_entry<'a>(&self, entry: &'a ModelsCacheEntry) -> SelectedCatalog<'a> {
         let mut selected = self.select_catalog(entry);
-        if matches!(self.catalog_source, CatalogSource::Default)
-            && self.load_external_models_json.load(Ordering::SeqCst)
-        {
+        if matches!(self.catalog_source, CatalogSource::Default) {
             replace_with_bundled_external_models(&mut selected.models);
         }
         selected
@@ -1320,12 +1289,6 @@ impl OpenAiModelsManager {
 impl ModelsManager for StaticModelsManager {
     fn needs_initialization(&self) -> bool {
         false
-    }
-
-    fn set_load_external_models_json(&self, enabled: bool) {
-        if let Some(setting) = &self.load_external_models_json {
-            setting.store(enabled, Ordering::SeqCst);
-        }
     }
 
     fn set_external_models(&self, models: Arc<ExternalModels>) {

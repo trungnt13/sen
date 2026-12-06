@@ -68,7 +68,6 @@ pub fn build_startup_models_with_runtime_auth(
         config.model_catalog.clone(),
         factory,
         config.features.enabled(Feature::ApiKeyModelDiscovery),
-        config.load_external_models_json,
         Arc::clone(&config.external_models),
         ProviderAuthContext {
             credentials: Arc::clone(&credentials),
@@ -90,7 +89,6 @@ pub(super) struct ThreadModelCatalog {
     factory: Arc<dyn ModelCatalogFactory>,
     api_key_model_discovery_default: bool,
     runtime_mode: Option<RuntimeAuthMode>,
-    load_external_models_json: bool,
     external_models: Arc<ExternalModels>,
 }
 
@@ -110,7 +108,6 @@ pub fn build_models_manager(
         config.model_catalog.clone(),
         config.features.enabled(Feature::ApiKeyModelDiscovery),
     );
-    manager.set_load_external_models_json(config.load_external_models_json);
     manager.set_external_models(Arc::clone(&config.external_models));
     manager
 }
@@ -121,7 +118,6 @@ impl ThreadModelCatalog {
         catalog: Option<ModelsResponse>,
         factory: Arc<dyn ModelCatalogFactory>,
         api_key_model_discovery_default: bool,
-        load_external_models_json: bool,
         external_models: Arc<ExternalModels>,
         auth: ProviderAuthContext,
     ) -> Self {
@@ -131,7 +127,6 @@ impl ThreadModelCatalog {
             catalog.clone(),
             api_key_model_discovery_default,
         );
-        manager.set_load_external_models_json(load_external_models_json);
         manager.set_external_models(Arc::clone(&external_models));
         Self {
             manager,
@@ -140,7 +135,6 @@ impl ThreadModelCatalog {
             factory,
             api_key_model_discovery_default,
             runtime_mode,
-            load_external_models_json,
             external_models,
         }
     }
@@ -177,7 +171,6 @@ impl ThreadModelCatalog {
             && self.matches_catalog_provider(provider)
             && self.catalog.as_ref() == models
             && self.api_key_model_discovery_default == api_key_model_discovery_default
-            && self.load_external_models_json == config.load_external_models_json
             && self.external_models == config.external_models
         {
             return Arc::clone(&self.manager);
@@ -187,7 +180,6 @@ impl ThreadModelCatalog {
             models.cloned(),
             api_key_model_discovery_default,
         );
-        manager.set_load_external_models_json(config.load_external_models_json);
         manager.set_external_models(Arc::clone(&config.external_models));
         manager
     }
