@@ -3686,6 +3686,9 @@ impl Config {
             ));
         }
 
+        cfg.validate_model_provider_tables()
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
+        cfg.model_providers.extend(std::mem::take(&mut cfg.sen_model_providers));
         validate_model_providers(&cfg.model_providers)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
         let external_models = match external_models {

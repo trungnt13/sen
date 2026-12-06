@@ -498,6 +498,15 @@ pub struct ConfigToml {
     #[serde(default, deserialize_with = "deserialize_model_providers")]
     pub model_providers: HashMap<String, ModelProviderInfo>,
 
+    /// SEN-only provider definitions. Use this table for transports that stock
+    /// Codex cannot read, such as Gemini Interactions or Chat Completions.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_model_providers",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
+    pub sen_model_providers: HashMap<String, ModelProviderInfo>,
+
     /// Maximum total bytes of project instruction content across all selected environments.
     #[serde(default = "default_project_doc_max_bytes")]
     pub project_doc_max_bytes: Option<usize>,
@@ -1164,6 +1173,27 @@ impl ConfigToml {
                     path,
                 ))
             })
+    }
+
+    pub fn configured_model_provider(&self, id: &str) -> Option<&ModelProviderInfo> {
+        self.model_providers
+            .get(id)
+            .or_else(|| self.sen_model_providers.get(id))
+    }
+
+    /// Reject ambiguous definitions after the config layers have merged.
+    pub fn validate_model_provider_tables(&self) -> Result<(), String> {
+        if let Some(id) = self
+            .sen_model_providers
+            .keys()
+            .filter(|id| self.model_providers.contains_key(*id))
+            .min()
+        {
+            return Err(format!(
+                "Provider `{id}` is defined in both model_providers and sen_model_providers; keep it in only one table."
+            ));
+        }
+        Ok(())
     }
 }
 

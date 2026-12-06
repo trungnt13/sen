@@ -10094,6 +10094,13 @@
       ],
       "description": "Sandbox configuration to apply if `sandbox` is `WorkspaceWrite`."
     },
+    "sen_model_providers": {
+      "additionalProperties": {
+        "$ref": "#/definitions/ModelProviderInfo"
+      },
+      "description": "SEN-only provider definitions. Use this table for transports that stock Codex cannot read, such as Gemini Interactions or Chat Completions.",
+      "type": "object"
+    },
     "service_tier": {
       "description": "Optional explicit service tier request id for new turns (for example `default`, `priority`, or `flex`; legacy `fast` also works).",
       "type": "string"

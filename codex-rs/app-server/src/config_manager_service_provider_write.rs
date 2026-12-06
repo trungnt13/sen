@@ -5,6 +5,7 @@ use super::ConfigManager;
 use super::ConfigManagerError;
 use super::MergeStrategy;
 use super::TomlValue;
+use super::model_providers::configured_provider;
 use super::model_providers::field_is_writable;
 use super::model_providers::has_external_auth;
 use super::model_providers::summarize_provider;
@@ -65,9 +66,7 @@ impl ConfigManager {
         let effective = saved.effective_config();
         let provider = summarize_provider(
             &provider_id,
-            effective
-                .get("model_providers")
-                .and_then(|providers| providers.get(&provider_id)),
+            configured_provider(&effective, &provider_id).map(|(_, provider)| provider),
             /*builtin*/ None,
             &effective,
             &saved,
@@ -84,7 +83,6 @@ fn provider_edits(
     builtins: &HashMap<String, ModelProviderInfo>,
 ) -> Result<(String, Vec<ApiConfigEdit>), ConfigManagerError> {
     let effective = layers.effective_config();
-    let configured = effective.get("model_providers");
     let target = patch.provider_id.as_deref();
     if target.is_some_and(is_removed_cloud_provider_id) {
         return Err(invalid(
@@ -96,7 +94,11 @@ fn provider_edits(
             "A custom provider or gateway cannot use a built-in provider ID.",
         ));
     }
-    let existing = target.and_then(|id| configured?.get(id));
+    let (table, existing) = target
+        .and_then(|id| configured_provider(&effective, id))
+        .map_or(("model_providers", None), |(table, provider)| {
+            (table, Some(provider))
+        });
     if target.is_some() && existing.is_none() {
         return Err(ConfigManagerError::write(
             ConfigWriteErrorCode::ConfigPathNotFound,
@@ -118,7 +120,7 @@ fn provider_edits(
         allocate_custom_id(name, |id| {
             builtins.contains_key(id)
                 || catalog_model_provider_defaults().contains_key(id)
-                || configured.is_some_and(|table| table.get(id).is_some())
+                || configured_provider(&effective, id).is_some()
                 || default_id == Some(id)
         })
     };
@@ -133,7 +135,7 @@ fn provider_edits(
     }
     let user_layer = writable_user_layer(layers, overrides);
     for (field, _) in &fields {
-        if !field_is_writable(layers, user_layer, &provider_id, field) {
+        if !field_is_writable(layers, user_layer, table, &provider_id, field) {
             return Err(ConfigManagerError::write(
                 ConfigWriteErrorCode::ConfigLayerReadonly,
                 "This configuration field is read-only.",
@@ -141,8 +143,7 @@ fn provider_edits(
         }
     }
     // Custom override tables require a name, but clearing an absent leaf needs no table.
-    let user_provider =
-        user_layer.and_then(|layer| layer.config.get("model_providers")?.get(&provider_id));
+    let user_provider = user_layer.and_then(|layer| layer.config.get(table)?.get(&provider_id));
     if !fields.is_empty()
         && !fields.iter().any(|(field, _)| *field == "name")
         && (user_provider.is_some() || fields.iter().any(|(_, value)| value.is_some()))
@@ -160,7 +161,7 @@ fn provider_edits(
     let edits = fields
         .into_iter()
         .map(|(field, value)| ApiConfigEdit {
-            key_path: format!(r#"model_providers."{escaped_id}".{field}"#),
+            key_path: format!(r#"{table}."{escaped_id}".{field}"#),
             value: value.into(),
             merge_strategy: MergeStrategy::Replace,
         })

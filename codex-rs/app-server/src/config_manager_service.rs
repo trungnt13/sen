@@ -150,8 +150,7 @@ impl ConfigManager {
         layers: &ConfigLayerStack,
         include_layers: bool,
     ) -> Result<ConfigReadResponse, ConfigManagerError> {
-        let mut effective_config_toml = ConfigToml::try_from(layers.effective_config())
-            .map_err(|err| ConfigManagerError::toml("invalid configuration", err))?;
+        let mut effective_config_toml = parse_config(layers.effective_config())?;
         effective_config_toml.apps = apps_config_from_layer_stack(layers);
         layers
             .requirements_toml()
@@ -875,8 +874,20 @@ fn check_provider_selection(layers: &ConfigLayerStack, id: &str) -> Result<(), C
         })
 }
 
+fn parse_config(value: TomlValue) -> Result<ConfigToml, ConfigManagerError> {
+    let config = ConfigToml::try_from(value)
+        .map_err(|err| ConfigManagerError::toml("invalid configuration", err))?;
+    config.validate_model_provider_tables().map_err(|message| {
+        ConfigManagerError::write(ConfigWriteErrorCode::ConfigValidationError, message)
+    })?;
+    Ok(config)
+}
+
 fn validate_config(value: &TomlValue) -> anyhow::Result<ConfigToml> {
     let config = ConfigToml::try_from(value.clone())?;
+    config
+        .validate_model_provider_tables()
+        .map_err(anyhow::Error::msg)?;
     if config.approval_policy == Some(AskForApproval::UnlessTrusted) {
         anyhow::bail!(
             "approval_policy = \"untrusted\" is no longer supported; remove this setting"

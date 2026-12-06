@@ -34,13 +34,12 @@ pub(super) fn overlay_model_providers(
     config: &mut Config,
     defaults: &codex_app_server_protocol::Config,
 ) {
-    if let Some(providers) = defaults
-        .additional
-        .get("model_providers")
-        .and_then(serde_json::Value::as_object)
+    let built_in =
+        codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None);
+    for providers in ["model_providers", "sen_model_providers"]
+        .into_iter()
+        .filter_map(|table| defaults.additional.get(table)?.as_object())
     {
-        let built_in =
-            codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None);
         for (id, definition) in providers {
             if !built_in.contains_key(id)
                 && let Ok(provider) = serde_json::from_value(definition.clone())
