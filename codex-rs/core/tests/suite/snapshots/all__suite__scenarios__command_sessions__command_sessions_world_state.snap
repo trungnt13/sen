@@ -1,20 +1,19 @@
 ---
 source: core/tests/suite/scenarios_command_sessions_tests.rs
-assertion_line: 180
 expression: "context_snapshot::format_request_history_snapshot(\"A Code Mode script drops its command handle. WorldState retains it while polling is unavailable, restores it after compaction, preserves exited results, clears drained sessions, and deletes stale handles after restart.\",\n&responses::received_responses_requests(server).await,\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: A Code Mode script drops its command handle. WorldState retains it while polling is unavailable, restores it after compaction, preserves exited results, clears drained sessions, and deletes stale handles after restart.
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=1409886207023121):
-        - namespace/functions; hash=c2cdcb8626fae9fd
+00:additional_tools/developer (3; hash=01e930a9dc37fa49):
+        - namespace/functions; hash=bbd0938788e4a2de
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=36425728f702c956
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -35,36 +34,38 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <MULTI_AGENT_MODE>
 05:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user:
+06:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+07:message/user:
     Start the command and print only its output.
-07:configuration_update:reasoning={"effort":"low"}
+08:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+09:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
-09:custom_tool_call_output:Script completed
+10:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-10:message/developer:
+11:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     1000: running
     </command_sessions>
 -- request 3 (turn) --
-11:message/user:
+12:message/user:
     Keep the command running.
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=1409886207023121):
-        - namespace/functions; hash=c2cdcb8626fae9fd
+00:additional_tools/developer (3; hash=01e930a9dc37fa49):
+        - namespace/functions; hash=bbd0938788e4a2de
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=36425728f702c956
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -85,54 +86,56 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <MULTI_AGENT_MODE>
 05:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user:
+06:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+07:message/user:
     Start the command and print only its output.
-07:configuration_update:reasoning={"effort":"low"}
-08:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+08:configuration_update:reasoning={"effort":"low"}
+09:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
-09:custom_tool_call_output:Script completed
+10:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-10:message/developer:
+11:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     1000: running
     </command_sessions>
-11:message/user:
+12:message/user:
     Keep the command running.
-12:message/developer:
+13:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     write_stdin is unavailable with the current tool set.
     1000: running
     </command_sessions>
-13:message/developer:
+14:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-14:additional_tools/developer (1; hash=2a7a524a5c95d741):
+15:additional_tools/developer (1; hash=2a7a524a5c95d741):
         - namespace/functions; hash=429e5891e0f9c86b
           - custom/exec
-15:message/developer:
+16:message/developer:
     <model_instructions>
     The current model is no-command-polling.
     </model_instructions>
-16:message/user:
+17:message/user:
     Check the command while polling is unavailable.
-17:configuration_update:reasoning={"effort":"low"}
+18:configuration_update:reasoning={"effort":"low"}
 -- request 5 (compaction) --
-18:compaction_trigger
+19:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (3; hash=a7a2c74ed49e2cba):
-        - namespace/functions; hash=29e8a9812162e59a
+00:additional_tools/developer (3; hash=d91112b96272a65c):
+        - namespace/functions; hash=b77a7021d1439605
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=36425728f702c956
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -162,71 +165,73 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     <MULTI_AGENT_MODE>
 07:message/user:
     <ENVIRONMENT_CONTEXT>
-08:message/user:
+08:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+09:message/user:
     Check the command while polling is unavailable.
-09:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
-10:message/developer:
+10:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
+11:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     1000: running
     </command_sessions>
-11:message/developer:
+12:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
-12:additional_tools/developer (1; hash=70f4673cb3f28ba0):
+13:additional_tools/developer (1; hash=70f4673cb3f28ba0):
         - namespace/functions; hash=17105104ce89b514
           - custom/exec
-13:message/developer:
+14:message/developer:
     <model_instructions>
     The current model is gpt-6-astra.
     </model_instructions>
-14:message/user:
+15:message/user:
     Check the command after compaction with polling restored.
 -- request 7 (turn) --
-15:message/developer:
+16:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     1000: exited; poll to collect
     </command_sessions>
-16:message/user:
+17:message/user:
     Check the command after it exits.
 -- request 8 (turn) --
-17:message/user:
+18:message/user:
     Collect the final command result.
 -- request 9 (turn) --
-18:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: "", reason: "Collect the final command ...output: result.output, exit_code: result.exit_code}); [hash=5d701d99e2dc221d]
-19:custom_tool_call_output:Script completed
+19:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: "", reason: "Collect the final command ...output: result.output, exit_code: result.exit_code}); [hash=5d701d99e2dc221d]
+20:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"output":"finished","exit_code":7}
-20:message/developer:
+21:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     None.
     </command_sessions>
 -- request 10 (turn) --
-21:message/user:
+22:message/user:
     Start another command before restarting.
 -- request 11 (turn) --
-22:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+23:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-second-command ]; do sleep 0.02; don...inished; exit 7", login: false, yield_time_ms: 250}); [hash=f914f064e7e2bfce]
     text(result.output);
-23:custom_tool_call_output:Script completed
+24:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-24:message/developer:
+25:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     1001: running
     </command_sessions>
 -- request 12 (turn) --
-25:message/developer:
+26:message/developer:
     <command_sessions>
     Current command sessions for this thread (supersedes earlier snapshots). Exited sessions retain results ... busy with a tool interaction or result finalization. [hash=e247ea1c0c96e976]
     None.
     </command_sessions>
-26:message/user:
-    <ENVIRONMENT_CONTEXT>
 27:message/user:
+    <ENVIRONMENT_CONTEXT>
+28:message/user:
     Check command sessions after restarting.
-28:configuration_update:reasoning={"effort":"low"}
+29:configuration_update:reasoning={"effort":"low"}

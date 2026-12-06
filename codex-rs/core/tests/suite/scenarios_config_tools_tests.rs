@@ -9,6 +9,8 @@ use super::*;
 use codex_protocol::approvals::ElicitationAction;
 use codex_protocol::approvals::ElicitationRequest;
 use codex_protocol::approvals::ElicitationRequestEvent;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::ThreadSettingsOverrides;
 use core_test_support::responses::sse_completed;
 use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
@@ -83,7 +85,12 @@ async fn concurrency_hint_follows_config_tools_even_when_skill_is_disabled(
     let request = mock.single_request();
     assert!(!request.body_contains_text("- match-settings-to-the-task"));
     assert_eq!(
-        request.body_contains_text("including you. This limit is configurable. If the user’s request suggests or the task could benefit from increasing the limit, consult the match-settings-to-the-task skill."),
+        request.has_message_with_input_texts("developer", |texts| {
+            texts.iter().any(|text| {
+                text.starts_with("<multi_agent_guidance>")
+                    && text.contains("This limit is configurable. If the task would benefit from more slots or the user requests them, consult the match-settings-to-the-task skill if available.")
+            })
+        }),
         expect_hint
     );
     Ok(())

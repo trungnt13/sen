@@ -1,20 +1,19 @@
 ---
 source: core/tests/suite/scenarios.rs
-assertion_line: 715
 expression: "context_snapshot::format_request_history_snapshot(\"Available file references pass through. A later request replaces missing files, preserves references on backend errors, rechecks each distinct ID once, and keeps canonical history intact.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: Available file references pass through. A later request replaces missing files, preserves references on backend errors, rechecks each distinct ID once, and keeps canonical history intact.
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=6e484ca7819c8fe6):
-        - namespace/functions; hash=c2cdcb8626fae9fd
+00:additional_tools/developer (3; hash=01e930a9dc37fa49):
+        - namespace/functions; hash=bbd0938788e4a2de
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=dfc7229f861c7bcf
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -35,24 +34,26 @@ Scenario: Available file references pass through. A later request replaces missi
     <MULTI_AGENT_MODE>
 05:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user[5]:
+06:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+07:message/user[5]:
     [01] Compare these images.
     [02] <input_image:file_id>
     [03] <input_image:file_id>
     [04] <input_image:file_id>
     [05] <input_image:file_id>
-07:configuration_update:reasoning={"effort":"low"}
+08:configuration_update:reasoning={"effort":"low"}
 
-## Window 2 (after request 1: input diverged at item 06)
+## Window 2 (after request 1: input diverged at item 07)
 -- request 2 (turn) --
-00:additional_tools/developer (3; hash=6e484ca7819c8fe6):
-        - namespace/functions; hash=c2cdcb8626fae9fd
+00:additional_tools/developer (3; hash=01e930a9dc37fa49):
+        - namespace/functions; hash=bbd0938788e4a2de
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=dfc7229f861c7bcf
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -73,14 +74,16 @@ Scenario: Available file references pass through. A later request replaces missi
     <MULTI_AGENT_MODE>
 05:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user[5]:
+06:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+07:message/user[5]:
     [01] Compare these images.
     [02] [image unavailable]
     [03] <input_image:file_id>
     [04] [image unavailable]
     [05] <input_image:file_id>
-07:configuration_update:reasoning={"effort":"low"}
-08:message/assistant:
+08:configuration_update:reasoning={"effort":"low"}
+09:message/assistant:
     The images are available.
-09:message/user:
+10:message/user:
     Compare them again.

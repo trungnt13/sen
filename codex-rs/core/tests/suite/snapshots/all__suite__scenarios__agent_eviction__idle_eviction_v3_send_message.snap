@@ -6,12 +6,11 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it a plainte
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=3126141c048dfeed):
-        - namespace/functions; hash=00038ed0481eceeb
+00:additional_tools/developer (2; hash=879b9aead9d26c51):
+        - namespace/functions; hash=fe0fdd89189a8a90
           - custom/exec
           - function/wait
-          - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=42a4b59b225048e9
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=bce912705724a12e
           - function/followup_task
           - function/list_agents
           - function/send_message
@@ -55,12 +54,11 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it a plainte
 
 ## Window 2 (after request 6: input diverged at item 03)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=3126141c048dfeed):
-        - namespace/functions; hash=00038ed0481eceeb
+00:additional_tools/developer (2; hash=879b9aead9d26c51):
+        - namespace/functions; hash=fe0fdd89189a8a90
           - custom/exec
           - function/wait
-          - function/request_user_input
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=42a4b59b225048e9
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=bce912705724a12e
           - function/followup_task
           - function/list_agents
           - function/send_message

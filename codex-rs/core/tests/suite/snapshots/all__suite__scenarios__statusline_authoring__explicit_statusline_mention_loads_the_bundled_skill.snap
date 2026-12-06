@@ -1,20 +1,19 @@
 ---
 source: core/tests/suite/scenarios_statusline_authoring_tests.rs
-assertion_line: 44
 expression: "context_snapshot::format_request_history_snapshot(\"A user requests the bundled statusline skill by name.\",\n&mock.requests(),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: A user requests the bundled statusline skill by name.
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=6e484ca7819c8fe6):
-        - namespace/functions; hash=c2cdcb8626fae9fd
+00:additional_tools/developer (3; hash=01e930a9dc37fa49):
+        - namespace/functions; hash=bbd0938788e4a2de
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=dfc7229f861c7bcf
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -36,9 +35,11 @@ Scenario: A user requests the bundled statusline skill by name.
     <MULTI_AGENT_MODE>
 05:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user:
-    Use $create-statusline to make a footer showing my current model.
+06:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
 07:message/user:
+    Use $create-statusline to make a footer showing my current model.
+08:message/user:
     <skill>
     <name>create-statusline</name>
     <path><SKILLS_ROOT>/.system/create-statusline/SKILL.md</path>
@@ -56,4 +57,4 @@ Scenario: A user requests the bundled statusline skill by name.
     Exercise `tools/list` and `resources/read` with a representative snapshot. After adding the server, star... file, restart its stdio process to load the changes. [hash=303220aff844fc0c]
 
     </skill>
-08:configuration_update:reasoning={"effort":"low"}
+09:configuration_update:reasoning={"effort":"low"}
