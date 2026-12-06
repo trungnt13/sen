@@ -590,25 +590,6 @@ impl TurnRequestProcessor {
         .inspect_err(|error| {
             self.track_error_response(&request_id, error, /*error_type*/ None);
         })?;
-        let side_state = self.thread_state_manager.thread_state(thread_id).await;
-        let pending_first_turn = side_state
-            .lock()
-            .await
-            .side_settings_initialization
-            .as_ref()
-            .is_some_and(|initialization| initialization.pending_first_turn.is_some());
-        if pending_first_turn {
-            let (mut snapshot, selected_service_tier) = thread.resume_config_snapshot().await;
-            snapshot.service_tier = selected_service_tier;
-            if let Some(initialization) = side_state
-                .lock()
-                .await
-                .side_settings_initialization
-                .as_mut()
-            {
-                initialization.normalize_first_turn(&mut params, &snapshot);
-            }
-        }
         let runtime_workspace_roots = params
             .runtime_workspace_roots
             .map(resolve_runtime_workspace_roots);
@@ -732,15 +713,6 @@ impl TurnRequestProcessor {
             }
         };
 
-        if started
-            && let Some(initialization) = side_state
-                .lock()
-                .await
-                .side_settings_initialization
-                .as_mut()
-        {
-            initialization.pending_first_turn = None;
-        }
         if turn_has_input && started {
             let config_snapshot = thread.config_snapshot().await;
             if config_snapshot.are_environments_configured()
@@ -1054,7 +1026,7 @@ impl TurnRequestProcessor {
         request_id: &ConnectionRequestId,
         params: ThreadSettingsUpdateParams,
     ) -> Result<ThreadSettingsUpdateResponse, JSONRPCErrorError> {
-        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
         if let Some(model) = params
@@ -1068,8 +1040,6 @@ impl TurnRequestProcessor {
                 .await
                 .map_err(|error| config_load_error(&error))?;
         }
-        let picked_effort = params.effort.is_some() || params.collaboration_mode.is_some();
-        let picked_tier = params.service_tier.is_some();
         let cwd = resolve_request_cwd(params.cwd)?;
         let environments =
             resolve_turn_environment_requests(self.thread_manager.as_ref(), params.environments)?;
@@ -1104,16 +1074,7 @@ impl TurnRequestProcessor {
             .await?;
 
         thread_settings.system1_enabled = params.system1_enabled;
-        let pending_side_initialization = self
-            .thread_state_manager
-            .thread_state(thread_id)
-            .await
-            .lock()
-            .await
-            .side_settings_initialization
-            .as_ref()
-            .is_some_and(|initialization| initialization.pending_first_turn.is_some());
-        if params.system1_enabled.is_some() || pending_side_initialization {
+        if params.system1_enabled.is_some() {
             thread
                 .update_thread_settings(thread_settings)
                 .await
@@ -1139,18 +1100,6 @@ impl TurnRequestProcessor {
                 })?;
         }
 
-        if let Some(initialization) = self
-            .thread_state_manager
-            .thread_state(thread_id)
-            .await
-            .lock()
-            .await
-            .side_settings_initialization
-            .as_mut()
-        {
-            initialization.normalize_effort |= picked_effort;
-            initialization.normalize_tier |= picked_tier;
-        }
         let system1 = if params.system1_enabled.is_some() {
             let snapshot = thread.config_snapshot().await;
             Some((
@@ -1219,11 +1168,11 @@ impl TurnRequestProcessor {
             if super::desktop_side::is_desktop_side_boundary(&item.item));
         if side_boundary {
             let thread_state = self.thread_state_manager.thread_state(thread_id).await;
-            let state = thread_state.lock().await;
-            if let Some(prompt) = state
-                .side_settings_initialization
-                .as_ref()
-                .and_then(|initialization| initialization.pending_prompt.clone())
+            if let Some(prompt) = thread_state
+                .lock()
+                .await
+                .pending_desktop_side_prompt
+                .clone()
             {
                 items.push(prompt.into());
             }
@@ -1263,61 +1212,13 @@ impl TurnRequestProcessor {
             CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
             _ => internal_error(format!("failed to inject response items: {err}")),
         })?;
-        if agent_mail {
-            return Ok(ThreadInjectItemsResponse {});
-        }
         if side_boundary {
-            let thread_state = self.thread_state_manager.thread_state(thread_id).await;
-            if let Some(initialization) = thread_state
+            self.thread_state_manager
+                .thread_state(thread_id)
+                .await
                 .lock()
                 .await
-                .side_settings_initialization
-                .as_mut()
-            {
-                initialization.pending_prompt = None;
-            }
-        }
-        {
-            let thread_state = self.thread_state_manager.thread_state(thread_id).await;
-            let synchronize = {
-                let mut state = thread_state.lock().await;
-                state
-                    .side_settings_initialization
-                    .as_mut()
-                    .is_some_and(|initialization| {
-                        (side_boundary
-                            || matches!(
-                                initialization.pending_first_turn,
-                                Some(super::desktop_side::SideOrigin::Start)
-                            ))
-                            && std::mem::take(&mut initialization.pending_sync)
-                    })
-            };
-            if synchronize {
-                // Desktop creates its local conversation after the start/fork response.
-                // Synchronize here even if the listener already observed identical settings.
-                let (mut snapshot, selected_service_tier) = thread.resume_config_snapshot().await;
-                snapshot.service_tier = selected_service_tier;
-                let thread_settings = match thread_settings_from_config_snapshot(&snapshot) {
-                    Ok(settings) => settings,
-                    Err(error) => {
-                        tracing::warn!(thread_id = %params.thread_id, message = %error.message, "cannot publish Side thread settings");
-                        return Ok(ThreadInjectItemsResponse {});
-                    }
-                };
-                thread_state
-                    .lock()
-                    .await
-                    .note_thread_settings(thread_settings.clone());
-                self.outgoing
-                    .send_server_notification(ServerNotification::ThreadSettingsUpdated(
-                        codex_app_server_protocol::ThreadSettingsUpdatedNotification {
-                            thread_id: params.thread_id,
-                            thread_settings,
-                        },
-                    ))
-                    .await;
-            }
+                .pending_desktop_side_prompt = None;
         }
         Ok(ThreadInjectItemsResponse {})
     }

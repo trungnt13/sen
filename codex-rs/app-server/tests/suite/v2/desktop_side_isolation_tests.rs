@@ -18,7 +18,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[test_case("near_match"; "unknown client wording")]
 #[test_case("prediction"; "composer prediction")]
 #[tokio::test]
-async fn desktop_side_defaults_leave_other_forks_unchanged(kind: &str) -> Result<()> {
+async fn desktop_side_does_not_reclassify_other_forks(kind: &str) -> Result<()> {
     let server = responses::start_mock_server().await;
     let response = responses::mount_sse_once(
         &server,
@@ -29,9 +29,7 @@ async fn desktop_side_defaults_leave_other_forks_unchanged(kind: &str) -> Result
     )
     .await;
     let home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri())
-        .with_root_config("side_reasoning_effort = \"low\"\nside_service_tier = \"priority\"")
-        .write(home.path())?;
+    MockResponsesConfig::new(&server.uri()).write(home.path())?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(home.path())
         .build_initialized()
@@ -47,9 +45,6 @@ async fn desktop_side_defaults_leave_other_forks_unchanged(kind: &str) -> Result
     mcp.clear_message_buffer();
     let instructions = std::fs::read_to_string(codex_utils_cargo_bin::find_resource!(
         "src/request_processors/desktop_side_instructions.txt"
-    )?)?;
-    let boundary = std::fs::read_to_string(codex_utils_cargo_bin::find_resource!(
-        "src/request_processors/desktop_side_boundary.txt"
     )?)?;
     let mut params = json!({"threadId":parent.thread.id,"excludeTurns":true});
     match kind {
@@ -68,6 +63,7 @@ async fn desktop_side_defaults_leave_other_forks_unchanged(kind: &str) -> Result
     }
     let request = mcp.send_raw_request("thread/fork", Some(params)).await?;
     let fork: Value = timeout(TIMEOUT, mcp.read_response(request)).await??;
+    assert_ne!(fork["thread"]["threadSource"], json!("desktop_side_chat"));
     assert_eq!(
         (
             fork["model"].clone(),
@@ -80,22 +76,6 @@ async fn desktop_side_defaults_leave_other_forks_unchanged(kind: &str) -> Result
             json!(parent.service_tier)
         )
     );
-    let request = mcp
-        .send_raw_request(
-            "thread/inject_items",
-            Some(json!({"threadId":fork["thread"]["id"],"items":[{
-                "type":"message","role":"user",
-                "content":[{"type":"input_text","text":boundary}]
-            }]})),
-        )
-        .await?;
-    let _: Value = timeout(TIMEOUT, mcp.read_response(request)).await??;
-    assert!(
-        !mcp.pending_notification_methods()
-            .iter()
-            .any(|method| method == "thread/settings/updated"),
-        "ordinary forks must not emit a side settings synchronization"
-    );
     assert_eq!(
         response.single_request().body_json()["model"],
         json!(parent.model)
@@ -104,7 +84,7 @@ async fn desktop_side_defaults_leave_other_forks_unchanged(kind: &str) -> Result
 }
 
 #[tokio::test]
-async fn desktop_side_unset_effort_preserves_null_parent_effort() -> Result<()> {
+async fn desktop_side_preserves_null_turn_effort() -> Result<()> {
     let server = responses::start_mock_server().await;
     let body = responses::sse(vec![
         responses::ev_assistant_message("msg", "done"),
@@ -114,7 +94,7 @@ async fn desktop_side_unset_effort_preserves_null_parent_effort() -> Result<()> 
     let home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-6-astra")
-        .with_root_config("model_reasoning_effort = \"high\"\nside_service_tier = \"priority\"")
+        .with_root_config("model_reasoning_effort = \"high\"")
         .write(home.path())?;
     app_test_support::write_models_cache(home.path()).await?;
     let instructions = std::fs::read_to_string(codex_utils_cargo_bin::find_resource!(
@@ -159,12 +139,6 @@ async fn desktop_side_unset_effort_preserves_null_parent_effort() -> Result<()> 
     .await??;
     let baseline = requests.requests()[0].body_json();
     let body = requests.requests()[1].body_json();
-    assert_eq!(
-        (
-            body["reasoning"]["effort"].clone(),
-            body["service_tier"].clone()
-        ),
-        (baseline["reasoning"]["effort"].clone(), json!("priority"))
-    );
+    assert_eq!(body["reasoning"]["effort"], baseline["reasoning"]["effort"]);
     Ok(())
 }

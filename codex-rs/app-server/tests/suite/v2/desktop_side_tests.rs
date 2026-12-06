@@ -38,11 +38,11 @@ async fn inject(mcp: &mut TestAppServer, id: &str, text: &str) -> Result<()> {
 }
 
 #[test_case("start", false; "persistent start")]
-#[test_case("start", true; "picker before initialization")]
+#[test_case("start", true; "picker before context injection")]
 #[test_case("ephemeral", false; "temporary fork")]
 #[test_case("attached", false; "attached persistent fork")]
 #[tokio::test]
-async fn desktop_side_defaults_sync_and_picker_choices_persist(
+async fn desktop_side_picker_choices_persist(
     kind: &str,
     pick_before_injection: bool,
 ) -> Result<()> {
@@ -54,9 +54,10 @@ async fn desktop_side_defaults_sync_and_picker_choices_persist(
     let requests =
         responses::mount_sse_sequence(&server, vec![body.clone(), body.clone(), body]).await;
     let home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri()).with_model("gpt-6-astra").with_root_config(
-        "model_reasoning_effort = \"high\"\nside_reasoning_effort = \"low\"\nside_service_tier = \"priority\""
-    ).write(home.path())?;
+    MockResponsesConfig::new(&server.uri())
+        .with_model("gpt-6-astra")
+        .with_root_config("model_reasoning_effort = \"high\"")
+        .write(home.path())?;
     write_models_cache(home.path()).await?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(home.path())
@@ -111,35 +112,16 @@ async fn desktop_side_defaults_sync_and_picker_choices_persist(
         shipped_text("boundary")?
     };
     inject(&mut mcp, id, &boundary).await?;
-    let updated: Value =
-        timeout(TIMEOUT, mcp.read_notification("thread/settings/updated")).await??;
-    let settings = &updated["threadSettings"];
+    timeout(
+        TIMEOUT,
+        mcp.start_turn_and_wait_for_completion(serde_json::from_value(json!({
+            "threadId":id,"input":[{"type":"text","text":"side"}]
+        }))?),
+    )
+    .await??;
     assert_eq!(
-        (
-            settings["model"].clone(),
-            settings["effort"].clone(),
-            settings["serviceTier"].clone()
-        ),
-        (json!(expected_model), json!("low"), json!("priority"))
-    );
-    let mode = if kind == "start" {
-        json!({"mode":"default","settings":{"model":expected_model,"reasoning_effort":null,"developer_instructions":null}})
-    } else {
-        settings["collaborationMode"].clone()
-    };
-    timeout(TIMEOUT, mcp.start_turn_and_wait_for_completion(serde_json::from_value(json!({
-        "threadId":id,"input":[{"type":"text","text":"side"}],"model":null,"effort":null,
-        "collaborationMode":mode,"serviceTier":if kind == "start" { Value::Null } else { json!("priority") }
-    }))?)).await??;
-    let first_side = requests.requests()[1].body_json();
-    let expected_tier = (!pick_before_injection).then_some("priority");
-    assert_eq!(
-        (
-            first_side["model"].clone(),
-            first_side["reasoning"]["effort"].clone(),
-            first_side["service_tier"].clone()
-        ),
-        (json!(expected_model), json!("low"), json!(expected_tier))
+        requests.requests()[1].body_json()["model"],
+        json!(expected_model)
     );
     mcp.clear_message_buffer();
     rpc(

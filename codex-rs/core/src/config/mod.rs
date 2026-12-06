@@ -1164,9 +1164,6 @@ pub struct Config {
     /// Value to use for `reasoning.effort` when making a request using the
     /// Responses API.
     pub model_reasoning_effort: Option<ReasoningEffort>,
-    pub side_reasoning_effort: Option<ReasoningEffort>,
-    /// Overrides the parent service tier for temporary side conversations.
-    pub side_service_tier: Option<String>,
     /// Adds default instructions to temporary sides without replacing their built-in boundaries.
     pub side_prompt: Option<String>,
     pub system1: codex_config::System1Config,
@@ -5276,8 +5273,6 @@ impl Config {
                 .and_then(|auto_review| auto_review.circuit_break_action)
                 .unwrap_or_default(),
             model_reasoning_effort: cfg.model_reasoning_effort,
-            side_reasoning_effort: cfg.side_reasoning_effort,
-            side_service_tier: cfg.side_service_tier,
             side_prompt: cfg.side_prompt,
             system1,
             role_system1_disabled: false,

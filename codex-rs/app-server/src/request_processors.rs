@@ -531,7 +531,6 @@ mod initialize_processor;
 mod marketplace_processor;
 mod mcp_event_stream;
 mod mcp_processor;
-pub(crate) use desktop_side::SideSettingsInitialization;
 mod memory_status;
 mod persisted_resume_settings;
 mod plugins;
