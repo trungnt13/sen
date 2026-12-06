@@ -1,6 +1,7 @@
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use codex_protocol::items::AgentMessageContent;
+use crate::stream_events_utils::TurnItemContributorPolicy;
+use crate::stream_events_utils::finalize_non_tool_response_item;
 use codex_protocol::items::AgentMessageItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::MessagePhase;
@@ -19,7 +20,8 @@ pub(super) struct MessageStream {
     pub(super) text: String,
     pub(super) submitted_steering_count: usize,
     pub(super) started: bool,
-    phase: Option<MessagePhase>,
+    pub(super) phase: Option<MessagePhase>,
+    pub(super) final_answer: Option<String>,
     generation_started_at: Option<Instant>,
     non_reasoning_tokens: Option<i64>,
     pub(super) output_tps: Option<f64>,
@@ -195,7 +197,7 @@ pub(super) async fn complete_message(
         .take()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let text = std::mem::take(&mut stream.text);
-    let phase = stream.phase.take();
+    let phase = stream.phase.take().unwrap_or(MessagePhase::Commentary);
     if text.is_empty() {
         stream.started = false;
         return Ok(None);
@@ -204,28 +206,31 @@ pub(super) async fn complete_message(
         json!({"type":"message","id":id,"role":"assistant","phase":phase,
         "content":[{"type":"output_text","text":text}]}),
     )?;
-    session
-        .record_conversation_items(turn, &turn.capture_current_model_info(), &[item])
-        .await;
+    let finalized = finalize_non_tool_response_item(
+        session,
+        TurnItemContributorPolicy::Skip,
+        &item,
+        /*plan_mode*/ false,
+    )
+    .await
+    .expect("assistant response item has a transcript projection");
     if !stream.started {
         emit_message_started(session, turn, &id).await;
     }
     stream.started = false;
     session
-        .emit_turn_item_completed(
-            turn,
-            TurnItem::AgentMessage(AgentMessageItem {
-                id,
-                content: vec![AgentMessageContent::Text { text: text.clone() }],
-                phase,
-                memory_citation: None,
-                moderation: None,
-                delivery: None,
-                questions: None,
-            }),
-        )
+        .record_conversation_items(turn, &turn.capture_current_model_info(), &[item])
         .await;
-    Ok(Some(text))
+    session
+        .emit_turn_item_completed(turn, finalized.turn_item)
+        .await;
+    let Some(answer) = finalized.facts.last_agent_message else {
+        return Ok(None);
+    };
+    if answer.is_final_answer {
+        stream.final_answer = Some(answer.text.clone());
+    }
+    Ok(Some(answer.text))
 }
 
 pub(super) async fn emit_message_started(session: &Session, turn: &TurnContext, id: &str) {

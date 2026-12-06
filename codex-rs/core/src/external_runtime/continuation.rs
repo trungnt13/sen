@@ -230,7 +230,7 @@ pub(super) async fn run(
         "Claude did not submit all recorded continuation steering messages; explicit recovery is required"
     );
     if outcome.result.is_some() || outcome.interrupted || outcome.failure.is_some() {
-        super::complete_response(
+        let final_answer = super::complete_response(
             session,
             turn,
             runtime,
@@ -240,6 +240,7 @@ pub(super) async fn run(
             Some(continuation.generation),
         )
         .await?;
+        last_message = final_answer.or(last_message);
     } else {
         session.flush_rollout().await?;
         super::save_reconciled_checkpoint(

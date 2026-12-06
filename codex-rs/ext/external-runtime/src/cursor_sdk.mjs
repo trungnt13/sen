@@ -585,7 +585,6 @@ async function prompt(frame, turn) {
     if (turn.cancelled) await run.cancel();
     const result = await run.wait();
     if (!displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
-    emit({ type: "assistant_end" });
     const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
       receivedMailBatches: turn.receivedMailBatches,
       code: result.status === "error" ? errorCode(result.error) : undefined };

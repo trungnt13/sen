@@ -9,7 +9,7 @@ use completion::save_reconciled_checkpoint;
 mod cursor;
 mod cursor_mail;
 mod cursor_resume;
-pub(crate) use cursor_mail::CursorMailbox;
+pub(crate) use cursor_mail::NativeMailbox;
 mod deletion;
 mod events;
 mod fork;
@@ -383,11 +383,14 @@ async fn run_conversation(
             *input = items;
         }
         // Automatic child starts place their assignment in the queue, not task input.
-        if needs_pending_input {
-            session
-                .input_queue
-                .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
-                .await;
+        // Drain deferred mailbox items on the first prompt so they ride with user input.
+        if needs_pending_input || first_prompt {
+            if needs_pending_input {
+                session
+                    .input_queue
+                    .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
+                    .await;
+            }
             let (pending, _) = session
                 .input_queue
                 .get_pending_input(&session.active_turn)
@@ -565,15 +568,33 @@ async fn run_conversation(
                 }
                 (None, Err(error)) => return Err(error.into()),
             };
-            drop(original_history);
             if agy {
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
                 checkpoint.cwd.clone_from(&cwd);
                 checkpoint.effort.clone_from(&effort);
                 if matches!(session_start, SessionStart::Resume { .. }) {
-                    // AGY owns its transcript. Send new input, regardless of the prior turn's result.
-                    checkpoint.input_count = messages.len();
+                    // AGY owns its transcript. Never replay uncertain in-flight input,
+                    // but deliver unread worker mail saved to history after a clean turn.
+                    if checkpoint.in_flight {
+                        checkpoint.input_count = messages.len();
+                    } else {
+                        let trailing_mail = original_history
+                            .raw_items()
+                            .rev()
+                            .take_while(|item| {
+                                matches!(item, ResponseItem::AgentMessage { .. })
+                                    || input_messages(std::iter::once(*item))
+                                        .is_ok_and(|items| items.is_empty())
+                            })
+                            .filter(|item| matches!(item, ResponseItem::AgentMessage { .. }))
+                            .count();
+                        let min_mail_start = messages.len().saturating_sub(trailing_mail);
+                        checkpoint.input_count = checkpoint
+                            .input_count
+                            .max(min_mail_start)
+                            .min(messages.len());
+                    }
                 }
             } else {
                 if native_runtime == NativeRuntime::ClaudeCode {
@@ -589,6 +610,7 @@ async fn run_conversation(
                     &messages,
                 )?;
             }
+            drop(original_history);
             let cursor_retry = native_runtime == NativeRuntime::CursorAgent && checkpoint.in_flight;
             if cursor_retry {
                 // The user can resend a request; never replay saved inputs with uncertain delivery.
@@ -977,9 +999,14 @@ async fn run_conversation(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             baseline.submitted = baseline.rendered.clone();
         }
-        if native_runtime == NativeRuntime::CursorAgent {
-            turn.extension_data
-                .insert(CursorMailbox::new(runtime.checkpoint.input_count));
+        if matches!(
+            native_runtime,
+            NativeRuntime::CursorAgent | NativeRuntime::Agy
+        ) {
+            turn.extension_data.insert(NativeMailbox::new(
+                native_runtime,
+                runtime.checkpoint.input_count,
+            ));
         }
         let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
         let mut stream = events::MessageStream::default();
@@ -1050,10 +1077,15 @@ async fn run_conversation(
             }
         }
         stream.activity.close(session, turn).await?;
-        if native_runtime != NativeRuntime::ClaudeCode
-            && let Some(text) = cursor::complete_cursor_message(session, turn, &mut stream).await?
-        {
-            last_message = Some(text);
+        if native_runtime != NativeRuntime::ClaudeCode {
+            if result.as_ref().is_ok_and(|outcome| {
+                outcome.result.is_some() && !outcome.interrupted && outcome.failure.is_none()
+            }) {
+                stream.phase = Some(codex_protocol::models::MessagePhase::FinalAnswer);
+            }
+            if let Some(text) = cursor::complete_cursor_message(session, turn, &mut stream).await? {
+                last_message = Some(text);
+            }
         }
         let cleanup = runtime.bridge.clear_turn().await;
         let outcome = match result {
@@ -1092,7 +1124,7 @@ async fn run_conversation(
                 "Claude did not submit all recorded steering messages; explicit recovery is required"
             );
         }
-        complete_response(
+        let final_answer = complete_response(
             session,
             turn,
             runtime,
@@ -1102,11 +1134,8 @@ async fn run_conversation(
             /*generation*/ None,
         )
         .await?;
+        last_message = final_answer.or(last_message);
         drop(lease);
-        session
-            .input_queue
-            .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
-            .await;
         let (pending, _) = session
             .input_queue
             .get_pending_input(&session.active_turn)
