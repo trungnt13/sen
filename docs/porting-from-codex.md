@@ -71,7 +71,7 @@ After approved integration, reuse checks and the verified CLI and helper pair on
 
 ### Shared config compatibility
 
-- Managed settings, MDM, and administrator policy features are out of scope for this personal fork. Do not add or enforce managed-policy gates in SEN-owned code or reviews.
+- Managed settings, MDM, and administrator policy features are out of scope for this personal fork. Do not add or enforce managed-policy gates in SEN-owned code or reviews; any remaining references to managed policy or requirements in fork docs describe retained inherited compatibility behavior rather than requirements for new SEN changes or reviews.
 - SEN does not read the Unix system `requirements.toml` or `managed_config.toml` files and does not enroll with customer-hosted policy servers or managed gateways. Leave remaining inherited upstream config, cloud-policy, and Desktop startup plumbing untouched to limit upstream drift and preserve personal `config.toml` and Desktop compatibility.
 - Put SEN-only keys at the top level in `config.toml`, not in upstream tables. For stock strict mode or warning-free startup, use a SEN-only profile.
 - Test in separate private `CODEX_HOME` directories. Verify that SEN applies the key. Verify that stock `config/read` returns a non-default setting from the file. Startup alone is not a pass.
