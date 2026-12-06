@@ -772,9 +772,7 @@ impl Session {
                     && environment.config_origin
                         == crate::environment_selection::EnvironmentConfigOrigin::Thread
             })
-            .context(
-                "Antigravity requires one ready local environment in an unrestricted main chat",
-            )?;
+            .context("Antigravity requires one ready local environment in an unrestricted chat")?;
         anyhow::ensure!(
             turn.initial_settings.approval_policy() == AskForApproval::Never
                 && environment.permission_profile() == &PermissionProfile::Disabled,
@@ -1134,7 +1132,7 @@ impl Session {
                 || config.multi_agent_v2.disable_native_tools)
         {
             return Err(CodexErr::InvalidRequest(
-                "Antigravity needs a saved Full Access main chat with native tools enabled".into(),
+                "Antigravity needs a saved Full Access chat with native tools enabled".into(),
             ));
         }
         if uses_native_runtime
@@ -1147,11 +1145,7 @@ impl Session {
             ));
         }
         // Compare concrete runtimes so Claude and Cursor sessions never resume each other.
-        let temporary_claude_fork = config.ephemeral
-            && native_runtime == Some(codex_protocol::openai_models::NativeRuntime::ClaudeCode)
-            && history_native_runtime(&conversation_history) == native_runtime;
         if (matches!(&conversation_history, InitialHistory::Forked(_))
-            && !temporary_claude_fork
             && thread_extension_init
                 .get::<crate::handoff::PortableHistory>()
                 .is_none()
@@ -1167,10 +1161,28 @@ impl Session {
             (&conversation_history, config.model.as_deref())
             && native_runtime == Some(codex_protocol::openai_models::NativeRuntime::CursorAgent)
         {
+            let allow_unstarted_side = thread_extension_init
+                .get::<crate::external_runtime::NativeSideParent>()
+                .is_some()
+                && crate::external_runtime::has_prior_native_input(
+                    resumed.history.iter().filter_map(|item| match item {
+                        RolloutItem::ResponseItem(envelope)
+                            if !envelope
+                                .metadata
+                                .as_ref()
+                                .is_some_and(|metadata| metadata.portable_handoff) =>
+                        {
+                            Some(envelope.item.as_ref())
+                        }
+                        _ => None,
+                    }),
+                )
+                .is_ok_and(|prior| !prior);
             crate::external_runtime::admit_cursor_resume(
                 &config.codex_home,
                 resumed.conversation_id,
                 model,
+                allow_unstarted_side,
             )?;
         }
         let configured_runtime = crate::runtime_auth::runtime_for_config(

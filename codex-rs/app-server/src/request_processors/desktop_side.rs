@@ -58,6 +58,17 @@ pub(super) fn is_desktop_side_boundary(item: &ResponseItem) -> bool {
                     tail.is_empty() || tail.starts_with("\n\n"))))
 }
 
+/// Native Side receives a separate bounded seed; retain the recognized marker without the
+/// client-appended parent reference paragraphs.
+pub(super) fn strip_boundary_reference(item: &mut ResponseItem) {
+    if let ResponseItem::Message { content, .. } = item {
+        *content = vec![ContentItem::InputText {
+            text: BOUNDARY.to_owned(),
+        }]
+        .into();
+    }
+}
+
 pub(super) enum SideOrigin {
     Start,
     Fork,

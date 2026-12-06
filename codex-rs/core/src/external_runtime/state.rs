@@ -134,19 +134,8 @@ impl RuntimeProcess {
 /// Where a loaded session keeps its native linkage.
 pub(super) enum Linkage {
     Saved,
-    /// Temporary forks are unsaved natively, so a saved checkpoint could only mislead cold resume.
+    /// Ephemeral native threads do not save native linkage.
     Temporary,
-}
-
-/// A clean Claude parent captured when a temporary side fork was created.
-pub(crate) struct ForkSeed {
-    pub(super) parent: Checkpoint,
-    pub(super) fork_point: String,
-}
-
-enum TemporaryFork {
-    Pending(ForkSeed),
-    Started,
 }
 
 pub(crate) struct ExternalSession {
@@ -222,17 +211,8 @@ impl Linkage {
 }
 
 pub(super) enum SessionStart {
-    New {
-        id: String,
-    },
-    Resume {
-        id: String,
-    },
-    Fork {
-        parent: String,
-        at: String,
-        id: String,
-    },
+    New { id: String },
+    Resume { id: String },
 }
 
 impl ExternalSession {
@@ -253,7 +233,6 @@ impl ExternalSession {
             let conversation_id = match session {
                 SessionStart::New { .. } => None,
                 SessionStart::Resume { id } => Some(id),
-                SessionStart::Fork { .. } => anyhow::bail!("AGY requires a portable handoff"),
             };
             let path = saved_checkpoint_path.context("Antigravity requires a saved SEN chat")?;
             let options = codex_external_runtime::AgyOptions {
@@ -282,9 +261,6 @@ impl ExternalSession {
                     cursor_resume::check_directory(directory)?;
                     Some(cursor_resume::reference(checkpoint)?)
                 }
-                SessionStart::Fork { .. } => {
-                    anyhow::bail!("Cursor SDK does not support native history forks");
-                }
             };
             let runtime = CursorRuntime::spawn(codex_external_runtime::CursorOptions {
                 model: model.to_owned(),
@@ -308,9 +284,6 @@ impl ExternalSession {
             }
             SessionStart::New { id } => codex_external_runtime::ClaudeSession::NewTemporary { id },
             SessionStart::Resume { id } => codex_external_runtime::ClaudeSession::Resume { id },
-            SessionStart::Fork { parent, at, id } => {
-                codex_external_runtime::ClaudeSession::Fork { parent, at, id }
-            }
         };
         let mut runtime = ClaudeRuntime::spawn(codex_external_runtime::ClaudeOptions {
             executable: PathBuf::from("claude"),
@@ -433,17 +406,9 @@ struct SlotState {
     runtime: Option<ExternalSession>,
     leased: bool,
     discard_on_return: bool,
-    fork: Option<TemporaryFork>,
 }
 
 impl RuntimeSlot {
-    pub(crate) fn seed_fork(&self, seed: ForkSeed) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .fork = Some(TemporaryFork::Pending(seed));
-    }
-
     /// Reports a parent busy with an ASM-owned turn or live native background work.
     pub(super) fn is_busy(&self) -> bool {
         let state = self
@@ -511,25 +476,6 @@ pub(super) struct RuntimeLease<'a> {
 }
 
 impl<'a> RuntimeLease<'a> {
-    /// Claims the seed of a temporary fork once; its native session cannot be started again.
-    pub(super) fn start_fork(&self) -> anyhow::Result<Option<ForkSeed>> {
-        let mut state = self
-            .slot
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match state.fork.replace(TemporaryFork::Started) {
-            Some(TemporaryFork::Pending(seed)) => Ok(Some(seed)),
-            Some(TemporaryFork::Started) => anyhow::bail!(
-                "the temporary native side process ended and cannot be resumed; close it and start a new side conversation"
-            ),
-            None => {
-                state.fork = None;
-                Ok(None)
-            }
-        }
-    }
-
     pub(super) fn take(slot: &'a RuntimeSlot) -> anyhow::Result<Self> {
         let mut state = slot
             .state

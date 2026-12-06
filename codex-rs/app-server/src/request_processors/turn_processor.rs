@@ -16,6 +16,7 @@ use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference as CoreImageReference;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnSettingsUpdate;
@@ -1167,6 +1168,15 @@ impl TurnRequestProcessor {
             && matches!(items.as_slice(), [item]
             if super::desktop_side::is_desktop_side_boundary(&item.item));
         if side_boundary {
+            if config_snapshot
+                .thread_source
+                .as_ref()
+                .map(ThreadSource::as_str)
+                == Some(ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)
+                && NativeRuntime::for_model(&config_snapshot.model).is_some()
+            {
+                super::desktop_side::strip_boundary_reference(&mut items[0].item);
+            }
             let thread_state = self.thread_state_manager.thread_state(thread_id).await;
             if let Some(prompt) = thread_state
                 .lock()

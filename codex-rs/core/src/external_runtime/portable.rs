@@ -20,7 +20,7 @@ pub(super) fn inherited_prefix(
     Ok(prefix)
 }
 
-pub(super) fn reference_message(
+pub(crate) fn reference_message(
     inherited: &[ResponseItemEnvelope],
 ) -> anyhow::Result<(usize, Option<Value>)> {
     if inherited.is_empty() {

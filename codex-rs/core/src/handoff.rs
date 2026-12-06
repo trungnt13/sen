@@ -7,12 +7,15 @@ use codex_history::InitialHistory;
 use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
+use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::InternalChatMessageMetadataPassthrough;
+use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
@@ -22,6 +25,7 @@ use codex_protocol::protocol::TruncationPolicy;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_utils_string::serialized_json_bytes;
+use std::collections::HashSet;
 
 pub(crate) enum PortableHistory {
     Visible,
@@ -54,12 +58,11 @@ pub(crate) fn project(
         else {
             continue;
         };
-        if envelope.metadata.as_ref().is_some_and(|meta| {
-            meta.compaction_output
-                || meta.realtime_handoff.is_some()
-                || meta.realtime_session_input.is_some()
-                || meta.realtime_session_end_input
-        }) || (role == "assistant" && InterAgentCommunication::is_message_content(content))
+        if envelope
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| !is_transferable(meta))
+            || (role == "assistant" && InterAgentCommunication::is_message_content(content))
         {
             continue;
         }
@@ -168,38 +171,7 @@ pub(crate) fn project(
                 part => part.clone(),
             })
             .collect::<Vec<_>>();
-        let envelope = ResponseItemEnvelope {
-            item: ResponseItem::Message {
-                id: None,
-                status: None,
-                role: (*role).to_owned(),
-                phase: (*phase).clone(),
-                encrypted_content: None,
-                internal_chat_message_metadata_passthrough: Some(
-                    InternalChatMessageMetadataPassthrough {
-                        turn_id: Some(turn_id.clone()),
-                        content_item_metadata: (*role == "user")
-                            .then(|| vec![ContentItemMetadata::user(); portable.len()]),
-                        ..Default::default()
-                    },
-                ),
-                content: portable.into(),
-            }
-            .into(),
-            metadata: Some(CodexHarnessMetadata {
-                retain_in_children: source
-                    .metadata
-                    .as_ref()
-                    .and_then(|meta| meta.retain_in_children),
-                retain_across_windows: source
-                    .metadata
-                    .as_ref()
-                    .and_then(|meta| meta.retain_across_windows),
-                inherited_user_message: true,
-                portable_handoff: true,
-                ..Default::default()
-            }),
-        };
+        let envelope = portable_message(role, (*phase).clone(), source, turn_id, portable);
         let cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
         if cost <= remaining {
             remaining -= cost;
@@ -208,6 +180,199 @@ pub(crate) fn project(
     }
     items.sort_unstable_by_key(|(index, _)| *index);
     Ok(items.into_iter().map(|(_, envelope)| envelope).collect())
+}
+
+/// Native Side receives at most one complete exchange from the frozen source prefix.
+pub(crate) fn project_native_side(
+    history: &InitialHistory,
+    history_mode: ThreadHistoryMode,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    const BUDGET: usize = 2 * 1024;
+    let completed = history
+        .get_rollout_items()
+        .iter()
+        .filter_map(|item| match item.event_msg() {
+            Some(EventMsg::TurnComplete(turn)) if turn.error.is_none() => {
+                Some(turn.turn_id.as_str())
+            }
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    let reconstructed = ContextManager::reconstruct_rollout(
+        history.get_rollout_items(),
+        history_mode,
+        |context_ids| ContextManager::new(context_ids, /*retention*/ None),
+        TruncationPolicy::Bytes(0),
+    );
+    let mut messages = reconstructed.history.iter().rev().filter_map(|source| {
+        let ResponseItem::Message {
+            role,
+            content,
+            phase,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: metadata,
+            ..
+        } = source.item.as_ref()
+        else {
+            return None;
+        };
+        let turn = source.item.turn_id()?;
+        if !completed.contains(turn)
+            || source
+                .metadata
+                .as_ref()
+                .is_some_and(|meta| !is_transferable(meta) || meta.portable_handoff)
+            || (role == "assistant" && InterAgentCommunication::is_message_content(content))
+        {
+            return None;
+        }
+        let mut texts = crate::event_mapping::user_input_parts(content)
+            .filter_map(move |(index, part)| match (role.as_str(), part) {
+                (
+                    "assistant",
+                    ContentItem::OutputText { text, .. } | ContentItem::InputText { text },
+                ) if matches!(phase, Some(MessagePhase::FinalAnswer) | None)
+                    && !text.trim().is_empty() =>
+                {
+                    Some(text)
+                }
+                ("user", ContentItem::InputText { text })
+                    if !text.trim().is_empty()
+                        && is_authored(metadata.as_ref(), index)
+                        && !is_legacy_realtime_wrapper(text) =>
+                {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .peekable();
+        texts.peek()?;
+        Some((turn, role.as_str(), phase, source, texts))
+    });
+    let Some((source_turn, _, phase, answer, answer_parts)) =
+        messages.find(|(_, role, _, _, _)| *role == "assistant")
+    else {
+        return Ok(Vec::new());
+    };
+    let Some((_, _, _, user, user_parts)) =
+        messages.find(|(turn, role, _, _, _)| *turn == source_turn && *role == "user")
+    else {
+        return Ok(Vec::new());
+    };
+
+    let turn = crate::session::new_submission_id();
+    let mut projected = Vec::new();
+    let mut remaining = BUDGET - 2; // JSON array brackets.
+    for (role, phase, source, parts) in [
+        ("user", None, user, user_parts),
+        ("assistant", phase.clone(), answer, answer_parts),
+    ] {
+        let mut content = Vec::new();
+        let mut raw_bytes = 0usize;
+        for text in parts {
+            raw_bytes = raw_bytes.saturating_add(text.len());
+            if raw_bytes > remaining {
+                break;
+            }
+            content.push(if role == "user" {
+                ContentItem::InputText { text: text.clone() }
+            } else {
+                ContentItem::OutputText {
+                    text: text.clone(),
+                    annotations: None,
+                    logprobs: None,
+                }
+            });
+        }
+        if content.is_empty() || raw_bytes > remaining {
+            return Ok(Vec::new());
+        }
+        let item = portable_message(role, phase, source, &turn, content);
+        let cost = serialized_json_bytes(item.item.as_ref())? + usize::from(!projected.is_empty());
+        if cost > remaining {
+            return Ok(Vec::new());
+        }
+        remaining -= cost;
+        projected.push(item);
+    }
+    let (_, reference) =
+        crate::external_runtime::reference_message(&projected).map_err(|error| {
+            CodexErr::Fatal(format!("could not encode native Side reference: {error}"))
+        })?;
+    if serialized_json_bytes(&reference)? > BUDGET {
+        return Ok(Vec::new());
+    }
+    Ok(projected)
+}
+
+/// The existing parent reader can be used without inheriting the parent's other tools.
+pub(crate) fn native_side_reader(history: &InitialHistory) -> Vec<DynamicToolSpec> {
+    history
+        .get_dynamic_tools()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|tool| {
+            let DynamicToolSpec::Namespace(mut namespace) = tool else {
+                return None;
+            };
+            if !matches!(namespace.name.as_str(), "codex_app" | "codex_tui") {
+                return None;
+            }
+            namespace.tools.retain(|entry| {
+                let DynamicToolNamespaceTool::Function(tool) = entry;
+                tool.name == "read_thread"
+            });
+            (!namespace.tools.is_empty()).then_some(DynamicToolSpec::Namespace(namespace))
+        })
+        .collect()
+}
+
+fn portable_message(
+    role: &str,
+    phase: Option<MessagePhase>,
+    source: &ResponseItemEnvelope,
+    turn_id: &str,
+    portable: Vec<ContentItem>,
+) -> ResponseItemEnvelope {
+    ResponseItemEnvelope {
+        item: ResponseItem::Message {
+            id: None,
+            status: None,
+            role: role.to_owned(),
+            phase,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: Some(
+                InternalChatMessageMetadataPassthrough {
+                    turn_id: Some(turn_id.to_owned()),
+                    content_item_metadata: (role == "user")
+                        .then(|| vec![ContentItemMetadata::user(); portable.len()]),
+                    ..Default::default()
+                },
+            ),
+            content: portable.into(),
+        }
+        .into(),
+        metadata: Some(CodexHarnessMetadata {
+            retain_in_children: source
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.retain_in_children),
+            retain_across_windows: source
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.retain_across_windows),
+            inherited_user_message: true,
+            portable_handoff: true,
+            ..Default::default()
+        }),
+    }
+}
+
+fn is_transferable(meta: &CodexHarnessMetadata) -> bool {
+    !meta.compaction_output
+        && meta.realtime_handoff.is_none()
+        && meta.realtime_session_input.is_none()
+        && !meta.realtime_session_end_input
 }
 
 pub(crate) fn copied_turns(items: Vec<RolloutItem>, thread_id: ThreadId) -> Vec<RolloutItem> {

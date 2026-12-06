@@ -9,10 +9,22 @@ use std::path::PathBuf;
 
 pub(super) const MISSING_CHECKPOINT: &str = "This Cursor chat has no resumable SDK checkpoint. Start a new chat; saved history remains readable.";
 
-pub(crate) fn admit(codex_home: &Path, thread_id: ThreadId, model: &str) -> Result<(), CodexErr> {
+pub(crate) fn admit(
+    codex_home: &Path,
+    thread_id: ThreadId,
+    model: &str,
+    allow_unstarted_side: bool,
+) -> Result<(), CodexErr> {
     let invalid = |message: &str| CodexErr::InvalidRequest(message.to_owned());
     let path = super::native_runtime_directory(codex_home).join(format!("{thread_id}.json"));
-    let bytes = fs::read(&path).map_err(|_| invalid(MISSING_CHECKPOINT))?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if allow_unstarted_side && error.kind() == std::io::ErrorKind::NotFound => {
+            // A saved Side can be closed before its first native prompt creates a checkpoint.
+            return Ok(());
+        }
+        Err(_) => return Err(invalid(MISSING_CHECKPOINT)),
+    };
     let checkpoint: Checkpoint =
         serde_json::from_slice(&bytes).map_err(|_| invalid(MISSING_CHECKPOINT))?;
     if checkpoint.model != model {

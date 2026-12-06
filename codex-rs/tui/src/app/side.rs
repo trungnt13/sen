@@ -6,7 +6,6 @@ use super::*;
 use crate::app_event::SideStartMode;
 use crate::app_server_session::SideChatStorage;
 use crate::chatwidget::InterruptedTurnNoticeMode;
-use codex_protocol::openai_models::NativeRuntime;
 
 const SIDE_RENAME_BLOCK_MESSAGE: &str = "Side conversations are ephemeral and cannot be renamed.";
 const SIDE_MAIN_THREAD_UNAVAILABLE_MESSAGE: &str =
@@ -903,12 +902,8 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
 
-        let save_chat = (workspace || scrollback)
-            && app_server.can_list_saved_side_chats(parent_thread_id)
-            && !matches!(
-                NativeRuntime::for_model(self.chat_widget.current_model()),
-                Some((NativeRuntime::CursorAgent, _))
-            );
+        let save_chat =
+            (workspace || scrollback) && app_server.can_list_saved_side_chats(parent_thread_id);
         let existing = self.side_thread_for_parent(parent_thread_id).filter(|id| {
             mode == SideStartMode::Reuse
                 || (!workspace
