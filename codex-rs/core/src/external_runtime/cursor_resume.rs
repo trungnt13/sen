@@ -11,9 +11,7 @@ pub(super) const MISSING_CHECKPOINT: &str = "This Cursor chat has no resumable S
 
 pub(crate) fn admit(codex_home: &Path, thread_id: ThreadId, model: &str) -> Result<(), CodexErr> {
     let invalid = |message: &str| CodexErr::InvalidRequest(message.to_owned());
-    let path = super::native_runtime_directory(codex_home)
-        .map_err(|error| invalid(&error.to_string()))?
-        .join(format!("{thread_id}.json"));
+    let path = super::native_runtime_directory(codex_home).join(format!("{thread_id}.json"));
     let bytes = fs::read(&path).map_err(|_| invalid(MISSING_CHECKPOINT))?;
     let checkpoint: Checkpoint =
         serde_json::from_slice(&bytes).map_err(|_| invalid(MISSING_CHECKPOINT))?;
