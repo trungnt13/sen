@@ -4742,7 +4742,7 @@ impl Config {
         // path is relative, resolve it against the effective cwd so the
         // behaviour matches other path-like config values.
         let model_instructions_path = cfg.model_instructions_file.as_ref();
-        let file_base_instructions = Self::try_read_non_empty_file(
+        let file_base_instructions = Self::try_read_optional_file(
             fs,
             model_instructions_path,
             "model instructions file",
@@ -4847,12 +4847,18 @@ impl Config {
         let personality = personality.or(cfg.personality);
 
         let experimental_compact_prompt_path = cfg.experimental_compact_prompt_file.as_ref();
-        let file_compact_prompt = Self::try_read_non_empty_file(
+        let file_compact_prompt = Self::try_read_optional_file(
             fs,
             experimental_compact_prompt_path,
             "experimental compact prompt file",
         )
         .await?;
+        if let (Some(path), Some("")) = (experimental_compact_prompt_path, file_compact_prompt.as_deref()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("experimental compact prompt file is empty: {}", path.display()),
+            ));
+        }
         let compact_prompt = compact_prompt.or(file_compact_prompt);
         let review_model = override_review_model.or(cfg.review_model);
 
@@ -5493,10 +5499,8 @@ impl Config {
         .boxed()
     }
 
-    /// If `path` is `Some`, attempts to read the file at the given path and
-    /// returns its contents as a trimmed `String`. If the file is empty, or
-    /// is `Some` but cannot be read, returns an `Err`.
-    async fn try_read_non_empty_file(
+    /// Returns trimmed file contents, distinguishing an empty file from an unset path.
+    async fn try_read_optional_file(
         fs: &dyn ExecutorFileSystem,
         path: Option<&AbsolutePathBuf>,
         context: &str,
@@ -5516,15 +5520,7 @@ impl Config {
                 )
             })?;
 
-        let s = contents.trim().to_string();
-        if s.is_empty() {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{context} is empty: {}", path.display()),
-            ))
-        } else {
-            Ok(Some(s))
-        }
+        Ok(Some(contents.trim().to_owned()))
     }
 
     pub fn set_windows_sandbox_enabled(&mut self, value: bool) {
