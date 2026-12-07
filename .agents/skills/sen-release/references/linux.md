@@ -148,13 +148,15 @@ sign-in or source home is needed. Keep this profile separate from release data.
 For the full live workload, explicitly pass `--live` and set `CODEX_HOME` to
 the authorized source home. Do not run it in release CI.
 
-Live mode copies feature settings and disables System1. Bubblewrap makes
-host files read-only and permits writes to private session and profile paths.
-It does not restrict host reads or network access. The harness checks the
-effective SQLite and log paths before starting a turn. If managed settings
-change either path, stop. The live monitor checks these limits: 890 completions, 100M input
-tokens, 245K output tokens, 60 minutes, or $4.90 API-equivalent. Actual charges
-are unknown. Never publish training homes, histories, or credentials.
+Live mode copies feature settings, disables System1 and `diagnostic_log_capture`,
+and removes `RUST_LOG` and `CODEX_DIAGNOSTIC_LOG_CAPTURE` from the process environment.
+Bubblewrap makes host files read-only and permits writes to private session and
+profile paths. It does not restrict host reads or network access. Before starting
+a turn, the harness verifies that the effective SQLite and log paths are
+session-local and diagnostic log capture is disabled. The live monitor checks
+these limits: 890 completions, 100M input tokens, 245K output tokens, 60 minutes,
+or $4.90 API-equivalent. Actual charges are unknown. Never publish training homes,
+histories, or credentials.
 
 For a full live run, verify 10/15/20 root turns and parallel child peaks of 4/3/2. Check the cheap
 model, fixture results, and streaming. Merge only that run's
