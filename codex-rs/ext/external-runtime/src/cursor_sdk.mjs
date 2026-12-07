@@ -45,7 +45,8 @@ function errorCode(error) {
   if (error?.code === "ERR_STREAM_PREMATURE_CLOSE" || message === "ERR_STREAM_PREMATURE_CLOSE" ||
       message === "[unknown] Premature close" || message === "Premature close" ||
       message === "Stream ended without turnEnded — connection likely dropped mid-stream") return "response_stream_closed";
-  if (["connection_stalled", "unavailable", "deadline_exceeded"].includes(error?.code) ||
+  if (["connection_stalled", "unavailable", "deadline_exceeded", "ECONNRESET"].includes(error?.code) ||
+      message === "[aborted] read ECONNRESET" || message === "read ECONNRESET" ||
       error?.name === "NetworkError" || error?.name === "TimeoutError" ||
       (error?.name === "RetriableError" && error.isTransport === true)) return "network";
   return "sdk_error";
