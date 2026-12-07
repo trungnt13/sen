@@ -31,6 +31,7 @@ async def session(
         "model_provider": provider,
         "sqlite_home": str(h / "sqlite"),
         "log_dir": str(h / "log"),
+        "diagnostic_log_capture": False,
         f"{provider_key}.name": "OpenAI" if live else "local",
         f"{provider_key}.request_max_retries": 0,
         f"{provider_key}.stream_max_retries": 0,
@@ -48,7 +49,6 @@ async def session(
                 "model_context_window": 65536,
                 "service_tier": "default",
                 "notify": [],
-                "diagnostic_log_capture": True,
                 "model_catalog_json": str(raw.parent / "cheap-model-catalog.json"),
                 "subagent_model_list": ["gpt-6-luna"],
                 "subagent_tools.collaboration": False,
@@ -61,7 +61,13 @@ async def session(
             }
         )
         env = os.environ.copy()
-        for k in ["CODEX_SQLITE_HOME", "JEV_API_KEY", "DECISION_API_KEY"]:
+        for k in [
+            "CODEX_SQLITE_HOME",
+            "JEV_API_KEY",
+            "DECISION_API_KEY",
+            "RUST_LOG",
+            "CODEX_DIAGNOSTIC_LOG_CAPTURE",
+        ]:
             env.pop(k, None)
         workflow = nullcontext((None, list(live_prompts(index, turns, children, w))))
     else:
@@ -155,7 +161,9 @@ async def run_app_server(index, d, w, args, env, flags, prompts, children, barri
         x = await asyncio.wait_for(f, 90)
         if "error" in x:
             if method == "config/read":
-                raise RuntimeError("Unable to verify isolated SQLite and log paths")
+                raise RuntimeError(
+                    "Unable to verify isolated paths and disabled diagnostic log capture"
+                )
             raise RuntimeError(x)
         return x["result"]
 
@@ -175,6 +183,8 @@ async def run_app_server(index, d, w, args, env, flags, prompts, children, barri
                 raise RuntimeError(
                     f"Training requires the session-local {key}; check managed settings"
                 )
+        if effective.get("diagnostic_log_capture") is not False:
+            raise RuntimeError("Training requires diagnostic_log_capture=false")
         if barrier is not None:
             active_limit = (
                 effective.get("features", {})
