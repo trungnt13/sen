@@ -209,6 +209,9 @@ impl CodeModeWaitHandler {
                     telemetry.record_code_mode_host_duration(code_mode_host_duration);
                 }
                 exec.session.services.elicitations.wait_until_clear().await;
+                if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
+                    super::collect_agy_terminal_results(&exec, &call_id, response);
+                }
                 let wall_time = wait_response
                     .code_mode_host_duration()
                     .unwrap_or_else(|| started_at.elapsed());

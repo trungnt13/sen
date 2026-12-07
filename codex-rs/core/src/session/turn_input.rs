@@ -43,6 +43,7 @@ use codex_protocol::config_types::ModeKind;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::NonSteerableTurnKind;
@@ -73,6 +74,7 @@ mod tests;
 pub(crate) struct PendingWorkTurnReservation {
     pub(crate) turn_state: Arc<tokio::sync::Mutex<TurnState>>,
     pub(crate) previous_options: TurnStartOptions,
+    pub(crate) agy_terminal_completion: bool,
     pub(crate) admission: Option<Box<dyn Send>>,
 }
 
@@ -968,7 +970,17 @@ impl Session {
         if active_turn.is_some() || self.turn_starts_closed() {
             return None;
         }
-        if !self.input_queue.has_pending_mailbox_items().await {
+        let agy_terminal_completion = if self.external_runtime.agy_terminal_waits.has_completed() {
+            let state = self.state.lock().await;
+            let mode = &state.session_configuration.step_settings.collaboration_mode;
+            matches!(
+                NativeRuntime::for_model(mode.model()),
+                Some((NativeRuntime::Agy, _))
+            ) && TurnStartKind::Automatic.permits_mode(mode.mode)
+        } else {
+            false
+        };
+        if !agy_terminal_completion && !self.input_queue.has_pending_mailbox_items().await {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
             if state.pending_recorded_mail_sequence == 0
@@ -981,6 +993,7 @@ impl Session {
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
         if !has_trigger_turn
+            && !agy_terminal_completion
             && !self.has_outstanding_durable_sleep()
             && !self.should_wake_on_agent_messages().await
         {
@@ -1013,6 +1026,7 @@ impl Session {
         Some(PendingWorkTurnReservation {
             turn_state: Arc::clone(&active_turn.turn_state),
             previous_options,
+            agy_terminal_completion,
             admission,
         })
     }

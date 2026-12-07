@@ -88,6 +88,7 @@ impl WriteStdinHandler {
             call_id,
             payload,
             environments,
+            source,
             ..
         } = invocation;
 
@@ -158,6 +159,18 @@ impl WriteStdinHandler {
             }
         };
 
+        if response.process_id.is_none()
+            && let crate::tools::context::ToolCallSource::CodeMode { cell_id, .. } = source
+            && matches!(
+                codex_protocol::openai_models::NativeRuntime::for_model(&turn.model_info().slug),
+                Some((codex_protocol::openai_models::NativeRuntime::Agy, _))
+            )
+        {
+            session
+                .external_runtime
+                .agy_terminal_waits
+                .observe_exit(&response.event_call_id, cell_id);
+        }
         if let Some(reason) = reason {
             let outcome = if response.process_id.is_some()
                 && preempt.as_ref().is_some_and(|token| token.is_cancelled())

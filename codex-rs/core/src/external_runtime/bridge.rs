@@ -31,6 +31,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -54,6 +55,10 @@ const MAX_IMAGE_RESULT_BYTES: usize = 31 * 1024 * 1024;
 const ADMITTED_REQUESTS: u32 = 8;
 /// Allowance beyond queued canonical waits for dispatch and result conversion.
 const TOOL_TIMEOUT_MARGIN: Duration = Duration::from_secs(/*secs*/ 30);
+// Leave room under AGY's 180s MCP deadline for HTTP, admission, and dispatch.
+const AGY_MAX_YIELD_TIME_MS: u64 = 150_000;
+const AGY_ADMISSION_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
+const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No ASM tool was dispatched: the bridge is busy. Retry this call once the previous ASM tool has returned.";
 
 pub(super) struct ExternalMessageBridge {
     state: Arc<BridgeState>,
@@ -438,17 +443,34 @@ async fn tool_inventory(state: &BridgeState) -> Value {
 
 #[tracing::instrument(level = "trace", skip_all)]
 async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
-    let Some(turn) = state.turn.lock().await.clone() else {
-        return (StatusCode::CONFLICT, "No active ASM turn").into_response();
-    };
-    if turn.cancel.is_cancelled() {
-        return (StatusCode::CONFLICT, "ASM turn cancelled").into_response();
+    let agy_admission_deadline =
+        (state.runtime == NativeRuntime::Agy).then(|| Instant::now() + AGY_ADMISSION_TIMEOUT);
+    let result = async {
+        // Cleanup can hold the slot while draining active calls.
+        let turn = match agy_admission_deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, state.turn.lock())
+                .await
+                .context(AGY_ADMISSION_TIMEOUT_MESSAGE)?,
+            None => state.turn.lock().await,
+        }
+        .clone();
+        let Some(turn) = turn else {
+            return Ok((StatusCode::CONFLICT, "No active ASM turn").into_response());
+        };
+        if turn.cancel.is_cancelled() {
+            return Ok((StatusCode::CONFLICT, "ASM turn cancelled").into_response());
+        }
+        // Dispatched calls survive client disconnect until ASM cancels or drains the turn.
+        tokio::spawn(invoke_message_tool(
+            turn,
+            params,
+            state.runtime,
+            agy_admission_deadline,
+        ))
+        .await?
     }
-    // Calls survive client disconnect until ASM cancels or drains the active turn.
-    match tokio::spawn(invoke_message_tool(turn, params, state.runtime))
-        .await
-        .unwrap_or_else(|error| Err(error.into()))
-    {
+    .await;
+    match result {
         Ok(response) => response,
         Err(error) => {
             let result =
@@ -545,9 +567,21 @@ async fn invoke_message_tool(
     turn: Arc<BridgeTurn>,
     mut params: Value,
     native_runtime: NativeRuntime,
+    agy_admission_deadline: Option<Instant>,
 ) -> anyhow::Result<Response> {
+    let acquire_execution = async {
+        let permit = turn.execution.acquire();
+        match agy_admission_deadline {
+            Some(deadline) => tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline) => bail!(AGY_ADMISSION_TIMEOUT_MESSAGE),
+                permit = permit => Ok(permit?),
+            },
+            None => Ok(permit.await?),
+        }
+    };
     let _execution = tokio::select! {
-        permit = turn.execution.acquire() => permit?,
+        permit = acquire_execution => permit?,
         _ = turn.cancel.cancelled() => bail!("ASM turn cancelled"),
         _ = turn.stop.cancelled() => bail!("ASM bridge stopped"),
     };
@@ -659,12 +693,43 @@ async fn invoke_message_tool(
             None => name == tool.name.name,
         })
         .context("Only exposed ASM tools are allowed")?;
-    let arguments = params
+    let mut arguments = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
         bail!("Tool arguments must be an object");
+    }
+    if native_runtime == NativeRuntime::Agy {
+        // Clamp observation only; the cell and its tools keep their own lifetimes.
+        match name.as_str() {
+            codex_code_mode::PUBLIC_TOOL_NAME => {
+                if let Some(input) = arguments["input"].as_str()
+                    && let Ok(parsed) = codex_code_mode::parse_exec_source(input)
+                    && parsed
+                        .yield_time_ms
+                        .unwrap_or(step.turn.config.code_mode.default_exec_yield_time_ms)
+                        > AGY_MAX_YIELD_TIME_MS
+                {
+                    let prefix = codex_code_mode::CODE_MODE_PRAGMA_PREFIX;
+                    let pragma = json!({
+                        "yield_time_ms": AGY_MAX_YIELD_TIME_MS,
+                        "max_output_tokens": parsed.max_output_tokens,
+                    });
+                    let source = parsed.code;
+                    arguments["input"] = format!("{prefix} {pragma}\n{source}").into();
+                }
+            }
+            codex_code_mode::WAIT_TOOL_NAME
+                if matches!(arguments.get("terminate"), None | Some(Value::Bool(false)))
+                    && arguments["yield_time_ms"]
+                        .as_u64()
+                        .is_some_and(|yield_time_ms| yield_time_ms > AGY_MAX_YIELD_TIME_MS) =>
+            {
+                arguments["yield_time_ms"] = AGY_MAX_YIELD_TIME_MS.into();
+            }
+            _ => {}
+        }
     }
     let call_id = format!(
         "{}-{}",
@@ -677,11 +742,11 @@ async fn invoke_message_tool(
         },
         Uuid::new_v4()
     );
-    let arguments = arguments.to_string();
+    let serialized_arguments = arguments.to_string();
     let custom = tool
         .custom
         .then(|| {
-            params["arguments"]["input"]
+            arguments["input"]
                 .as_str()
                 .context("Freeform tool requires an input string")
         })
@@ -691,7 +756,7 @@ async fn invoke_message_tool(
             input: input.to_owned(),
         },
         None => ToolPayload::Function {
-            arguments: arguments.clone(),
+            arguments: serialized_arguments.clone(),
         },
     };
     let item = if let Some(input) = custom {
@@ -712,7 +777,7 @@ async fn invoke_message_tool(
             id: None,
             name: tool.name.name.clone(),
             namespace: tool.name.namespace.clone(),
-            arguments,
+            arguments: serialized_arguments,
             encrypted_function_args: None,
             call_id: call_id.clone(),
             internal_chat_message_metadata_passthrough: None,
@@ -727,7 +792,7 @@ async fn invoke_message_tool(
         .await;
     let call = ToolCall {
         tool_name: tool.name.clone(),
-        call_id: call_id.into(),
+        call_id: call_id.clone().into(),
         payload,
         encrypted_function_args: None,
         native_call: Some(Arc::new(item)),
@@ -749,11 +814,11 @@ async fn invoke_message_tool(
     };
     let mut item = Arc::unwrap_or_clone(output.item);
     let result = convert_output(&item);
-    let (mut body, response) = match result.and_then(|body| {
+    let (mut body, response, original) = match result.and_then(|body| {
         let response = bounded_tool_response(&body)?;
         Ok((body, response))
     }) {
-        Ok(pair) => pair,
+        Ok((body, response)) => (body, response, true),
         Err(error) => {
             let payload = match &mut item {
                 ResponseItem::FunctionCallOutput { output, .. }
@@ -774,18 +839,26 @@ async fn invoke_message_tool(
                 "content": [{"type":"text","text":text}]
             });
             let response = bounded_tool_response(&body)?;
-            (body, response)
+            (body, response, false)
         }
     };
     session
         .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
         .await;
-    if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
+    let response = if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
         && mailbox.take_wake()
         && !turn.cancel.is_cancelled()
     {
         mailbox.append(&session, &step.turn, &mut body).await?;
-        return bounded_tool_response(&body);
+        bounded_tool_response(&body)?
+    } else {
+        response
+    };
+    if native_runtime == NativeRuntime::Agy && original && body["isError"] == false {
+        session
+            .external_runtime
+            .agy_terminal_waits
+            .reply_to_poll(&call_id, &step.turn.sub_id);
     }
     Ok(response)
 }

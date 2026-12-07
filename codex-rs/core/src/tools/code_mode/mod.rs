@@ -330,6 +330,24 @@ fn handle_runtime_response(
     )
 }
 
+fn collect_agy_terminal_results(exec: &ExecContext, call_id: &str, response: &RuntimeResponse) {
+    if let RuntimeResponse::Result {
+        cell_id,
+        error_text: None,
+        ..
+    } = response
+        && matches!(
+            codex_protocol::openai_models::NativeRuntime::for_model(&exec.turn.model_info().slug),
+            Some((codex_protocol::openai_models::NativeRuntime::Agy, _))
+        )
+    {
+        exec.session
+            .external_runtime
+            .agy_terminal_waits
+            .collect_cell(cell_id.as_str(), call_id);
+    }
+}
+
 fn format_script_status(response: &RuntimeResponse) -> String {
     match response {
         RuntimeResponse::Yielded { cell_id, .. } => {

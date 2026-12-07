@@ -573,6 +573,15 @@ async fn emit_exec_end(
     exec_result: ExecCommandResult,
 ) {
     let (plugin_id, script_path) = plugin_attribution_fields(exec_input.plugin_attribution);
+    let wake_agy = exec_input.source == ExecCommandSource::UnifiedExecStartup
+        && exec_input.process_id.is_some_and(|process_id| {
+            ctx.session.external_runtime.agy_terminal_waits.complete(
+                ctx.call_id,
+                process_id,
+                exec_result.exit_code,
+                &exec_result.aggregated_output,
+            )
+        });
     ctx.session
         .emit_turn_item_completed(
             ctx.turn,
@@ -595,6 +604,9 @@ async fn emit_exec_end(
             }),
         )
         .await;
+    if wake_agy {
+        ctx.session.input_queue.pending_work_wake.notify_one();
+    }
 }
 
 fn plugin_attribution_fields(

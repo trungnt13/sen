@@ -31,6 +31,7 @@ use crate::agent::helper_daybreak::turn::HelperTurnAdmission;
 use crate::codex_thread::BackgroundTerminalInfo;
 use crate::config::Config;
 use crate::context::ContextualUserFragment;
+use crate::external_runtime::AgyTerminalCompletion;
 use crate::hook_runtime::run_turn_interrupt_hooks;
 use crate::session::InputQueueEntry;
 use crate::session::SamplingInterrupt;
@@ -58,6 +59,7 @@ use codex_otel::TURN_TOOL_CALL_METRIC;
 use codex_otel::TURN_UNIFIED_EXEC_RUNNING_PROCESSES_METRIC;
 use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
@@ -425,6 +427,16 @@ impl Session {
                 reason: NotSubmittedReason::Superseded,
             };
         };
+        // Keep completion notices until the task owns the reservation, just like mail.
+        if turn_context
+            .extension_data
+            .remove::<AgyTerminalCompletion>()
+            .is_some()
+        {
+            turn_context
+                .extension_data
+                .insert(self.external_runtime.agy_terminal_waits.take_completed());
+        }
         // Keep mail in its queue until a task owns it. Suspension can save it if it wins this lock.
         let (pending_items, _) = self.input_queue.drain_mailbox_input_items().await;
         self.input_queue
@@ -634,6 +646,7 @@ impl Session {
         let _admission = reservation.admission;
         let turn_state = reservation.turn_state;
         let previous_options = reservation.previous_options;
+        let agy_terminal_completion = reservation.agy_terminal_completion;
 
         let helper_admission = HelperTurnAdmission::capture(self);
         self.services
@@ -694,8 +707,32 @@ impl Session {
         {
             return;
         }
-        self.start_task(turn_context, Vec::new(), RegularTask::new())
+        if agy_terminal_completion {
+            if !matches!(
+                NativeRuntime::for_model(&turn_context.model_info().slug),
+                Some((NativeRuntime::Agy, _))
+            ) {
+                self.clear_taskless_turn(&turn_state).await;
+                return;
+            }
+            turn_context
+                .extension_data
+                .insert(AgyTerminalCompletion::default());
+            turn_context
+                .turn_metadata_state
+                .set_turn_trigger("terminal_completion".to_owned());
+            // Stop can invalidate the reservation while context is being prepared.
+            Box::pin(self.start_task_with_reservation(
+                turn_context,
+                Vec::new(),
+                RegularTask::new(),
+                Some(turn_state),
+            ))
             .await;
+        } else {
+            self.start_task(turn_context, Vec::new(), RegularTask::new())
+                .await;
+        }
     }
 
     pub(crate) fn interrupt_task(
@@ -808,6 +845,7 @@ impl Session {
             reason,
             TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
         ) {
+            self.external_runtime.agy_terminal_waits.cancel();
             self.mark_interrupted();
         }
         active.take()
@@ -1220,6 +1258,12 @@ impl Session {
             // it interrupted too, but leave a finishing turn's status intact
             // until its terminal event is persisted.
             self.mark_interrupted();
+        }
+        if matches!(
+            reason,
+            TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
+        ) {
+            self.external_runtime.agy_terminal_waits.cancel();
         }
         let turn = active.take();
         self.external_runtime.turn_finished.notify_waiters();
