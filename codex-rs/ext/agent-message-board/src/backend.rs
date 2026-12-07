@@ -7,6 +7,7 @@ use crate::local_board_options;
 use crate::mcp;
 use codex_agent_message_board_client::AccessToken;
 use codex_agent_message_board_client::RemoteAgentMessageBoard;
+use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ThreadStartInput;
 use codex_features::RemoteMessageBoardConfigToml;
@@ -33,6 +34,17 @@ pub enum BoardBackend {
     },
     InMemory,
     Local(SqliteConfig),
+}
+
+struct LocalBoardBinding {
+    tree: SessionId,
+    sqlite: SqliteConfig,
+}
+
+/// Checks that this runtime successfully opened the ordinary tree-local board.
+pub fn has_local_board(data: &ExtensionData, tree: SessionId, sqlite: &SqliteConfig) -> bool {
+    data.get::<LocalBoardBinding>()
+        .is_some_and(|binding| binding.tree == tree && binding.sqlite.home() == sqlite.home())
 }
 
 /// Installs board backends and tools without depending on the host's runtime types.
@@ -94,10 +106,19 @@ pub fn install<C: Sync + 'static, H: MessageBoardHost + Clone + 'static>(
                         input.thread_store.get_or_init(|| board)
                     }
                     BoardBackend::InMemory => Arc::new(in_memory_boards.open(tree, host).await),
-                    BoardBackend::Local(sqlite) => Arc::new(
-                        LocalAgentMessageBoard::open(&sqlite, &local_board_options(), tree, host)
-                            .await?,
-                    ),
+                    BoardBackend::Local(sqlite) => {
+                        let board = LocalAgentMessageBoard::open(
+                            &sqlite,
+                            &local_board_options(),
+                            tree,
+                            host,
+                        )
+                        .await?;
+                        input
+                            .thread_store
+                            .insert(LocalBoardBinding { tree, sqlite });
+                        Arc::new(board)
+                    }
                 };
                 Ok(Some(board))
             })

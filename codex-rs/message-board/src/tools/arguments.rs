@@ -3,6 +3,7 @@
 use crate::ChannelDescription;
 use crate::ThreadSort;
 use serde::Deserialize;
+use serde::Deserializer;
 use std::num::NonZeroU32;
 use uuid::Uuid;
 
@@ -79,6 +80,15 @@ pub(super) struct Post {
     pub(super) new_channel_name: Option<String>,
     pub(super) thread_id: Option<Uuid>,
     pub(super) agents_to_notify: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "optional_followup_path")]
+    pub(super) followup_task_to: Option<String>,
+}
+
+// An explicitly supplied value must be one string, not null or an array.
+fn optional_followup_path<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]

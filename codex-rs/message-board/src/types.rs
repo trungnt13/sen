@@ -20,6 +20,27 @@ pub struct PostMetadata {
     pub created_at: DateTime<Utc>,
 }
 
+/// A durable post and the disposition of its one-time follow-up request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PostWithFollowup {
+    #[serde(flatten)]
+    pub post: PostMetadata,
+    pub followup: FollowupResult,
+}
+
+/// Whether the host started a new turn after the post committed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum FollowupResult {
+    Started,
+    AlreadyRunning,
+    NotStarted { reason: String },
+}
+
+impl FollowupResult {
+    pub(crate) const MAX_REASON_BYTES: usize = 256;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostPreview {
     #[serde(flatten)]

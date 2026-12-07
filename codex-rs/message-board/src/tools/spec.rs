@@ -14,6 +14,7 @@ pub(super) fn tool(
     namespace: Option<&str>,
     namespace_description: &str,
     description_override: Option<&str>,
+    supports_followup: bool,
 ) -> ToolSpec {
     let (description, fields, required): (&str, &[&str], &[&str]) = match tool {
         MessageBoardTool::CreateChannel => (
@@ -132,6 +133,15 @@ pub(super) fn tool(
             _ => json!({"type":"string"}),
         };
         properties.insert((*field).into(), schema);
+    }
+    if tool == MessageBoardTool::Post && supports_followup {
+        properties.insert(
+            "followup_task_to".into(),
+            json!({
+                "type": "string",
+                "description": "Request a follow-up turn for one direct child, by absolute agent path or relative reference, after saving this post. A new turn receives a post reference; this child does not get a regular notification. Returns followup.status: started, already_running, or not_started with a reason. A retry never starts a second turn."
+            }),
+        );
     }
     let parameters = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     let tool = ResponsesApiTool {

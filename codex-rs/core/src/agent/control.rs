@@ -68,6 +68,7 @@ pub(in crate::agent) use spawn_guard::SpawnOwner;
 
 mod api;
 mod budget;
+mod child_followup;
 mod completion;
 mod delivery;
 mod execution;

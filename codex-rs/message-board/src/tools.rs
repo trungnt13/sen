@@ -9,6 +9,7 @@ use crate::AgentMessageBoard;
 use crate::AppendRequest;
 use crate::ChannelQuery;
 use crate::CreateChannelRequest;
+use crate::FollowupResult;
 use crate::Page;
 use crate::PageRequest;
 use crate::PermissionDenied;
@@ -105,6 +106,7 @@ impl ToolExecutor for BoardTool {
             self.namespace.as_deref(),
             &self.namespace_description,
             self.description.as_deref(),
+            self.board.supports_followup(),
         )
     }
     fn supports_parallel_tool_calls(&self) -> bool {
@@ -368,6 +370,7 @@ impl BoardTool {
                     new_channel_name,
                     thread_id,
                     agents_to_notify,
+                    followup_task_to,
                 } = if self.tool == MessageBoardTool::Append {
                     let args: arguments::Append = serde_json::from_str(raw).map_err(model_error)?;
                     arguments::Post {
@@ -376,11 +379,27 @@ impl BoardTool {
                         new_channel_name: args.new_channel_name,
                         thread_id: args.thread_id,
                         agents_to_notify: None,
+                        followup_task_to: None,
                     }
                 } else {
                     serde_json::from_str(raw).map_err(model_error)?
                 };
-                self.check_mutation_budget(budget, /*target_path_bytes*/ 0)?;
+                let followup_budget = if followup_task_to.is_some() {
+                    if !board.supports_followup() {
+                        return Err(model_error(
+                            "followup_task_to is not supported on this message board",
+                        )
+                        .into());
+                    }
+                    // Reserve the nested object and the worst-case JSON escaping of a reason.
+                    64 + 6 * FollowupResult::MAX_REASON_BYTES
+                } else {
+                    0
+                };
+                self.check_mutation_budget(
+                    budget.saturating_sub(followup_budget),
+                    /*target_path_bytes*/ 0,
+                )?;
                 let destination = match (channel_name, new_channel_name, thread_id) {
                     (Some(channel), None, None) => PostDestination::Channel(channel),
                     (None, Some(channel), None) => PostDestination::NewChannel(channel),
@@ -400,35 +419,41 @@ impl BoardTool {
                     } => format!("{cell_id}:{runtime_tool_call_id}"),
                 };
                 let request_id = format!("{}:{invocation}", call.turn_id);
-                encode(if self.tool == MessageBoardTool::Append {
-                    board
-                        .append(
-                            caller,
-                            AppendRequest {
-                                request_id,
-                                destination,
-                                text,
-                            },
-                        )
-                        .await
+                if self.tool == MessageBoardTool::Append {
+                    return encode(
+                        board
+                            .append(
+                                caller,
+                                AppendRequest {
+                                    request_id,
+                                    destination,
+                                    text,
+                                },
+                            )
+                            .await,
+                    );
+                }
+                let request = PostRequest {
+                    request_id,
+                    destination,
+                    text,
+                    agents_to_notify: agents_to_notify
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|path| self.caller_path.resolve(&path))
+                        .collect::<Result<_, _>>()
+                        .map_err(model_error)?,
+                };
+                if let Some(path) = followup_task_to {
+                    let path = self.caller_path.resolve(&path).map_err(model_error)?;
+                    encode(
+                        board
+                            .post_with_followup(caller, request, path, call.turn_id.clone())
+                            .await,
+                    )
                 } else {
-                    board
-                        .post(
-                            caller,
-                            PostRequest {
-                                request_id,
-                                destination,
-                                text,
-                                agents_to_notify: agents_to_notify
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .map(|path| self.caller_path.resolve(&path))
-                                    .collect::<Result<_, _>>()
-                                    .map_err(model_error)?,
-                            },
-                        )
-                        .await
-                })
+                    encode(board.post(caller, request).await)
+                }
             }
         }
     }

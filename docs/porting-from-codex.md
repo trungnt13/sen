@@ -696,6 +696,8 @@ V2 uses plaintext between parents and children. Upstream marks `message` on `spa
 
 For retained V3 sessions, preserve automatic child completion results. Honor `disable_direct_message` in both versions, including when a message board is used through Code Mode. Do not require direct messaging to start or resume workers. Preserve V3 stop and durable explicit parent-message delivery where configured.
 
+On the tree-local SQLite message board, `post.followup_task_to` saves an assignment and explicitly starts the caller's existing idle child on that post. Keep ordinary notifications passive and separate the post receipt from the start result. Do not steer a running child, retry a failed start automatically, or advertise the argument on other backends.
+
 ### Multiline-aware Enter
 
 Opt-in `[tui] multiline_enter = true` makes plain Enter send single-line drafts or add newlines to multiline drafts, including collapsed pending pastes. Keep defaults. Require plain Enter in both submit and editor-newline bindings. Keep custom keymaps and popup actions. Modified submit sends and flushes pending pastes.
