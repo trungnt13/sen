@@ -102,6 +102,14 @@ impl QueuedUserMessage {
         }
     }
 
+    pub(super) fn is_unconfirmed(&self) -> bool {
+        // A snapshot may still need to claim the dispatch receipt after history replay.
+        matches!(
+            self.delivery,
+            MessageDelivery::Unconfirmed(_) | MessageDelivery::AwaitingDispatch(_)
+        )
+    }
+
     pub(super) fn unconfirmed_user_message_id(&self) -> Option<&str> {
         match &self.delivery {
             MessageDelivery::Unconfirmed(id) => id.as_deref(),
@@ -981,6 +989,6 @@ impl ThreadInputState {
     pub(crate) fn has_unconfirmed_messages(&self) -> bool {
         self.queued_user_messages
             .iter()
-            .any(|message| matches!(message.delivery, MessageDelivery::Unconfirmed(_)))
+            .any(QueuedUserMessage::is_unconfirmed)
     }
 }
