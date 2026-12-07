@@ -1,4 +1,5 @@
 use crate::context::ContextualUserFragment;
+use crate::context::DeveloperInstructions;
 use crate::context::RealtimeDelegation;
 use crate::context_manager::ContextManager;
 use codex_history::CodexHarnessMetadata;
@@ -37,6 +38,45 @@ pub(crate) fn project(
     history_mode: ThreadHistoryMode,
     max_history_bytes: usize,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    project_history(history, history_mode, Selection::Handoff(max_history_bytes))
+}
+
+pub(crate) fn project_native_side(
+    history: &InitialHistory,
+    history_mode: ThreadHistoryMode,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    project_history(history, history_mode, Selection::NativeSide)
+}
+
+enum Selection {
+    Handoff(usize),
+    NativeSide,
+}
+
+fn project_history(
+    history: &InitialHistory,
+    history_mode: ThreadHistoryMode,
+    selection: Selection,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    const SIDE_KIB: usize = 8;
+    let (side, max_history_bytes) = match selection {
+        Selection::Handoff(bytes) => (false, bytes),
+        Selection::NativeSide => (true, SIDE_KIB * 1024),
+    };
+    let completed = if side {
+        history
+            .get_rollout_items()
+            .iter()
+            .filter_map(|item| match item.event_msg() {
+                Some(EventMsg::TurnComplete(turn)) if turn.error.is_none() => {
+                    Some(turn.turn_id.as_str())
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>()
+    } else {
+        HashSet::new()
+    };
     let reconstructed = ContextManager::reconstruct_rollout(
         history.get_rollout_items(),
         history_mode,
@@ -46,7 +86,15 @@ pub(crate) fn project(
     let mut candidates = Vec::new();
     let mut last_source_turn = None;
     let mut turn_id = crate::session::new_submission_id();
-    for envelope in &reconstructed.history {
+    let mut items = reconstructed.history.iter();
+    let mut source_exchange = None;
+    let has_text = |text: &str| !if side { text.trim() } else { text }.is_empty();
+    // Side scans backwards and stops after the user and assistant messages of one turn.
+    while let Some(envelope) = if side {
+        items.next_back()
+    } else {
+        items.next()
+    } {
         let ResponseItem::Message {
             role,
             content,
@@ -66,6 +114,23 @@ pub(crate) fn project(
         {
             continue;
         }
+        let source_turn = envelope.item.turn_id();
+        if side
+            && (!source_turn.is_some_and(|id| completed.contains(id))
+                || envelope
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|meta| meta.portable_handoff)
+                || match source_exchange {
+                    None => {
+                        role != "assistant"
+                            || !matches!(phase, Some(MessagePhase::FinalAnswer) | None)
+                    }
+                    Some(id) => role != "user" || source_turn != Some(id),
+                })
+        {
+            continue;
+        }
         let mut portable = Vec::new();
         let mut payload_bytes = 0usize;
         for (index, part) in crate::event_mapping::user_input_parts(content) {
@@ -73,12 +138,15 @@ pub(crate) fn project(
                 (
                     "assistant",
                     ContentItem::InputText { text } | ContentItem::OutputText { text, .. },
-                ) if !text.is_empty() => text.len(),
+                ) if has_text(text) => text.len(),
                 ("user", part) if is_authored(metadata.as_ref(), index) => match part {
                     ContentItem::InputText { text }
-                        if !text.is_empty() && !is_legacy_realtime_wrapper(text) =>
+                        if has_text(text) && !is_legacy_realtime_wrapper(text) =>
                     {
                         text.len()
+                    }
+                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } if side => {
+                        continue;
                     }
                     ContentItem::InputImage {
                         image: ImageReference::Inline { image_url },
@@ -114,9 +182,9 @@ pub(crate) fn project(
         if payload_bytes == 0 {
             continue;
         }
-        let source_turn = envelope.item.turn_id();
-        if source_turn.is_some_and(|id| last_source_turn.as_deref() != Some(id))
-            || (source_turn.is_none() && role == "user")
+        if !side
+            && (source_turn.is_some_and(|id| last_source_turn.as_deref() != Some(id))
+                || (source_turn.is_none() && role == "user"))
         {
             turn_id = crate::session::new_submission_id();
             last_source_turn = source_turn.map(str::to_owned);
@@ -129,6 +197,56 @@ pub(crate) fn project(
             portable,
             payload_bytes,
         ));
+        if side {
+            if source_exchange.is_some() {
+                break;
+            }
+            source_exchange = source_turn;
+        }
+    }
+
+    let materialize = |index: usize| {
+        let (role, phase, source, turn_id, parts, _) = &candidates[index];
+        let portable = parts
+            .iter()
+            .map(|&part| match part {
+                ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
+                    if *role == "assistant" =>
+                {
+                    ContentItem::OutputText {
+                        text: text.clone(),
+                        annotations: None,
+                        logprobs: None,
+                    }
+                }
+                part => part.clone(),
+            })
+            .collect::<Vec<_>>();
+        portable_message(role, (*phase).clone(), source, turn_id, portable)
+    };
+    if side {
+        if candidates.len() != 2 {
+            return Ok(Vec::new());
+        }
+        if candidates[0].5.saturating_add(candidates[1].5) <= max_history_bytes {
+            let pair = [materialize(1), materialize(0)];
+            let payload = pair.each_ref().map(|message| message.item.as_ref());
+            let (_, reference) =
+                crate::external_runtime::reference_message(&pair).map_err(|error| {
+                    CodexErr::Fatal(format!("could not encode native Side reference: {error}"))
+                })?;
+            if serialized_json_bytes(&payload)? <= max_history_bytes
+                && serialized_json_bytes(&reference)? <= max_history_bytes
+            {
+                return Ok(Vec::from(pair));
+            }
+        }
+        let notice: ResponseItem = ContextualUserFragment::into(DeveloperInstructions::new(
+            format!(
+                "The latest parent exchange exceeded the {SIDE_KIB} KiB Side seed limit and was not included. Use the existing parent chat reader if you need it."
+            ),
+        ));
+        return Ok(vec![notice.into()]);
     }
 
     let preferred = [
@@ -150,28 +268,13 @@ pub(crate) fn project(
         if std::mem::replace(&mut tried[index], true) {
             continue;
         }
-        let (role, phase, source, turn_id, parts, payload_bytes) = &candidates[index];
+        let payload_bytes = candidates[index].5;
         let separator = usize::from(!items.is_empty());
         // Raw UTF-8 bounds the JSON size from below without copying an oversized message.
         if payload_bytes.saturating_add(separator) > remaining {
             continue;
         }
-        let portable = parts
-            .iter()
-            .map(|&part| match part {
-                ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
-                    if *role == "assistant" =>
-                {
-                    ContentItem::OutputText {
-                        text: text.clone(),
-                        annotations: None,
-                        logprobs: None,
-                    }
-                }
-                part => part.clone(),
-            })
-            .collect::<Vec<_>>();
-        let envelope = portable_message(role, (*phase).clone(), source, turn_id, portable);
+        let envelope = materialize(index);
         let cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
         if cost <= remaining {
             remaining -= cost;
@@ -180,129 +283,6 @@ pub(crate) fn project(
     }
     items.sort_unstable_by_key(|(index, _)| *index);
     Ok(items.into_iter().map(|(_, envelope)| envelope).collect())
-}
-
-/// Native Side receives at most one complete exchange from the frozen source prefix.
-pub(crate) fn project_native_side(
-    history: &InitialHistory,
-    history_mode: ThreadHistoryMode,
-) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    const BUDGET: usize = 8 * 1024;
-    let completed = history
-        .get_rollout_items()
-        .iter()
-        .filter_map(|item| match item.event_msg() {
-            Some(EventMsg::TurnComplete(turn)) if turn.error.is_none() => {
-                Some(turn.turn_id.as_str())
-            }
-            _ => None,
-        })
-        .collect::<HashSet<_>>();
-    let reconstructed = ContextManager::reconstruct_rollout(
-        history.get_rollout_items(),
-        history_mode,
-        |context_ids| ContextManager::new(context_ids, /*retention*/ None),
-        TruncationPolicy::Bytes(0),
-    );
-    let mut messages = reconstructed.history.iter().rev().filter_map(|source| {
-        let ResponseItem::Message {
-            role,
-            content,
-            phase,
-            encrypted_content: None,
-            internal_chat_message_metadata_passthrough: metadata,
-            ..
-        } = source.item.as_ref()
-        else {
-            return None;
-        };
-        let turn = source.item.turn_id()?;
-        if !completed.contains(turn)
-            || source
-                .metadata
-                .as_ref()
-                .is_some_and(|meta| !is_transferable(meta) || meta.portable_handoff)
-            || (role == "assistant" && InterAgentCommunication::is_message_content(content))
-        {
-            return None;
-        }
-        let mut texts = crate::event_mapping::user_input_parts(content)
-            .filter_map(move |(index, part)| match (role.as_str(), part) {
-                (
-                    "assistant",
-                    ContentItem::OutputText { text, .. } | ContentItem::InputText { text },
-                ) if matches!(phase, Some(MessagePhase::FinalAnswer) | None)
-                    && !text.trim().is_empty() =>
-                {
-                    Some(text)
-                }
-                ("user", ContentItem::InputText { text })
-                    if !text.trim().is_empty()
-                        && is_authored(metadata.as_ref(), index)
-                        && !is_legacy_realtime_wrapper(text) =>
-                {
-                    Some(text)
-                }
-                _ => None,
-            })
-            .peekable();
-        texts.peek()?;
-        Some((turn, role.as_str(), phase, source, texts))
-    });
-    let Some((source_turn, _, phase, answer, answer_parts)) =
-        messages.find(|(_, role, _, _, _)| *role == "assistant")
-    else {
-        return Ok(Vec::new());
-    };
-    let Some((_, _, _, user, user_parts)) =
-        messages.find(|(turn, role, _, _, _)| *turn == source_turn && *role == "user")
-    else {
-        return Ok(Vec::new());
-    };
-
-    let turn = crate::session::new_submission_id();
-    let mut projected = Vec::new();
-    let mut remaining = BUDGET - 2; // JSON array brackets.
-    for (role, phase, source, parts) in [
-        ("user", None, user, user_parts),
-        ("assistant", phase.clone(), answer, answer_parts),
-    ] {
-        let mut content = Vec::new();
-        let mut raw_bytes = 0usize;
-        for text in parts {
-            raw_bytes = raw_bytes.saturating_add(text.len());
-            if raw_bytes > remaining {
-                break;
-            }
-            content.push(if role == "user" {
-                ContentItem::InputText { text: text.clone() }
-            } else {
-                ContentItem::OutputText {
-                    text: text.clone(),
-                    annotations: None,
-                    logprobs: None,
-                }
-            });
-        }
-        if content.is_empty() || raw_bytes > remaining {
-            return Ok(Vec::new());
-        }
-        let item = portable_message(role, phase, source, &turn, content);
-        let cost = serialized_json_bytes(item.item.as_ref())? + usize::from(!projected.is_empty());
-        if cost > remaining {
-            return Ok(Vec::new());
-        }
-        remaining -= cost;
-        projected.push(item);
-    }
-    let (_, reference) =
-        crate::external_runtime::reference_message(&projected).map_err(|error| {
-            CodexErr::Fatal(format!("could not encode native Side reference: {error}"))
-        })?;
-    if serialized_json_bytes(&reference)? > BUDGET {
-        return Ok(Vec::new());
-    }
-    Ok(projected)
 }
 
 /// The existing parent reader can be used without inheriting the parent's other tools.
@@ -383,6 +363,10 @@ pub(crate) fn copied_turns(items: Vec<RolloutItem>, thread_id: ThreadId) -> Vec<
     let mut rollout = Vec::new();
     for turn in items.chunk_by(|a, b| turn_id(a) == turn_id(b)) {
         let turn_id = turn_id(&turn[0]);
+        if turn_id.is_empty() {
+            rollout.extend_from_slice(turn);
+            continue;
+        }
         rollout.push(RolloutItem::EventMsg(EventMsg::TurnStarted(
             TurnStartedEvent {
                 client_turn_id: None,
