@@ -33,6 +33,9 @@ pub(crate) enum PortableHistory {
     Hidden,
 }
 
+/// Maximum initial native Side reference size, in KiB.
+pub const NATIVE_SIDE_REFERENCE_MAX_KIB: usize = 4;
+
 pub(crate) fn project(
     history: &InitialHistory,
     history_mode: ThreadHistoryMode,
@@ -58,10 +61,9 @@ fn project_history(
     history_mode: ThreadHistoryMode,
     selection: Selection,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    const SIDE_KIB: usize = 8;
     let (side, max_history_bytes) = match selection {
         Selection::Handoff(bytes) => (false, bytes),
-        Selection::NativeSide => (true, SIDE_KIB * 1024),
+        Selection::NativeSide => (true, NATIVE_SIDE_REFERENCE_MAX_KIB * 1024),
     };
     let completed = if side {
         history
@@ -243,7 +245,7 @@ fn project_history(
         }
         let notice: ResponseItem = ContextualUserFragment::into(DeveloperInstructions::new(
             format!(
-                "The latest parent exchange exceeded the {SIDE_KIB} KiB Side seed limit and was not included. Use the existing parent chat reader if you need it."
+                "The latest parent exchange exceeded the {NATIVE_SIDE_REFERENCE_MAX_KIB} KiB Side seed limit and was not included. Use the existing parent chat reader if you need it."
             ),
         ));
         return Ok(vec![notice.into()]);

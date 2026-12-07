@@ -1175,7 +1175,12 @@ impl TurnRequestProcessor {
                 == Some(ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)
                 && NativeRuntime::for_model(&config_snapshot.model).is_some()
             {
-                super::desktop_side::strip_boundary_reference(&mut items[0].item);
+                let origin = if config_snapshot.forked_from_thread_id.is_some() {
+                    super::desktop_side::SideOrigin::Fork
+                } else {
+                    super::desktop_side::SideOrigin::Start
+                };
+                super::desktop_side::bound_native_reference(&mut items[0].item, origin);
             }
             let thread_state = self.thread_state_manager.thread_state(thread_id).await;
             if let Some(prompt) = thread_state
