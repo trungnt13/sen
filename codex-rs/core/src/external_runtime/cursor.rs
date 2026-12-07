@@ -1,10 +1,15 @@
 //! Projects Cursor SDK text and reasoning into the ASM transcript.
 
+use super::ExternalSession;
+use super::SessionStart;
 use super::events::MessageStream;
 use super::events::complete_message;
 use super::events::emit_message_started;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use codex_async_utils::OrCancelExt;
+use codex_external_runtime::ClaudeSessionKind;
+use codex_external_runtime::CursorReplay;
 use codex_protocol::ResponseItemId;
 use codex_protocol::items::ReasoningItem;
 use codex_protocol::items::TurnItem;
@@ -14,7 +19,58 @@ use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
 use codex_protocol::protocol::TokenUsage;
+use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+pub(super) const RECOVERY_CONTEXT: &str = "SEN recovery context: The previous attempt at this \
+    request was interrupted. Some tool actions may already have taken effect. Continue the \
+    original request from the current state and use your judgment about what still needs doing.";
+
+#[tracing::instrument(skip_all)]
+pub(super) async fn prepare_replay(
+    session: &Session,
+    turn: &TurnContext,
+    runtime: &mut ExternalSession,
+    replay: CursorReplay,
+    delay: Duration,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<()> {
+    session
+        .send_event(
+            turn,
+            EventMsg::Warning(WarningEvent {
+                message: format!("Cursor transport failed. Replaying this turn in {}s; tool actions may run again.", delay.as_secs()),
+            }),
+        )
+        .await;
+    tokio::time::sleep(delay)
+        .or_cancel(cancellation)
+        .await
+        .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))?;
+    match replay {
+        CursorReplay::Warm => {}
+        CursorReplay::RestartHelper => {
+            runtime.runtime = ExternalSession::spawn_runtime(
+                &runtime.bridge,
+                session.get_prompt_base_instructions().await.text,
+                ClaudeSessionKind::Chat,
+                Arc::clone(&session.external_runtime.queued_input_count),
+                &runtime.checkpoint,
+                SessionStart::Resume {
+                    id: runtime.checkpoint.session_id.clone(),
+                },
+                Some(&runtime.checkpoint_path),
+            )
+            .or_cancel(cancellation)
+            .await
+            .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))??;
+        }
+    }
+    Ok(())
+}
 
 pub(super) struct CursorThinking {
     id: ResponseItemId,
