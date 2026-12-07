@@ -200,8 +200,6 @@ impl App {
         self.threads
             .turn_agent_counts
             .record_native_turns(thread_id, turns);
-        let cloud = matches!(self.app_server_target, AppServerTarget::Cloud)
-            && self.chat_widget.thread_id() == Some(thread_id);
         let mut unfinished = HashSet::new();
         if matches!(self.app_server_target, AppServerTarget::Cloud)
             && let Some((PassivePane::Resident(thread), _)) = self.history_page_target(thread_id)

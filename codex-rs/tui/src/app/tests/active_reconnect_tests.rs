@@ -1089,7 +1089,8 @@ async fn interrupt_failure_displays_once_when_replay_beats_live_delivery() -> Re
         if !matches!(delivery, Delivery::Live) {
             app.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
         }
-        app.drain_active_thread_events(&mut tui).await?;
+        app.drain_active_thread_events(&mut tui, &mut server)
+            .await?;
         let history = drain_history(&mut app, &mut tui, &mut server, &mut events).await?;
         assert_eq!(
             history.matches("Failed to interrupt turn:").count(),
