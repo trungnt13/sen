@@ -25,6 +25,10 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+pub(super) const RECOVERY_CONTEXT: &str = "SEN recovery context: The previous attempt at this \
+    request was interrupted. Some tool actions may already have taken effect. Continue the \
+    original request from the current state and use your judgment about what still needs doing.";
+
 #[tracing::instrument(skip_all)]
 pub(super) async fn prepare_replay(
     session: &Session,

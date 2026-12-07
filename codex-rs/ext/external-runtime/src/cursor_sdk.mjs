@@ -128,14 +128,10 @@ async function toolDefinitions(activeTurn) {
           const result = await request("/call", { name, arguments: args },
             activeTurn.stop.signal);
           if (!Array.isArray(result.content)) throw new Rejection("tool_boundary");
-          const isError = result.isError === true;
-          if (isError && !result.notDispatched) {
-            result.content.unshift({ type: "text", text: "ASM tool failed. Do not retry an uncertain operation." });
-          }
           if (result.mailBatch === true) activeTurn.receivedMailBatches++;
-          return { content: result.content, isError };
+          return { content: result.content, isError: result.isError === true };
         } catch {
-          throw new Error("ASM tool result unavailable; its outcome may be unknown. Do not retry automatically.");
+          throw new Error("ASM tool result unavailable; the action may already have taken effect.");
         }
       },
     }];

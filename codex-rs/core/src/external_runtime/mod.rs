@@ -1141,18 +1141,16 @@ async fn run_conversation(
                     .await?;
                     replay_delay =
                         (replay_delay * 2).min(std::time::Duration::from_secs(/*secs*/ 30));
-                    // A failed attempt can already have taken mail out of the queue. Supply its
-                    // recorded model input along with the original prompt, not a second user item.
+                    // Include anything already pulled from the mailbox without recording a
+                    // second user message or adding the recovery note to conversation history.
                     let messages = input_messages(session.clone_history().await.raw_items())?;
-                    let mail = messages
-                        .get(runtime.checkpoint.input_count..)
-                        .context("Cursor replay input history changed")?;
-                    if !mail.is_empty() {
-                        let mut pending_messages = messages[prompt_start..].to_vec();
-                        if let Some(boundary) = &prompt_boundary {
-                            pending_messages.insert(/*index*/ 0, boundary.clone());
-                        }
-                        prompt = prompt_content(&pending_messages)?;
+                    let mut pending_messages = messages[prompt_start..].to_vec();
+                    if let Some(boundary) = &prompt_boundary {
+                        pending_messages.insert(/*index*/ 0, boundary.clone());
+                    }
+                    pending_messages.push(Value::String(cursor::RECOVERY_CONTEXT.to_owned()));
+                    prompt = prompt_content(&pending_messages)?;
+                    if messages.len() > runtime.checkpoint.input_count {
                         runtime.checkpoint.input_count = messages.len();
                         runtime.checkpoint.input_prefix = input_prefix(&messages)?;
                         runtime
