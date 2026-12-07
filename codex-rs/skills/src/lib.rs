@@ -52,6 +52,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::sync::LazyLock;
 
 use thiserror::Error;
 
@@ -113,18 +114,21 @@ fn read_marker(path: &AbsolutePathBuf) -> Result<String, SystemSkillsError> {
         .to_string())
 }
 
-fn embedded_system_skills_fingerprint() -> String {
-    let mut items = Vec::new();
-    collect_fingerprint_items(&SYSTEM_SKILLS_DIR, &mut items);
-    items.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+fn embedded_system_skills_fingerprint() -> &'static str {
+    static FINGERPRINT: LazyLock<String> = LazyLock::new(|| {
+        let mut items = Vec::new();
+        collect_fingerprint_items(&SYSTEM_SKILLS_DIR, &mut items);
+        items.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
-    let mut hasher = DefaultHasher::new();
-    SYSTEM_SKILLS_MARKER_SALT.hash(&mut hasher);
-    for (path, contents_hash) in items {
-        path.hash(&mut hasher);
-        contents_hash.hash(&mut hasher);
-    }
-    format!("{:x}", hasher.finish())
+        let mut hasher = DefaultHasher::new();
+        SYSTEM_SKILLS_MARKER_SALT.hash(&mut hasher);
+        for (path, contents_hash) in items {
+            path.hash(&mut hasher);
+            contents_hash.hash(&mut hasher);
+        }
+        format!("{:x}", hasher.finish())
+    });
+    FINGERPRINT.as_str()
 }
 
 fn collect_fingerprint_items(dir: &Dir<'_>, items: &mut Vec<(String, Option<u64>)>) {

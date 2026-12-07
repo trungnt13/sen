@@ -34,6 +34,10 @@ impl serde_json::ser::Formatter for AsciiJsonFormatter {
     where
         W: ?Sized + io::Write,
     {
+        if fragment.is_ascii() {
+            return writer.write_all(fragment.as_bytes());
+        }
+
         let mut start = 0;
         for (index, ch) in fragment.char_indices() {
             if ch.is_ascii() {
