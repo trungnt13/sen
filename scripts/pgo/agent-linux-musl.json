@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "id": "agent-parallel-musl-20261128",
+  "id": "agent-parallel-musl-20261208",
   "target": "x86_64-unknown-linux-musl",
-  "url": "https://github.com/trungnt13/sen/releases/download/pgo-agent-musl-20261128-250bcf97/agent-linux-musl.profdata.gz",
-  "archive_sha256": "1a1b6ff5e5f12abd7d586638441caa74d5bc5c95eddc1b0b53b7f4e3d4e311a7",
-  "profile_sha256": "250bcf97d184d96fec756d1aafa3705dbbcf4b8cf15c6c5b8444f0e751b81c53",
-  "profile_bytes": 320210384,
+  "url": "https://github.com/trungnt13/sen/releases/download/pgo-agent-musl-20261208-fc4794c8/agent-linux-musl.profdata.gz",
+  "archive_sha256": "ced0c63a1d1f2888c4038c94f86934dabd00241de1da154d6af60161ba66ab09",
+  "profile_sha256": "fc4794c804b6a2e16f80eeca7e0a4123f2761a8a5288d7dfdd14bbd16c5cf0d2",
+  "profile_bytes": 100486992,
   "training": {
-    "commit": "403bee1316d93e6c8e6f882dc961d88494033de9",
+    "commit": "66629e839879ae15d5b3ee3aa1496c66f25f7685",
     "rust": "1.99.1",
     "llvm": "23.1.1",
     "lto": "fat",
@@ -26,7 +26,8 @@
     "parallel_batches_per_session": 3,
     "global_parallel_child_peak": 9,
     "model": "gpt-6-luna",
-    "system1": false
+    "system1": false,
+    "diagnostic_log_capture": false
   },
   "compatibility": "Training versions are provenance, not an exact-version gate. Validate indexed format with the consuming LLVM, compiler diagnostics, packaged smoke and real-provider candidate acceptance."
 }
