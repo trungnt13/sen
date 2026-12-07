@@ -43,7 +43,7 @@ AREAS = {
     "TUI": "Problems with the terminal user interface (TUI) including keyboard shortcuts, copy & pasting, menus, or screen update issues.",
     "app-server": "Issues involving the app-server protocol or interfaces, including SDK/API payloads, thread/* and turn/* RPCs, app-server launch behavior, external app/controller bridges, and app-server protocol/schema behavior.",
     "connectivity": "Network connectivity or endpoint issues, including reconnecting messages, stream dropped/disconnected errors, websocket/SSE/transport failures, timeout/network/VPN/proxy/API endpoint failures, and related retry behavior.",
-    "subagent": "Issues involving subagents, sub-agents, or multi-agent behavior, including spawn_agent, wait_agent, close_agent, worker/explorer roles, delegation, agent teams, lifecycle, model/config inheritance, quotas, and orchestration.",
+    "subagent": "Issues involving subagents, sub-agents, or multi-agent behavior, including spawn_agent, wait_agent, close_agent, agent roles, delegation, agent teams, lifecycle, model/config inheritance, quotas, and orchestration.",
     "session": "Issues involving session or thread management, including resume, fork, archive, rename/title, thread history, rollout persistence, compaction, checkpoints, retention, and cross-session state.",
     "config": "Issues involving config.toml, config keys, config key merging, config updates, profiles, hooks config, project config, agent role TOMLs, instruction/personality config, and config schema behavior.",
     "plan": "Issues involving plan mode, planning workflows, or plan-specific tools/behavior.",

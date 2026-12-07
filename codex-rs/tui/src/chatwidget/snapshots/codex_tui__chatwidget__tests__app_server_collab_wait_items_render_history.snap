@@ -3,10 +3,10 @@ source: tui/src/chatwidget/tests.rs
 expression: combined
 ---
 • Waiting for 2 agents
-  └ Robie [explorer]
+  └ Robie [observer]
     Ada [reviewer]
 
 
 • Finished waiting
-  └ Robie [explorer]: Completed - Done
+  └ Robie [observer]: Completed - Done
     Ada [reviewer]: Running

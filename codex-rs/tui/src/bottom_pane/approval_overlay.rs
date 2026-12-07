@@ -1648,7 +1648,7 @@ mod tests {
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
                 thread_id,
-                thread_label: Some("Robie [explorer]".to_string()),
+                thread_label: Some("Robie [observer]".to_string()),
                 id: "test".to_string(),
                 environment_id: None,
                 command: vec!["echo".to_string(), "hi".to_string()],
@@ -1684,7 +1684,7 @@ mod tests {
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
                 thread_id,
-                thread_label: Some("Robie [explorer]".to_string()),
+                thread_label: Some("Robie [observer]".to_string()),
                 id: "test".to_string(),
                 environment_id: None,
                 command: vec!["echo".to_string(), "hi".to_string()],
@@ -1724,7 +1724,7 @@ mod tests {
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
                 thread_id: ThreadId::new(),
-                thread_label: Some("Robie [explorer]".to_string()),
+                thread_label: Some("Robie [observer]".to_string()),
                 id: "test".to_string(),
                 environment_id: None,
                 command: vec!["echo".to_string(), "hi".to_string()],

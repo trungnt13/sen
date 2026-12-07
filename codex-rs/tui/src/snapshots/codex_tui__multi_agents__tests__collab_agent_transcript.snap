@@ -2,22 +2,22 @@
 source: tui/src/multi_agents.rs
 expression: snapshot
 ---
-• Spawned Robie [explorer] (gpt-5 high)
+• Spawned Robie [observer] (gpt-5 high)
   └ Compute 11! and reply with just the integer result.
 
-• Sent input to Robie [explorer]
+• Sent input to Robie [observer]
   └ Please continue and return the answer only.
 
-• Waiting for Robie [explorer]
+• Waiting for Robie [observer]
 
 • Finished waiting
-  └ Robie [explorer]: Completed - 39916800
+  └ Robie [observer]: Completed - 39916800
     Bob [worker]: Error - tool timeout
 
 • Finished waiting with an error
-  └ Robie [explorer]: Completed - 39916800
+  └ Robie [observer]: Completed - 39916800
 
-• Closed Robie [explorer]
+• Closed Robie [observer]
 
 • Waiting
 

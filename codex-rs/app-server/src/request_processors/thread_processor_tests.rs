@@ -706,7 +706,7 @@ mod thread_processor_behavior_tests {
             history_mode: Default::default(),
             thread_source: Some(codex_protocol::protocol::ThreadSource::Subagent),
             agent_nickname: Some("atlas".to_string()),
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("observer".to_string()),
             agent_path: None,
             git_info: None,
             approval_mode: AskForApproval::OnRequest,
@@ -726,14 +726,14 @@ mod thread_processor_behavior_tests {
                 thread.agent_nickname.as_deref(),
                 thread.agent_role.as_deref()
             ),
-            (Some("atlas"), Some("explorer")),
+            (Some("atlas"), Some("observer")),
         );
         assert_eq!(
             (
                 summary.source.get_nickname(),
                 summary.source.get_agent_role()
             ),
-            (Some("atlas".to_string()), Some("explorer".to_string())),
+            (Some("atlas".to_string()), Some("observer".to_string())),
         );
 
         assert_eq!(

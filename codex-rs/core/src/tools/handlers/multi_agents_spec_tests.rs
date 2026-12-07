@@ -100,7 +100,7 @@ fn spawn_agent_catalog_description_preserves_generated_context(
             "supported_in_api": true
         }))
         .expect("model preset")],
-        agent_type_description: "Available agent roles: explorer".to_string(),
+        agent_type_description: "Available agent roles: worker".to_string(),
         expose_spawn_agent_model_overrides: true,
         include_model_catalog_in_spawn_agent_list,
         model_catalog_in_context,
