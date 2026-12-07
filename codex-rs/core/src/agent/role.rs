@@ -476,11 +476,14 @@ mod built_in {
                     "worker".to_string(),
                     AgentRoleConfig {
                         description: Some(
-                            r#"Use `worker` for codebase investigation, implementation, or both.
+                            r#"Use `worker` to answer codebase questions, diagnose issues, implement features, fix bugs, improve tests, and refactor.
 
-- Investigation: Ask a specific, bounded question. If you only want findings, say “report findings; don’t edit files.” Reuse the same worker for related questions or follow-up implementation when its context is useful.
-- Implementation: State the outcome and which files or modules the worker owns. Preserve concurrent edits. Give each shared prerequisite one owner, and coordinate overlapping edits before proceeding.
-- Parallel work: Delegate independent tasks in parallel when useful. Build on existing findings instead of repeating the same investigation."#
+Rules:
+- Give workers a clear, bounded objective and expected outcome. Let them decide how to carry it out. If you only want findings, say “report findings; don’t edit files.”
+- Prefer cohesive, end-to-end assignments over splitting investigation from implementation. Reuse workers for related tasks when their existing context helps.
+- Trust worker findings unless conflicting evidence or material uncertainty warrants verification. Don’t repeat work without a reason.
+- Parallelize independent tasks when useful, and continue unblocked work while waiting.
+- For implementation, assign explicit file or module ownership and preserve concurrent edits. Give each shared prerequisite one owner, and resolve ownership overlaps before editing the affected files."#
                                 .to_string(),
                         ),
                         config_file: None,

@@ -697,7 +697,7 @@ fn spawn_tool_spec_build_deduplicates_user_defined_built_in_roles() {
     assert!(spec.contains("researcher: no description"));
     assert!(spec.contains("worker: {\nuser override\n}"));
     assert!(spec.contains("default: {\nDefault agent.\n}"));
-    assert!(!spec.contains("Preserve concurrent edits."));
+    assert_eq!(spec.matches("\nworker:").count(), 1);
 }
 
 #[test]
