@@ -28,7 +28,7 @@ use codex_login::default_client::set_default_client_residency_requirement;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
-use codex_model_provider_info::catalog_model_provider_defaults;
+use codex_model_provider_info::bundled_model_provider_defaults;
 use codex_model_provider_info::is_removed_cloud_provider_id;
 use codex_model_provider_info::merge_configured_model_providers;
 use codex_models_manager::ExternalModels;
@@ -1245,7 +1245,7 @@ fn validate_provider_selection(
         ));
     }
     if !config.model_providers.contains_key(provider)
-        && !catalog_model_provider_defaults().contains_key(provider)
+        && !bundled_model_provider_defaults().contains_key(provider)
         && !built_in_model_providers(config.openai_base_url.clone()).contains_key(provider)
     {
         return Err(std::io::Error::new(

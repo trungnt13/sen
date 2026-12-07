@@ -100,7 +100,12 @@ fn supports_gateway_catalog(info: &ModelProviderInfo) -> bool {
     match info.model_catalog_url.as_deref() {
         Some(url) => codex_http_client::validate_endpoint_url(url, "model_catalog_url")
             .is_ok_and(|url| url.origin() == base.origin()),
-        None => base.scheme() == "https" && base.query().is_none(),
+        // The public OpenAI /v1/models returns IDs, not Codex model metadata.
+        None => {
+            base.scheme() == "https"
+                && base.query().is_none()
+                && base.host_str() != Some("api.openai.com")
+        }
     }
 }
 

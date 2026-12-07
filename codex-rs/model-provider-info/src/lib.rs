@@ -866,11 +866,21 @@ pub fn built_in_model_providers(
     .collect()
 }
 
-/// Defaults for bundled model routes, used only when no complete provider definition is configured.
-pub fn catalog_model_provider_defaults() -> &'static HashMap<&'static str, ModelProviderInfo> {
+/// Shipped fallback providers, used only when no complete provider definition is configured.
+pub fn bundled_model_provider_defaults() -> &'static HashMap<&'static str, ModelProviderInfo> {
     static DEFAULTS: std::sync::LazyLock<HashMap<&str, ModelProviderInfo>> =
         std::sync::LazyLock::new(|| {
             HashMap::from([
+                (
+                    "openai-api",
+                    ModelProviderInfo {
+                        name: "OpenAI API".into(),
+                        base_url: Some("https://api.openai.com/v1".into()),
+                        env_key: Some("OPENAI_API_KEY".into()),
+                        supports_websockets: true,
+                        ..Default::default()
+                    },
+                ),
                 (
                     "fireworks",
                     ModelProviderInfo {

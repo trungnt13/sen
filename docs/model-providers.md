@@ -36,7 +36,9 @@ Binding `lab-model-v2` does not duplicate endpoint config, copy context-window m
 # 1. BASE CASE (OpenAI + shipped Fireworks / Gemini / Claude / Cursor / Antigravity)
 # =============================================================================
 # Nothing below is required for defaults.
-# - OpenAI models work via ChatGPT login or OPENAI_API_KEY.
+# - Built-in `openai` keeps the active ChatGPT or API-key login.
+# - Opt into `openai-api` with `codex -c 'model_provider="openai-api"'`.
+#   Set OPENAI_API_KEY in the app-server environment; the saved login is unchanged.
 # - Fireworks (deepseek-v4.1-flash, glm-5.3) works by setting FIREWORKS_API_KEY.
 # - Gemini (gemini-4-neon) works by setting GEMINI_API_KEY.
 # - Claude Code and Antigravity use their official CLIs; Cursor Agent uses the Cursor SDK.
@@ -143,6 +145,7 @@ Defines transport and authentication: `base_url`, `wire_api` for configurable tr
 
 - **Built-in provider override rules:**
   - `openai` is **not** fully replaceable: its built-in identity, inference routing, and authentication are retained, and `[model_providers.openai]` only accepts an allowed ChatGPT-host `model_catalog_url` and `standalone_web_search_provider` ([lib.rs](../codex-rs/model-provider-info/src/lib.rs)).
+  - `openai-api` is an opt-in provider for `https://api.openai.com/v1` using `OPENAI_API_KEY` and Responses WebSocket with HTTP fallback. It uses the bundled Codex catalog rather than the public `/v1/models` list and does not change `openai` or bind any models automatically. An existing `[model_providers.openai-api]` table still replaces the default in full.
   - Shipped third-party defaults (`fireworks`, `gemini`) are inserted only if not already configured, so a user-defined table for those IDs replaces the shipped definition in full ([config/mod.rs](../codex-rs/core/src/config/mod.rs)).
 - **Native runtimes** (`claude-code/…`, `cursor-agent/…`, `agy/…`) are identified from the canonical slug prefix (`NativeRuntime::for_model`) and cannot specify an HTTP `model_provider` ([external_models.rs](../codex-rs/models-manager/src/external_models.rs)).
 

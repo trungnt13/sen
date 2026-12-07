@@ -55,6 +55,9 @@ async fn list_without_provider_definitions_returns_shipped_providers() -> Result
                         "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}}},
                     {"id":"openai", "name":"OpenAI", "canEdit":false,
                         "baseUrl":base_url, "settings":{"type":"openai"}},
+                    {"id":"openai-api", "name":"OpenAI API", "canEdit":false,
+                        "baseUrl":"https://api.openai.com/v1",
+                        "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"OPENAI_API_KEY"}}},
                 ],
                 "defaultProviderId":default_id, "canChangeDefault":true,
             })
@@ -143,6 +146,11 @@ base_url = "https://managed.example.test"
                 {
                     "id":"openai", "name":"OpenAI", "canEdit":false,
                     "baseUrl":null, "settings":{"type":"openai"},
+                },
+                {
+                    "id":"openai-api", "name":"OpenAI API", "canEdit":false,
+                    "baseUrl":"https://api.openai.com/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"OPENAI_API_KEY"}},
                 },
                 {
                     "id":"query", "name":"Query gateway", "canEdit":true,

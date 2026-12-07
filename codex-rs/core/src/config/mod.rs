@@ -118,7 +118,7 @@ use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
 use codex_model_provider_info::built_in_model_providers;
-use codex_model_provider_info::catalog_model_provider_defaults;
+use codex_model_provider_info::bundled_model_provider_defaults;
 use codex_model_provider_info::merge_configured_model_providers;
 use codex_models_manager::ExternalModels;
 use codex_models_manager::ModelsManagerConfig;
@@ -4432,7 +4432,7 @@ impl Config {
         let mut model_providers =
             merge_configured_model_providers(built_in_model_providers(openai_base_url), cfg.model_providers)
                 .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
-        for (&id, provider) in catalog_model_provider_defaults() {
+        for (&id, provider) in bundled_model_provider_defaults() {
             model_providers
                 .entry(id.to_owned())
                 .or_insert_with(|| provider.clone());

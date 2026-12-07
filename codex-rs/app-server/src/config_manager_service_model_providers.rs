@@ -20,7 +20,7 @@ use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
-use codex_model_provider_info::catalog_model_provider_defaults;
+use codex_model_provider_info::bundled_model_provider_defaults;
 use codex_model_provider_info::is_removed_cloud_provider_id;
 use codex_model_provider_info::is_removed_cloud_provider_name;
 use codex_model_provider_info::uses_builtin_auth;
@@ -99,7 +99,7 @@ impl ConfigManager {
             ));
         }
         if configured.is_none()
-            && !catalog_model_provider_defaults().contains_key(provider_id.as_str())
+            && !bundled_model_provider_defaults().contains_key(provider_id.as_str())
             && !built_in_model_providers(/*openai_base_url*/ None).contains_key(&provider_id)
         {
             super::check_provider_selection(&layers, &provider_id)?;
@@ -150,7 +150,7 @@ impl ConfigManager {
                 selection_layer
                     .is_none_or(|layer| layer.name.precedence() <= user.name.precedence())
             });
-        let catalog_defaults = catalog_model_provider_defaults();
+        let catalog_defaults = bundled_model_provider_defaults();
         let ids: BTreeSet<_> = configured
             .into_iter()
             .flat_map(|table| table.iter())
