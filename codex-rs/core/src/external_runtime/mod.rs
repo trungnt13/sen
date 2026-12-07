@@ -48,6 +48,7 @@ use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::CursorEffortRejected;
+use codex_external_runtime::CursorReplay;
 use codex_external_runtime::ExternalTurnFailure;
 use codex_external_runtime::NativeRunFailed;
 use codex_history::RolloutItem;
@@ -613,7 +614,7 @@ async fn run_conversation(
             drop(original_history);
             let cursor_retry = native_runtime == NativeRuntime::CursorAgent && checkpoint.in_flight;
             if cursor_retry {
-                // The user can resend a request; never replay saved inputs with uncertain delivery.
+                // An older dirty checkpoint may represent an explicit stop, not a transport failure.
                 checkpoint.input_count = messages.len();
                 checkpoint.input_prefix = input_prefix(&messages)?;
             } else if native_runtime == NativeRuntime::CursorAgent
@@ -713,7 +714,8 @@ async fn run_conversation(
                     .send_event(
                         turn,
                         EventMsg::Warning(WarningEvent {
-                            message: "Continuing after an unconfirmed Cursor turn. Only new input is sent; repeating a request may repeat earlier tool actions.".to_owned(),
+                            message: "Recovered the saved Cursor chat after an unconfirmed turn."
+                                .to_owned(),
                         }),
                     )
                     .await;
@@ -932,12 +934,14 @@ async fn run_conversation(
         let history = session.clone_history().await;
         let messages = input_messages(history.raw_items())?;
         drop(history);
-        let mut pending_messages = messages[runtime.checkpoint.input_count..].to_vec();
+        let prompt_start = runtime.checkpoint.input_count;
+        let mut pending_messages = messages[prompt_start..].to_vec();
         let mut prompt = prompt_content(&pending_messages)?;
         if matches!(&prompt, codex_external_runtime::Prompt::Text(text) if text.trim().is_empty()) {
             return Ok(last_message);
         }
-        if let Some(boundary) = &runtime.initial_context {
+        let prompt_boundary = runtime.initial_context.take();
+        if let Some(boundary) = &prompt_boundary {
             pending_messages.insert(/*index*/ 0, boundary.clone());
             prompt = prompt_content(&pending_messages)?;
         }
@@ -990,7 +994,6 @@ async fn run_conversation(
                 )
                 .await;
         }
-        runtime.initial_context = None;
         if native_runtime != NativeRuntime::ClaudeCode {
             let mut baseline = session
                 .external_runtime
@@ -999,124 +1002,173 @@ async fn run_conversation(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             baseline.submitted = baseline.rendered.clone();
         }
-        if matches!(
-            native_runtime,
-            NativeRuntime::CursorAgent | NativeRuntime::Agy
-        ) {
-            turn.extension_data.insert(NativeMailbox::new(
+        let mut replay_delay = std::time::Duration::from_secs(/*secs*/ 1);
+        let (outcome, stream) = loop {
+            if matches!(
                 native_runtime,
-                runtime.checkpoint.input_count,
-            ));
-        }
-        let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
-        let mut stream = events::MessageStream::default();
-        stream.activity.messaging = true;
-        stream.activity.server = native_runtime.id();
-        // Only Claude accepts queued input during inference.
-        let (steering, mut mid_turn_delivery) = match &runtime.runtime {
-            RuntimeProcess::Claude(process) => (true, process.subscribe_mid_turn_delivery()),
-            RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
-                (false, tokio::sync::watch::channel(false).1)
+                NativeRuntime::CursorAgent | NativeRuntime::Agy
+            ) {
+                turn.extension_data.insert(NativeMailbox::new(
+                    native_runtime,
+                    runtime.checkpoint.input_count,
+                ));
             }
-        };
-        let turn_state = session
-            .input_queue
-            .turn_state_for_sub_id(&session.active_turn, &turn.sub_id)
-            .await;
-        let (mut activity, mut pending_activity) = session
-            .input_queue
-            .subscribe_activity(turn_state.as_deref())
-            .await;
-        let (steering_tx, steering_rx) = tokio::sync::mpsc::channel(1);
-        let result = {
-            let mut run = match &mut runtime.runtime {
-                RuntimeProcess::Claude(process) => Box::pin(process.run_turn(
-                    &prompt,
-                    events_tx,
-                    cancellation.clone(),
-                    steering.then_some(steering_rx),
-                ))
-                    as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>>,
-                RuntimeProcess::Cursor(process) => {
-                    Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
-                }
-                RuntimeProcess::Agy(process) => {
-                    Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
+            let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
+            let mut stream = events::MessageStream::default();
+            stream.activity.messaging = true;
+            stream.activity.server = native_runtime.id();
+            // Only Claude accepts queued input during inference.
+            let (steering, mut mid_turn_delivery) = match &runtime.runtime {
+                RuntimeProcess::Claude(process) => (true, process.subscribe_mid_turn_delivery()),
+                RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
+                    (false, tokio::sync::watch::channel(false).1)
                 }
             };
-            loop {
-                tokio::select! {
-                    biased;
-                    result = &mut run => break result,
-                    _ = async {
-                        if pending_activity.is_some() { return; }
-                        let _ = activity.changed().await;
-                    }, if steering && *mid_turn_delivery.borrow() && steering_tx.capacity() > 0 && !cancellation.is_cancelled() => {
-                        pending_activity = None;
-                        if continuation::submit_steering(session, turn, &mut runtime.checkpoint,
-                            &runtime.linkage, &runtime.checkpoint_path, page_context, continuation::SteeringSubmission::Foreground(&steering_tx)).await? {
-                            stream.submitted_steering_count += 1;
+            let turn_state = session
+                .input_queue
+                .turn_state_for_sub_id(&session.active_turn, &turn.sub_id)
+                .await;
+            let (mut activity, mut pending_activity) = session
+                .input_queue
+                .subscribe_activity(turn_state.as_deref())
+                .await;
+            let (steering_tx, steering_rx) = tokio::sync::mpsc::channel(1);
+            let result = {
+                let mut run = match &mut runtime.runtime {
+                    RuntimeProcess::Claude(process) => Box::pin(process.run_turn(
+                        &prompt,
+                        events_tx,
+                        cancellation.clone(),
+                        steering.then_some(steering_rx),
+                    ))
+                        as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>>,
+                    RuntimeProcess::Cursor(process) => {
+                        Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
+                    }
+                    RuntimeProcess::Agy(process) => {
+                        Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
+                    }
+                };
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = &mut run => break result,
+                        _ = async {
+                            if pending_activity.is_some() { return; }
+                            let _ = activity.changed().await;
+                        }, if steering && *mid_turn_delivery.borrow() && steering_tx.capacity() > 0 && !cancellation.is_cancelled() => {
+                            pending_activity = None;
+                            if continuation::submit_steering(session, turn, &mut runtime.checkpoint,
+                                &runtime.linkage, &runtime.checkpoint_path, page_context, continuation::SteeringSubmission::Foreground(&steering_tx)).await? {
+                                stream.submitted_steering_count += 1;
+                            }
                         }
-                    }
-                    changed = mid_turn_delivery.changed(), if steering => {
-                        if changed.is_err() { bail!("Claude steering capability channel closed"); }
-                    }
-                    Some(frame) = events_rx.recv() => {
-                        if let Some(text) = record_frame(native_runtime, session, turn, &frame, &mut stream).await? {
-                            last_message = Some(text);
+                        changed = mid_turn_delivery.changed(), if steering => {
+                            if changed.is_err() { bail!("Claude steering capability channel closed"); }
+                        }
+                        Some(frame) = events_rx.recv() => {
+                            if let Some(text) = record_frame(native_runtime, session, turn, &frame, &mut stream).await? {
+                                last_message = Some(text);
+                            }
                         }
                     }
                 }
-            }
-        };
-        while let Ok(frame) = events_rx.try_recv() {
-            if let Some(text) =
-                record_frame(native_runtime, session, turn, &frame, &mut stream).await?
-            {
-                last_message = Some(text);
-            }
-        }
-        stream.activity.close(session, turn).await?;
-        if native_runtime != NativeRuntime::ClaudeCode {
-            if result.as_ref().is_ok_and(|outcome| {
-                outcome.result.is_some() && !outcome.interrupted && outcome.failure.is_none()
-            }) {
-                stream.phase = Some(codex_protocol::models::MessagePhase::FinalAnswer);
-            }
-            if let Some(text) = cursor::complete_cursor_message(session, turn, &mut stream).await? {
-                last_message = Some(text);
-            }
-        }
-        let cleanup = runtime.bridge.clear_turn().await;
-        let outcome = match result {
-            Ok(result) => {
-                cleanup?;
-                result
-            }
-            Err(error) => {
-                if let Err(cleanup_error) = cleanup {
-                    tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
+            };
+            while let Ok(frame) = events_rx.try_recv() {
+                if let Some(text) =
+                    record_frame(native_runtime, session, turn, &frame, &mut stream).await?
+                {
+                    last_message = Some(text);
                 }
-                if let Some(failure) = error.downcast_ref::<NativeRunFailed>() {
-                    if let Err(usage_error) = completion::record_native_spending_usage(
+            }
+            stream.activity.close(session, turn).await?;
+            if native_runtime != NativeRuntime::ClaudeCode {
+                if result.as_ref().is_ok_and(|outcome| {
+                    outcome.result.is_some() && !outcome.interrupted && outcome.failure.is_none()
+                }) {
+                    stream.phase = Some(codex_protocol::models::MessagePhase::FinalAnswer);
+                }
+                if let Some(text) =
+                    cursor::complete_cursor_message(session, turn, &mut stream).await?
+                {
+                    last_message = Some(text);
+                }
+            }
+            let cleanup = runtime.bridge.clear_turn().await;
+            match result {
+                Ok(result) => {
+                    cleanup?;
+                    break (result, stream);
+                }
+                Err(error) => {
+                    let mut replay = error.downcast_ref::<CursorReplay>().copied();
+                    if let Err(cleanup_error) = cleanup {
+                        tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
+                        replay = None;
+                    }
+                    if let Some(failure) = error.downcast_ref::<NativeRunFailed>() {
+                        if let Err(usage_error) = completion::record_native_spending_usage(
+                            session,
+                            turn,
+                            runtime,
+                            failure.result(),
+                            /*warn_if_missing*/ false,
+                        )
+                        .await
+                        {
+                            tracing::warn!(%usage_error, "Native failed-run accounting also failed");
+                            replay = None;
+                        }
+                        session
+                            .send_token_count_event(turn, /*output_tokens_per_second*/ None)
+                            .await;
+                        if let Err(flush_error) = session.flush_rollout().await {
+                            tracing::warn!(%flush_error, "Native failed-run rollout flush also failed");
+                            replay = None;
+                        }
+                    }
+                    let Some(replay) = replay.filter(|_| !cancellation.is_cancelled()) else {
+                        return Err(error);
+                    };
+                    cursor::prepare_replay(
                         session,
                         turn,
                         runtime,
-                        failure.result(),
-                        /*warn_if_missing*/ false,
+                        replay,
+                        replay_delay,
+                        cancellation,
                     )
-                    .await
-                    {
-                        tracing::warn!(%usage_error, "Native failed-run accounting also failed");
+                    .await?;
+                    replay_delay =
+                        (replay_delay * 2).min(std::time::Duration::from_secs(/*secs*/ 30));
+                    // A failed attempt can already have taken mail out of the queue. Supply its
+                    // recorded model input along with the original prompt, not a second user item.
+                    let messages = input_messages(session.clone_history().await.raw_items())?;
+                    let mail = messages
+                        .get(runtime.checkpoint.input_count..)
+                        .context("Cursor replay input history changed")?;
+                    if !mail.is_empty() {
+                        let mut pending_messages = messages[prompt_start..].to_vec();
+                        if let Some(boundary) = &prompt_boundary {
+                            pending_messages.insert(/*index*/ 0, boundary.clone());
+                        }
+                        prompt = prompt_content(&pending_messages)?;
+                        runtime.checkpoint.input_count = messages.len();
+                        runtime.checkpoint.input_prefix = input_prefix(&messages)?;
+                        runtime
+                            .linkage
+                            .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
                     }
-                    session
-                        .send_token_count_event(turn, /*output_tokens_per_second*/ None)
-                        .await;
-                    if let Err(flush_error) = session.flush_rollout().await {
-                        tracing::warn!(%flush_error, "Native failed-run rollout flush also failed");
-                    }
+                    runtime
+                        .bridge
+                        .set_turn(
+                            Arc::clone(session),
+                            Arc::clone(&prepared_step),
+                            cancellation.clone(),
+                        )
+                        .await?;
+                    last_message = None;
                 }
-                return Err(error);
             }
         };
         if outcome.submitted_steering_count != stream.submitted_steering_count {

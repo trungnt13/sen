@@ -45,7 +45,9 @@ function errorCode(error) {
   if (error?.code === "ERR_STREAM_PREMATURE_CLOSE" || message === "ERR_STREAM_PREMATURE_CLOSE" ||
       message === "[unknown] Premature close" || message === "Premature close" ||
       message === "Stream ended without turnEnded — connection likely dropped mid-stream") return "response_stream_closed";
-  if (error?.name === "NetworkError" || error?.name === "TimeoutError") return "network";
+  if (["connection_stalled", "unavailable", "deadline_exceeded"].includes(error?.code) ||
+      error?.name === "NetworkError" || error?.name === "TimeoutError" ||
+      (error?.name === "RetriableError" && error.isTransport === true)) return "network";
   return "sdk_error";
 }
 
@@ -401,7 +403,7 @@ async function init(frame) {
   const options = {
     apiKey, model: selection, tools: ["mcp"], mcpServers: {},
     local: {
-      cwd, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: false,
+      cwd, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: true,
       store: durableSession?.store ?? new sdk.JsonlLocalAgentStore(join(frame.bridgeDirectory, "sdk-store")),
     },
   };
@@ -552,8 +554,6 @@ async function prompt(frame, turn) {
         "Use direct_tool only when the task requires a named direct-only tool that exec does not expose.\n" +
         "ASM supplied base instructions (not the user's message); JSON data follows:\n" +
         JSON.stringify({ role: "developer", text: baseInstructions }) + "\nEnd of ASM supplied base instructions.");
-      firstPrompt = false;
-      baseInstructions = undefined;
     }
     for (const block of frame.blocks) {
       if (block.type === "text") text.push(block.text);
@@ -595,6 +595,10 @@ async function prompt(frame, turn) {
         response.status = "error";
         response.code = errorCode(error);
       }
+    }
+    if (response.status === "finished") {
+      firstPrompt = false;
+      baseInstructions = undefined;
     }
     emit(response);
   } catch (error) {
