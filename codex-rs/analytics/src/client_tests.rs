@@ -824,6 +824,7 @@ fn sample_turn_start_response() -> ClientResponsePayload {
         turn: Turn {
             token_usage: None,
             id: "turn-1".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items_view: codex_app_server_protocol::TurnItemsView::Full,
             items: Vec::new(),

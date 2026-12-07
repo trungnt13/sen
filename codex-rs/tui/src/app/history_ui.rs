@@ -23,11 +23,7 @@ impl App {
         }
     }
 
-    pub(crate) fn insert_history_cell(
-        &mut self,
-        tui: &mut tui::Tui,
-        mut cell: Box<dyn HistoryCell>,
-    ) {
+    pub(super) fn set_completion_agent_count(&self, cell: &mut dyn HistoryCell) {
         if let Some(completion) = cell
             .as_any_mut()
             .downcast_mut::<history_cell::FinalMessageSeparator>()
@@ -36,6 +32,14 @@ impl App {
             let count = self.threads.turn_agent_counts.count(thread_id, turn_id);
             completion.set_agent_count(count);
         }
+    }
+
+    pub(crate) fn insert_history_cell(
+        &mut self,
+        tui: &mut tui::Tui,
+        mut cell: Box<dyn HistoryCell>,
+    ) {
+        self.set_completion_agent_count(cell.as_mut());
         self.link_viewed_image(cell.as_mut());
         self.update_history(tui, |view, output| view.insert_history_cell(output, cell));
     }

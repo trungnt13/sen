@@ -65,6 +65,8 @@ ts-rs = { workspace = true, features = [
 ] }
 uuid = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event"] }
 
 [dev-dependencies]
 assert_cmd = { workspace = true }

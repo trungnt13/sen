@@ -7,6 +7,7 @@ use super::app_server_event_targets::ServerNotificationThreadTarget;
 use super::app_server_event_targets::server_notification_thread_target;
 use super::app_server_event_targets::server_request_thread_id;
 use super::app_server_requests::BufferedServerRequest;
+use super::app_server_requests::ResolvedAppServerRequest;
 use crate::app_event::AppEvent;
 use crate::app_event::RateLimitRefreshOrigin;
 #[cfg(any(target_os = "windows", test))]
@@ -80,41 +81,6 @@ impl App {
         match event {
             AppServerEvent::CloudInventoryChanged(lifecycle) => {
                 self.invalidate_cloud_inventory(app_server_client, lifecycle.as_deref());
-                if let Some(ServerNotification::ThreadStatusChanged(status)) = lifecycle.as_deref()
-                    && let Ok(id) = ThreadId::from_string(&status.thread_id)
-                    && self.chat_widget.thread_id() == Some(id)
-                    && self.current_displayed_thread_id() == Some(id)
-                    && self
-                        .threads
-                        .thread_event_channels
-                        .get(&id)
-                        .is_some_and(|c| {
-                            c.recovered_cloud_history
-                                && c.backend_id
-                                    .or_else(|| self.backend_registry.owner(id))
-                                    .is_none_or(|owner| owner == app_server_client.backend_id())
-                        })
-                {
-                    if self.chat_widget.thread_stream_disconnected
-                        && matches!(status.status, ThreadStatus::Active { .. })
-                    {
-                        self.drain_outgoing_thread_events(
-                            app_server_client,
-                            /*reattached*/ None,
-                        )
-                        .await;
-                        self.chat_widget.awaiting_cloud_turn = true;
-                    } else if matches!(status.status, ThreadStatus::Idle)
-                        && std::mem::take(&mut self.chat_widget.awaiting_cloud_turn)
-                    {
-                        self.drain_outgoing_thread_events(
-                            app_server_client,
-                            /*reattached*/ None,
-                        )
-                        .await;
-                        self.chat_widget.maybe_send_next_queued_input();
-                    }
-                }
             }
             AppServerEvent::Lagged { skipped } => {
                 tracing::warn!(
@@ -502,8 +468,10 @@ impl App {
                     .threads
                     .pending_app_server_requests
                     .resolve_notification(&notification.thread_id, &notification.request_id)
-                    && self.chat_widget.thread_id().map(|id| id.to_string())
-                        == Some(resolved.thread_id)
+                    // A background permission prompt can be visible in the foreground.
+                    // Its overlay checks both the owning thread and the RPC ID.
+                    && (matches!(resolved.request, ResolvedAppServerRequest::PermissionsApproval { .. })
+                        || self.chat_widget.thread_id().map(|id| id.to_string()) == Some(resolved.thread_id))
                 {
                     self.chat_widget
                         .dismiss_app_server_request(&resolved.request);

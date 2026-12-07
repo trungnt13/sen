@@ -124,6 +124,9 @@ impl ChatComposer {
                     .map(|id| (id, comment.quote_index))
             })
             .collect::<HashMap<_, _>>();
+        textarea.literal_slash = snapshot
+            .command_prefix
+            .and_then(|prefix| prefix.literal_slash);
         match pending {
             FlushResult::Typed(ch) if self.draft.textarea.is_vim_replace_mode() => {
                 textarea.set_cursor(snapshot.cursor);
@@ -161,6 +164,9 @@ impl ChatComposer {
                     })
             })
             .collect();
+        if let Some(prefix) = &mut snapshot.command_prefix {
+            prefix.literal_slash = textarea.literal_slash;
+        }
         snapshot.text = textarea.text().to_owned();
         snapshot.text_elements = textarea.text_elements();
         snapshot

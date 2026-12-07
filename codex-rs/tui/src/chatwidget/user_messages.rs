@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::ops::Deref;
 use std::path::PathBuf;
 
+use crate::bottom_pane::CommandPrefixHandling;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::bottom_pane::MentionBinding;
 use crate::bottom_pane::QueuedInputAction;
@@ -74,8 +75,13 @@ pub(super) enum UserMessageSource {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum MessageDelivery {
     Unsent,
+    AwaitingDispatch(DispatchReceipt),
     Unconfirmed(Option<String>),
 }
+
+/// Shared with snapshots taken while the command is in the app mailbox. Dispatch
+/// records the client ID for reconciliation. Restoring the input first records None.
+pub(super) type DispatchReceipt = std::sync::Arc<std::sync::OnceLock<Option<String>>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct QueuedUserMessage {
@@ -88,9 +94,26 @@ pub(super) struct QueuedUserMessage {
 }
 
 impl QueuedUserMessage {
+    pub(super) fn has_literal_prefix_on_recall(&self) -> bool {
+        match self.action {
+            QueuedInputAction::Literal => true,
+            QueuedInputAction::Plain => self.user_message.text.trim_start().starts_with('/'),
+            QueuedInputAction::ParseSlash | QueuedInputAction::RunShell => false,
+        }
+    }
+
+    pub(super) fn is_unconfirmed(&self) -> bool {
+        // A snapshot may still need to claim the dispatch receipt after history replay.
+        matches!(
+            self.delivery,
+            MessageDelivery::Unconfirmed(_) | MessageDelivery::AwaitingDispatch(_)
+        )
+    }
+
     pub(super) fn unconfirmed_user_message_id(&self) -> Option<&str> {
         match &self.delivery {
             MessageDelivery::Unconfirmed(id) => id.as_deref(),
+            MessageDelivery::AwaitingDispatch(receipt) => receipt.get()?.as_deref(),
             MessageDelivery::Unsent => None,
         }
     }
@@ -136,7 +159,7 @@ pub(super) struct ThreadComposerState {
     pub(super) quotes: Vec<String>,
     pub(super) quote_comments: Vec<QuoteComment>,
     pub(super) text: String,
-    pub(super) shell_mode: Option<bool>,
+    pub(super) command_prefix: CommandPrefixHandling,
     pub(super) disconnected_command: Option<crate::bottom_pane::DisconnectedCommandState>,
     pub(super) local_images: Vec<LocalImageAttachment>,
     pub(super) remote_image_urls: Vec<String>,
@@ -966,6 +989,6 @@ impl ThreadInputState {
     pub(crate) fn has_unconfirmed_messages(&self) -> bool {
         self.queued_user_messages
             .iter()
-            .any(|message| matches!(message.delivery, MessageDelivery::Unconfirmed(_)))
+            .any(QueuedUserMessage::is_unconfirmed)
     }
 }

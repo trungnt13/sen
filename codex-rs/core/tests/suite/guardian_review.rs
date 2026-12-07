@@ -76,6 +76,7 @@ async fn guardian_timeout_rejects_tool_call_with_acting_model_instructions(
                 .as_mut()
                 .expect("acting model messages")
                 .auto_review = Some(AutoReviewMessages {
+                deny_threshold_basis_points: None,
                 policy: None,
                 policy_template: None,
                 node_repl_policy: None,

@@ -276,8 +276,12 @@ pub enum Feature {
     Collab,
     /// Enable task-path-based multi-agent routing.
     MultiAgentV2,
+    /// Omit the spawn model listing when model_catalog_in_context is enabled.
+    HideModelCatalogInContext,
     /// Keep spawn model choices in append-only context instead of tool descriptions.
     ModelCatalogInContext,
+    /// Expose the current spawn model choices through list_agent_models.
+    ModelCatalogLookup,
     /// Inherit client-defined dynamic tools in fresh V2 subagents.
     MultiAgentV2DynamicTools,
     /// Inherit configured thread environments instead of temporary turn selections.
@@ -475,6 +479,8 @@ pub enum Feature {
     SendAsyncMessage,
     /// Allow root agents to send async user messages without model catalog support.
     SendMessageToUserAsync,
+    /// Defer async user messaging tools when native tool search is available.
+    DeferAsyncUserMessaging,
     /// Enable automatic review for approval prompts.
     GuardianApproval,
     /// Include standalone additional-context tool outputs in Guardian review history.
@@ -526,6 +532,8 @@ pub enum Feature {
     RolloutBudget,
     /// Append trusted response configuration items when the selected reasoning effort changes.
     ReasoningEffortOverride,
+    /// Enable Dot conversations in the terminal interface.
+    TuiDots,
     /// Add current-time reminders to model-visible context.
     CurrentTimeReminder,
     /// Use UTC for the date in model-visible environment context.
@@ -1270,7 +1278,11 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::TuiMultiBackend,
         key: "tui_multi_backend",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Experimental {
+            name: "Local and Cloud tasks",
+            menu_description: "Restart a local macOS or Linux TUI for /agents.",
+            announcement: "",
+        },
         default_enabled: false,
     },
     FeatureSpec {
@@ -1843,8 +1855,20 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        id: Feature::HideModelCatalogInContext,
+        key: "hide_model_catalog_in_context",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
         id: Feature::ModelCatalogInContext,
         key: "model_catalog_in_context",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ModelCatalogLookup,
+        key: "model_catalog_lookup",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
@@ -2359,6 +2383,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        id: Feature::DeferAsyncUserMessaging,
+        key: "defer_async_user_messaging",
+        stage: Stage::Stable,
+        default_enabled: true,
+    },
+    FeatureSpec {
         id: Feature::TerminalVisualizationInstructions,
         key: "terminal_visualization_instructions",
         stage: Stage::UnderDevelopment,
@@ -2513,6 +2543,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "reasoning_effort_override",
         stage: Stage::Stable,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::TuiDots,
+        key: "tui_dots",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::CurrentTimeReminder,

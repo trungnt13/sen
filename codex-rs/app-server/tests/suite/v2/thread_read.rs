@@ -2229,11 +2229,21 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
     MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
     let thread_id = codex_protocol::ThreadId::default();
     let store = create_paginated_thread(codex_home.path(), thread_id).await?;
+    let client_turn_id = "caller:history-turn/01";
     store
         .append_items(AppendThreadItemsParams {
             thread_id,
             items: vec![
-                paginated_turn_started("turn-1"),
+                RolloutItem::EventMsg(EventMsg::TurnStarted(TurnStartedEvent {
+                    turn_attribution: None,
+                    turn_id: "turn-1".to_string(),
+                    client_turn_id: Some(client_turn_id.to_string()),
+                    root_turn_id: None,
+                    trace_id: None,
+                    started_at: Some(10),
+                    model_context_window: None,
+                    collaboration_mode_kind: Default::default(),
+                })),
                 paginated_completed_item(
                     thread_id,
                     "turn-1",
@@ -2276,7 +2286,17 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
                         content: Vec::new(),
                     }),
                 ),
-                paginated_turn_completed("turn-1"),
+                RolloutItem::EventMsg(EventMsg::TurnComplete(TurnCompleteEvent {
+                    root_turn_id: None,
+                    turn_id: "turn-1".to_string(),
+                    client_turn_id: Some(client_turn_id.to_string()),
+                    last_agent_message: None,
+                    error: None,
+                    started_at: Some(10),
+                    completed_at: Some(20),
+                    duration_ms: Some(10_000),
+                    time_to_first_token_ms: None,
+                })),
                 paginated_turn_started("turn-2"),
                 paginated_completed_item(
                     thread_id,
@@ -2301,6 +2321,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
     let expected_turn_1_full = Turn {
         token_usage: None,
         id: "turn-1".to_string(),
+        client_turn_id: Some(client_turn_id.to_string()),
         root_turn_id: None,
         items: vec![
             ThreadItemPayload::UserMessage {
@@ -2340,6 +2361,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
     let expected_turn_2_full = Turn {
         token_usage: None,
         id: "turn-2".to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items: vec![ThreadItemPayload::UserMessage {
             id: "user-2".to_string(),
@@ -2513,6 +2535,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
         vec![Turn {
             token_usage: None,
             id: "turn-1".to_string(),
+            client_turn_id: Some(client_turn_id.to_string()),
             root_turn_id: None,
             items: vec![
                 ThreadItemPayload::UserMessage {
@@ -2578,6 +2601,7 @@ async fn paginated_history_lists_and_legacy_reads_use_projected_turns_and_items(
         vec![Turn {
             token_usage: None,
             id: "turn-2".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items: Vec::new(),
             items_view: TurnItemsView::NotLoaded,

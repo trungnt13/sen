@@ -197,6 +197,7 @@ impl NativeLogin {
             .unwrap_or_default();
         let mut turn = Turn {
             id: uuid::Uuid::now_v7().to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             token_usage: None,
             items: Vec::new(),

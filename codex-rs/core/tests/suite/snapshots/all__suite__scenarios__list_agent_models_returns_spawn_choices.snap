@@ -1,0 +1,47 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: "context_snapshot::format_request_history_snapshot(\"The agent looks up spawn choices before and after a mid-turn refresh replaces priority with a disabled tier.\",\n&mock.requests(),\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
+---
+Scenario: The agent looks up spawn choices before and after a mid-turn refresh replaces priority with a disabled tier.
+
+## Window 1
+-- request 1 (turn) --
+00:message/developer:
+    <PERMISSIONS_INSTRUCTIONS>
+01:message/developer:
+    <MULTI_AGENT_ROLE>
+02:message/developer:
+    <MULTI_AGENT_MODE>
+03:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
+    Which models and reasoning efforts can the worker use?
+-- request 2 (turn) --
+05:function_call/list_agent_models:{}
+06:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+    Context windows in tokens, before role overrides.
+    - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high. Service tiers: priority. Context: 258400.
+    - `claude-code/claude-fable-5-2`: Most capable for your hardest and longest-running tasks Reasoning effo...-managed. `fork_turns="all"` unsupported; use `none`. [hash=bb6965b96d8dc3df]
+    - `claude-code/opus-5-5`: Best for everyday, complex tasks Reasoning efforts: low, medium, high (default...-managed. `fork_turns="all"` unsupported; use `none`. [hash=353a9ecae2c571e3]
+    - `cursor-agent/claude-opus-5-5`: Runs through the Cursor SDK with SEN tools and permissions. Reasoning ...-managed. `fork_turns="all"` unsupported; use `none`. [hash=ca0284cf9239f0ec]
+    Additional model choices omitted.
+-- request 3 (turn) --
+07:function_call/list_agent_models:{}
+08:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+    Context windows in tokens, before role overrides.
+    - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high. Context: 258400.
+    - `claude-code/claude-fable-5-2`: Most capable for your hardest and longest-running tasks Reasoning effo...-managed. `fork_turns="all"` unsupported; use `none`. [hash=bb6965b96d8dc3df]
+    - `claude-code/opus-5-5`: Best for everyday, complex tasks Reasoning efforts: low, medium, high (default...-managed. `fork_turns="all"` unsupported; use `none`. [hash=353a9ecae2c571e3]
+    - `cursor-agent/claude-opus-5-5`: Runs through the Cursor SDK with SEN tools and permissions. Reasoning ...-managed. `fork_turns="all"` unsupported; use `none`. [hash=ca0284cf9239f0ec]
+    Additional model choices omitted.
+09:message/developer:
+    <model_catalog_change>The subagent model catalog changed. Earlier listings are stale. Call list_agent_mo... before selecting an override.</model_catalog_change> [hash=14160b27c0dd6da7]
+-- request 4 (turn) --
+10:function_call/list_agent_models:{}
+11:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+    Context windows in tokens, before role overrides.
+    - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high. Context: 258400.
+    - `claude-code/claude-fable-5-2`: Most capable for your hardest and longest-running tasks Reasoning effo...-managed. `fork_turns="all"` unsupported; use `none`. [hash=bb6965b96d8dc3df]
+    - `claude-code/opus-5-5`: Best for everyday, complex tasks Reasoning efforts: low, medium, high (default...-managed. `fork_turns="all"` unsupported; use `none`. [hash=353a9ecae2c571e3]
+    - `cursor-agent/claude-opus-5-5`: Runs through the Cursor SDK with SEN tools and permissions. Reasoning ...-managed. `fork_turns="all"` unsupported; use `none`. [hash=ca0284cf9239f0ec]
+    Additional model choices omitted.

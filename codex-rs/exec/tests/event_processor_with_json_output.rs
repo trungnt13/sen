@@ -152,6 +152,7 @@ fn turn_started_emits_turn_started_event() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),
@@ -411,7 +412,7 @@ fn web_search_completion_preserves_query_and_action() {
                 item: ExecThreadItem {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::WebSearch(WebSearchItem {
-                        id: "search-1".to_string(),
+                        call_id: "search-1".to_string(),
                         query: "rust async await".to_string(),
                         action: WebSearchAction::Search {
                             query: Some("rust async await".to_string()),
@@ -467,8 +468,9 @@ fn web_search_page_actions_and_results_survive_json_output() {
             ));
 
             let mut expected_item = json!({
-                "id": "search-1",
+                "id": "item_0",
                 "type": "web_search",
+                "call_id": "search-1",
                 "query": url,
                 "action": expected_action,
             });
@@ -519,6 +521,13 @@ fn web_search_start_and_completion_reuse_item_id() {
         ),
     ));
 
+    // Serializing to a JSON value would silently overwrite duplicate keys.
+    for event in started.events.iter().chain(&completed.events) {
+        let line = serde_json::to_string(event).expect("serialize web search event");
+        let decoded = serde_json::from_str::<ThreadEvent>(&line).expect("decode web search event");
+        assert_eq!(&decoded, event);
+    }
+
     assert_eq!(
         started,
         CollectedThreadEvents {
@@ -526,7 +535,7 @@ fn web_search_start_and_completion_reuse_item_id() {
                 item: ExecThreadItem {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::WebSearch(WebSearchItem {
-                        id: "search-1".to_string(),
+                        call_id: "search-1".to_string(),
                         query: String::new(),
                         action: WebSearchAction::Other,
                         results: None,
@@ -543,7 +552,7 @@ fn web_search_start_and_completion_reuse_item_id() {
                 item: ExecThreadItem {
                     id: "item_0".to_string(),
                     details: ThreadItemDetails::WebSearch(WebSearchItem {
-                        id: "search-1".to_string(),
+                        call_id: "search-1".to_string(),
                         query: "rust async await".to_string(),
                         action: WebSearchAction::Search {
                             query: Some("rust async await".to_string()),
@@ -910,6 +919,38 @@ fn collab_spawn_begin_and_end_emit_item_events() {
             status: CodexStatus::Running,
         }
     );
+
+    // V2 reports an existing child. The start alone must close the spawn even
+    // if cancellation prevents the matching completion.
+    let spawn = |id: &str| {
+        json!({
+            "type": "subAgentActivity", "kind": "started", "id": id,
+            "agentThreadId": format!("child-{id}"), "agentPath": format!("/root/{id}")
+        })
+    };
+    let live = processor.collect_thread_events(ServerNotification::ItemStarted(
+        serde_json::from_value(json!({
+            "threadId": "thread-parent", "turnId": "turn-1", "startedAtMs": 0, "item": spawn("live")
+        }))
+        .unwrap(),
+    ));
+    assert!(matches!(
+        live.events.as_slice(),
+        [ThreadEvent::ItemStarted(_), ThreadEvent::ItemCompleted(_)]
+    ));
+
+    let recovered = processor.collect_thread_events(ServerNotification::TurnCompleted(
+        serde_json::from_value(json!({
+            "threadId": "thread-parent",
+            "turn": {"id": "turn-1", "status": "completed", "items": [spawn("live"), spawn("missed")]}
+        })).unwrap(),
+    ));
+    assert!(matches!(
+        recovered.events.as_slice(),
+        [ThreadEvent::ItemStarted(_), ThreadEvent::ItemCompleted(done), ThreadEvent::TurnCompleted(_)]
+            if matches!(&done.item.details, ThreadItemDetails::CollabToolCall(call)
+                if call.receiver_thread_ids == ["child-missed"])
+    ));
 }
 
 #[test]
@@ -1239,6 +1280,7 @@ fn plan_update_emits_started_then_updated_then_completed() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),
@@ -1301,6 +1343,7 @@ fn plan_update_after_completion_starts_new_todo_list_with_new_id() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),
@@ -1389,6 +1432,7 @@ fn token_usage_update_is_emitted_on_turn_completion() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),
@@ -1427,6 +1471,7 @@ fn turn_completion_recovers_final_message_from_turn_items() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
@@ -1510,6 +1555,7 @@ fn turn_completion_reconciles_started_items_from_turn_items() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::CommandExecution {
@@ -1588,6 +1634,7 @@ fn turn_completion_overwrites_stale_final_message_from_turn_items() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::AgentMessage {
@@ -1647,6 +1694,7 @@ fn turn_completion_preserves_streamed_final_message_when_turn_items_are_empty() 
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),
@@ -1702,6 +1750,7 @@ fn failed_turn_clears_stale_final_message() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),
@@ -1733,6 +1782,7 @@ fn turn_completion_falls_back_to_final_plan_text() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(ThreadItemPayload::Plan {
@@ -1791,6 +1841,7 @@ fn turn_failure_prefers_structured_error_message() {
             turn: Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),

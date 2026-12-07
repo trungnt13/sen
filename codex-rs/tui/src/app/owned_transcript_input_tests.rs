@@ -76,6 +76,7 @@ async fn configured_ctrl_space_submit_wins_over_transcript_selection() -> Result
                     turn: Turn {
                         token_usage: None,
                         id: "turn".into(),
+                        client_turn_id: None,
                         root_turn_id: None,
                         items_view: TurnItemsView::Full,
                         items: Vec::new(),
@@ -244,6 +245,7 @@ fn complete_plan_turn(app: &mut App) {
     let thread_id = ThreadId::new().to_string();
     let turn = Turn {
         id: "plan-turn".into(),
+        client_turn_id: None,
         root_turn_id: None,
         items_view: TurnItemsView::Full,
         token_usage: None,

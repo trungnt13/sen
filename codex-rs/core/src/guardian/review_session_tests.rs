@@ -656,6 +656,7 @@ async fn guardian_review_session_config_resolves_policy_and_template(
     let mut model = model_info_from_slug("active-model");
     model.model_messages = Some(ModelMessages {
         auto_review: Some(AutoReviewMessages {
+            deny_threshold_basis_points: None,
             policy: Some(catalog_policy.into()),
             policy_template: catalog_template.map(Into::into),
             node_repl_policy: None,

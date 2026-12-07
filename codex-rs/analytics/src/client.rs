@@ -1251,6 +1251,7 @@ fn analytics_turn(turn_id: &str, status: TurnStatus) -> Turn {
     Turn {
         token_usage: None,
         id: turn_id.to_string(),
+        client_turn_id: None,
         root_turn_id: None,
         items: Vec::new(),
         items_view: TurnItemsView::NotLoaded,

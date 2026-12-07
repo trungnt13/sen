@@ -13,7 +13,7 @@ fn snapshot(text: &str) -> ComposerDraftSnapshot {
         quotes: Vec::new(),
         vim_normal_mode: false,
         text: text.to_string(),
-        shell_mode: None,
+        command_prefix: None,
         cursor: text.len(),
         text_elements: Vec::new(),
         local_images: Vec::new(),

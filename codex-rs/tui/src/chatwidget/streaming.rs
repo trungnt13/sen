@@ -7,6 +7,7 @@ use super::*;
 use crate::app_event::CapturedSideDisplay;
 use crate::app_event::CapturedSideStream;
 use crate::app_event::CapturedSideWork;
+use crate::app_event::ConsolidationScrollbackReflow;
 use crate::markdown_render::ListSpacing;
 
 fn streamed_message_matches_completed(streamed: &str, completed: &str) -> bool {
@@ -110,7 +111,9 @@ impl ChatWidget {
     ) {
         let had_stream_controller = self.stream_controller.is_some();
         if let Some(mut controller) = self.stream_controller.take() {
-            let needs_scrollback_reflow = controller.needs_scrollback_reflow();
+            let had_live_tail = controller.has_live_tail();
+            let needs_scrollback_reflow = controller.needs_scrollback_reflow()
+                || (had_live_tail && completed_message.is_none());
             self.clear_active_stream_tail();
             let interrupted_item = self
                 .transcript
@@ -139,24 +142,27 @@ impl ChatWidget {
                 !streamed_message_matches_completed(streamed, completed)
             });
             let scrollback_reflow = if needs_scrollback_reflow || completed_message_differs {
-                crate::app_event::ConsolidationScrollbackReflow::Required
+                ConsolidationScrollbackReflow::Required
+            } else if had_live_tail {
+                ConsolidationScrollbackReflow::VerifyTableRows
             } else {
-                crate::app_event::ConsolidationScrollbackReflow::IfResizeReflowRan
+                ConsolidationScrollbackReflow::IfResizeReflowRan
             };
             // Match newline-committed streaming behavior: once assistant output is ready to be
             // committed into history, hide the inline status row so transcript content replaces it.
             if cell.is_some() {
                 self.bottom_pane.hide_status_indicator();
             }
-            let deferred_history_cell =
-                if scrollback_reflow == crate::app_event::ConsolidationScrollbackReflow::Required {
-                    cell
-                } else {
+            let deferred_history_cell = match scrollback_reflow {
+                ConsolidationScrollbackReflow::Required
+                | ConsolidationScrollbackReflow::VerifyTableRows => cell,
+                ConsolidationScrollbackReflow::IfResizeReflowRan => {
                     if let Some(cell) = cell {
                         self.add_boxed_history(cell);
                     }
                     None
-                };
+                }
+            };
             // Consolidate the run of streaming AgentMessageCells into a single AgentMarkdownCell
             // that can re-render from source on resize.
             let copy_source = completed_message.map(str::to_owned).or(streamed_source);
@@ -238,7 +244,6 @@ impl ChatWidget {
         &mut self,
         width: u16,
     ) -> (Option<CapturedSideStream>, CapturedSideDisplay) {
-        self.flush_completed_tool_activity();
         let visualizations = self.thread_id.and_then(|id| {
             crate::inline_visualization::InlineVisualizationContext::from_config(&self.config, id)
         });

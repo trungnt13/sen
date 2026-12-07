@@ -735,6 +735,7 @@ impl TurnRequestProcessor {
         let turn = Turn {
             token_usage: None,
             id: turn_id,
+            client_turn_id: None,
             root_turn_id: Some(root_turn_id),
             items: vec![],
             items_view: TurnItemsView::NotLoaded,
@@ -1392,6 +1393,7 @@ impl TurnRequestProcessor {
         Turn {
             token_usage: None,
             id: turn_id,
+            client_turn_id: None,
             root_turn_id: None,
             items: vec![item],
             items_view: TurnItemsView::NotLoaded,

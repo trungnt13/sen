@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-const SPAWN_AGENT_REQUIRED_MODEL_GUIDANCE: &str = "Specify the model for every spawn.  Pick model overrides from the latest `<model_catalog>` listing using instructions from user or task.";
+const SPAWN_AGENT_REQUIRED_MODEL_GUIDANCE: &str =
+    "Specify the model for every spawn, following instructions from the user or task.";
 const SPAWN_AGENT_INHERITED_MODEL_GUIDANCE: &str = "Spawned agents inherit your current model by default. Omit `model` to use that preferred default; set `model` only when an explicit override is needed.";
 const SPAWN_AGENT_INHERITED_MODEL_GUIDANCE_V2: &str = "Spawned agents inherit your current model by default. Do not set the `model` field unless the user explicitly asks for a different model.";
 const SPAWN_AGENT_MODEL_CATALOG_GUIDANCE: &str =
@@ -33,6 +34,7 @@ pub struct SpawnAgentToolOptions {
     pub multi_agent_version: MultiAgentVersion,
     pub include_model_catalog_in_spawn_agent_list: bool,
     pub model_catalog_in_context: bool,
+    pub hide_model_catalog_in_context: bool,
     pub usage_hint_text: Option<String>,
 }
 
@@ -51,6 +53,7 @@ impl Default for SpawnAgentToolOptions {
             multi_agent_version: MultiAgentVersion::Disabled,
             include_model_catalog_in_spawn_agent_list: true,
             model_catalog_in_context: false,
+            hide_model_catalog_in_context: false,
             usage_hint_text: None,
         }
     }
@@ -94,6 +97,7 @@ pub fn create_spawn_agent_tool_v2(
                 options.subagent_model_list.as_deref(),
                 &options.model_catalog_details,
                 heading,
+                /*include_service_tiers*/ false,
             )
         });
     let model_guidance = if require_model {
@@ -144,7 +148,7 @@ pub fn create_spawn_agent_tool_v2(
         description: spawn_agent_tool_description_v2(
             available_models_description.as_deref(),
             options.include_model_catalog_in_spawn_agent_list && options.model_catalog_in_context,
-            (options.expose_spawn_agent_model_overrides && !require_model)
+            (options.expose_spawn_agent_model_overrides && !options.hide_model_catalog_in_context)
                 .then_some(SPAWN_AGENT_MODEL_CATALOG_GUIDANCE),
             model_guidance,
             options.usage_hint_text,
@@ -527,12 +531,13 @@ If the parent transcript is not forked, include the context needed for the task 
     tool_description
 }
 
-fn spawn_agent_models_description(
+pub(crate) fn spawn_agent_models_description(
     models: &[ModelPreset],
     multi_agent_version: MultiAgentVersion,
     configured: Option<&[String]>,
     model_details: &HashMap<String, String>,
     heading: &str,
+    include_service_tiers: bool,
 ) -> String {
     let visible_models = match crate::agent::model_catalog::advertised_models(
         models,
@@ -579,10 +584,23 @@ fn spawn_agent_models_description(
         } else {
             format!(" Reasoning efforts: {efforts}.")
         };
+        let service_tiers_suffix = if include_service_tiers && !model.service_tiers.is_empty() {
+            let service_tiers = model
+                .service_tiers
+                .iter()
+                .map(|tier| tier.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" Service tiers: {service_tiers}.")
+        } else {
+            String::new()
+        };
         let model_slug = &model.model;
         let description = &model.description;
         let details = model_catalog_details(model_details, model_slug);
-        let line = format!("\n- `{model_slug}`: {description}{reasoning_efforts_suffix} {details}");
+        let line = format!(
+            "\n- `{model_slug}`: {description}{reasoning_efforts_suffix}{service_tiers_suffix} {details}"
+        );
         if catalog.len() + line.len() + OMITTED_NOTICE.len() > MAX_RENDERED_BYTES {
             catalog.push_str(OMITTED_NOTICE);
             break;

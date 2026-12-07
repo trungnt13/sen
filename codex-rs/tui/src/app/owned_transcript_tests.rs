@@ -867,6 +867,7 @@ async fn owned_details_escape_interrupts_work_without_starting_backtrack() -> Re
             thread_id: thread_id.to_string(),
             turn: codex_app_server_protocol::Turn {
                 id: "active-turn".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 token_usage: None,
@@ -2316,13 +2317,13 @@ async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
         app.chat_widget
             .set_image_support_for_tests(ImageSupport::Supported(ImageProtocol::Kitty));
         app.chat_widget
-            .attach_image(portrait.clone(), ClipboardPasteContext::Composer);
+            .attach_images([portrait.clone()], ClipboardPasteContext::Composer);
         app.chat_widget.handle_key_event(KeyCode::Home.into());
         app.chat_widget
-            .attach_image(banner.clone(), ClipboardPasteContext::Composer);
+            .attach_images([banner.clone()], ClipboardPasteContext::Composer);
         app.chat_widget.handle_key_event(KeyCode::End.into());
         app.chat_widget
-            .attach_image(banner.clone(), ClipboardPasteContext::Composer);
+            .attach_images([banner.clone()], ClipboardPasteContext::Composer);
 
         let narrow = Size::new(/*width*/ 20, /*height*/ 24);
         let mut frames = crate::tui::test_support::record_frame_requests(&mut tui);

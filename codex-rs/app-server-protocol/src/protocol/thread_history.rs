@@ -165,6 +165,7 @@ impl From<ThreadHistoryTurnMetadata> for Turn {
     fn from(value: ThreadHistoryTurnMetadata) -> Self {
         Self {
             id: value.turn_id,
+            client_turn_id: value.client_turn_id,
             root_turn_id: value.root_turn_id,
             items: Vec::new(),
             items_view: TurnItemsView::NotLoaded,
@@ -2061,6 +2062,7 @@ impl PendingTurn {
         let items = items_view.project_items(&self.items);
         Turn {
             id: self.id.clone(),
+            client_turn_id: self.client_turn_id.clone(),
             root_turn_id: self.root_turn_id.clone(),
             items: history_items_with_times(items, &self.item_times),
             items_view,
@@ -2078,6 +2080,7 @@ impl From<PendingTurn> for Turn {
     fn from(value: PendingTurn) -> Self {
         Self {
             id: value.id,
+            client_turn_id: value.client_turn_id,
             root_turn_id: value.root_turn_id,
             items: history_items_with_times(value.items, &value.item_times),
             items_view: TurnItemsView::Full,
