@@ -2332,12 +2332,9 @@ impl App {
         let _handoff = self
             .prepare_resume_handoff(tui, app_server, handoff)
             .await?;
-        crate::boxed_future!(self.activate_prepared_session_after_clear(
-            tui,
-            app_server,
-            prepared,
-            ResumeOrigin::Manual
-        ))
+        crate::boxed_future!(
+            self.activate_prepared_session_after_clear(tui, app_server, prepared, origin)
+        )
         .await
     }
 

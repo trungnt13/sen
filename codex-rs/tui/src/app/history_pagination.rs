@@ -3,8 +3,6 @@
 use std::collections::HashSet;
 
 use super::passive_pane::PassivePane;
-use super::view_history::HistoryOutput;
-use super::view_history::HistoryPrint;
 use super::*;
 use crate::app_server_session::HISTORY_ITEM_PAGE_LIMIT;
 use crate::app_server_session::thread_items_page_params;

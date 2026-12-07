@@ -106,7 +106,7 @@ impl QueuedUserMessage {
         match &self.delivery {
             MessageDelivery::Unconfirmed(id) => id.as_deref(),
             MessageDelivery::AwaitingDispatch(receipt) => receipt.get()?.as_deref(),
-            MessageDelivery::Unsent | MessageDelivery::AwaitingAttachment(_) => None,
+            MessageDelivery::Unsent => None,
         }
     }
 

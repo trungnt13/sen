@@ -605,16 +605,6 @@ impl ChatWidget {
             return None;
         }
 
-        let composer = self.bottom_pane.composer_draft_snapshot();
-        let composer_pending_pastes = composer.pending_pastes;
-        let existing_message = UserMessage {
-            text: composer.text,
-            text_elements: composer.text_elements,
-            local_images: composer.local_images,
-            remote_image_urls: composer.remote_image_urls,
-            mention_bindings: composer.mention_bindings,
-        };
-
         let rejected_messages = self
             .input_queue
             .rejected_steers_queue

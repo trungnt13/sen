@@ -1698,8 +1698,6 @@ See the Codex keymap documentation for supported actions and examples."
                     .await;
                 let title_refresh = app.chat_widget.terminal_title_next_refresh;
                 let has_queued_thread_events = app.has_queued_thread_events();
-                let can_read_terminal =
-                    app.can_read_terminal_after_thread_switch(tui, &app_event_rx);
                 let control = select! {
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
