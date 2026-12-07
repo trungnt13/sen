@@ -1,4 +1,5 @@
 use crate::context::ContextualUserFragment;
+use crate::context::DeveloperInstructions;
 use crate::context::RealtimeDelegation;
 use crate::context_manager::ContextManager;
 use codex_history::CodexHarnessMetadata;
@@ -7,12 +8,15 @@ use codex_history::InitialHistory;
 use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
+use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
+use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::InternalChatMessageMetadataPassthrough;
+use codex_protocol::models::MessagePhase;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
@@ -22,17 +26,59 @@ use codex_protocol::protocol::TruncationPolicy;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_utils_string::serialized_json_bytes;
+use std::collections::HashSet;
 
 pub(crate) enum PortableHistory {
     Visible,
     Hidden,
 }
 
+/// Maximum initial native Side reference size, in KiB.
+pub const NATIVE_SIDE_REFERENCE_MAX_KIB: usize = 4;
+
 pub(crate) fn project(
     history: &InitialHistory,
     history_mode: ThreadHistoryMode,
     max_history_bytes: usize,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    project_history(history, history_mode, Selection::Handoff(max_history_bytes))
+}
+
+pub(crate) fn project_native_side(
+    history: &InitialHistory,
+    history_mode: ThreadHistoryMode,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    project_history(history, history_mode, Selection::NativeSide)
+}
+
+enum Selection {
+    Handoff(usize),
+    NativeSide,
+}
+
+fn project_history(
+    history: &InitialHistory,
+    history_mode: ThreadHistoryMode,
+    selection: Selection,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    let (side, max_history_bytes) = match selection {
+        Selection::Handoff(bytes) => (false, bytes),
+        Selection::NativeSide => (true, NATIVE_SIDE_REFERENCE_MAX_KIB * 1024),
+    };
+    let completed = if side {
+        history
+            .get_rollout_items()
+            .iter()
+            .filter_map(|item| match item.event_msg() {
+                Some(EventMsg::TurnComplete(turn)) if turn.error.is_none() => {
+                    Some(turn.turn_id.as_str())
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>()
+    } else {
+        HashSet::new()
+    };
     let reconstructed = ContextManager::reconstruct_rollout(
         history.get_rollout_items(),
         history_mode,
@@ -42,7 +88,15 @@ pub(crate) fn project(
     let mut candidates = Vec::new();
     let mut last_source_turn = None;
     let mut turn_id = crate::session::new_submission_id();
-    for envelope in &reconstructed.history {
+    let mut items = reconstructed.history.iter();
+    let mut source_exchange = None;
+    let has_text = |text: &str| !if side { text.trim() } else { text }.is_empty();
+    // Side scans backwards and stops after the user and assistant messages of one turn.
+    while let Some(envelope) = if side {
+        items.next_back()
+    } else {
+        items.next()
+    } {
         let ResponseItem::Message {
             role,
             content,
@@ -54,12 +108,28 @@ pub(crate) fn project(
         else {
             continue;
         };
-        if envelope.metadata.as_ref().is_some_and(|meta| {
-            meta.compaction_output
-                || meta.realtime_handoff.is_some()
-                || meta.realtime_session_input.is_some()
-                || meta.realtime_session_end_input
-        }) || (role == "assistant" && InterAgentCommunication::is_message_content(content))
+        if envelope
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| !is_transferable(meta))
+            || (role == "assistant" && InterAgentCommunication::is_message_content(content))
+        {
+            continue;
+        }
+        let source_turn = envelope.item.turn_id();
+        if side
+            && (!source_turn.is_some_and(|id| completed.contains(id))
+                || envelope
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|meta| meta.portable_handoff)
+                || match source_exchange {
+                    None => {
+                        role != "assistant"
+                            || !matches!(phase, Some(MessagePhase::FinalAnswer) | None)
+                    }
+                    Some(id) => role != "user" || source_turn != Some(id),
+                })
         {
             continue;
         }
@@ -70,12 +140,15 @@ pub(crate) fn project(
                 (
                     "assistant",
                     ContentItem::InputText { text } | ContentItem::OutputText { text, .. },
-                ) if !text.is_empty() => text.len(),
+                ) if has_text(text) => text.len(),
                 ("user", part) if is_authored(metadata.as_ref(), index) => match part {
                     ContentItem::InputText { text }
-                        if !text.is_empty() && !is_legacy_realtime_wrapper(text) =>
+                        if has_text(text) && !is_legacy_realtime_wrapper(text) =>
                     {
                         text.len()
+                    }
+                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } if side => {
+                        continue;
                     }
                     ContentItem::InputImage {
                         image: ImageReference::Inline { image_url },
@@ -111,9 +184,9 @@ pub(crate) fn project(
         if payload_bytes == 0 {
             continue;
         }
-        let source_turn = envelope.item.turn_id();
-        if source_turn.is_some_and(|id| last_source_turn.as_deref() != Some(id))
-            || (source_turn.is_none() && role == "user")
+        if !side
+            && (source_turn.is_some_and(|id| last_source_turn.as_deref() != Some(id))
+                || (source_turn.is_none() && role == "user"))
         {
             turn_id = crate::session::new_submission_id();
             last_source_turn = source_turn.map(str::to_owned);
@@ -126,6 +199,56 @@ pub(crate) fn project(
             portable,
             payload_bytes,
         ));
+        if side {
+            if source_exchange.is_some() {
+                break;
+            }
+            source_exchange = source_turn;
+        }
+    }
+
+    let materialize = |index: usize| {
+        let (role, phase, source, turn_id, parts, _) = &candidates[index];
+        let portable = parts
+            .iter()
+            .map(|&part| match part {
+                ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
+                    if *role == "assistant" =>
+                {
+                    ContentItem::OutputText {
+                        text: text.clone(),
+                        annotations: None,
+                        logprobs: None,
+                    }
+                }
+                part => part.clone(),
+            })
+            .collect::<Vec<_>>();
+        portable_message(role, (*phase).clone(), source, turn_id, portable)
+    };
+    if side {
+        if candidates.len() != 2 {
+            return Ok(Vec::new());
+        }
+        if candidates[0].5.saturating_add(candidates[1].5) <= max_history_bytes {
+            let pair = [materialize(1), materialize(0)];
+            let payload = pair.each_ref().map(|message| message.item.as_ref());
+            let (_, reference) =
+                crate::external_runtime::reference_message(&pair).map_err(|error| {
+                    CodexErr::Fatal(format!("could not encode native Side reference: {error}"))
+                })?;
+            if serialized_json_bytes(&payload)? <= max_history_bytes
+                && serialized_json_bytes(&reference)? <= max_history_bytes
+            {
+                return Ok(Vec::from(pair));
+            }
+        }
+        let notice: ResponseItem = ContextualUserFragment::into(DeveloperInstructions::new(
+            format!(
+                "The latest parent exchange exceeded the {NATIVE_SIDE_REFERENCE_MAX_KIB} KiB Side seed limit and was not included. Use the existing parent chat reader if you need it."
+            ),
+        ));
+        return Ok(vec![notice.into()]);
     }
 
     let preferred = [
@@ -147,59 +270,13 @@ pub(crate) fn project(
         if std::mem::replace(&mut tried[index], true) {
             continue;
         }
-        let (role, phase, source, turn_id, parts, payload_bytes) = &candidates[index];
+        let payload_bytes = candidates[index].5;
         let separator = usize::from(!items.is_empty());
         // Raw UTF-8 bounds the JSON size from below without copying an oversized message.
         if payload_bytes.saturating_add(separator) > remaining {
             continue;
         }
-        let portable = parts
-            .iter()
-            .map(|&part| match part {
-                ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
-                    if *role == "assistant" =>
-                {
-                    ContentItem::OutputText {
-                        text: text.clone(),
-                        annotations: None,
-                        logprobs: None,
-                    }
-                }
-                part => part.clone(),
-            })
-            .collect::<Vec<_>>();
-        let envelope = ResponseItemEnvelope {
-            item: ResponseItem::Message {
-                id: None,
-                status: None,
-                role: (*role).to_owned(),
-                phase: (*phase).clone(),
-                encrypted_content: None,
-                internal_chat_message_metadata_passthrough: Some(
-                    InternalChatMessageMetadataPassthrough {
-                        turn_id: Some(turn_id.clone()),
-                        content_item_metadata: (*role == "user")
-                            .then(|| vec![ContentItemMetadata::user(); portable.len()]),
-                        ..Default::default()
-                    },
-                ),
-                content: portable.into(),
-            }
-            .into(),
-            metadata: Some(CodexHarnessMetadata {
-                retain_in_children: source
-                    .metadata
-                    .as_ref()
-                    .and_then(|meta| meta.retain_in_children),
-                retain_across_windows: source
-                    .metadata
-                    .as_ref()
-                    .and_then(|meta| meta.retain_across_windows),
-                inherited_user_message: true,
-                portable_handoff: true,
-                ..Default::default()
-            }),
-        };
+        let envelope = materialize(index);
         let cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
         if cost <= remaining {
             remaining -= cost;
@@ -210,6 +287,76 @@ pub(crate) fn project(
     Ok(items.into_iter().map(|(_, envelope)| envelope).collect())
 }
 
+/// The existing parent reader can be used without inheriting the parent's other tools.
+pub(crate) fn native_side_reader(history: &InitialHistory) -> Vec<DynamicToolSpec> {
+    history
+        .get_dynamic_tools()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|tool| {
+            let DynamicToolSpec::Namespace(mut namespace) = tool else {
+                return None;
+            };
+            if !matches!(namespace.name.as_str(), "codex_app" | "codex_tui") {
+                return None;
+            }
+            namespace.tools.retain(|entry| {
+                let DynamicToolNamespaceTool::Function(tool) = entry;
+                tool.name == "read_thread"
+            });
+            (!namespace.tools.is_empty()).then_some(DynamicToolSpec::Namespace(namespace))
+        })
+        .collect()
+}
+
+fn portable_message(
+    role: &str,
+    phase: Option<MessagePhase>,
+    source: &ResponseItemEnvelope,
+    turn_id: &str,
+    portable: Vec<ContentItem>,
+) -> ResponseItemEnvelope {
+    ResponseItemEnvelope {
+        item: ResponseItem::Message {
+            id: None,
+            status: None,
+            role: role.to_owned(),
+            phase,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: Some(
+                InternalChatMessageMetadataPassthrough {
+                    turn_id: Some(turn_id.to_owned()),
+                    content_item_metadata: (role == "user")
+                        .then(|| vec![ContentItemMetadata::user(); portable.len()]),
+                    ..Default::default()
+                },
+            ),
+            content: portable.into(),
+        }
+        .into(),
+        metadata: Some(CodexHarnessMetadata {
+            retain_in_children: source
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.retain_in_children),
+            retain_across_windows: source
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.retain_across_windows),
+            inherited_user_message: true,
+            portable_handoff: true,
+            ..Default::default()
+        }),
+    }
+}
+
+fn is_transferable(meta: &CodexHarnessMetadata) -> bool {
+    !meta.compaction_output
+        && meta.realtime_handoff.is_none()
+        && meta.realtime_session_input.is_none()
+        && !meta.realtime_session_end_input
+}
+
 pub(crate) fn copied_turns(items: Vec<RolloutItem>, thread_id: ThreadId) -> Vec<RolloutItem> {
     let turn_id = |record: &RolloutItem| match record {
         RolloutItem::ResponseItem(item) => item.item.turn_id().unwrap_or_default().to_owned(),
@@ -218,6 +365,10 @@ pub(crate) fn copied_turns(items: Vec<RolloutItem>, thread_id: ThreadId) -> Vec<
     let mut rollout = Vec::new();
     for turn in items.chunk_by(|a, b| turn_id(a) == turn_id(b)) {
         let turn_id = turn_id(&turn[0]);
+        if turn_id.is_empty() {
+            rollout.extend_from_slice(turn);
+            continue;
+        }
         rollout.push(RolloutItem::EventMsg(EventMsg::TurnStarted(
             TurnStartedEvent {
                 client_turn_id: None,

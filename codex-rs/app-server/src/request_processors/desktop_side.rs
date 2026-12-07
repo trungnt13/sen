@@ -1,3 +1,4 @@
+use codex_core::NATIVE_SIDE_REFERENCE_MAX_KIB;
 use codex_core::config::Config;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
@@ -56,6 +57,36 @@ pub(super) fn is_desktop_side_boundary(item: &ResponseItem) -> bool {
             [ContentItem::InputText { text }]
                 if text.strip_prefix(BOUNDARY).is_some_and(|tail|
                     tail.is_empty() || tail.starts_with("\n\n"))))
+}
+
+/// Parent-backed forks have a SEN seed; standalone starts only have the client's reference.
+pub(super) fn bound_native_reference(item: &mut ResponseItem, origin: SideOrigin) {
+    let ResponseItem::Message { content, .. } = item else {
+        return;
+    };
+    let [ContentItem::InputText { text }] = content.as_slice() else {
+        return;
+    };
+    let Some(reference) = text
+        .strip_prefix(BOUNDARY)
+        .and_then(|tail| tail.strip_prefix("\n\n"))
+    else {
+        return;
+    };
+    let cap = NATIVE_SIDE_REFERENCE_MAX_KIB * 1024;
+    let text = match origin {
+        SideOrigin::Fork => BOUNDARY.to_owned(),
+        SideOrigin::Start
+            if reference.len() <= cap
+                && serde_json::to_string(reference).is_ok_and(|encoded| encoded.len() <= cap) =>
+        {
+            return;
+        }
+        SideOrigin::Start => format!(
+            "{BOUNDARY}\n\nThe parent reference exceeded the {NATIVE_SIDE_REFERENCE_MAX_KIB} KiB Side seed limit and was not included. Ask the user for context if needed."
+        ),
+    };
+    *content = vec![ContentItem::InputText { text }].into();
 }
 
 pub(super) enum SideOrigin {

@@ -2099,20 +2099,10 @@ impl ThreadManager {
             .as_deref()
             .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
-        let side = matches!(options.thread_source.as_ref(), Some(ThreadSource::Feature(source))
-            if matches!(source.as_str(), ThreadSource::TUI_SIDE_CHAT_SOURCE | ThreadSource::DESKTOP_SIDE_CHAT_SOURCE));
-        let native_side = side
-            && options.config.ephemeral
-            && native_source.is_some_and(|(slug, runtime)| {
-                runtime == NativeRuntime::ClaudeCode
-                    && options.config.model.as_deref() == Some(slug)
-            })
-            && matches!(snapshot, ForkSnapshot::Interrupted)
-            && truncation::unfinished_turn(history.get_rollout_items()).is_none();
-        let portable = !native_side
-            && (native_source.is_some()
-                || native_target.is_some()
-                || source_provider != Some(options.config.model_provider_id.as_str()));
+        let native_side = native_target.is_some() && is_side_source(options.thread_source.as_ref());
+        let portable = native_source.is_some()
+            || native_target.is_some()
+            || source_provider != Some(options.config.model_provider_id.as_str());
         if portable
             && options
                 .thread_extension_init
@@ -2123,26 +2113,6 @@ impl ThreadManager {
                 "A prediction fork cannot change its inherited runtime context".to_owned(),
             ));
         }
-        let native_fork = if native_side {
-            let source = self
-                .get_thread(source_thread_id.ok_or_else(|| {
-                    CodexErr::InvalidRequest(
-                        "Claude Code side conversations need the loaded main thread".to_owned(),
-                    )
-                })?)
-                .await?;
-            Some(
-                crate::external_runtime::prepare_temporary_fork(
-                    &source.session,
-                    &options.config.codex_home,
-                    options.config.model.as_deref(),
-                    history.get_rollout_items(),
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
         // Capture the live source before later startup work can unload it. Keep
         // the fork's own providers, not the source's task-bound callback.
         let session_source = options
@@ -2184,11 +2154,17 @@ impl ThreadManager {
         options.initial_history = fork_history_from_snapshot(snapshot, history, interrupted_marker);
         if portable {
             options.history_mode = Some(source_history_mode);
-            let projected = crate::handoff::project(
-                &options.initial_history,
-                source_history_mode,
-                options.config.handoff.max_history_bytes.get(),
-            )?;
+            let projected = if native_side {
+                options.dynamic_tools =
+                    crate::handoff::native_side_reader(&options.initial_history);
+                crate::handoff::project_native_side(&options.initial_history, source_history_mode)?
+            } else {
+                crate::handoff::project(
+                    &options.initial_history,
+                    source_history_mode,
+                    options.config.handoff.max_history_bytes.get(),
+                )?
+            };
             fork_persistence = ForkPersistence::Copied;
             options.initial_history = InitialHistory::Forked(
                 projected
@@ -2234,11 +2210,7 @@ impl ThreadManager {
         request.fork_persistence = fork_persistence;
         request.inherited_instructions = Some(instructions);
         request.fork_model_id_mapping = fork_model_id_mapping;
-        let new_thread = self.state.spawn_thread(request).await?;
-        if let Some(seed) = native_fork {
-            new_thread.thread.session.external_runtime.seed_fork(seed);
-        }
-        Ok(new_thread)
+        self.state.spawn_thread(request).await
     }
 
     pub(crate) fn agent_control(&self) -> LocalAgentControl {
@@ -2959,25 +2931,35 @@ impl ThreadManagerState {
         if prevent_daybreak_program_propagation_enrollment {
             thread_extension_init.insert(crate::agent::helper_daybreak::PreventRootEnrollment);
         }
-        let side = matches!(
-            thread_source.as_ref().map(ThreadSource::as_str),
-            Some(ThreadSource::TUI_SIDE_CHAT_SOURCE | ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)
-        );
+        let side = is_side_source(thread_source.as_ref());
         let native_runtime = config
             .model
             .as_deref()
             .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
-        if native_runtime == Some(NativeRuntime::Agy) && (side || attached_thread) {
+        if side && native_runtime.is_some() {
+            let parent = match &initial_history {
+                InitialHistory::Resumed(_) => initial_history
+                    .get_session_meta()
+                    .and_then(|meta| meta.forked_from_id),
+                _ => forked_from_thread_id,
+            };
+            if let Some(parent) = parent {
+                thread_extension_init.insert(crate::external_runtime::NativeSideParent(parent));
+            }
+        }
+        if native_runtime == Some(NativeRuntime::Agy) && attached_thread && !side {
             return Err(CodexErr::InvalidRequest(
-                "Antigravity cannot enforce Side restrictions; fork into a separate main chat instead".into(),
+                "Antigravity requires a recognized Side conversation for attached forks".into(),
             ));
         }
         if native_runtime == Some(NativeRuntime::CursorAgent)
-            && (side || config.ephemeral && matches!(initial_history, InitialHistory::Forked(_)))
+            && config.ephemeral
+            && !side
+            && matches!(initial_history, InitialHistory::Forked(_))
         {
             return Err(CodexErr::InvalidRequest(
-                "Cursor does not support this Side conversation".into(),
+                "Cursor does not support temporary forks".into(),
             ));
         }
         if side && native_runtime == Some(NativeRuntime::ClaudeCode) {
@@ -3003,9 +2985,6 @@ impl ThreadManagerState {
                     .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
             }
             thread_extension_init.remove::<codex_message_board::LocalBoardConnection>();
-            if config.ephemeral {
-                config.thread_unload_delay = std::time::Duration::ZERO;
-            }
         }
         if resume_preparation.is_some()
             && (config.ephemeral || !matches!(&initial_history, InitialHistory::Resumed(_)))
@@ -3784,6 +3763,13 @@ fn thread_store_metadata_update_error(thread_id: ThreadId, err: ThreadStoreError
             "failed to update thread metadata {thread_id}: {err}"
         )),
     }
+}
+
+fn is_side_source(source: Option<&ThreadSource>) -> bool {
+    matches!(
+        source.map(ThreadSource::as_str),
+        Some(ThreadSource::TUI_SIDE_CHAT_SOURCE | ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)
+    )
 }
 
 pub(crate) fn fork_history_from_snapshot(

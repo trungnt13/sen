@@ -11,6 +11,7 @@ mod client;
 mod client_common;
 mod external_runtime;
 mod handoff;
+pub use handoff::NATIVE_SIDE_REFERENCE_MAX_KIB;
 mod model_request;
 mod realtime_context;
 mod realtime_conversation;

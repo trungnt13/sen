@@ -165,6 +165,7 @@ use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelServiceTier;
 use codex_protocol::openai_models::ModelUpgrade;
 use codex_protocol::openai_models::ReasoningEffortPreset;
+use codex_protocol::openai_models::is_native_runtime_model;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::SubAgentSource;
@@ -1607,8 +1608,9 @@ impl AppServerSession {
             view.remember_task_tool_thread(parent);
         }
         async move {
+            let native_side = config.model.as_deref().is_some_and(is_native_runtime_model);
             let mut storage = SideChatStorage::Temporary;
-            if preferred_storage == SideChatStorage::Attached
+            if (native_side || preferred_storage == SideChatStorage::Attached)
                 && view.attached_side_chat_query(parent).await?.is_some()
                 && {
                     let thread = view.thread_read(parent, /*include_turns*/ false).await?;
