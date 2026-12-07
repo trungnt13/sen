@@ -5,11 +5,9 @@
 
 use super::rate_limit_refresh::RateLimitReadStatus;
 use super::rate_limit_refresh::RateLimitRefreshOutcome;
-use super::resize_reflow::trailing_run_start;
 use super::session_lifecycle::FreshSessionStart;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
-use crate::app_event::CapturedSideStream;
 use crate::app_event::RecapTrigger;
 use crate::app_event::ThreadTitleDestination;
 use crate::app_server_session::ForkGoalContinuation;
@@ -58,6 +56,9 @@ impl App {
         app_server: &'a mut AppServerSession,
         event: AppEvent,
     ) -> futures::future::LocalBoxFuture<'a, Result<AppRunControl>> {
+        let Some(event) = self.route_thread_view_event(app_server, event) else {
+            return Box::pin(async { Ok(AppRunControl::Continue) });
+        };
         Box::pin(self.dispatch_event(tui, app_server, event))
     }
 
@@ -155,9 +156,11 @@ impl App {
                     | AppEvent::UpdateWarnings { .. }
                     | AppEvent::CopySelection { .. }
                     | AppEvent::SelectTranscriptCopy { .. }
+                    | AppEvent::ResumeQueuedInput(_)
                     | AppEvent::TranscriptCopyClosed
                     | AppEvent::ConfirmDaemonUpdate(_)
                     | AppEvent::RunDaemonUpdate(_)
+                    | AppEvent::ThreadInterruptFailed(_)
                     | AppEvent::InsertHistoryCell(_)
                     | AppEvent::CompleteBackgroundCommand(_)
                     | AppEvent::CommitRealtimeTranscriptHistory
@@ -306,7 +309,10 @@ impl App {
             event => (event, None),
         };
         match event {
-            AppEvent::BackendCompletion { .. } => {}
+            AppEvent::ThreadViewEvent { .. } | AppEvent::BackendCompletion { .. } => {}
+            AppEvent::ThreadInterruptFailed(failure) => {
+                self.report_interrupt_failure(failure);
+            }
             AppEvent::OpenDaemonMenu => {
                 let policy_error = if codex_install_context::BUILT_IN_UPDATES_ENABLED
                     && self.daemon_cli_executable.is_some()
@@ -653,20 +659,7 @@ impl App {
                     .await
                 {
                     app_server.cancel_older_history_page(thread_id, &cursor);
-                    if self.chat_widget.thread_id() == Some(thread_id) {
-                        self.transcript_view.history = TranscriptHistoryState::Failed;
-                        if self.transcript_reflow.refill_deadline.is_some() {
-                            self.transcript_reflow.schedule_immediate();
-                        }
-                        if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
-                            overlay.set_history_state(TranscriptHistoryState::Failed);
-                        }
-                        tui.frame_requester().schedule_frame();
-                    }
-                    if let Some(pane) = self.threads.side_companions.get_mut(&thread_id) {
-                        pane.view.history = TranscriptHistoryState::Failed;
-                        tui.frame_requester().schedule_frame();
-                    }
+                    self.fail_older_history_page(tui, thread_id);
                     tracing::warn!(%thread_id, error = %err, "failed to load older transcript history");
                 }
             }
@@ -705,6 +698,10 @@ impl App {
                         .set_queue_autosend_suppressed(/*suppressed*/ false);
                     self.chat_widget.maybe_send_next_queued_input();
                 }
+            }
+            AppEvent::ResumeQueuedInput(hold) => {
+                drop(hold);
+                self.chat_widget.maybe_send_next_queued_input();
             }
             AppEvent::TranscriptCopyClosed => {
                 self.chat_widget.maybe_send_next_queued_input();
@@ -1150,7 +1147,7 @@ impl App {
                 self.chat_widget.set_queue_autosend_suppressed(/*suppressed*/ true);
                 self.abort_thread_event_listener(thread_id);
                 if let Some(channel) = self.threads.thread_event_channels.get_mut(&thread_id) {
-                    while let Ok(event) = channel.receiver.try_recv() {
+                    for event in channel.pending_events.drain(..) {
                         if let ThreadBufferedEvent::Notification(notification) = event {
                             self.thread_views.current_mut().chat_widget.handle_server_notification(*notification, Some(ReplayKind::ThreadSnapshot));
                         }
@@ -1165,7 +1162,7 @@ impl App {
                     self.primary_session_configured = Some(session.clone());
                 }
                 self.threads.thread_event_channels.remove(&thread_id);
-                self.bind_thread_view(/*thread_id*/ None);
+                self.thread_views.detach();
                 self.recap.reset_for_new_thread(Instant::now());
                 self.recap.seed_from_turns(&retained_turns, Instant::now());
                 self.retain_realtime_replay_state_before_replace();
@@ -1211,40 +1208,7 @@ impl App {
                 }
                 self.begin_thread_switch_history_replay_buffer();
             }
-            AppEvent::ParkSideCompanion { pair, thread_id, stream, display } => {
-                if self.threads.side_threads.contains_key(&pair)
-                    || self.threads.sidebars.get(&self.primary_thread_id)
-                        .is_some_and(|pane| pane.agents.detail == Some(pair))
-                {
-                    let thread_view = self.thread_views.current_mut();
-                    thread_view.transcript_view.sync_history_tail(&thread_view.transcript_cells);
-                    let mut answer = None;
-                    if let Some(stream) = stream {
-                        let cells = &mut thread_view.transcript_cells;
-                        let (start, replacement): (_, Arc<dyn HistoryCell>) = match stream {
-                            CapturedSideStream::Answer { cell, item } => {
-                                let start = trailing_run_start::<history_cell::AgentMessageCell>(cells);
-                                answer = item.map(|item| super::side_companion::SideAnswer::new(item, start));
-                                (start, cell)
-                            }
-                            CapturedSideStream::Plan(cell) => {
-                                (trailing_run_start::<history_cell::ProposedPlanStreamCell>(cells), cell)
-                            }
-                        };
-                        let range = start..cells.len();
-                        thread_view.transcript_view.replace_group(cells, range.clone(), &replacement);
-                        cells.splice(range, [replacement]);
-                    }
-                    thread_view.transcript_view.document_links = false;
-                    self.threads.side_companions.insert(thread_id, SideCompanion {
-                        display,
-                        parked_tail: thread_view.transcript_cells.len(),
-                        cells: std::mem::take(&mut thread_view.transcript_cells),
-                        view: std::mem::take(&mut thread_view.transcript_view),
-                        answer,
-                    });
-                }
-            }
+            AppEvent::ParkSideCompanion { pair, owner } => self.finish_side_capture(pair, owner),
             AppEvent::ResetTranscriptForThreadSwitch => {
                 self.reset_for_thread_switch(tui)?;
                 self.pending_thread_switch_resets -= 1;
@@ -1531,21 +1495,13 @@ impl App {
                 }
                 let is_user_turn = matches!(&op, AppCommand::UserTurn { .. });
                 let is_realtime_stop = matches!(&op, AppCommand::RealtimeConversationStop { .. });
-                let realtime_stop_thread_id = match &op {
-                    AppCommand::RealtimeConversationStop { thread_id } => Some(*thread_id),
-                    _ => None,
-                };
+                let voice_thread = op.realtime_thread_id();
                 let realtime_speech_delivery_id = match &op {
                     AppCommand::RealtimeConversationSpeech { delivery_id, .. } => {
                         Some(*delivery_id)
                     }
                     _ => None,
                 };
-                let is_realtime_conversation = matches!(
-                    &op,
-                    AppCommand::RealtimeConversationStop { .. }
-                        | AppCommand::RealtimeConversationSpeech { .. }
-                );
                 if is_user_turn {
                     let screen_size = tui.prepare_draw_size()?;
                     self.handle_draw_pre_render(tui, screen_size)?;
@@ -1556,53 +1512,22 @@ impl App {
                     self.chat_widget.pre_draw_tick();
                     self.render_chat_widget_frame(tui, screen_size)?;
                 }
-                let parked_voice = match &op {
-                    AppCommand::RealtimeConversationStop { thread_id }
-                    | AppCommand::RealtimeConversationSpeech { thread_id, .. } => self
-                        .background_voice
-                        .as_ref()
-                        .is_some_and(|owner| owner.thread_id() == Some(*thread_id)),
-                    _ => false,
-                };
-                let visible_thread = self.active_thread_id();
-                if parked_voice
-                    && let Some(owner) = self.background_voice.as_mut()
-                {
-                    std::mem::swap(&mut self.thread_views.current_mut().chat_widget, owner);
-                    self.bind_thread_view(self.chat_widget.thread_id());
-                }
-                self.chat_widget.prepare_local_op_submission(&op);
+                self.submission_widget(voice_thread).prepare_local_op_submission(&op);
                 let result = self.submit_active_thread_op(app_server, op).await;
-                if result.is_err()
-                    && let Some(delivery_id) = realtime_speech_delivery_id
-                {
-                    self.chat_widget.restore_undelivered_realtime_speech(delivery_id);
-                }
-                if parked_voice
-                    && let Some(owner) = self.background_voice.as_mut()
-                {
-                    std::mem::swap(&mut self.thread_views.current_mut().chat_widget, owner);
-                    self.bind_thread_view(visible_thread);
-                }
                 if let Err(err) = result {
-                    if is_realtime_stop {
-                        let chat_widget = match self.background_voice.as_deref_mut() {
-                            Some(owner) if parked_voice => owner,
-                            _ => &mut self.chat_widget,
-                        };
-                        if chat_widget.thread_id() == realtime_stop_thread_id {
-                            chat_widget.record_realtime_failure(
-                                crate::chatwidget::RealtimeFailureCause::AppServerRequest,
-                            );
-                        }
+                    let chat_widget = self.submission_widget(voice_thread);
+                    if let Some(delivery_id) = realtime_speech_delivery_id {
+                        chat_widget.restore_undelivered_realtime_speech(delivery_id);
+                    }
+                    if is_realtime_stop && chat_widget.thread_id() == voice_thread {
+                        chat_widget.record_realtime_failure(
+                            crate::chatwidget::RealtimeFailureCause::AppServerRequest,
+                        );
                     }
                     if self.recover_transport_error(&err) {
                         return Ok(AppRunControl::Continue);
                     }
-                    let chat_widget = match self.background_voice.as_deref_mut() {
-                        Some(owner) if parked_voice => owner,
-                        _ => &mut self.chat_widget,
-                    };
+                    let chat_widget = self.submission_widget(voice_thread);
                     let unsupported_permissions = err
                         .downcast_ref::<UnsupportedLegacyPermissionProfile>()
                         .is_some();
@@ -1618,10 +1543,10 @@ impl App {
                         ) || unsupported_permissions)
                         && chat_widget
                             .handle_turn_start_rejection(format!("Failed to start turn: {err:#}"));
-                    if is_realtime_conversation {
+                    if voice_thread.is_some() {
                         let message = format!("Voice conversation failed: {err:#}");
                         if is_realtime_stop {
-                            if chat_widget.thread_id() == realtime_stop_thread_id {
+                            if chat_widget.thread_id() == voice_thread {
                                 chat_widget.reset_realtime_conversation();
                                 chat_widget.add_realtime_error(message);
                             }
@@ -2183,7 +2108,7 @@ impl App {
                         query,
                         thread_id,
                         cwd,
-                        self.app_event_tx.clone(),
+                        self.chat_widget.event_sender().clone(),
                     );
                 }
             }
@@ -2224,7 +2149,7 @@ impl App {
                 if self.chat_widget.thread_id() == Some(thread_id) {
                     let request_id = self.chat_widget.begin_background_terminal_restore();
                     let mut server = app_server.request_view();
-                    let tx = self.app_event_tx.clone();
+                    let tx = self.chat_widget.event_sender().clone();
                     tokio::spawn(async move {
                         let terminals = server.list_background_terminals(thread_id).await.unwrap_or_default();
                         tx.send(AppEvent::BackgroundTerminalsLoaded { request_id, terminals });
@@ -2688,7 +2613,7 @@ impl App {
                         request_id,
                         self.chat_widget.config_ref(),
                         thread_cwd.as_deref(),
-                        self.app_event_tx.clone(),
+                        self.chat_widget.event_sender().clone(),
                     );
                 }
             }
@@ -2701,7 +2626,7 @@ impl App {
             AppEvent::FetchModels { request_id } => {
                 if self.chat_widget.model_popup_request_is_current(request_id) {
                     self.model_catalog = self.chat_widget.model_catalog();
-                    app_server.fetch_models(request_id, self.model_catalog.provider(), self.app_event_tx.clone());
+                    app_server.fetch_models(request_id, self.model_catalog.provider(), self.chat_widget.event_sender().clone());
                 }
             }
             AppEvent::ModelsLoaded { request_id, result: Ok(models) }
@@ -2714,7 +2639,7 @@ impl App {
                     /*requirements*/ None,
                     models,
                 );
-                let tx = self.app_event_tx.clone();
+                let tx = self.chat_widget.event_sender().clone();
                 tokio::spawn(async move {
                     tx.send(AppEvent::ApiKeyCompatModelsLoaded { request_id, result: Ok(checked.await) });
                 });
@@ -2741,7 +2666,7 @@ impl App {
                 self.chat_widget.open_reasoning_popup(model);
             }
             AppEvent::ApplyAdvancedReasoning { model, effort } => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 if app_server.thread_params_mode().settings_owner()
                     == ThreadSettingsOwner::Server
                 {
@@ -2978,7 +2903,7 @@ impl App {
                                     self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
                                 }
                             } else {
-                                self.app_event_tx.send(AppEvent::CodexOp(
+                                self.chat_widget.event_sender().send(AppEvent::CodexOp(
                                     AppCommand::override_turn_context(
                                         /*cwd*/ None,
                                         Some(AskForApproval::from(preset.approval)),
@@ -3042,7 +2967,7 @@ impl App {
                 }
             }
             AppEvent::SelectSessionModel { model, effort, service_tier } => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.select_session_model(app_server, model, effort, service_tier).await;
             }
             AppEvent::OpenQuickDialEditor { target, dial } => {
@@ -3053,7 +2978,7 @@ impl App {
             }
             AppEvent::ConfirmQuickDial { slot, dial } => self.chat_widget.confirm_quick_dial(slot, dial),
             AppEvent::SaveQuickDial { slot, dial } => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.save_quick_dial(slot, dial).await;
             }
             AppEvent::RecallQuickDial { slot, thread_id } => {
@@ -3308,7 +3233,7 @@ impl App {
                 }
             }
             AppEvent::PersistPlanModeReasoningEffort(effort) => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 let key_path = "plan_mode_reasoning_effort";
                 let edit = if let Some(effort) = effort {
                     crate::config_update::replace_config_value(
@@ -4104,7 +4029,7 @@ impl App {
                     Err(err) => {
                         let error = format_config_error(&err);
                         tracing::error!(error = %error, "failed to persist status line settings; keeping previous selection");
-                        self.app_event_tx.send(AppEvent::FollowTranscript);
+                        self.request_follow_transcript();
                         let message = format!("Failed to save status line settings: {error}");
                         self.chat_widget.report_config_save_error(message);
                     }
@@ -4145,7 +4070,7 @@ impl App {
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "failed to persist terminal title items; keeping previous selection");
-                        self.app_event_tx.send(AppEvent::FollowTranscript);
+                        self.request_follow_transcript();
                         self.chat_widget.revert_terminal_title_setup_preview();
                         let message = format!("Failed to save terminal title items: {err}");
                         self.chat_widget.report_config_save_error(message);
@@ -4229,7 +4154,7 @@ impl App {
                         self.restore_runtime_theme_from_config();
                         self.refresh_status_line();
                         tracing::error!(error = %err, "failed to persist theme selection");
-                        self.app_event_tx.send(AppEvent::FollowTranscript);
+                        self.request_follow_transcript();
                         let message = format!("Failed to save theme: {err}");
                         self.chat_widget.report_config_save_error(message);
                     }
@@ -4375,7 +4300,7 @@ impl App {
         ) {
             Ok(outcome) => outcome,
             Err(err) => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget.add_error_message(err);
                 return;
             }
@@ -4387,7 +4312,7 @@ impl App {
                 message,
             } => (*keymap_config, bindings, message),
             crate::keymap_setup::KeymapEditOutcome::Unchanged { message } => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget.add_info_message(message, /*hint*/ None);
                 return;
             }
@@ -4455,12 +4380,12 @@ impl App {
                 self.sync_side_thread_ui();
                 self.chat_widget
                     .return_to_keymap_picker(&context, &action, &runtime_keymap);
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget.add_info_message(message, /*hint*/ None);
             }
             Err(err) => {
                 tracing::error!(error = %err, "failed to persist keymap binding");
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget
                     .report_config_save_error(format!("Failed to save shortcut: {err}"));
             }
@@ -4482,7 +4407,7 @@ impl App {
         ) {
             Ok(keymap_config) => keymap_config,
             Err(err) => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget.add_error_message(err);
                 return;
             }
@@ -4494,7 +4419,7 @@ impl App {
         ) {
             Ok(runtime_keymap) => runtime_keymap,
             Err(err) => {
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget
                     .add_error_message(format!("Failed to refresh shortcuts: {err}"));
                 return;
@@ -4515,7 +4440,7 @@ impl App {
                 self.sync_side_thread_ui();
                 self.chat_widget
                     .return_to_keymap_picker(&context, &action, &runtime_keymap);
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget.add_info_message(
                     format!("Removed custom shortcut for `{context}.{action}`."),
                     /*hint*/ None,
@@ -4523,7 +4448,7 @@ impl App {
             }
             Err(err) => {
                 tracing::error!(error = %err, "failed to clear keymap binding");
-                self.app_event_tx.send(AppEvent::FollowTranscript);
+                self.request_follow_transcript();
                 self.chat_widget
                     .report_config_save_error(format!("Failed to remove shortcut: {err}"));
             }
@@ -4554,8 +4479,7 @@ impl App {
             ExitMode::ShutdownFirst | ExitMode::ShutdownAfterInterrupt => {
                 // Mark the thread we are explicitly shutting down for exit so
                 // its shutdown completion does not trigger agent failover.
-                self.pending_shutdown_exit_thread_id =
-                    self.active_thread_id().or(self.chat_widget.thread_id());
+                self.pending_shutdown_exit_thread_id = self.current_displayed_thread_id();
                 if !self.threads.side_threads.is_empty()
                     && tokio::time::timeout(
                         SHUTDOWN_FIRST_EXIT_TIMEOUT,
@@ -4617,7 +4541,7 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<AppRunControl> {
-        let Some(thread_id) = self.active_thread_id().or(self.chat_widget.thread_id()) else {
+        let Some(thread_id) = self.current_displayed_thread_id() else {
             self.chat_widget
                 .add_error_message("A thread must start before it can be archived.".to_string());
             return Ok(AppRunControl::Continue);
@@ -4706,7 +4630,7 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<AppRunControl> {
-        let Some(thread_id) = self.active_thread_id().or(self.chat_widget.thread_id()) else {
+        let Some(thread_id) = self.current_displayed_thread_id() else {
             self.chat_widget
                 .add_error_message("A thread must start before it can be deleted.".to_string());
             return Ok(AppRunControl::Continue);

@@ -4,6 +4,7 @@ use super::child_config::MAX_SPAWN_AGENT_MODEL_OVERRIDES;
 use super::child_config::model_supports_multi_agent_backend;
 use crate::config::Config;
 use crate::config::SubagentModelRoute;
+use codex_features::Feature;
 use codex_models_manager::bundled_model;
 use codex_models_manager::manager::ModelsManager;
 use codex_protocol::openai_models::ModelInfo;
@@ -53,7 +54,8 @@ pub(crate) const CONTEXT_WINDOW_SCOPE: &str = "Context windows in tokens, before
 pub(crate) fn subagent_catalog_enabled(config: &Config, version: MultiAgentVersion) -> bool {
     version.uses_v2_runtime()
         && (config.include_model_catalog_in_spawn_agent_list
-            || config.multi_agent_v2.subagent_model_list.is_some())
+            || config.multi_agent_v2.subagent_model_list.is_some()
+            || config.features.enabled(Feature::ModelCatalogLookup))
         && config.multi_agent_v2.expose_spawn_agent_model_overrides
         && !config.multi_agent_v2.disable_native_tools
 }
@@ -116,7 +118,9 @@ pub(crate) fn turn_model_catalog(
         presets.sort_by_key(|model| metadata.get(&model.model).map(|(priority, _)| *priority));
         ModelPreset::mark_default_by_picker_visibility(&mut presets);
     }
-    if !config.include_model_catalog_in_spawn_agent_list {
+    if !config.include_model_catalog_in_spawn_agent_list
+        && !config.features.enabled(Feature::ModelCatalogLookup)
+    {
         return (presets, Arc::default());
     }
     let details = advertised_models(

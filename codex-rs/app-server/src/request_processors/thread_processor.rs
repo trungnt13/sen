@@ -7007,6 +7007,7 @@ fn stored_turn_to_api_turn(
     Ok(Turn {
         token_usage: None,
         id: turn.turn_id,
+        client_turn_id: turn.client_turn_id,
         root_turn_id: turn.root_turn_id,
         items,
         items_view,

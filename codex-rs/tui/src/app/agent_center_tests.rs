@@ -510,6 +510,7 @@ async fn live_center_columns() {
         "Child",
         ThreadStatus::Idle,
     ));
+    app.bind_thread_view(Some(child));
     crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, child);
     app.agents_overview.pins_by_backend = [(
         crate::backend_id::BackendId::new(),
@@ -1333,6 +1334,10 @@ async fn live_center_search_row_appears_only_while_editing() {
         let created = screen(&view, area.width, area.height);
         assert!(created.contains("Status  Created"), "{created}");
         assert!(created.contains("Tab sort (Created)"), "{created}");
+        view.handle_key_event(KeyCode::BackTab.into());
+        assert!(screen(&view, area.width, area.height).contains("Tab sort (Relevance)"));
+        view.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT));
+        assert!(screen(&view, area.width, area.height).contains("Tab sort (Updated)"));
         view.handle_key_event(KeyCode::Tab.into());
         view.handle_key_event(KeyCode::Esc.into());
         assert_eq!(screen(&view, area.width, area.height), idle);
@@ -1495,7 +1500,7 @@ async fn overview_clears_voice_badge_after_async_close() -> Result<()> {
     crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, owner);
     app.chat_widget.park_voice();
     let (visible, _, _, _) = crate::chatwidget::tests::make_chatwidget_manual_with_sender().await;
-    app.background_voice = Some(Box::new(std::mem::replace(&mut app.chat_widget, visible)));
+    app.background_voice = Some(std::mem::replace(&mut app.chat_widget, visible).into());
     app.primary_thread_id = Some(owner);
     let thread = overview_thread(
         owner,
@@ -2058,7 +2063,11 @@ async fn search_sort_tab_respects_configured_list_bindings_and_rename() {
     assert!(!search.contains("x open"), "{search}");
     view.handle_key_event(KeyCode::Tab.into());
     assert_eq!(
-        app.agents_overview.view_state.lock().unwrap().search_sort,
+        app.agents_overview
+            .view_state
+            .lock()
+            .unwrap()
+            .effective_search_sort(),
         HistorySort::Updated
     );
     assert!(!screen(&view, /*width*/ 88, /*height*/ 16).contains("Tab sort"));
@@ -2077,7 +2086,11 @@ async fn search_sort_tab_respects_configured_list_bindings_and_rename() {
     );
     view.handle_key_event(KeyCode::Tab.into());
     assert_eq!(
-        app.agents_overview.view_state.lock().unwrap().search_sort,
+        app.agents_overview
+            .view_state
+            .lock()
+            .unwrap()
+            .effective_search_sort(),
         HistorySort::Updated
     );
 }

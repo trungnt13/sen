@@ -1118,6 +1118,7 @@ mod tests {
             turn: codex_app_server_protocol::Turn {
                 token_usage: None,
                 id: "turn".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: Vec::new(),

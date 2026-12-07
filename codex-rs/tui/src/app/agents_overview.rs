@@ -648,6 +648,12 @@ impl App {
         let next_thread_id = view
             .selected_index()
             .and_then(|index| self.agents_overview.visible_thread_ids.get(index).copied());
+        if let Ok(mut state) = self.agents_overview.view_state.lock()
+            && let Some(search) = &mut state.history
+        {
+            let following = search.initial_selection == selected_thread_id;
+            search.initial_selection = next_thread_id.filter(|_| following && search.loading);
+        }
         if (previous_thread_id.is_none() || previous_thread_id != next_thread_id)
             && self.agents_overview_has_focus()
         {
@@ -825,12 +831,12 @@ impl App {
         }
         view.can_return_to_chat =
             self.pending_startup_thread_start || self.current_displayed_thread_id().is_some();
-        view.pin_action_supported = self
-            .displayed_conversation_backend_id()
-            .and_then(|owner| pins.get(&owner))
+        view.pin_action_supported = pins
+            .get(&self.thread_views.selected_backend_id())
             .map(Option::is_some)
             .unwrap_or(true);
         view.pin_action_pending = self.agents_overview.pending_pin_change.is_some();
+        view.select_first_ranked_match(selected_thread_id);
         view
     }
 

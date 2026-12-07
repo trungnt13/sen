@@ -69,7 +69,7 @@ async fn diff_result_matches_the_server_session_thread_and_cwd() -> Result<()> {
     let mut session = test_thread_session(ThreadId::new(), app.config.cwd.to_path_buf());
     session.cwd = cwd.clone();
     let thread_id = Some(session.thread_id);
-    app.chat_widget.handle_thread_session(session);
+    app.configure_test_session(session);
     for (thread_id, cwd) in [
         (thread_id, app.config.cwd.clone().into()),
         (Some(ThreadId::new()), cwd.clone()),
@@ -1465,12 +1465,11 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 ] {
                     app.enqueue_thread_notification(id, event).await?;
                 }
-                let rx = app.active_thread_rx_mut().unwrap();
                 assert!(
-                    matches!(rx.try_recv(), Ok(ThreadBufferedEvent::Notification(event))
+                    matches!(app.pop_active_thread_event(), Some(ThreadBufferedEvent::Notification(event))
                     if matches!(event.as_ref(), ServerNotification::TurnStarted(event) if event.turn.id == "new-after-recovery"))
                 );
-                assert!(rx.try_recv().is_err());
+                assert!(!app.has_queued_thread_events());
             }
             continue;
         };
@@ -1821,7 +1820,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                 completed(other, ongoing, directive.clone()),
             ] {
                 app.enqueue_thread_notification(other, notification).await?;
-                let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+                let event = app.pop_active_thread_event().unwrap();
                 app.handle_thread_event_now(event);
             }
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -1867,7 +1866,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                 ),
             ] {
                 app.enqueue_thread_notification(other, notification).await?;
-                let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+                let event = app.pop_active_thread_event().unwrap();
                 app.handle_thread_event_now(event);
             }
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -1903,7 +1902,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                 turn_completed_notification(other, ongoing, TurnStatus::Completed),
             ] {
                 app.enqueue_thread_notification(other, notification).await?;
-                let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+                let event = app.pop_active_thread_event().unwrap();
                 app.handle_thread_event_now(event);
             }
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -2003,7 +2002,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
     ] {
         app.enqueue_thread_notification(original, notification)
             .await?;
-        let event = app.active_thread_rx_mut().unwrap().recv().await.unwrap();
+        let event = app.pop_active_thread_event().unwrap();
         app.handle_thread_event_now(event);
     }
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -6918,8 +6917,7 @@ model_reasoning_effort = "low"
     app.config.cwd = source.clone().abs();
     app.harness_overrides.permission_profile = Some(PermissionProfile::workspace_write());
     app.config = app.rebuild_config_for_cwd(source.clone()).await?;
-    app.chat_widget
-        .handle_thread_session_quiet(test_thread_session(ThreadId::new(), source.clone()));
+    app.configure_test_session_quiet(test_thread_session(ThreadId::new(), source.clone()));
     let (mut server, requests, proxy) = start_recording_app_server(
         &app.config,
         /*blocked_thread_list*/ None,
@@ -7489,8 +7487,7 @@ async fn change_directory_scenario() -> Result<()> {
             .map_err(|error| color_eyre::eyre::eyre!(error.to_string()))?;
     }
     app.config.cwd = current.clone().abs();
-    app.chat_widget
-        .handle_thread_session_quiet(test_thread_session(ThreadId::new(), current.clone()));
+    app.configure_test_session_quiet(test_thread_session(ThreadId::new(), current.clone()));
     let (no_list, nick, role, runtime, background) = (None, None, None, None, Some("background"));
     let (mut server, requests, proxy) =
         start_recording_app_server(&app.config, no_list, background).await?;

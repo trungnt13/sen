@@ -188,8 +188,6 @@ use std::time::Instant;
 use tokio::select;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
-use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -264,6 +262,7 @@ mod clipboard;
 mod footer_selection;
 mod native_history;
 mod owned_transcript;
+mod passive_pane;
 mod pending_interactive_replay;
 mod permission_shortcuts;
 mod platform_actions;
@@ -290,6 +289,7 @@ mod server_version_notice;
 mod session_lifecycle;
 mod session_picker;
 mod side;
+mod side_capture;
 mod side_companion;
 mod side_focus;
 mod side_pane;
@@ -327,6 +327,7 @@ mod user_verification;
 mod user_verification_errors;
 mod user_verification_requests;
 mod view_history;
+mod view_routing;
 mod voice_owner;
 #[cfg(test)]
 #[path = "app/warnings_tests.rs"]
@@ -346,6 +347,7 @@ use self::side::SideParentStatusChange;
 use self::side::SideThreadState;
 use self::side_companion::SideCompanion;
 use self::startup_prompts::*;
+pub(crate) use self::thread_events::ThreadInterruptFailure;
 use self::thread_events::*;
 use self::thread_views::ThreadView;
 use self::thread_views::ThreadViews;
@@ -659,7 +661,7 @@ pub(crate) struct App {
     windows_sandbox: WindowsSandboxState,
 
     threads: BackendThreads,
-    background_voice: Option<Box<ChatWidget>>,
+    background_voice: Option<side_capture::BackgroundVoice>,
     /// Track title generation across thread switches and deduplicate automatic requests.
     /// Each pending Cloud title or dynamic-tool reply holds a receiver until its write finishes.
     cloud_title_shutdown: tokio::sync::watch::Sender<()>,
@@ -903,8 +905,11 @@ impl App {
         let view = self.thread_views.current_mut();
         view.transcript_view
             .sync_patch_approval(view.chat_widget.current_patch_approval());
-        // A chooser action must never decide a modal that has not been painted yet.
-        if (self.conversation_frame.panel_area().is_some()
+        // Input for a chooser or the previous prompt must not decide an unseen request.
+        let queued_prompt_needs_draw =
+            !self.overlay_owns_input() && self.chat_widget.queued_prompt_needs_draw();
+        if (queued_prompt_needs_draw
+            || self.conversation_frame.panel_area().is_some()
             || self.sidebar().is_some_and(|pane| pane.close.is_some()))
             && self.chat_widget.has_active_modal()
             && matches!(
@@ -1462,6 +1467,10 @@ impl App {
                     self.chat_widget.pre_draw_tick();
                     self.refresh_agents_overview_usage(app_server, tui.frame_requester());
                     self.render_chat_widget_frame(tui, screen_size)?;
+                    if queued_prompt_needs_draw {
+                        // A redraw can win the race with input buffered for the old prompt.
+                        self.finish_thread_input_drain(tui, ThreadTransition::DiscardTypeahead);
+                    }
                     if tui.is_owned_screen()
                         && self.transcript_view.history
                             != crate::pager_overlay::TranscriptHistoryState::Failed

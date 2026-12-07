@@ -135,10 +135,30 @@ pub(crate) fn read_text(selection: PasteSource, deadline: Instant) -> Result<Str
 }
 
 #[tracing::instrument(skip_all)]
-pub(crate) async fn read_image(
+pub(crate) async fn read_images(
     deadline: Instant,
     cancel: &CancellationToken,
-) -> Result<image::DynamicImage, PasteImageError> {
+) -> Result<impl Iterator<Item = image::DynamicImage> + '_, PasteImageError> {
+    let decode_file = |path| {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(&path)
+            .ok()?;
+        let metadata = file.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > crate::clipboard_paste::MAX_PASTED_IMAGE_BYTES {
+            return None;
+        }
+        let format = image::ImageFormat::from_path(path).ok()?;
+        let reader = image::ImageReader::with_format(BufReader::new(file), format);
+        crate::image_decode::decode_oriented(reader, image::Limits::default()).ok()
+    };
+    let remaining_images = move |paths: Vec<std::path::PathBuf>| {
+        paths
+            .into_iter()
+            .take_while(move |_| !cancel.is_cancelled() && Instant::now() < deadline)
+            .filter_map(decode_file)
+    };
     let mut last_error = PasteImageError::NoImage("no clipboard image offered".into());
     let mut attempted = false;
     let selection = PasteSource::Clipboard;
@@ -175,33 +195,20 @@ pub(crate) async fn read_image(
         };
         let types = String::from_utf8_lossy(&types);
         let offers = |mime| types.split_whitespace().any(|ty| ty == mime);
-        // Prefer a copied file over its clipboard preview.
+        // Prefer all copied images over the clipboard preview.
         if offers("text/uri-list")
             && let Some(command) = helper.command(selection, Operation::Target("text/uri-list"))
             && let Ok(Some(bytes)) =
                 read_command(command, helper_deadline(deadline), cancel, TYPE_LIST_LIMIT).await
-            && let Some(image) = String::from_utf8_lossy(&bytes)
+        {
+            let paths = String::from_utf8_lossy(&bytes)
                 .lines()
                 .filter_map(|line| url::Url::parse(line.trim()).ok()?.to_file_path().ok())
-                .take_while(|_| !cancel.is_cancelled() && Instant::now() < deadline)
-                .find_map(|path| {
-                    let file = std::fs::OpenOptions::new()
-                        .read(true)
-                        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-                        .open(&path)
-                        .ok()?;
-                    let metadata = file.metadata().ok()?;
-                    if !metadata.is_file()
-                        || metadata.len() > crate::clipboard_paste::MAX_PASTED_IMAGE_BYTES
-                    {
-                        return None;
-                    }
-                    let format = image::ImageFormat::from_path(path).ok()?;
-                    let reader = image::ImageReader::with_format(BufReader::new(file), format);
-                    crate::image_decode::decode_oriented(reader, image::Limits::default()).ok()
-                })
-        {
-            return Ok(image);
+                .collect();
+            let mut images = remaining_images(paths);
+            if let Some(first) = images.next() {
+                return Ok(std::iter::once(first).chain(images));
+            }
         }
         for (mime, format) in [
             ("image/png", image::ImageFormat::Png),
@@ -225,7 +232,9 @@ pub(crate) async fn read_image(
                 Ok(Some(bytes)) => {
                     let reader = image::ImageReader::with_format(Cursor::new(bytes), format);
                     match crate::image_decode::decode_oriented(reader, image::Limits::default()) {
-                        Ok(image) => return Ok(image),
+                        Ok(image) => {
+                            return Ok(std::iter::once(image).chain(remaining_images(Vec::new())));
+                        }
                         Err(error) => {
                             last_error = PasteImageError::ImageReadFailed(error.to_string())
                         }

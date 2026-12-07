@@ -8848,6 +8848,62 @@ text(`echo=${result.structuredContent.echo}`);
     Ok(())
 }
 
+#[test_case(ToolMode::CodeMode; "mixed")]
+#[test_case(ToolMode::CodeModeOnly; "code_mode_only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_permissions_is_deferred_in_all_tools_without_search(mode: ToolMode) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_custom_tool_call(
+                    "lookup",
+                    "exec",
+                    r#"
+const tool = ALL_TOOLS.find(({ name }) => name === "permissions__request_permissions");
+text(typeof tools[tool.name]);
+"#,
+                ),
+                ev_completed("lookup"),
+            ]),
+            sse(vec![
+                ev_assistant_message("msg", "done"),
+                ev_completed("done"),
+            ]),
+        ],
+    )
+    .await;
+    let test = test_codex()
+        .with_model_info_override("gpt-5.4", move |model| {
+            model.tool_mode = Some(mode);
+            model.supports_search_tool = false;
+            model.use_responses_lite = false;
+        })
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::RequestPermissionsTool)
+                .unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_turn("Find the permission request tool in ALL_TOOLS")
+        .await?;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    let tools = &requests[0].body_json()["tools"];
+    assert!(!tools.to_string().contains("request_permissions"));
+    assert_eq!(
+        custom_tool_output_last_non_empty_text(&requests[1], "lookup").as_deref(),
+        Some("function")
+    );
+    Ok(())
+}
+
 #[test_case(true, false; "resources_default_code_mode")]
 #[test_case(true, true; "resources_enabled_code_mode_only")]
 #[test_case(false, true; "resources_disabled_code_mode_only")]

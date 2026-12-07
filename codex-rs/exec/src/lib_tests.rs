@@ -390,6 +390,7 @@ fn turn_items_for_thread_returns_matching_turn_items() {
             codex_app_server_protocol::Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(
@@ -412,6 +413,7 @@ fn turn_items_for_thread_returns_matching_turn_items() {
             codex_app_server_protocol::Turn {
                 token_usage: None,
                 id: "turn-2".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Full,
                 items: vec![ThreadItem::untimed(AppServerThreadItemPayload::Plan {
@@ -452,6 +454,7 @@ fn should_backfill_turn_completed_items_backfills_persisted_summaries_only() {
             turn: codex_app_server_protocol::Turn {
                 token_usage: None,
                 id: "turn-1".to_string(),
+                client_turn_id: None,
                 root_turn_id: None,
                 items_view: codex_app_server_protocol::TurnItemsView::Summary,
                 items: Vec::new(),

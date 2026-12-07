@@ -53,6 +53,7 @@ use crate::bottom_pane::StatusLineSetupView;
 use crate::bottom_pane::StatusSurfacePreviewData;
 use crate::bottom_pane::StatusSurfacePreviewItem;
 use crate::bottom_pane::TerminalTitleItem;
+use crate::bottom_pane::UserInputRequest;
 use crate::diff_model::FileChange;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::legacy_core::config::Config;
@@ -109,7 +110,6 @@ use codex_app_server_protocol::ThreadGoalStatus as AppThreadGoalStatus;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_app_server_protocol::ThreadTokenUsage;
-use codex_app_server_protocol::ToolRequestUserInputParams;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnPlanStepStatus;
@@ -147,7 +147,6 @@ use codex_protocol::items::AgentMessageItem;
 use codex_protocol::models::MessagePhase;
 use codex_protocol::plan_tool::PlanItemArg as UpdatePlanItemArg;
 use codex_protocol::plan_tool::StepStatus as UpdatePlanItemStatus;
-use codex_protocol::request_permissions::RequestPermissionsEvent;
 use codex_protocol::user_input::ByteRange;
 use codex_protocol::user_input::TextElement;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -723,8 +722,6 @@ pub(crate) struct ChatWidget {
     input_queue: InputQueueState,
     /// Hold this conversation's queued input until its reply stream is usable.
     pub(crate) thread_stream_disconnected: bool,
-    /// An active status on the resumed stream can precede its turn-start event.
-    pub(crate) awaiting_cloud_turn: bool,
     safety_buffering_prompt: Option<UserMessage>,
     safety_buffering_source: UserMessageSource,
     /// Main chat-surface bindings resolved from `tui.keymap.chat`.
@@ -947,20 +944,6 @@ fn patch_approval_request_from_params(
         reason: params.reason,
         grant_root: params.grant_root,
     }
-}
-
-fn request_permissions_from_params(
-    params: codex_app_server_protocol::PermissionsRequestApprovalParams,
-) -> std::io::Result<RequestPermissionsEvent> {
-    Ok(RequestPermissionsEvent {
-        turn_id: params.turn_id,
-        call_id: params.item_id,
-        environment_id: params.environment_id,
-        started_at_ms: params.started_at_ms,
-        reason: params.reason,
-        permissions: params.permissions.try_into()?,
-        cwd: Some(params.cwd),
-    })
 }
 
 fn token_usage_info_from_app_server(token_usage: ThreadTokenUsage) -> TokenUsageInfo {
@@ -1268,7 +1251,7 @@ impl ChatWidget {
         }
     }
 
-    fn has_completed_tool_activity(&self) -> bool {
+    pub(crate) fn has_completed_tool_activity(&self) -> bool {
         self.transcript.active_cell.as_ref().is_some_and(|cell| {
             cell.as_any()
                 .downcast_ref::<ExecCell>()
@@ -1321,9 +1304,11 @@ impl ChatWidget {
             .map(|width| self.history_wrap_width(width))
             .unwrap_or(u16::MAX);
 
-        if !cell
-            .display_lines_for_mode(history_width, self.history_render_mode())
-            .is_empty()
+        // Patches always have a header. Checking visibility by rendering would build the full diff.
+        if cell.as_any().is::<history_cell::PatchHistoryCell>()
+            || !cell
+                .display_lines_for_mode(history_width, self.history_render_mode())
+                .is_empty()
         {
             // Only break exec grouping if the cell renders visible lines.
             if !self.has_active_stream_tail() {
@@ -1874,6 +1859,10 @@ impl ChatWidget {
         self.bottom_pane.has_active_modal()
     }
 
+    pub(crate) fn queued_prompt_needs_draw(&self) -> bool {
+        self.bottom_pane.queued_prompt_needs_draw()
+    }
+
     pub(crate) fn show_esc_backtrack_hint(&mut self) {
         self.bottom_pane.show_esc_backtrack_hint();
     }
@@ -1928,6 +1917,16 @@ impl ChatWidget {
                 }
             }
             CodexOpTarget::AppEvent => {
+                if self.app_event_tx.routes_to_view()
+                    && let AppCommand::UserTurn {
+                        client_user_message_id,
+                        ..
+                    } = &op
+                {
+                    self.input_queue
+                        .awaiting_dispatch
+                        .push((client_user_message_id.clone(), Default::default()));
+                }
                 self.app_event_tx.send(AppEvent::CodexOp(op));
             }
         }

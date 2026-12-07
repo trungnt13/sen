@@ -294,7 +294,7 @@ impl ChatWidget {
                         quotes: main.quotes,
                         quote_comments: main.quote_comments,
                         text: main.text,
-                        shell_mode: None,
+                        command_prefix: main.command_prefix.unwrap_or_default(),
                         disconnected_command: None,
                         text_elements: main.text_elements,
                         local_images: main.local_images,

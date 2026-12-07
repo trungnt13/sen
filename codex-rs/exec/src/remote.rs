@@ -145,12 +145,16 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
         ),
         "remote thread already has an active turn"
     );
+    #[cfg(unix)]
+    let interrupt_output = processor.output().enable_interrupts()?;
     processor.print_thread_started(&thread.id);
     approval_warning::warn_if_human_approval(policy, reviewer, /*flags_supported*/ false);
     let (interrupt_tx, interrupt_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
             let _ = interrupt_tx.send(());
+            #[cfg(unix)]
+            let _ = interrupt_output.send(event_processor::WriteStatus::Interrupted);
         }
     });
     let response: TurnStartResponse = client
@@ -177,6 +181,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
         ExecTurn {
             thread_id: thread.id,
             turn_id: response.turn.id,
+            pending_review: None,
             ephemeral: thread.ephemeral,
             history_mode: thread.history_mode,
         },

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_event::ConnectorsSnapshot;
+use crate::bottom_pane::CommandPrefixHandling;
 use crate::bottom_pane::RestrictedInputMode;
 use crate::history_cell::ThreadRecapLoadingCell;
 use base64::Engine;
@@ -576,7 +577,10 @@ async fn handoff_image_survives_model_rejection_and_submission_failure() {
     set_test_model_catalog(&mut source, models);
     source.sync_image_paste_enabled();
     source
-        .attach_clipboard_image(b"image", crate::chatwidget::ClipboardPasteContext::Composer)
+        .attach_clipboard_images(
+            std::iter::once_with(|| panic!("a rejected paste should not process the batch")),
+            crate::chatwidget::ClipboardPasteContext::Composer,
+        )
         .unwrap();
     assert!(source.composer_draft_snapshot().local_images.is_empty());
     let path = PathBuf::from("image.png");
@@ -587,7 +591,7 @@ async fn handoff_image_survives_model_rejection_and_submission_failure() {
     let KeyEventAction::PasteImage { context, .. } = action else {
         panic!("expected handoff image paste");
     };
-    source.attach_image(path.clone(), context);
+    source.attach_images([path.clone()], context);
     let draft = source.composer_draft_snapshot();
     assert_eq!(
         draft.local_images,
@@ -672,13 +676,15 @@ async fn local_clipboard_image_does_not_turn_a_held_bang_into_a_shell_command() 
     let KeyEventAction::PasteImage { context, .. } = paste else {
         panic!("expected a clipboard image request");
     };
-    chat.attach_clipboard_image(b"image", context).unwrap();
+    let image = image::DynamicImage::new_rgba8(/*width*/ 1, /*height*/ 1);
+    chat.attach_clipboard_images([image.clone()], context)
+        .unwrap();
     let image_path = chat.bottom_pane.composer_local_image_paths()[0].clone();
     chat.handle_key_event(KeyCode::Enter.into());
 
     let draft = chat.bottom_pane.composer_recovery_snapshot();
     assert_eq!(draft.text, "[Image #1]!\n");
-    assert_eq!(draft.shell_mode, Some(false));
+    assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::NO_SHELL));
     while let Ok(op) = operations.try_recv() {
         assert!(
             !matches!(op, Op::RunUserShellCommand { .. } | Op::UserTurn { .. }),
@@ -693,7 +699,7 @@ async fn local_clipboard_image_does_not_turn_a_held_bang_into_a_shell_command() 
     let Op::UserTurn { items, .. } = next_submit_op(&mut operations) else {
         panic!("expected submitted user turn");
     };
-    assert_eq!(std::fs::read(&image_path).unwrap(), b"image");
+    assert_eq!(image::open(&image_path).unwrap(), image);
     // Queueing the operation alone must not make the copy permanent.
     chat.app_event_tx.pasted_images.clear();
     assert!(!image_path.exists());
@@ -1392,7 +1398,7 @@ async fn submission_prefers_selected_duplicate_skill_path() {
             mention: "figma".to_string(),
             path: user_skill_path.to_string_lossy().into_owned(),
         }],
-        crate::bottom_pane::ShellPrefixHandling::Interpret,
+        CommandPrefixHandling::default(),
     );
     chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
@@ -1584,7 +1590,7 @@ async fn draft_handoffs_preserve_literal_and_shell_bang() {
         source.handle_key_event(KeyEvent::from(KeyCode::Delete));
         let draft = source.composer_draft_snapshot();
         assert_eq!(draft.text, text);
-        assert_eq!(draft.shell_mode, Some(false));
+        assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::NO_SHELL));
 
         let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
@@ -1606,7 +1612,7 @@ async fn draft_handoffs_preserve_literal_and_shell_bang() {
         .bottom_pane
         .set_composer_text("!pwd".into(), Vec::new(), Vec::new());
     let draft = source.composer_draft_snapshot();
-    assert_eq!(draft.shell_mode, Some(true));
+    assert_eq!(draft.command_prefix, Some(CommandPrefixHandling::default()));
     let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.restore_startup_draft(draft);
@@ -2886,6 +2892,7 @@ async fn interrupt_restores_queued_messages_into_composer() {
     chat.input_queue
         .queued_user_messages
         .push_back(UserMessage::from("second queued".to_string()).into());
+    chat.input_queue.recovered_queue = true;
     chat.refresh_pending_input_preview();
 
     // Deliver an interrupted turn notification as if Esc was pressed.
@@ -2899,6 +2906,7 @@ async fn interrupt_restores_queued_messages_into_composer() {
 
     // Queue should be cleared and no new user input should have been auto-submitted.
     assert!(chat.input_queue.queued_user_messages.is_empty());
+    assert!(!chat.input_queue.recovered_queue);
     assert!(
         op_rx.try_recv().is_err(),
         "unexpected outbound op after interrupt"
@@ -3150,6 +3158,7 @@ async fn image_submission_is_portable_for_new_turns_and_steers() {
             chat.replay_idle_recovery(
                 vec![Turn {
                     id: "turn".into(),
+                    client_turn_id: None,
                     root_turn_id: None,
                     items_view: codex_app_server_protocol::TurnItemsView::Full,
                     items: vec![codex_app_server_protocol::ThreadItem::untimed(
@@ -3220,7 +3229,7 @@ async fn image_preparation_failure_restores_full_input_without_submitting() {
         let pixels = image::RgbImage::new(/*width*/ 2, /*height*/ 2);
         pixels.save(&path).unwrap();
         chat.set_remote_image_urls(vec!["https://example.com/remote.png".into()]);
-        chat.bottom_pane.attach_image(path.clone());
+        chat.bottom_pane.attach_images([path.clone()]);
         chat.handle_paste(" describe $file".into());
         chat.bottom_pane.set_composer_text_with_mention_bindings(
             chat.bottom_pane.composer_text(),
@@ -3231,7 +3240,7 @@ async fn image_preparation_failure_restores_full_input_without_submitting() {
                 mention: "file".into(),
                 path: "/tmp/skills/file/SKILL.md".into(),
             }],
-            crate::bottom_pane::ShellPrefixHandling::Interpret,
+            CommandPrefixHandling::default(),
         );
         let draft = chat.bottom_pane.composer_draft_snapshot();
         if oversized {

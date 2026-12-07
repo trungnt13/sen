@@ -33,6 +33,7 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
+use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_CREATE_TOOL;
 use core_test_support::apps_test_server::SEARCH_CALENDAR_NAMESPACE;
@@ -2085,9 +2086,9 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
     );
 
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -2095,7 +2096,7 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -2291,9 +2292,9 @@ async fn code_mode_discovered_apps_tool_survives_startup_failure_and_recovers() 
     })
     .await;
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: discovered.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &discovered,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -2301,7 +2302,7 @@ async fn code_mode_discovered_apps_tool_survives_startup_failure_and_recovers() 
                     },
                 )]),
             },
-        })
+        )
         .await?;
 
     // This prompt is after the invocation in the second cell: the function must still exist,
@@ -2341,9 +2342,9 @@ async fn code_mode_discovered_apps_tool_survives_startup_failure_and_recovers() 
         .send(())
         .expect("the shared Apps retry should still be waiting");
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: invoked.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &invoked,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "continue".to_string(),
                     RequestUserInputAnswer {
@@ -2351,7 +2352,7 @@ async fn code_mode_discovered_apps_tool_survives_startup_failure_and_recovers() 
                     },
                 )]),
             },
-        })
+        )
         .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

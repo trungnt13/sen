@@ -506,7 +506,6 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         let (mut thread, mut metadata, seen) = result?;
-        self.chat_widget.awaiting_cloud_turn = false;
         let mut trimmed_complete = false;
         if !self.chat_widget.is_user_turn_pending_or_running()
             && app_server.has_older_history(thread_id)

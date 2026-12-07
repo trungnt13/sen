@@ -3,6 +3,8 @@ use super::LEGACY_ENVIRONMENT_ID_DESCRIPTION;
 use super::unified_exec::ExecCommandHandlerOptions;
 use crate::unified_exec::BackgroundTerminalTimeoutBounds;
 use codex_tools::JsonSchema;
+use codex_tools::ResponsesApiNamespace;
+use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
 use codex_tools::ToolSpec;
 use serde_json::Value;
@@ -142,6 +144,9 @@ pub(crate) fn create_write_stdin_tool(bounds: BackgroundTerminalTimeoutBounds) -
     })
 }
 
+pub(crate) const PERMISSIONS_NAMESPACE: &str = "permissions";
+pub(crate) const REQUEST_PERMISSIONS_TOOL_NAME: &str = "request_permissions";
+
 pub(crate) fn create_request_permissions_tool(explicit_targeting: bool) -> ToolSpec {
     let (targeting, id_description) = if explicit_targeting {
         (
@@ -168,8 +173,8 @@ pub(crate) fn create_request_permissions_tool(explicit_targeting: bool) -> ToolS
         ("permissions".to_string(), permission_profile_schema()),
     ]);
 
-    ToolSpec::Function(ResponsesApiTool {
-        name: "request_permissions".to_string(),
+    let tool = ResponsesApiTool {
+        name: REQUEST_PERMISSIONS_TOOL_NAME.to_string(),
         description: format!(
             "Request additional filesystem or network permissions from the user and wait for the client to grant a subset of the requested permission profile. {targeting} Relative filesystem paths resolve against the selected environment cwd. Granted permissions apply automatically to later shell-like commands in the current turn, or for the rest of the session if the client approves them at session scope."
         ),
@@ -181,6 +186,11 @@ pub(crate) fn create_request_permissions_tool(explicit_targeting: bool) -> ToolS
             Some(false.into()),
         ),
         output_schema: None,
+    };
+    ToolSpec::Namespace(ResponsesApiNamespace {
+        name: PERMISSIONS_NAMESPACE.to_string(),
+        description: "Request additional filesystem or network permissions.".to_string(),
+        tools: vec![ResponsesApiNamespaceTool::Function(tool)],
     })
 }
 

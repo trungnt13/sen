@@ -188,7 +188,11 @@ fn write_stdin_tool_advertises_configured_empty_poll_bounds() {
 
 #[test]
 fn request_permissions_tool_includes_full_permission_schema() {
-    let tool = create_request_permissions_tool(/*explicit_targeting*/ true);
+    let ToolSpec::Namespace(namespace) =
+        create_request_permissions_tool(/*explicit_targeting*/ true)
+    else {
+        panic!("expected permissions namespace");
+    };
 
     let properties = BTreeMap::from([
         (
@@ -207,8 +211,8 @@ fn request_permissions_tool_includes_full_permission_schema() {
     ]);
 
     assert_eq!(
-        tool,
-        ToolSpec::Function(ResponsesApiTool {
+        namespace.tools,
+        vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
             name: "request_permissions".to_string(),
             description: "Request additional filesystem or network permissions from the user and wait for the client to grant a subset of the requested permission profile. `environment_id` is required when more than one environment is attached. Relative filesystem paths resolve against the selected environment cwd. Granted permissions apply automatically to later shell-like commands in the current turn, or for the rest of the session if the client approves them at session scope.".to_string(),
             strict: false,
@@ -219,6 +223,6 @@ fn request_permissions_tool_includes_full_permission_schema() {
                 Some(false.into())
             ),
             output_schema: None,
-        })
+        })]
     );
 }

@@ -52,6 +52,7 @@ use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
+use core_test_support::AnswerPrompt;
 use core_test_support::PathExt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::CALENDAR_CREATE_EVENT_RESOURCE_URI;
@@ -824,9 +825,9 @@ async fn apply_turn_attribution_update(
     assert_eq!(outcome.await?, TurnSettingsUpdateOutcome::Applied);
 
     test.codex
-        .submit(Op::UserInputAnswer {
-            id: request.turn_id,
-            response: RequestUserInputResponse {
+        .answer_question(
+            &request,
+            RequestUserInputResponse {
                 answers: HashMap::from([(
                     "confirm_path".to_string(),
                     RequestUserInputAnswer {
@@ -834,7 +835,7 @@ async fn apply_turn_attribution_update(
                     },
                 )]),
             },
-        })
+        )
         .await?;
     Ok(())
 }
@@ -1020,14 +1021,14 @@ async fn approved_mcp_tool_call_metadata_records_prior_user_input_request(
         };
         assert_eq!(request.call_id, "calendar-strict-permissions");
         test.codex
-            .submit(Op::RequestPermissionsResponse {
-                id: request.call_id,
-                response: RequestPermissionsResponse {
-                    permissions: request.permissions,
+            .answer_permissions(
+                &request,
+                RequestPermissionsResponse {
+                    permissions: request.permissions.clone(),
                     scope: PermissionGrantScope::Turn,
                     strict_auto_review: true,
                 },
-            })
+            )
             .await?;
     }
 

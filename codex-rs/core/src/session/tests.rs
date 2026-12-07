@@ -7518,34 +7518,6 @@ async fn resumed_copied_fork_ignores_source_history_base() {
 }
 
 #[tokio::test]
-async fn notify_request_permissions_response_ignores_unmatched_call_id() {
-    let (session, turn_context) = make_session_and_context().await;
-    let active_turn = ActiveTurn::default();
-    *session.active_turn.lock().await = Some(active_turn);
-
-    session
-        .notify_request_permissions_response(
-            "missing",
-            codex_protocol::request_permissions::RequestPermissionsResponse {
-                permissions: RequestPermissionProfile {
-                    network: Some(codex_protocol::models::NetworkPermissions {
-                        enabled: Some(true),
-                    }),
-                    ..RequestPermissionProfile::default()
-                },
-                scope: PermissionGrantScope::Turn,
-                strict_auto_review: false,
-            },
-        )
-        .await;
-
-    assert_eq!(
-        turn_context.granted_permissions(codex_exec_server::LOCAL_ENVIRONMENT_ID),
-        None
-    );
-}
-
-#[tokio::test]
 async fn record_granted_request_permissions_for_turn_uses_originating_turn() {
     let (session, turn_context) = make_session_and_context().await;
 
@@ -7772,7 +7744,7 @@ async fn request_permissions_emits_event_when_granular_policy_allows_requests() 
     assert_eq!(request.cwd, Some(turn_cwd.into()));
 
     session
-        .notify_request_permissions_response(&request.call_id, expected_response.clone())
+        .answer_permissions(request.reply_id.unwrap(), expected_response.clone())
         .await;
 
     let response = tokio::time::timeout(StdDuration::from_secs(1), handle)
@@ -7865,7 +7837,7 @@ async fn request_permissions_tool_resolves_legacy_paths_against_selected_environ
                 cancellation_token: CancellationToken::new(),
                 tracker,
                 call_id: call_id.into(),
-                tool_name: codex_tools::ToolName::plain("request_permissions"),
+                tool_name: codex_tools::ToolName::namespaced("permissions", "request_permissions"),
                 source: ToolCallSource::Direct,
                 native_call: None,
                 environments: Default::default(),
@@ -7908,8 +7880,8 @@ async fn request_permissions_tool_resolves_legacy_paths_against_selected_environ
     assert_eq!(request.permissions, expected_permissions);
 
     session
-        .notify_request_permissions_response(
-            &request.call_id,
+        .answer_permissions(
+            request.reply_id.unwrap(),
             codex_protocol::request_permissions::RequestPermissionsResponse {
                 permissions: request.permissions,
                 scope: PermissionGrantScope::Turn,
@@ -7952,7 +7924,7 @@ async fn request_permissions_tool_rejects_invalid_requests(
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
         call_id: "call-1".into(),
-        tool_name: codex_tools::ToolName::plain("request_permissions"),
+        tool_name: codex_tools::ToolName::namespaced("permissions", "request_permissions"),
         source: ToolCallSource::Direct,
         native_call: None,
         environments: Default::default(),
@@ -8053,8 +8025,8 @@ async fn request_permissions_response_materializes_session_cwd_grants_before_rec
         PathUri::try_from(request.cwd.clone().expect("request cwd")).expect("request cwd URI");
 
     session
-        .notify_request_permissions_response(
-            &request.call_id,
+        .answer_permissions(
+            request.reply_id.unwrap(),
             codex_protocol::request_permissions::RequestPermissionsResponse {
                 permissions: request.permissions,
                 scope: PermissionGrantScope::Session,

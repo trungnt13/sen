@@ -511,7 +511,7 @@ mod tests {
         };
 
         app.primary_session_configured = Some(primary_session.clone());
-        app.chat_widget.handle_thread_session(primary_session);
+        app.configure_test_session(primary_session);
 
         let session = app
             .session_state_for_thread_read(

@@ -201,7 +201,8 @@ impl App {
         self.pending_input_drain.is_none()
             && self.pending_thread_switch_resets == 0
             && (app_event_rx.is_empty()
-                || (!self.backtrack.revert_queued
+                || (!self.chat_widget.has_pending_submission()
+                    && !self.backtrack.revert_queued
                     && !self.config.features.enabled(Feature::TuiMultiBackend)
                     && !self.side_retention_enabled(tui)
                     && self
@@ -256,21 +257,17 @@ impl App {
     /// Recognizes queued requests before they become visible protected screens.
     pub(super) fn has_queued_startup_protected_request(&self) -> bool {
         self.startup_protected_input_boundary
-            && (self
-                .active_thread_id()
-                .and_then(|id| self.threads.thread_event_channels.get(&id))
-                .is_some_and(|channel| {
-                    // A bounded drain can leave ordinary notifications queued. Only protect
-                    // input for pending requests, or when their state cannot be inspected.
-                    !channel.receiver.is_empty()
-                        && channel.store.try_lock().map_or(/*default*/ true, |store| {
-                            store.side_parent_pending_status().is_some()
-                        })
-                })
-                || self
-                    .pending_primary_events
-                    .iter()
-                    .any(|event| matches!(event, ThreadBufferedEvent::Request(_))))
+            && (self.active_thread_channel().is_some_and(|channel| {
+                // A bounded drain can leave ordinary notifications queued. Only protect
+                // input for pending requests, or when their state cannot be inspected.
+                !channel.pending_events.is_empty()
+                    && channel.store.try_lock().map_or(/*default*/ true, |store| {
+                        store.side_parent_pending_status().is_some()
+                    })
+            }) || self
+                .pending_primary_events
+                .iter()
+                .any(|event| matches!(event, ThreadBufferedEvent::Request(_))))
     }
 
     /// Wait until visible and queued startup decisions cannot consume a delayed OSC response.
@@ -369,7 +366,7 @@ impl App {
         }
         let (app_event_tx, mut app_event_rx) = unbounded_channel();
         let saved_openings = super::sidebar_loading::Openings::default();
-        let app_event_tx = AppEventSender::new(app_event_tx);
+        let app_event_tx = AppEventSender::for_app(app_event_tx);
         if let Some(message) = project_config_warning(&config) {
             app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
                 history_cell::StartupWarningsCell::new(vec![message]),
@@ -1356,7 +1353,7 @@ See the Codex keymap documentation for supported actions and examples."
         }
         if Self::should_handle_active_thread_events(
             wait_for_initial_session_configured,
-            app.active_thread_rx().is_some(),
+            app.has_queued_thread_events(),
         ) && let Err(err) = app.drain_active_thread_events(tui, &mut app_server).await
         {
             return shutdown_on_startup_error(app_server, &mut other_backends, err).await;
@@ -1699,8 +1696,10 @@ See the Codex keymap documentation for supported actions and examples."
                 app.chat_widget
                     .recheck_statusline_input(backends.session_at(displayed_session))
                     .await;
-                let active_thread_id = app.active_thread_id();
                 let title_refresh = app.chat_widget.terminal_title_next_refresh;
+                let has_queued_thread_events = app.has_queued_thread_events();
+                let can_read_terminal =
+                    app.can_read_terminal_after_thread_switch(tui, &app_event_rx);
                 let control = select! {
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
@@ -1728,6 +1727,7 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     Some(event) = app.saved_openings.next_event(&mut app_event_rx) => {
                         let Some(event) = app.accept_backend_completion(event) else { continue };
+                        let Some(event) = app.route_thread_view_event(backends.session_at(displayed_session), event) else { continue };
                         if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()) } = &event
                             && *backend_id != displayed_owner
                             && let Some(slot) = backends.slot(*backend_id)
@@ -1849,22 +1849,16 @@ See the Codex keymap documentation for supported actions and examples."
                             Err(err) => break Err(err),
                         }
                     }
-                    active = async {
-                        if let Some(channel) = active_thread_id.and_then(|id| app.threads.thread_event_channels.get_mut(&id)) {
-                            channel.receiver.recv().await
-                        } else {
-                            None
-                        }
-                    }, if App::should_handle_active_thread_events(
+                    // Pop inside the selected branch so a competing draw or key
+                    // never consumes a queued event.
+                    () = std::future::ready(()), if App::should_handle_active_thread_events(
                         waiting_for_initial_session_configured,
-                        app.active_thread_rx().is_some()
+                        has_queued_thread_events
                     ) && !has_pending_app_events && !app.reconnect.offline => {
-                        if let Some(event) = active {
-                            if let Err(err) = app.handle_active_thread_event(tui, backends.session_at_mut(displayed_session), event).await {
-                                break Err(err);
-                            }
-                        } else {
-                            app.clear_active_thread().await;
+                        if let Some(event) = app.pop_active_thread_event()
+                            && let Err(err) = app.handle_active_thread_event(tui, backends.session_at_mut(displayed_session), event).await
+                        {
+                            break Err(err);
                         }
                         AppRunControl::Continue
                     }
@@ -1881,9 +1875,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 && !waiting_for_initial_session_configured
                                 && app_event_rx.is_empty()
                                 && !app.startup_pending_protected_request
-                                && app
-                                    .active_thread_rx()
-                                    .is_none_or(tokio::sync::mpsc::Receiver::is_empty)
+                                && !app.has_queued_thread_events()
                                 && !app.pending_primary_events.iter().any(|event| {
                                     matches!(event, ThreadBufferedEvent::Request(_))
                                 })

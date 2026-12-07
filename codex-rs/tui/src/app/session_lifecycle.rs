@@ -478,10 +478,11 @@ impl App {
                 ..
             }
         );
-        let replace_active = self.active_thread_id() == Some(thread_id)
-            && matches!(&prepared, PreparedAttachment::Live(_));
-        if replace_active {
+        if self.active_thread_id() == Some(thread_id)
+            && matches!(&prepared, PreparedAttachment::Live(_))
+        {
             // A new live attachment supersedes the old stream's close notification.
+            let _handoff = self.chat_widget.pause_input_for_resume_handoff();
             self.drain_outgoing_thread_events(app_server, Some(thread_id))
                 .await;
             self.save_active_thread_state().await;
@@ -489,9 +490,6 @@ impl App {
         let live = self
             .install_thread_attachment(app_server, thread_id, prepared, ChannelMode::ReplaceLive)
             .await;
-        if replace_active {
-            self.set_thread_active(thread_id, /*active*/ true).await;
-        }
         self.ensure_thread_channel(thread_id).archived = archived;
         Ok(live)
     }
@@ -661,13 +659,18 @@ impl App {
     /// This helper copies every known nickname/role from `AgentNavigationState` into the
     /// replacement widget so that replayed collab items render agent names immediately.
     pub(super) fn replace_chat_widget(&mut self, chat_widget: ChatWidget) {
-        self.replace_chat_widget_for_provider(chat_widget, /*thread_provider*/ None);
+        self.replace_chat_widget_for_provider(
+            chat_widget,
+            /*thread_provider*/ None,
+            self.active_thread_id(),
+        );
     }
 
     fn replace_chat_widget_for_provider(
         &mut self,
         mut chat_widget: ChatWidget,
         thread_provider: Option<&str>,
+        thread_id: Option<ThreadId>,
     ) {
         self.conversation_frame = Default::default();
         self.statusline_picker = None;
@@ -742,11 +745,10 @@ impl App {
         }
         chat_widget.restore_kill_buffer_snapshot(self.chat_widget.take_kill_buffer_snapshot());
         crate::markdown_render::preferences::init(chat_widget.local_settings.tui.rendering);
-        let mut previous = std::mem::replace(&mut self.chat_widget, chat_widget);
-        if previous.realtime_conversation_is_running() {
-            previous.park_voice();
-            self.background_voice = Some(Box::new(previous));
-        }
+        let previous = std::mem::replace(&mut self.chat_widget, chat_widget);
+        self.bind_thread_view(thread_id);
+        self.retire_widget(previous);
+        thread_links::defer_parent_input(&mut self.thread_views);
         self.refresh_agent_picker();
     }
 
@@ -896,23 +898,27 @@ impl App {
         let mut is_replay_only = mode != SelectionMode::Live;
         let mut attached_replay_only = mode == SelectionMode::ReplayOnly;
         let previous_thread_id = self.active_thread_id();
+        // A drained completion must leave queued commands with their source.
+        let handoff = self.chat_widget.pause_input_for_resume_handoff();
         // Notifications already routed to the active channel must reach the old
         // widget before its transcript state is transferred. Events routed after
         // deactivation are retained separately for that thread.
-        // A live same-thread replacement already drained its old receiver. On failed
+        // A live same-thread replacement already drained its old queue. On failed
         // reattachment leave a queued close to the normal shutdown/failover handler.
         if previous_thread_id != Some(thread_id) {
             self.drain_outgoing_thread_events(app_server, /*reattached*/ None)
                 .await;
         }
         self.save_active_thread_state().await;
-        self.bind_thread_view(/*thread_id*/ None);
-        let Some(mut snapshot) = self.activate_thread_for_replay(thread_id).await else {
+        drop(handoff);
+        self.thread_views.detach();
+        let Some(mut snapshot) = self.snapshot_for_replay(thread_id).await else {
             self.add_agents_overview_error(format!(
                 "Agent thread {thread_id} is no longer available."
             ));
             if let Some(previous_thread_id) = previous_thread_id {
                 self.activate_thread_channel(previous_thread_id).await;
+                self.chat_widget.maybe_send_next_queued_input();
             }
             return Ok(());
         };
@@ -926,9 +932,6 @@ impl App {
             )
             .await;
         if snapshot.inferred_session && !session_verified {
-            if let Some(channel) = self.threads.thread_event_channels.get_mut(&thread_id) {
-                channel.store.lock().await.active = false;
-            }
             if let Some(previous_thread_id) = previous_thread_id {
                 self.activate_thread_channel(previous_thread_id).await;
             }
@@ -981,8 +984,6 @@ impl App {
             .input_state
             .or(self.agents_overview.input_states.remove(&thread_id));
 
-        self.bind_thread_view(Some(thread_id));
-
         self.recap.note_focus_gained();
         self.recap = recap::RecapState::default();
 
@@ -993,7 +994,7 @@ impl App {
         self.recap.seed_from_progress(recap_progress, now);
         self.schedule_recap_check(thread_id, now);
 
-        // Draining the old receiver can queue history insertions and stream consolidation.
+        // Draining the previous thread’s events can queue history insertions and stream consolidation.
         // Park the transcript after those events and before the destination's reset and replay.
         if self.side_retention_enabled(tui)
             && self.pending_thread_switch_resets == 0
@@ -1005,14 +1006,7 @@ impl App {
                 .conversation_area(tui.terminal.last_known_screen_size.into())
                 .width;
             self.sync_owned_transcript(conversation_width);
-            let width = self.transcript_view.remaining_area().width.max(1);
-            let (stream, display) = self.chat_widget.take_side_display(width);
-            self.app_event_tx.send(AppEvent::ParkSideCompanion {
-                pair,
-                thread_id: old,
-                stream,
-                display,
-            });
+            self.queue_side_capture(pair, old);
         }
         if is_replay_only && let Some(session) = snapshot.session.as_mut() {
             session.read_only_history = true;
@@ -1118,11 +1112,14 @@ impl App {
         let preserve_screen = retain_side_view
             && (docked_resume
                 || side_parent(thread_id).is_some_and(|parent| {
-                    self.chat_widget.thread_id().and_then(side_parent) == Some(parent)
+                    self.current_displayed_thread_id().and_then(side_parent) == Some(parent)
                 }));
         let scrollback_side_switch = self.scrollback_side_chats_enabled()
             && (side_parent(thread_id).is_some()
-                || self.chat_widget.thread_id().and_then(side_parent).is_some());
+                || self
+                    .current_displayed_thread_id()
+                    .and_then(side_parent)
+                    .is_some());
         self.startup_protected_input_boundary |= docked_resume;
         let mut init = self.chatwidget_init_for_forked_or_resumed_thread(
             tui, config, /*initial_user_message*/ None,
@@ -1143,6 +1140,7 @@ impl App {
                 .session
                 .as_ref()
                 .map(|session| session.model_provider_id.as_str()),
+            Some(thread_id),
         );
         if let Some(frame) = presented {
             self.conversation_frame = frame;
@@ -1316,7 +1314,7 @@ impl App {
         self.threads.pending_server_profiles.clear();
         self.threads.overview.activity.clear();
         self.threads.agent_navigation.clear();
-        self.bind_thread_view(/*thread_id*/ None);
+        self.thread_views.detach();
         self.primary_thread_id = None;
         self.last_subagent_backfill_attempt = None;
         self.primary_session_configured = None;
@@ -1398,6 +1396,7 @@ impl App {
                         server_request_thread_id(request) == Some(thread_id)
                     }
                     ThreadBufferedEvent::HistoryEntryResponse(_)
+                    | ThreadBufferedEvent::InterruptFailure(_)
                     | ThreadBufferedEvent::FeedbackSubmission(_) => true,
                 });
                 let previous_pending =
@@ -1934,9 +1933,7 @@ impl App {
     ) {
         // Keep queued follow-ups with the departing widget.
         self.chat_widget.set_thread_switch_pending(/*pending*/ true);
-        while let Some(receiver) = self.active_thread_rx_mut()
-            && let Ok(event) = receiver.try_recv()
-        {
+        while let Some(event) = self.pop_active_thread_event() {
             if let Some(id) = reattached
                 && self.pending_shutdown_exit_thread_id != Some(id)
                 && let ThreadBufferedEvent::Notification(notification) = &event
@@ -2050,6 +2047,7 @@ impl App {
         self.replace_chat_widget_for_provider(
             ChatWidget::new_with_app_event(init),
             Some(&started.session.model_provider_id),
+            /*thread_id*/ None,
         );
         if matches!(
             presentation,
@@ -2334,8 +2332,13 @@ impl App {
         let _handoff = self
             .prepare_resume_handoff(tui, app_server, handoff)
             .await?;
-        self.activate_prepared_session_after_clear(tui, app_server, prepared, origin)
-            .await
+        crate::boxed_future!(self.activate_prepared_session_after_clear(
+            tui,
+            app_server,
+            prepared,
+            ResumeOrigin::Manual
+        ))
+        .await
     }
 
     pub(super) async fn prepare_resume_handoff(

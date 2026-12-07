@@ -502,6 +502,7 @@ mod thread_processor_behavior_tests {
         let active_turn = Turn {
             token_usage: None,
             id: "live-turn".to_string(),
+            client_turn_id: None,
             root_turn_id: None,
             items: vec![ThreadItem::untimed(ThreadItemPayload::UserMessage {
                 id: "live-user-message".to_string(),
