@@ -45,7 +45,10 @@ function errorCode(error) {
   if (error?.code === "ERR_STREAM_PREMATURE_CLOSE" || message === "ERR_STREAM_PREMATURE_CLOSE" ||
       message === "[unknown] Premature close" || message === "Premature close" ||
       message === "Stream ended without turnEnded — connection likely dropped mid-stream") return "response_stream_closed";
-  if (error?.name === "NetworkError" || error?.name === "TimeoutError") return "network";
+  if (["connection_stalled", "unavailable", "deadline_exceeded", "ECONNRESET"].includes(error?.code) ||
+      message === "[aborted] read ECONNRESET" || message === "read ECONNRESET" ||
+      error?.name === "NetworkError" || error?.name === "TimeoutError" ||
+      (error?.name === "RetriableError" && error.isTransport === true)) return "network";
   return "sdk_error";
 }
 
@@ -125,14 +128,10 @@ async function toolDefinitions(activeTurn) {
           const result = await request("/call", { name, arguments: args },
             activeTurn.stop.signal);
           if (!Array.isArray(result.content)) throw new Rejection("tool_boundary");
-          const isError = result.isError === true;
-          if (isError && !result.notDispatched) {
-            result.content.unshift({ type: "text", text: "ASM tool failed. Do not retry an uncertain operation." });
-          }
           if (result.mailBatch === true) activeTurn.receivedMailBatches++;
-          return { content: result.content, isError };
+          return { content: result.content, isError: result.isError === true };
         } catch {
-          throw new Error("ASM tool result unavailable; its outcome may be unknown. Do not retry automatically.");
+          throw new Error("ASM tool result unavailable; the action may already have taken effect.");
         }
       },
     }];
@@ -401,7 +400,7 @@ async function init(frame) {
   const options = {
     apiKey, model: selection, tools: ["mcp"], mcpServers: {},
     local: {
-      cwd, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: false,
+      cwd, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: true,
       store: durableSession?.store ?? new sdk.JsonlLocalAgentStore(join(frame.bridgeDirectory, "sdk-store")),
     },
   };
@@ -552,8 +551,6 @@ async function prompt(frame, turn) {
         "Use direct_tool only when the task requires a named direct-only tool that exec does not expose.\n" +
         "ASM supplied base instructions (not the user's message); JSON data follows:\n" +
         JSON.stringify({ role: "developer", text: baseInstructions }) + "\nEnd of ASM supplied base instructions.");
-      firstPrompt = false;
-      baseInstructions = undefined;
     }
     for (const block of frame.blocks) {
       if (block.type === "text") text.push(block.text);
@@ -595,6 +592,10 @@ async function prompt(frame, turn) {
         response.status = "error";
         response.code = errorCode(error);
       }
+    }
+    if (response.status === "finished") {
+      firstPrompt = false;
+      baseInstructions = undefined;
     }
     emit(response);
   } catch (error) {

@@ -58,6 +58,21 @@ impl std::fmt::Display for CursorEffortRejected {
 
 impl std::error::Error for CursorEffortRejected {}
 
+/// How an interrupted Cursor transport can replay the prompt after the tool bridge drains.
+#[derive(Clone, Copy, Debug)]
+pub enum CursorReplay {
+    Warm,
+    RestartHelper,
+}
+
+impl std::fmt::Display for CursorReplay {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Cursor transport failed")
+    }
+}
+
+impl std::error::Error for CursorReplay {}
+
 pub struct CursorRuntime {
     process: ExternalProcess,
     ready: Ready,
@@ -300,6 +315,21 @@ impl CursorRuntime {
                     .and(cancelled)
                     .map(|result| turn_outcome(result, /*interrupted*/ true))
             }
+            Err(error)
+                if !cancel.is_cancelled()
+                    && cursor_transport_failed(&error)
+                    && error
+                        .downcast_ref::<NativeRunFailed>()
+                        .is_some_and(|failure| {
+                            run_id
+                                .as_deref()
+                                .is_some_and(|id| failure.result()["uuid"] == id)
+                        }) =>
+            {
+                // The SDK finished the run; the caller must drain its callbacks before replaying.
+                self.usable = true;
+                Err(error.context(CursorReplay::Warm))
+            }
             Err(error) => Err(self.stop_after_failure(error, &cancel).await),
         };
         guard.armed = false;
@@ -324,8 +354,12 @@ impl CursorRuntime {
         } else {
             None
         };
+        let replay = self.durable && (closed_by_helper || cursor_transport_failed(&error));
         // A failed submission may leave an incomplete line; cancel is not reliable.
         match (status, self.process.terminate().await) {
+            (_, Ok(())) if replay && !cancel.is_cancelled() => {
+                error.context(CursorReplay::RestartHelper)
+            }
             (Some(status), Ok(())) => {
                 error.context(format!("Cursor SDK helper exited unexpectedly ({status})"))
             }
@@ -351,6 +385,17 @@ impl CursorRuntime {
             birth: self.process.birth,
         }
     }
+}
+
+fn cursor_transport_failed(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<NativeRunFailed>()
+        .is_some_and(|failure| {
+            matches!(
+                failure.result()["code"].as_str(),
+                Some("network" | "response_stream_closed")
+            )
+        })
 }
 
 impl Ready {
