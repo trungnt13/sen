@@ -248,9 +248,8 @@ async fn cold_side_capture_includes_earlier_callbacks_and_pages_only_from_its_ow
         .insert(child, SideThreadState::new(parent));
     app.bind_thread_view(Some(parent));
     let sender = app.chat_widget.event_sender().clone();
-    let mut later =
+    let later =
         history_cell::AgentMarkdownCell::new("later reply".into(), app.config.cwd.as_path());
-    later.completed_item_id = Some("later".into());
     app.transcript_cells.push(Arc::new(later));
     sender.send(row("earlier callback"));
     let mut command = crate::exec_cell::new_active_exec_command(

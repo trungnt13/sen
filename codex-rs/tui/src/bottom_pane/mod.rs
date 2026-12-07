@@ -2573,6 +2573,7 @@ impl BottomPane {
             .flush_pending_input_with_shell_prefix(ShellPrefixHandling::Literal);
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     pub(crate) fn attach_images(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         if !self.has_active_view() {
             self.composer.attach_images(paths);
