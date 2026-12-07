@@ -392,12 +392,12 @@ impl RingBuffer {
         if data.len() >= self.max {
             self.buf.clear();
             let start = data.len() - self.max;
-            self.buf.extend(data[start..].iter().copied());
+            self.buf.extend(&data[start..]);
             return;
         }
 
         self.buf.retain_back(self.max - data.len());
-        self.buf.extend(data.iter().copied());
+        self.buf.extend(data);
     }
 
     fn snapshot_bytes(&self) -> Vec<u8> {
