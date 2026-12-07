@@ -187,7 +187,7 @@ pub(crate) fn project_native_side(
     history: &InitialHistory,
     history_mode: ThreadHistoryMode,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    const BUDGET: usize = 2 * 1024;
+    const BUDGET: usize = 8 * 1024;
     let completed = history
         .get_rollout_items()
         .iter()
