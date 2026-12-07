@@ -22,7 +22,7 @@ use codex_config::LoaderOverrides;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::built_in_model_providers;
-use codex_model_provider_info::catalog_model_provider_defaults;
+use codex_model_provider_info::bundled_model_provider_defaults;
 use codex_model_provider_info::is_removed_cloud_provider_id;
 use codex_model_provider_info::uses_builtin_auth;
 use std::collections::HashMap;
@@ -117,7 +117,7 @@ fn provider_edits(
             .or_else(|| effective.get("model_provider")?.as_str());
         allocate_custom_id(name, |id| {
             builtins.contains_key(id)
-                || catalog_model_provider_defaults().contains_key(id)
+                || bundled_model_provider_defaults().contains_key(id)
                 || configured.is_some_and(|table| table.get(id).is_some())
                 || default_id == Some(id)
         })

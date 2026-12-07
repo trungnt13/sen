@@ -1,7 +1,7 @@
 use super::Config;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
-use codex_model_provider_info::catalog_model_provider_defaults;
+use codex_models_manager::provider_has_model_bindings;
 use std::io;
 
 /// Resolved execution target for a subagent model selection.
@@ -53,7 +53,7 @@ impl Config {
     /// OpenAI keeps a global catalog even when a model binds to it.
     pub fn has_bound_model_catalog(&self, provider: &str) -> bool {
         provider != OPENAI_PROVIDER_ID
-            && (catalog_model_provider_defaults().contains_key(provider)
+            && (provider_has_model_bindings(provider)
                 || self.external_models.provider_has_model_bindings(provider))
     }
 

@@ -579,6 +579,9 @@ impl ModelProvider for ConfiguredModelProvider {
             return false;
         };
         *status == http::StatusCode::UNAUTHORIZED
+            // Refreshing the login cannot recover a rejected provider key.
+            && self.info.env_key.is_none()
+            && self.info.experimental_bearer_token.is_none()
             && (self.runtime_auth.is_none()
                 || !codex_protocol::error::is_runtime_auth_denial(
                     *status,

@@ -254,7 +254,6 @@ use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerSource;
 use codex_config::types::McpServerConfig;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_model_provider_info::catalog_model_provider_defaults;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -838,7 +837,7 @@ impl Session {
         } else if config.model.is_none()
             && config.model_catalog.is_none()
             && config.model_provider.model_catalog_url.is_none()
-            && catalog_model_provider_defaults().contains_key(config.model_provider_id.as_str())
+            && codex_models_manager::provider_has_model_bindings(&config.model_provider_id)
         {
             config
                 .external_models
