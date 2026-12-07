@@ -435,6 +435,166 @@
       "context_window": 372000
     },
     {
+      "slug": "cursor-agent/gpt-6.2-sol",
+      "tool_mode": "code_mode_only",
+      "display_name": "GPT-6.2 Sol · Cursor",
+      "description": "Runs through the Cursor SDK with SEN tools and permissions.",
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        },
+        {
+          "effort": "xhigh",
+          "description": "Extra-high native reasoning effort"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 115,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": ["clock_on_demand"],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true
+    },
+    {
+      "slug": "cursor-agent/gpt-6.2-astra",
+      "tool_mode": "code_mode_only",
+      "display_name": "GPT-6.2 Astra · Cursor",
+      "description": "Runs through the Cursor SDK with SEN tools and permissions.",
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        },
+        {
+          "effort": "xhigh",
+          "description": "Extra-high native reasoning effort"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 116,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": ["clock_on_demand"],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true
+    },
+    {
+      "slug": "cursor-agent/gpt-6.1-terra",
+      "tool_mode": "code_mode_only",
+      "display_name": "GPT-6.1 Terra · Cursor",
+      "description": "Runs through the Cursor SDK with SEN tools and permissions.",
+      "default_reasoning_level": "medium",
+      "supported_reasoning_levels": [
+        {
+          "effort": "none",
+          "description": "Disable native reasoning"
+        },
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        },
+        {
+          "effort": "xhigh",
+          "description": "Extra-high native reasoning effort"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 117,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": ["clock_on_demand"],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true
+    },
+    {
       "slug": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
       "display_name": "DS V4.1 Flash · Fireworks",
       "description": "Uses the configured Fireworks provider with SEN tools.",
