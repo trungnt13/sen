@@ -70,7 +70,7 @@ use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTaskResult;
 
-/// Marks a recognized saved Side and identifies the parent for bounded lookups.
+/// Identifies a recognized native Side's parent for bounded lookups.
 pub(crate) struct NativeSideParent(pub(crate) ThreadId);
 
 /// Bootstrap instructions can be saved before a native process has accepted any input.
@@ -447,13 +447,29 @@ async fn run_conversation(
         if let Some(runtime) = lease.runtime.as_mut()
             && runtime.foreground_idle
             && !runtime.checkpoint.in_flight
-            && matches!(runtime.linkage, Linkage::Saved)
             && match &mut runtime.runtime {
-                RuntimeProcess::Cursor(process) => process.has_exited()?,
+                RuntimeProcess::Cursor(process) => {
+                    matches!(runtime.linkage, Linkage::Saved) && process.has_exited()?
+                }
                 RuntimeProcess::Agy(process) => {
-                    runtime.checkpoint.model != settings.model_info.slug
-                        || runtime.checkpoint.effort != effort
-                        || process.has_exited()?
+                    let settings_changed = runtime.checkpoint.model != settings.model_info.slug
+                        || runtime.checkpoint.effort != effort;
+                    match runtime.linkage {
+                        Linkage::Saved => settings_changed || process.has_exited()?,
+                        Linkage::Temporary => {
+                            anyhow::ensure!(
+                                !process.has_exited()?,
+                                "The temporary Antigravity session ended; open a new Side chat"
+                            );
+                            if settings_changed {
+                                return Err(NativePromptRejected(anyhow::anyhow!(
+                                    "Temporary Antigravity Side chats keep their starting model and effort; restore those settings or open a new Side chat"
+                                ))
+                                .into());
+                            }
+                            false
+                        }
+                    }
                 }
                 RuntimeProcess::Claude(_) => false,
             }
@@ -995,7 +1011,11 @@ async fn run_conversation(
             runtime.checkpoint.input_prefix = input_prefix(&messages)?;
         }
         drop(messages);
-        let warn_agy = agy && !runtime.checkpoint_path.try_exists()?;
+        let warn_agy = agy
+            && match runtime.linkage {
+                Linkage::Saved => !runtime.checkpoint_path.try_exists()?,
+                Linkage::Temporary => !needs_binding,
+            };
         runtime.foreground_idle = false;
         runtime.checkpoint.in_flight = true;
         runtime.checkpoint.fork_point = None;

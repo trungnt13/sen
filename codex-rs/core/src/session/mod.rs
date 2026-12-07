@@ -1123,8 +1123,11 @@ impl Session {
             .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
         let uses_native_runtime = native_runtime.is_some();
+        let native_side = thread_extension_init
+            .get::<crate::external_runtime::NativeSideParent>()
+            .is_some();
         if native_runtime == Some(NativeRuntime::Agy)
-            && (config.ephemeral
+            && ((config.ephemeral && !native_side)
                 || isolation == codex_extension_api::SessionIsolation::Isolated
                 || thread_extension_init
                     .get::<crate::McpServersDisabled>()
@@ -1132,7 +1135,7 @@ impl Session {
                 || config.multi_agent_v2.disable_native_tools)
         {
             return Err(CodexErr::InvalidRequest(
-                "Antigravity needs a saved Full Access chat with native tools enabled".into(),
+                "Antigravity needs a Full Access chat with native tools enabled; only Side forks may be temporary".into(),
             ));
         }
         if uses_native_runtime
@@ -1161,9 +1164,7 @@ impl Session {
             (&conversation_history, config.model.as_deref())
             && native_runtime == Some(codex_protocol::openai_models::NativeRuntime::CursorAgent)
         {
-            let allow_unstarted_side = thread_extension_init
-                .get::<crate::external_runtime::NativeSideParent>()
-                .is_some()
+            let allow_unstarted_side = native_side
                 && crate::external_runtime::has_prior_native_input(
                     resumed.history.iter().filter_map(|item| match item {
                         RolloutItem::ResponseItem(envelope)

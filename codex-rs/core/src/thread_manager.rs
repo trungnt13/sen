@@ -2100,13 +2100,6 @@ impl ThreadManager {
             .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
         let native_side = native_target.is_some() && is_side_source(options.thread_source.as_ref());
-        if native_side
-            && (options.config.ephemeral
-                || !options.attached_thread
-                || !matches!(fork_persistence, ForkPersistence::Referenced { .. }))
-        {
-            return Err(native_side_requires_attachment());
-        }
         let portable = native_source.is_some()
             || native_target.is_some()
             || source_provider != Some(options.config.model_provider_id.as_str());
@@ -2948,12 +2941,8 @@ impl ThreadManagerState {
             let parent = match &initial_history {
                 InitialHistory::Resumed(_) => initial_history
                     .get_session_meta()
-                    .filter(|meta| meta.attached_thread)
                     .and_then(|meta| meta.forked_from_id),
-                _ if attached_thread && !config.ephemeral => {
-                    Some(forked_from_thread_id.ok_or_else(native_side_requires_attachment)?)
-                }
-                _ => return Err(native_side_requires_attachment()),
+                _ => forked_from_thread_id,
             };
             if let Some(parent) = parent {
                 thread_extension_init.insert(crate::external_runtime::NativeSideParent(parent));
@@ -2966,6 +2955,7 @@ impl ThreadManagerState {
         }
         if native_runtime == Some(NativeRuntime::CursorAgent)
             && config.ephemeral
+            && !side
             && matches!(initial_history, InitialHistory::Forked(_))
         {
             return Err(CodexErr::InvalidRequest(
@@ -2973,7 +2963,11 @@ impl ThreadManagerState {
             ));
         }
         if side && native_runtime == Some(NativeRuntime::ClaudeCode) {
-            let policy = SideConversationPolicy::Attached;
+            let policy = if config.ephemeral {
+                SideConversationPolicy::Temporary
+            } else {
+                SideConversationPolicy::Attached
+            };
             let policy_text = policy.instructions(/*existing*/ None);
             if !config
                 .developer_instructions
@@ -3775,12 +3769,6 @@ fn is_side_source(source: Option<&ThreadSource>) -> bool {
     matches!(
         source.map(ThreadSource::as_str),
         Some(ThreadSource::TUI_SIDE_CHAT_SOURCE | ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)
-    )
-}
-
-fn native_side_requires_attachment() -> CodexErr {
-    CodexErr::InvalidRequest(
-        "Native Side conversations require a saved attachment to a paginated main chat; open Side in the workspace view or start a separate main chat".into(),
     )
 }
 

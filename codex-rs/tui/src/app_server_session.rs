@@ -1608,9 +1608,9 @@ impl AppServerSession {
             view.remember_task_tool_thread(parent);
         }
         async move {
-            let attachment_required = config.model.as_deref().is_some_and(is_native_runtime_model);
+            let native_side = config.model.as_deref().is_some_and(is_native_runtime_model);
             let mut storage = SideChatStorage::Temporary;
-            if (attachment_required || preferred_storage == SideChatStorage::Attached)
+            if (native_side || preferred_storage == SideChatStorage::Attached)
                 && view.attached_side_chat_query(parent).await?.is_some()
                 && {
                     let thread = view.thread_read(parent, /*include_turns*/ false).await?;
@@ -1619,10 +1619,6 @@ impl AppServerSession {
             {
                 storage = SideChatStorage::Attached;
             }
-            color_eyre::eyre::ensure!(
-                !attachment_required || storage == SideChatStorage::Attached,
-                "Native runtime Side conversations require a saved parent and a backend that supports attached Side chats."
-            );
             let fork = view
                 .fork_side_thread(
                     &settings,
@@ -1638,11 +1634,6 @@ impl AppServerSession {
                     if storage == SideChatStorage::Attached
                         && side_chat_history::is_attached_thread_store_unsupported(&err) =>
                 {
-                    if attachment_required {
-                        return Err(err.wrap_err(
-                            "This backend cannot save an attached Side chat for a native runtime model",
-                        ));
-                    }
                     storage = SideChatStorage::Temporary;
                     view.fork_side_thread(
                         &settings,
