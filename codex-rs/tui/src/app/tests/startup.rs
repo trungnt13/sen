@@ -1370,7 +1370,7 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
             can_accept_direct_input: None,
             thread_source: None,
             agent_nickname: Some("Robie".to_string()),
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("observer".to_string()),
             git_info: None,
             name: Some("notification title".to_string()),
             turns: Vec::new(),
@@ -1402,7 +1402,7 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
         app.threads.agent_navigation.get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("observer".to_string()),
             agent_path: None,
             is_running: false,
             is_closed: false,

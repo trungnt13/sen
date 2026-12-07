@@ -337,7 +337,7 @@ async fn spawn_agent_limit_failure_emits_bounded_metric() {
 }
 
 #[tokio::test]
-async fn spawn_agent_uses_explorer_role_and_preserves_approval_policy() {
+async fn spawn_agent_uses_worker_role_and_preserves_approval_policy() {
     #[derive(Debug, Deserialize)]
     struct SpawnAgentResult {
         task_name: String,
@@ -375,7 +375,7 @@ async fn spawn_agent_uses_explorer_role_and_preserves_approval_policy() {
         "spawn_agent",
         function_payload(json!({"task_name": "worker", "fork_turns": "none",
             "message": "inspect this repo",
-            "agent_type": "explorer"
+            "agent_type": "worker"
         })),
     );
     let settings = Arc::make_mut(
@@ -489,7 +489,7 @@ async fn multi_agent_v2_spawn_fork_turns_all_applies_agent_type_override(fork_tu
 
     for (task_name, agent_type) in [
         ("reviewer_child", Some(role_name.as_str())),
-        ("explorer_child", Some("explorer")),
+        ("worker_child", Some("worker")),
         ("unnamed_child", None),
     ] {
         let prior_ops = manager.captured_ops().len();

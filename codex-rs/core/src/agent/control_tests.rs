@@ -4697,7 +4697,7 @@ async fn spawn_child_completion_notifies_parent_history() {
                 depth: 1,
                 agent_path: None,
                 agent_nickname: None,
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("worker".to_string()),
             })),
         )
         .await
@@ -4739,7 +4739,7 @@ async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
                 depth: 1,
                 agent_path: Some(worker_path.clone()),
                 agent_nickname: None,
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("worker".to_string()),
             })),
         )
         .await
@@ -4755,7 +4755,7 @@ async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
                 depth: 2,
                 agent_path: Some(tester_path.clone()),
                 agent_nickname: None,
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("worker".to_string()),
             })),
         )
         .await
@@ -4869,7 +4869,7 @@ async fn multi_agent_v2_completion_queues_message_for_direct_parent() {
             depth: 2,
             agent_path: Some(tester_path.clone()),
             agent_nickname: None,
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("worker".to_string()),
         })),
         tester_path.to_string(),
         Some(tester_path.clone()),
@@ -4955,7 +4955,7 @@ async fn completion_watcher_notifies_parent_when_child_is_missing() {
             depth: 1,
             agent_path: None,
             agent_nickname: None,
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("worker".to_string()),
         })),
         child_thread_id.to_string(),
         /*child_agent_path*/ None,
@@ -4990,7 +4990,7 @@ async fn completion_watcher_does_not_hide_tree_shutdown_failure() {
             depth: 1,
             agent_path: None,
             agent_nickname: None,
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("worker".to_string()),
         })),
         child_thread_id.to_string(),
         /*child_agent_path*/ None,
@@ -5026,7 +5026,7 @@ async fn spawn_thread_subagent_gets_random_nickname_in_session_source() {
                 depth: 1,
                 agent_path: None,
                 agent_nickname: None,
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("worker".to_string()),
             })),
         )
         .await
@@ -5052,7 +5052,7 @@ async fn spawn_thread_subagent_gets_random_nickname_in_session_source() {
     assert_eq!(seen_parent_thread_id, parent_thread_id);
     assert_eq!(depth, 1);
     assert!(agent_nickname.is_some());
-    assert_eq!(agent_role, Some("explorer".to_string()));
+    assert_eq!(agent_role, Some("worker".to_string()));
 }
 
 #[tokio::test]
@@ -5080,7 +5080,7 @@ async fn spawn_thread_subagents_persist_parent_originator_across_new_and_full_fo
                 depth: 1,
                 agent_path: None,
                 agent_nickname: None,
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("worker".to_string()),
             })),
         )
         .await
@@ -5104,7 +5104,7 @@ async fn spawn_thread_subagents_persist_parent_originator_across_new_and_full_fo
                 depth: 1,
                 agent_path: None,
                 agent_nickname: None,
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("worker".to_string()),
             }),
             SpawnAgentOptions {
                 fork_parent_spawn_call_id: Some("spawn-call-full-history".to_string()),
@@ -5596,7 +5596,7 @@ async fn list_agent_subtree_thread_ids_finds_live_descendants_of_unloaded_root()
                 depth: 1,
                 agent_path: None,
                 agent_nickname: None,
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("worker".to_string()),
             })),
         )
         .await

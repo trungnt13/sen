@@ -473,36 +473,14 @@ mod built_in {
                     },
                 ),
                 (
-                    "explorer".to_string(),
-                    AgentRoleConfig {
-                        description: Some(
-                            r#"Use `explorer` for specific codebase questions.
-Explorers are fast and authoritative.
-They must be used to ask specific, well-scoped questions on the codebase.
-Rules:
-- In order to avoid redundant work, you should avoid exploring the same problem that explorers have already covered. Typically, you should trust the explorer results without additional verification. You are still allowed to inspect the code yourself to gain the needed context!
-- You are encouraged to spawn up multiple explorers in parallel when you have multiple distinct questions to ask about the codebase that can be answered independently. This allows you to get more information faster without waiting for one question to finish before asking the next. While waiting for the explorer results, you can continue working on other local tasks that do not depend on those results. This parallelism is a key advantage of delegation, so use it whenever you have multiple questions to ask.
-- Reuse existing explorers for related questions."#
-                                .to_string(),
-                        ),
-                        config_file: Some("explorer.toml".to_string().parse().unwrap_or_default()),
-                        nickname_candidates: None,
-                        fork_turns: None,
-                    },
-                ),
-                (
                     "worker".to_string(),
                     AgentRoleConfig {
                         description: Some(
-                            r#"Use for execution and production work.
-Typical tasks:
-- Implement part of a feature
-- Fix tests or bugs
-- Split large refactors into independent chunks
-Rules:
-- Assign each worker explicit task and file/module ownership.
-- Tell workers they share the codebase: preserve others’ edits and adapt to concurrent changes.
-- Identify shared prerequisites before parallel implementation; assign each one owner. If overlap emerges, coordinate ownership before continuing overlapping work; continue independent work meanwhile."#
+                            r#"Use `worker` for codebase investigation, implementation, or both.
+
+- Investigation: Ask a specific, bounded question. If you only want findings, say “report findings; don’t edit files.” Reuse the same worker for related questions or follow-up implementation when its context is useful.
+- Implementation: State the outcome and which files or modules the worker owns. Preserve concurrent edits. Give each shared prerequisite one owner, and coordinate overlapping edits before proceeding.
+- Parallel work: Delegate independent tasks in parallel when useful. Build on existing findings instead of repeating the same investigation."#
                                 .to_string(),
                         ),
                         config_file: None,
@@ -535,10 +513,8 @@ Rules:
 
     /// Resolves a built-in role `config_file` path to embedded content.
     pub(super) fn config_file_contents(path: &Path) -> Option<&'static str> {
-        const EXPLORER: &str = include_str!("../../assets/agent/builtins/explorer.toml");
         const AWAITER: &str = include_str!("../../assets/agent/builtins/awaiter.toml");
         match path.to_str()? {
-            "explorer.toml" => Some(EXPLORER),
             "awaiter.toml" => Some(AWAITER),
             _ => None,
         }

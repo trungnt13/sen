@@ -598,7 +598,7 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
                 depth: 1,
                 agent_path: None,
                 agent_nickname: Some("Kepler".into()),
-                agent_role: Some("explorer".into()),
+                agent_role: Some("observer".into()),
             }),
             root.into(),
             root,
@@ -689,19 +689,19 @@ async fn collab_history_resolves_replayed_and_live_names_in_background() -> Resu
     };
     let transcript = text(app.render_transcript_lines_for_reflow(/*width*/ 80).lines);
     insta::assert_snapshot!(transcript, @r"
-    • Spawned Kepler [explorer]
+    • Spawned Kepler [observer]
 
-    • Waiting for Kepler [explorer]
+    • Waiting for Kepler [observer]
     ");
     let parked_lines = app.threads.side_companions[&parked_id]
         .cells
         .iter()
         .flat_map(|cell| cell.transcript_hyperlink_lines(/*width*/ 80))
         .collect();
-    assert_eq!(text(parked_lines).trim(), "• Spawned Kepler [explorer]");
+    assert_eq!(text(parked_lines).trim(), "• Spawned Kepler [observer]");
     assert_eq!(
         text(tui.pending_history_lines_for_test()),
-        format!("• Spawned {receiver_thread_id}\n\n• Waiting for Kepler [explorer]")
+        format!("• Spawned {receiver_thread_id}\n\n• Waiting for Kepler [observer]")
     );
     server.shutdown().await?;
     Ok(())

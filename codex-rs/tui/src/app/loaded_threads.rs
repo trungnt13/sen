@@ -212,10 +212,10 @@ mod tests {
 
         let mut child = test_thread(
             child_thread_id,
-            thread_spawn_source(primary_thread_id, /*depth*/ 1, "Scout", "explorer"),
+            thread_spawn_source(primary_thread_id, /*depth*/ 1, "Scout", "observer"),
         );
         child.agent_nickname = Some("Scout".to_string());
-        child.agent_role = Some("explorer".to_string());
+        child.agent_role = Some("observer".to_string());
         child.model = Some("gpt-6-sol".to_string());
         child.reasoning_effort = Some(ReasoningEffort::High);
         child.can_accept_direct_input = Some(true);
@@ -253,7 +253,7 @@ mod tests {
                     blocks_direct_input: false,
                     thread_id: child_thread_id,
                     agent_nickname: Some("Scout".to_string()),
-                    agent_role: Some("explorer".to_string()),
+                    agent_role: Some("observer".to_string()),
                     agent_path: None,
                     model: Some("gpt-6-sol".to_string()),
                     reasoning_effort: Some(ReasoningEffort::High),

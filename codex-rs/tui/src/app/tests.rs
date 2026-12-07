@@ -2356,7 +2356,7 @@ async fn archived_untracked_threads_do_not_appear_in_agent_picker() -> Result<()
     let unloaded = ThreadId::new();
     let metadata = crate::multi_agents::AgentMetadata {
         agent_nickname: Some("Kepler".into()),
-        agent_role: Some("explorer".into()),
+        agent_role: Some("observer".into()),
     };
     let request_id = app
         .threads
@@ -2462,7 +2462,7 @@ async fn open_agent_picker_preserves_cached_metadata_for_replay_threads() -> Res
     app.threads.agent_navigation.upsert(
         thread_id,
         Some("Robie".to_string()),
-        Some("explorer".to_string()),
+        Some("observer".to_string()),
         /*is_closed*/ true,
     );
 
@@ -2476,7 +2476,7 @@ async fn open_agent_picker_preserves_cached_metadata_for_replay_threads() -> Res
         app.threads.agent_navigation.get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("observer".to_string()),
             agent_path: None,
             is_running: false,
             is_closed: true,
@@ -2804,7 +2804,7 @@ async fn open_agent_picker_marks_terminal_read_errors_closed() -> Result<()> {
     app.threads.agent_navigation.upsert(
         thread_id,
         Some("Robie".to_string()),
-        Some("explorer".to_string()),
+        Some("observer".to_string()),
         /*is_closed*/ false,
     );
 
@@ -2814,7 +2814,7 @@ async fn open_agent_picker_marks_terminal_read_errors_closed() -> Result<()> {
         app.threads.agent_navigation.get(&thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("observer".to_string()),
             agent_path: None,
             is_running: false,
             is_closed: true,
@@ -6623,14 +6623,14 @@ async fn refresh_pending_thread_approvals_only_lists_inactive_threads() {
     app.threads.agent_navigation.upsert(
         agent_thread_id,
         Some("Robie".to_string()),
-        Some("explorer".to_string()),
+        Some("observer".to_string()),
         /*is_closed*/ false,
     );
 
     app.refresh_pending_thread_approvals().await;
     assert_eq!(
         app.chat_widget.pending_thread_approvals(),
-        &["Robie [explorer]".to_string()]
+        &["Robie [observer]".to_string()]
     );
 
     app.bind_thread_view(Some(agent_thread_id));
@@ -6667,7 +6667,7 @@ async fn inactive_thread_approval_bubbles_into_active_view() -> Result<()> {
     app.threads.agent_navigation.upsert(
         agent_thread_id,
         Some("Robie".to_string()),
-        Some("explorer".to_string()),
+        Some("observer".to_string()),
         /*is_closed*/ false,
     );
 
@@ -6685,7 +6685,7 @@ async fn inactive_thread_approval_bubbles_into_active_view() -> Result<()> {
     assert_eq!(app.chat_widget.has_active_view(), true);
     assert_eq!(
         app.chat_widget.pending_thread_approvals(),
-        &["Robie [explorer]".to_string()]
+        &["Robie [observer]".to_string()]
     );
 
     Ok(())
@@ -6856,7 +6856,7 @@ async fn side_defers_subagent_approval_overlay_until_side_exits() -> Result<()> 
     app.threads.agent_navigation.upsert(
         agent_thread_id,
         Some("Robie".to_string()),
-        Some("explorer".to_string()),
+        Some("observer".to_string()),
         /*is_closed*/ false,
     );
 
@@ -6888,7 +6888,7 @@ async fn side_defers_subagent_approval_overlay_until_side_exits() -> Result<()> 
     assert_eq!(app.chat_widget.has_active_view(), false);
     assert_eq!(
         app.chat_widget.pending_thread_approvals(),
-        &["Robie [explorer]".to_string()]
+        &["Robie [observer]".to_string()]
     );
 
     app.threads.side_threads.remove(&side_thread_id);
@@ -7395,7 +7395,7 @@ async fn inactive_thread_approval_badge_clears_after_turn_completion_notificatio
     app.threads.agent_navigation.upsert(
         agent_thread_id,
         Some("Robie".to_string()),
-        Some("explorer".to_string()),
+        Some("observer".to_string()),
         /*is_closed*/ false,
     );
 
@@ -7411,7 +7411,7 @@ async fn inactive_thread_approval_badge_clears_after_turn_completion_notificatio
     .await?;
     assert_eq!(
         app.chat_widget.pending_thread_approvals(),
-        &["Robie [explorer]".to_string()]
+        &["Robie [observer]".to_string()]
     );
 
     app.enqueue_thread_notification(
@@ -7517,7 +7517,7 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
                 can_accept_direct_input: None,
                 thread_source: None,
                 agent_nickname: Some("Robie".to_string()),
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("observer".to_string()),
                 git_info: None,
                 name: Some("agent thread".to_string()),
                 turns: Vec::new(),
@@ -7556,7 +7556,7 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
         app.threads.agent_navigation.get(&agent_thread_id),
         Some(&AgentPickerThreadEntry {
             agent_nickname: Some("Robie".to_string()),
-            agent_role: Some("explorer".to_string()),
+            agent_role: Some("observer".to_string()),
             agent_path: None,
             is_running: false,
             is_closed: false,
@@ -7639,7 +7639,7 @@ async fn inactive_thread_started_notification_preserves_primary_model_when_path_
                 can_accept_direct_input: None,
                 thread_source: None,
                 agent_nickname: Some("Robie".to_string()),
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("observer".to_string()),
                 git_info: None,
                 name: Some("agent thread".to_string()),
                 turns: Vec::new(),
@@ -7767,7 +7767,7 @@ fn agent_picker_item_name_snapshot() {
             "{} | {}",
             format_agent_picker_item_name(
                 Some("Robie"),
-                Some("explorer"),
+                Some("observer"),
                 /*is_primary*/ true
             ),
             thread_id
@@ -7776,7 +7776,7 @@ fn agent_picker_item_name_snapshot() {
             "{} | {}",
             format_agent_picker_item_name(
                 Some("Robie"),
-                Some("explorer"),
+                Some("observer"),
                 /*is_primary*/ false
             ),
             thread_id
@@ -7794,7 +7794,7 @@ fn agent_picker_item_name_snapshot() {
             "{} | {}",
             format_agent_picker_item_name(
                 /*agent_nickname*/ None,
-                Some("explorer"),
+                Some("observer"),
                 /*is_primary*/ false
             ),
             thread_id
@@ -12220,7 +12220,7 @@ async fn replace_chat_widget_reseeds_collab_agent_metadata_for_replay() {
     app.threads.agent_navigation.upsert(
         receiver_thread_id,
         Some("Robie".to_string()),
-        Some("explorer".to_string()),
+        Some("observer".to_string()),
         /*is_closed*/ false,
     );
 
@@ -12288,7 +12288,7 @@ async fn replace_chat_widget_reseeds_collab_agent_metadata_for_replay() {
     while let Ok(event) = app_event_rx.try_recv() {
         if let AppEvent::InsertHistoryCell(cell) = event {
             let transcript = lines_to_single_string(&cell.transcript_lines(/*width*/ 80));
-            saw_named_wait |= transcript.contains("Robie [explorer]");
+            saw_named_wait |= transcript.contains("Robie [observer]");
         }
     }
 

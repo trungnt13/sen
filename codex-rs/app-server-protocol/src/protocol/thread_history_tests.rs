@@ -2635,7 +2635,7 @@ fn reconstructs_collab_spawn_end_item_with_model_metadata() {
             sender_thread_id,
             new_thread_id: Some(spawned_thread_id),
             new_agent_nickname: Some("Scout".into()),
-            new_agent_role: Some("explorer".into()),
+            new_agent_role: Some("observer".into()),
             prompt: "inspect the repo".into(),
             model: "gpt-5.4-mini".into(),
             reasoning_effort: codex_protocol::openai_models::ReasoningEffort::Medium,

@@ -68,7 +68,7 @@ pub enum AgentOrigin {
         spawn_edge_id: EdgeId,
         /// Stable path segment/task name selected by the parent/tool call.
         task_name: String,
-        /// Selected agent role/type, for example `worker` or `explorer`.
+        /// Selected agent role/type, for example `worker`.
         agent_role: String,
     },
 }

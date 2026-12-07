@@ -530,7 +530,7 @@ mod tests {
         state.upsert(
             first_agent_id,
             Some("Robie".to_string()),
-            Some("explorer".to_string()),
+            Some("observer".to_string()),
             /*is_closed*/ false,
         );
         state.upsert(
@@ -645,7 +645,7 @@ mod tests {
 
         assert_eq!(
             state.active_agent_label(Some(first_agent_id), Some(main_thread_id)),
-            Some("Robie[explorer]".to_string())
+            Some("Robie[observer]".to_string())
         );
         assert_eq!(
             state.active_agent_label(Some(main_thread_id), Some(main_thread_id)),

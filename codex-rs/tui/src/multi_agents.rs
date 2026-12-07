@@ -1094,7 +1094,7 @@ mod tests {
         assert_eq!(title.spans[2].content.as_ref(), "Robie");
         assert_eq!(title.spans[2].style.fg, Some(accent_color()));
         assert!(title.spans[2].style.add_modifier.contains(Modifier::BOLD));
-        assert_eq!(title.spans[4].content.as_ref(), "[explorer]");
+        assert_eq!(title.spans[4].content.as_ref(), "[observer]");
         assert_eq!(title.spans[4].style.fg, None);
         assert!(!title.spans[4].style.add_modifier.contains(Modifier::DIM));
         assert_eq!(title.spans[6].content.as_ref(), "(gpt-5 high)");
@@ -1152,7 +1152,7 @@ mod tests {
         if thread_id == robie_id {
             AgentMetadata {
                 agent_nickname: Some("Robie".to_string()),
-                agent_role: Some("explorer".to_string()),
+                agent_role: Some("observer".to_string()),
             }
         } else if thread_id == bob_id {
             AgentMetadata {

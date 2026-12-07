@@ -707,7 +707,7 @@ Show Main or Side in the composer’s top-right padding. Use a bold filled badge
 
 Before effort validation and runtime selection, resolve the model: explicit spawn `model`, then role model, then inheritance. Keep role effort and constraints. Reject incompatible settings. Do not switch runtimes. Keep `agent_type`.
 
-Keep the explorer purpose and original delegation Rules in spawn schemas. Keep concise worker Rules: assign tasks and files, preserve concurrent edits, and assign one owner per shared prerequisite. Coordinate overlap before edits. Continue independent work.
+Use Worker for investigation and implementation. Let the assignment define whether to edit files. Keep the default role and configured roles unchanged.
 
 ### Subagent global instructions
 

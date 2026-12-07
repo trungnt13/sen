@@ -2708,7 +2708,7 @@ async fn subagent_stop_paths_are_scoped_to_each_hook() {
     request.transcript_path = Some(transcript.to_path_buf());
     request.target = StopHookTarget::SubagentStop {
         agent_id: "child".to_string(),
-        agent_type: "explorer".to_string(),
+        agent_type: "observer".to_string(),
         agent_transcript_path: Some(agent_transcript.to_path_buf()),
     };
 
