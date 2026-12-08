@@ -169,7 +169,7 @@ pub(crate) struct InputQueue {
     activity_tx: watch::Sender<InputQueueActivity>,
     controller: Option<(ThreadId, Arc<dyn AgentControl>, watch::Receiver<bool>)>,
     mailbox_pending_mails: Mutex<VecDeque<PendingMailboxCommunication>>,
-    pub(crate) pending_work_wake: Notify,
+    pub(super) pending_work_wake: Notify,
 }
 
 pub(crate) struct PendingMailboxCommunication {

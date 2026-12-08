@@ -142,7 +142,10 @@ impl CodeModeWaitHandler {
                         .wait(
                             codex_code_mode::WaitRequest {
                                 cell_id: cell_id.clone(),
-                                yield_time_ms: args.yield_time_ms,
+                                yield_time_ms: super::native_yield_time_ms(
+                                    &step_context.settings.model_info,
+                                    args.yield_time_ms,
+                                ),
                                 max_output_tokens: args.max_tokens,
                             },
                             step_context.preempt.clone(),
@@ -209,9 +212,6 @@ impl CodeModeWaitHandler {
                     telemetry.record_code_mode_host_duration(code_mode_host_duration);
                 }
                 exec.session.services.elicitations.wait_until_clear().await;
-                if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
-                    super::collect_agy_terminal_results(&exec, &call_id, response);
-                }
                 let wall_time = wait_response
                     .code_mode_host_duration()
                     .unwrap_or_else(|| started_at.elapsed());

@@ -18,6 +18,7 @@ mod portable;
 mod state;
 mod terminal_wake;
 use bridge::ExternalMessageBridge;
+pub(crate) use continuation::wake_agy_terminal;
 use cursor::record_cursor_frame;
 pub(crate) use cursor_resume::admit as admit_cursor_resume;
 pub(crate) use deletion::delete_thread_data;
@@ -36,7 +37,6 @@ use state::RuntimeLease;
 use state::RuntimeProcess;
 pub(crate) use state::RuntimeSlot;
 use state::SessionStart;
-pub(crate) use terminal_wake::AgyTerminalCompletion;
 
 use serde_json::Value;
 use std::io::Write;
@@ -648,7 +648,6 @@ async fn run_conversation(
                 );
             }
             if input.is_empty()
-                && turn.extension_data.get::<AgyTerminalCompletion>().is_none()
                 && messages[checkpoint.input_count..]
                     .iter()
                     .all(|message| message.as_str().is_some_and(|text| text.trim().is_empty()))
@@ -978,9 +977,6 @@ async fn run_conversation(
         drop(history);
         let prompt_start = runtime.checkpoint.input_count;
         let mut pending_messages = messages[prompt_start..].to_vec();
-        if agy && let Some(completed) = turn.extension_data.remove::<AgyTerminalCompletion>() {
-            pending_messages.extend(completed.0.iter().cloned().map(Value::String));
-        }
         let mut prompt = prompt_content(&pending_messages)?;
         if matches!(&prompt, codex_external_runtime::Prompt::Text(text) if text.trim().is_empty()) {
             return Ok(last_message);
@@ -1234,12 +1230,6 @@ async fn run_conversation(
         )
         .await?;
         last_message = final_answer.or(last_message);
-        if agy {
-            session
-                .external_runtime
-                .agy_terminal_waits
-                .finish_turn(&turn.sub_id);
-        }
         drop(lease);
         let (pending, _) = session
             .input_queue
