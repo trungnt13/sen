@@ -1554,7 +1554,7 @@ impl Session {
             per_turn_config.codex_home.as_path(),
         );
         let needs_host_skills = match build_mode {
-            TurnContextBuildMode::Full => true,
+            TurnContextBuildMode::Full | TurnContextBuildMode::InitialContext => true,
             TurnContextBuildMode::StartupPrewarm | TurnContextBuildMode::InjectItems => false,
         };
         let skill_discovery = if !needs_host_skills
