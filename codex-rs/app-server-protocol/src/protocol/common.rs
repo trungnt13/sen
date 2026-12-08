@@ -745,6 +745,13 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadSectionMoveResponse,
     },
+    #[experimental("thread/environment/attach")]
+    /// Add a prepared environment to a thread with an active turn (stdio host only).
+    ThreadEnvironmentAttach => "thread/environment/attach" {
+        params: v2::ThreadEnvironmentAttachParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadEnvironmentAttachResponse,
+    },
     #[experimental("thread/settings/update")]
     ThreadSettingsUpdate => "thread/settings/update" {
         params: v2::ThreadSettingsUpdateParams,
@@ -1107,6 +1114,12 @@ client_request_definitions! {
         params: v2::FsCreateDirectoryParams,
         serialization: None,
         response: v2::FsCreateDirectoryResponse,
+    },
+    #[experimental("fs/createUniqueDirectory")]
+    FsCreateUniqueDirectory => "fs/createUniqueDirectory" {
+        params: v2::FsCreateUniqueDirectoryParams,
+        serialization: None,
+        response: v2::FsCreateUniqueDirectoryResponse,
     },
     FsGetMetadata => "fs/getMetadata" {
         params: v2::FsGetMetadataParams,

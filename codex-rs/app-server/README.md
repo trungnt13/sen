@@ -19,6 +19,41 @@ With no capable connection when approval is requested, the command is rejected.
 Once an approved command starts, normal command execution events report its
 execution item.
 
+# Unique directory creation (experimental)
+
+`fs/createUniqueDirectory` creates missing ancestors, claims a fresh directory
+at a preferred absolute `path`, and optionally creates immediate children.
+
+```json
+{
+  "path": "/srv/runs/batch/report",
+  "resolveSymlinksThrough": "/srv/runs",
+  "subdirectories": ["data", "logs"]
+}
+```
+
+The server tries exclusive creation of `report`, `report-2` through
+`report-100`, then up to five UUID suffixes. The preferred name can be up
+to 218 UTF-8 bytes to leave room for the suffix.
+
+By default the server traverses the path without following symlinks.
+`resolveSymlinksThrough` allows symlinks through a trusted absolute ancestor
+of `path`, including the ancestor itself. In the example, `/srv/runs` may
+be a symlink. Each operation under its physical path, including creation
+of `batch`, `report`, `data` and `logs`, uses no-follow traversal. The
+server rejects `..` components in either input before creating anything.
+
+`subdirectories` accepts up to 16 distinct names of up to 255 bytes. The
+result contains the allocated absolute `path` and `subdirectoriesCreated`.
+The latter is true if all requested children were created, including when
+the list is empty. A failed child yields false and the server keeps the
+directory and any successful children.
+
+The name claim is atomic. Child creation and verification each use a fresh
+path lookup, so an external rename can replace a real directory between
+operations. After a lost response, retrying can create a second directory.
+Clients may fall back when the host explicitly rejects the method as unknown.
+
 # Thread memory summary (experimental)
 
 `thread/memory/read` takes `{threadId}` for a loaded thread and returns
@@ -640,7 +675,22 @@ requested fork boundary.
 
 `turn/settings/update` can replace the environments used by later steps of the running turn; an already-started step and future turns are unchanged. `thread/settings/update` changes the selection for future turns without affecting the running turn. Both accept the same `environments` list as `turn/start`: omission or `null` keeps the selection, and `[]` clears it. A thread settings request that provides `cwd` without an explicit environment list selects the default environments for that directory. Selected environments inherit the thread's configuration.
 
-`thread/settings/update` returns success after Core accepts the update, including an unchanged selection. Rejections are returned as request errors. `thread/settings/updated` reports effective changes, including the ordered `environments` selection, and is not a per-request acknowledgment. Updating both scopes requires two separate requests; they are not atomic.
+`thread/settings/update` returns success after Core accepts the update, including an unchanged selection. Rejections are returned as request errors. `thread/settings/updated` reports effective changes, including the ordered `environments` selection, and is not a per-request acknowledgment. When using these settings APIs, each request updates one scope independently.
+
+A trusted stdio host can use the experimental `thread/environment/attach` RPC to add a
+prepared executor to a running Responses-backed thread, including a child. Native runtime
+threads (Claude Code, Cursor Agent, and Agy) do not support changing environments during a
+turn. A child with an explicit or inherited spawn environment grant can attach only an
+environment in that grant. Pass `threadId`, its active `turnId`, the registered
+`environmentId` and `cwd`. The RPC returns `{}` after adding the environment to the active
+turn and the thread's defaults. The addition is visible from the next model step and
+inherited by subsequent turns.
+
+If a thread has A, the host can attach B and then C in one tool call. The thread can then
+target A, B or C by passing `environment_id` to `exec_command`. Each thread has its own
+selection. A request can complete after the tool call is canceled if the turn is still active.
+The host manages executor lifetime and supplies the selections when restoring a thread
+in a new session.
 
 # Deprecated thread personality setting
 

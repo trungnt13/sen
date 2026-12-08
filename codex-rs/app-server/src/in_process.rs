@@ -1278,6 +1278,7 @@ mod tests {
             })
         ));
         assert!(server_notification_requires_delivery(
+            "test",
             &ServerNotification::ThreadAttachmentUpdated(ThreadAttachmentUpdatedNotification {
                 thread_id: "thread-1".to_string(),
                 attachment_type: "pull_request".to_string(),

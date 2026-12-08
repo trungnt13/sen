@@ -879,6 +879,7 @@ async fn plugin_wait_wakes_on_turn_input(
                 name: "plugin_wait".to_string(),
                 description: "Wait for worker results or new input.".to_string(),
                 input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(test.config.clone())
@@ -2019,6 +2020,7 @@ async fn steers_during_tool_drain_preserve_tool_output_and_each_input() {
                 name: "held_tool".to_string(),
                 description: "A tool held by the test until both steers are queued.".to_string(),
                 input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(test.config.clone())
@@ -2143,6 +2145,7 @@ async fn steers_yield_exec_and_wait_without_stopping_the_cell(instant_interrupt:
                 name: "held_tool".into(),
                 description: "A tool held until the test responds.".into(),
                 input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(test.config.clone())
@@ -2448,6 +2451,7 @@ async fn input_preempts_response_and_yields_running_code_mode_call() {
                 name: "held_tool".into(),
                 description: "A tool held until the test responds.".into(),
                 input_schema: json!({"type": "object", "properties": {}}),
+                output_schema: None,
                 defer_loading: false,
             })],
             ..StartThreadOptions::new(test.config.clone())

@@ -890,6 +890,10 @@ pub(super) async fn submission_loop(
                     let _ = reply.send(result);
                     return false;
                 }
+                SubmissionOp::AttachEnvironment(request) => {
+                    request.apply(&sess, sub.id).await;
+                    return false;
+                }
                 SubmissionOp::StopWorker(reply) => {
                     SamplingInterrupt::request(&sess, Some(reply)).await;
                     return false;

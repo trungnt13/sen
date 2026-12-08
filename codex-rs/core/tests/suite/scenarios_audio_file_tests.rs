@@ -215,6 +215,7 @@ async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
             name: "recording".into(),
             description: "Return an audio clip.".into(),
             input_schema: json!({"type":"object", "properties":{}}),
+            output_schema: None,
             defer_loading: false,
         })])
         .await?;

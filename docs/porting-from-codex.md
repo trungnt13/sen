@@ -231,7 +231,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `a288a05db820a4e4fa414141f69f8c1a3902d6b4`, 2026-12-08. Subject: Allow loopback HTTP for the gateway base URL (#66319).
+Last incorporated commit: `04710249572b1a54fd7a1cf568d53cc34e9c13a3`, 2026-12-08. Subject: Remove unnecessary waits and CLI launches from tests (#66388).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
