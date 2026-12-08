@@ -678,11 +678,13 @@ requested fork boundary.
 `thread/settings/update` returns success after Core accepts the update, including an unchanged selection. Rejections are returned as request errors. `thread/settings/updated` reports effective changes, including the ordered `environments` selection, and is not a per-request acknowledgment. When using these settings APIs, each request updates one scope independently.
 
 A trusted stdio host can use the experimental `thread/environment/attach` RPC to add a
-prepared executor to a running thread, including a native child. A child with an explicit
-or inherited spawn environment grant can attach only an environment in that grant.
-Pass `threadId`, its active `turnId`, the registered `environmentId` and `cwd`. The RPC
-returns `{}` after adding the environment to both the active turn and the thread's defaults.
-The addition is visible from the next model step and inherited by subsequent turns.
+prepared executor to a running Responses-backed thread, including a child. Native runtime
+threads (Claude Code, Cursor Agent, and Agy) do not support changing environments during a
+turn. A child with an explicit or inherited spawn environment grant can attach only an
+environment in that grant. Pass `threadId`, its active `turnId`, the registered
+`environmentId` and `cwd`. The RPC returns `{}` after adding the environment to the active
+turn and the thread's defaults. The addition is visible from the next model step and
+inherited by subsequent turns.
 
 If a thread has A, the host can attach B and then C in one tool call. The thread can then
 target A, B or C by passing `environment_id` to `exec_command`. Each thread has its own

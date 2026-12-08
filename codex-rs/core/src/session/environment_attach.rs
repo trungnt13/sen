@@ -93,6 +93,16 @@ impl Session {
             .ok_or_else(|| {
                 CodexErr::InvalidRequest("environment attach turn is no longer active".into())
             })?;
+        let configuration = &mut state.session_configuration;
+        if crate::external_runtime::is_native_model(&task.turn_context.model_info().slug)
+            || crate::external_runtime::is_native_model(
+                configuration.step_settings.collaboration_mode.model(),
+            )
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Native runtime environments cannot change during a turn".into(),
+            ));
+        }
 
         let selection =
             TurnEnvironmentSelection::new(environment, &self.services.selected_capability_roots);
@@ -112,7 +122,6 @@ impl Session {
             Ok::<_, CodexErr>(list)
         };
         // A turn may override its thread's defaults. Extend each list from its own selection.
-        let configuration = &mut state.session_configuration;
         let current = append(bindings.selections())?;
         let inherited = append(configuration.environments.clone())?;
         validate_environment_configs(
