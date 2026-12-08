@@ -347,11 +347,13 @@ def verify_base_release(run_id, tag, revision):
 
 def latest_unskipped_jobs(run_id):
     # Partial reruns retain successful jobs that did not run again.
+    # Smaller pages avoid GitHub gateway errors on runs with many attempts.
+    page_size = 50
     latest = {}
     page = 1
     while True:
         jobs = api(
-            f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?filter=all&per_page=100&page={page}"
+            f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?filter=all&per_page={page_size}&page={page}"
         )["jobs"]
         for job in jobs:
             name = job["name"]
@@ -363,7 +365,7 @@ def latest_unskipped_jobs(run_id):
                 previous["id"],
             ):
                 latest[name] = job
-        if len(jobs) < 100:
+        if len(jobs) < page_size:
             return latest
         page += 1
 
