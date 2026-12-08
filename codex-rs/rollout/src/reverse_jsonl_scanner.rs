@@ -79,11 +79,7 @@ where
         loop {
             if self.chunk_position == 0 {
                 if self.next_chunk_end == 0 {
-                    if self.discarding_oversized_record {
-                        self.discarding_oversized_record = false;
-                        return Ok(None);
-                    }
-                    return Ok(self.finish_record());
+                    return Ok(None);
                 }
 
                 let read_size = usize::try_from(self.next_chunk_end.min(READ_CHUNK_SIZE as u64))
