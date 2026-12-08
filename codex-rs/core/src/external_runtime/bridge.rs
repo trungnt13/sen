@@ -54,6 +54,9 @@ const MAX_IMAGE_RESULT_BYTES: usize = 31 * 1024 * 1024;
 const ADMITTED_REQUESTS: u32 = 8;
 /// Allowance beyond queued canonical waits for dispatch and result conversion.
 const TOOL_TIMEOUT_MARGIN: Duration = Duration::from_secs(/*secs*/ 30);
+// Leave room under AGY's 180s MCP deadline for HTTP, admission, and dispatch.
+const AGY_ADMISSION_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
+const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No ASM tool was dispatched: the bridge is busy. Retry this call once the previous ASM tool has returned.";
 
 pub(super) struct ExternalMessageBridge {
     state: Arc<BridgeState>,
@@ -438,7 +441,16 @@ async fn tool_inventory(state: &BridgeState) -> Value {
 
 #[tracing::instrument(level = "trace", skip_all)]
 async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
-    let Some(turn) = state.turn.lock().await.clone() else {
+    let turn = if state.runtime == NativeRuntime::Agy {
+        // Cleanup can hold the slot while draining active calls.
+        let Ok(slot) = state.turn.try_lock() else {
+            return Json(json!({"isError":true,"content":[{"type":"text","text":AGY_ADMISSION_TIMEOUT_MESSAGE}]})).into_response();
+        };
+        slot.clone()
+    } else {
+        state.turn.lock().await.clone()
+    };
+    let Some(turn) = turn else {
         return (StatusCode::CONFLICT, "No active ASM turn").into_response();
     };
     if turn.cancel.is_cancelled() {
@@ -547,6 +559,9 @@ async fn invoke_message_tool(
     native_runtime: NativeRuntime,
 ) -> anyhow::Result<Response> {
     let _execution = tokio::select! {
+        _ = tokio::time::sleep(AGY_ADMISSION_TIMEOUT), if native_runtime == NativeRuntime::Agy => {
+            bail!(AGY_ADMISSION_TIMEOUT_MESSAGE);
+        }
         permit = turn.execution.acquire() => permit?,
         _ = turn.cancel.cancelled() => bail!("ASM turn cancelled"),
         _ = turn.stop.cancelled() => bail!("ASM bridge stopped"),

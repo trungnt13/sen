@@ -1089,6 +1089,7 @@ impl Session {
             && Arc::ptr_eq(&active_turn.turn_state, turn_state)
         {
             *active_turn_guard = None;
+            self.external_runtime.turn_finished.notify_waiters();
             true
         } else {
             false

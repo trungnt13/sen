@@ -142,7 +142,10 @@ impl CodeModeWaitHandler {
                         .wait(
                             codex_code_mode::WaitRequest {
                                 cell_id: cell_id.clone(),
-                                yield_time_ms: args.yield_time_ms,
+                                yield_time_ms: super::native_yield_time_ms(
+                                    &step_context.settings.model_info,
+                                    args.yield_time_ms,
+                                ),
                                 max_output_tokens: args.max_tokens,
                             },
                             step_context.preempt.clone(),
