@@ -13,6 +13,7 @@ use super::LocalThreadStore;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
 
+mod batch_items;
 mod page_segments;
 mod read;
 mod realtime;
@@ -22,6 +23,7 @@ mod segment_paging;
 mod turn_lookup;
 pub(super) mod turn_sources;
 
+pub(super) use batch_items::list_full_items_for_turns;
 pub(super) use read::list_items;
 pub(super) use read::list_turns;
 pub(super) use realtime::list_timeline;

@@ -428,7 +428,9 @@ pub(super) fn stored_thread_item_row(
     })
 }
 
-fn stored_thread_item(row: sqlx::sqlite::SqliteRow) -> ThreadStoreResult<StoredThreadItem> {
+pub(super) fn stored_thread_item(
+    row: sqlx::sqlite::SqliteRow,
+) -> ThreadStoreResult<StoredThreadItem> {
     let updated_at_ordinal = stored_updated_at_ordinal(row.try_get("updated_at_ordinal")?)?;
     Ok(StoredThreadItem {
         turn_id: row.try_get("turn_id")?,
