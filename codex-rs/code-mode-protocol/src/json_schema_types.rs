@@ -2,9 +2,10 @@ mod type_expression;
 
 use self::type_expression::TypeExpression;
 use serde_json::Value as JsonValue;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use crate::description::normalize_code_mode_identifier;
+use crate::description::is_valid_code_mode_identifier;
 
 // Expose one nested recursive shape, then fall back to `unknown` on the next
 // occurrence so generated tool declarations remain finite.
@@ -714,11 +715,14 @@ fn has_property_description(value: &JsonValue) -> bool {
         .is_some_and(|description| !description.is_empty())
 }
 
-fn render_json_schema_property_name(name: &str) -> String {
-    if normalize_code_mode_identifier(name) == name {
-        name.to_string()
+fn render_json_schema_property_name(name: &str) -> Cow<'_, str> {
+    if is_valid_code_mode_identifier(name) {
+        Cow::Borrowed(name)
     } else {
-        serde_json::to_string(name).unwrap_or_else(|_| format!("\"{}\"", name.replace('"', "\\\"")))
+        Cow::Owned(
+            serde_json::to_string(name)
+                .unwrap_or_else(|_| format!("\"{}\"", name.replace('"', "\\\""))),
+        )
     }
 }
 

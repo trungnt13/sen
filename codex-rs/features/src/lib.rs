@@ -12,6 +12,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use toml::Table;
 
 mod feature_configs;
@@ -652,9 +654,10 @@ impl Feature {
     }
 
     fn info(self) -> &'static FeatureSpec {
-        FEATURES
-            .iter()
-            .find(|spec| spec.id == self)
+        FEATURE_SPEC_INDEX
+            .get(self as usize)
+            .copied()
+            .and_then(|idx| FEATURES.get(idx))
             .unwrap_or_else(|| unreachable!("missing FeatureSpec for {self:?}"))
     }
 }
@@ -1022,19 +1025,11 @@ fn web_search_details() -> &'static str {
 
 /// Keys accepted in `[features]` tables.
 pub fn feature_for_key(key: &str) -> Option<Feature> {
-    for spec in FEATURES {
-        if spec.key == key {
-            return Some(spec.id);
-        }
-    }
-    legacy::feature_for_key(key)
+    canonical_feature_for_key(key).or_else(|| legacy::feature_for_key(key))
 }
 
 pub fn canonical_feature_for_key(key: &str) -> Option<Feature> {
-    FEATURES
-        .iter()
-        .find(|spec| spec.key == key)
-        .map(|spec| spec.id)
+    CANONICAL_FEATURES_BY_KEY.get(key).copied()
 }
 
 /// Field that carries a feature's boolean shorthand when it is written as a table.
@@ -2749,6 +2744,27 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: true,
     },
 ];
+
+const FEATURE_SPEC_INDEX: [usize; FEATURES.len()] = {
+    let mut index = [usize::MAX; FEATURES.len()];
+    let mut i = 0;
+    while i < FEATURES.len() {
+        let id = FEATURES[i].id as usize;
+        assert!(id < index.len(), "FeatureSpec ID out of bounds");
+        assert!(index[id] == usize::MAX, "duplicate FeatureSpec ID");
+        index[id] = i;
+        i += 1;
+    }
+    index
+};
+
+static CANONICAL_FEATURES_BY_KEY: LazyLock<HashMap<&'static str, Feature>> = LazyLock::new(|| {
+    let mut features = HashMap::with_capacity(FEATURES.len());
+    for spec in FEATURES {
+        features.entry(spec.key).or_insert(spec.id);
+    }
+    features
+});
 
 pub fn unstable_features_warning_event(
     effective_features: Option<&Table>,
