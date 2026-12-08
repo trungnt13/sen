@@ -168,14 +168,6 @@ pub fn provider_has_model_bindings(provider: &str) -> bool {
     DEFAULT_EXTERNAL_MODELS.provider_has_model_bindings(provider)
 }
 
-pub fn bundled_provider_model(model: &str) -> Option<(&'static str, &'static ModelInfo)> {
-    CATALOG
-        .models
-        .iter()
-        .find(|entry| entry.model.slug == model)
-        .and_then(|entry| Some((entry.model_provider.as_deref()?, &entry.model)))
-}
-
 pub fn bundled_model(model: &str) -> Option<&'static ModelInfo> {
     models().find(|info| info.slug == model)
 }

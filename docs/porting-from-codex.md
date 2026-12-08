@@ -470,6 +470,10 @@ Never fetch or display optional Daybreak setup reminders, even on reconnect/acco
 - Label the export a fresh standalone debug turn, not a live-session/exact transport capture. Report omissions: history, hooks, input-triggered skill/plugin injections, uncaptured tools, auth-dependent metadata, and server additions.
 - Never send inference or claim startup has no network/state effects. Exports can contain sensitive instructions and tool content.
 
+### Skill invocation policy
+
+An explicit `policy.allow_implicit_invocation` in a skill’s `agents/openai.yaml` wins. Otherwise, `disable-model-invocation: true` in `SKILL.md` frontmatter hides the skill from the automatic model catalog while preserving explicit invocation. A missing flag retains automatic visibility.
+
 ### Role-scoped skill visibility
 
 Optional `allowed_agent_roles` in `[[skills.config]]` limits normal catalog visibility and selection to listed child roles. Example: `name = "review"`, `enabled = true`, `allowed_agent_roles = ["reviewer"]`.

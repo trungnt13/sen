@@ -66,6 +66,22 @@ pub struct SkillPolicy {
     pub products: Vec<Product>,
 }
 
+impl SkillPolicy {
+    pub fn with_frontmatter_fallback(
+        policy: Option<Self>,
+        disable_model_invocation: Option<bool>,
+    ) -> Option<Self> {
+        let Some(disable_model_invocation) = disable_model_invocation else {
+            return policy;
+        };
+        let mut policy = policy.unwrap_or_default();
+        policy
+            .allow_implicit_invocation
+            .get_or_insert(!disable_model_invocation);
+        Some(policy)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillInterface {
     pub display_name: Option<String>,

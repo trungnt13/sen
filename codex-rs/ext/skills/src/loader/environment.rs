@@ -73,6 +73,7 @@ impl ParsedEnvironmentSkill {
             name: base_name,
             description,
             short_description,
+            disable_model_invocation,
         } = parse_skill_frontmatter_metadata(&contents, || default_skill_name(&skill.path))
             .map_err(|err| err.to_string())?;
         let (dependencies, policy) = match &skill.metadata {
@@ -90,7 +91,7 @@ impl ParsedEnvironmentSkill {
             description,
             short_description,
             dependencies,
-            policy,
+            policy: SkillPolicy::with_frontmatter_fallback(policy, disable_model_invocation),
         })
     }
 }
@@ -241,6 +242,7 @@ pub fn load_environment_skills_from_discovery(
             name: base_name,
             description,
             short_description,
+            disable_model_invocation,
         } = match parse_skill_frontmatter_metadata(&skill.instructions.contents, || {
             default_skill_name(&skill.instructions.path)
         }) {
@@ -284,7 +286,7 @@ pub fn load_environment_skills_from_discovery(
             description,
             short_description,
             dependencies,
-            policy,
+            policy: SkillPolicy::with_frontmatter_fallback(policy, disable_model_invocation),
         };
         if metadata.matches_product_restriction(restriction_product) {
             outcome.skills.push(EnvironmentSkillSnapshot {

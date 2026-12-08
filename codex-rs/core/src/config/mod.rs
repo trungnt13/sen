@@ -1190,10 +1190,9 @@ pub struct Config {
     pub model_reasoning_summary: Option<ReasoningSummary>,
 
     /// Optional full model catalog loaded from `model_catalog_json`.
-    /// When set, this replaces the bundled catalog for the current process.
+    /// Bundled external entries supplement this catalog without replacing its entries.
     pub model_catalog: Option<ModelsResponse>,
 
-    pub load_external_models_json: bool,
     pub model_picker_visibility: HashMap<String, bool>,
 
     /// Trusted external model routes for this configuration.
@@ -5293,7 +5292,6 @@ impl Config {
             plan_mode_reasoning_effort: cfg.plan_mode_reasoning_effort,
             model_reasoning_summary: cfg.model_reasoning_summary,
             model_catalog,
-            load_external_models_json: cfg.load_external_models_json.unwrap_or(true),
             model_picker_visibility: cfg.model_picker_visibility,
             external_models,
             continue_when_model_at_capacity: cfg.continue_when_model_at_capacity.unwrap_or(false),

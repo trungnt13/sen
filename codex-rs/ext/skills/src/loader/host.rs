@@ -10,6 +10,7 @@ use codex_protocol::protocol::SkillScope;
 use codex_skills::ParsedSkillFrontmatter;
 use codex_skills::SkillError;
 use codex_skills::SkillMetadata;
+use codex_skills::SkillPolicy;
 use codex_skills::parse_skill_frontmatter_metadata;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
@@ -372,6 +373,7 @@ async fn parse_skill_file(
         name,
         description,
         short_description,
+        disable_model_invocation,
     } = parse_skill_frontmatter_metadata(&contents, || default_skill_name(path))
         .map_err(|error| error.to_string())?;
     let LoadedSkillMetadata {
@@ -386,7 +388,7 @@ async fn parse_skill_file(
         short_description,
         interface,
         dependencies,
-        policy,
+        policy: SkillPolicy::with_frontmatter_fallback(policy, disable_model_invocation),
         path_to_skills_md: path_uri.clone(),
         scope,
         plugin_id: plugin_identity.map(|identity| identity.plugin_id.clone()),
