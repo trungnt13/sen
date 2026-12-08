@@ -116,6 +116,7 @@ use crate::StoredProject;
 use crate::StoredProjectsPage;
 use crate::StoredThread;
 use crate::StoredThreadHistory;
+use crate::StoredThreadItem;
 use crate::StoredThreadSection;
 use crate::StoredThreadSectionsPage;
 use crate::ThreadAttachmentOwnerPage;
@@ -554,6 +555,17 @@ impl LocalThreadStore {
     /// Lists projection-backed items without enabling app-server routing yet.
     pub async fn list_items(&self, params: ListItemsParams) -> ThreadStoreResult<ItemPage> {
         thread_history::list_items(self, params).await
+    }
+
+    /// Loads full items for a page of turn IDs from projection-backed history.
+    /// Each turn's items are ordered oldest first across its visible lineage.
+    pub async fn list_full_items_for_turns(
+        &self,
+        thread_id: ThreadId,
+        turn_ids: &[String],
+        include_archived: bool,
+    ) -> ThreadStoreResult<HashMap<String, Vec<StoredThreadItem>>> {
+        thread_history::list_full_items_for_turns(self, thread_id, turn_ids, include_archived).await
     }
 
     /// Reads the independent realtime projection without starting a runtime.

@@ -3730,15 +3730,45 @@ impl ThreadRequestProcessor {
                 }
                 err => internal_error(format!("failed to list thread history: {err}")),
             })?;
-        let mut turns = Vec::with_capacity(page.turns.len());
-        for turn in page.turns {
-            let mut turn = stored_turn_to_api_turn(turn, items_view)?;
-            if matches!(items_view, TurnItemsView::Full) {
-                turn.items = self
-                    .paginated_turn_full_items(thread_id, turn.id.as_str())
-                    .await?;
+        let mut turns = page
+            .turns
+            .into_iter()
+            .map(|turn| stored_turn_to_api_turn(turn, items_view))
+            .collect::<Result<Vec<_>, _>>()?;
+        if matches!(items_view, TurnItemsView::Full) && !turns.is_empty() {
+            if let Some(local_store) = self
+                .thread_store
+                .as_any()
+                .downcast_ref::<LocalThreadStore>()
+            {
+                let turn_ids: Vec<String> = turns.iter().map(|turn| turn.id.clone()).collect();
+                let mut items_by_turn = local_store
+                    .list_full_items_for_turns(thread_id, &turn_ids, /*include_archived*/ true)
+                    .await
+                    .map_err(paginated_history_list_error)?;
+                let mut hydrated_indices = HashMap::<String, usize>::with_capacity(turns.len());
+                for index in 0..turns.len() {
+                    let turn_id = turns[index].id.clone();
+                    turns[index].items = if let Some(stored_items) = items_by_turn.remove(&turn_id)
+                    {
+                        hydrated_indices.insert(turn_id, index);
+                        stored_items
+                            .into_iter()
+                            .map(|item| stored_thread_item_to_api_item(&item))
+                            .collect::<Result<Vec<_>, _>>()?
+                    } else if let Some(&first_index) = hydrated_indices.get(&turn_id) {
+                        turns[first_index].items.clone()
+                    } else {
+                        Vec::new()
+                    };
+                }
+            } else {
+                for turn in &mut turns {
+                    turn.items = self
+                        .paginated_turn_full_items(thread_id, turn.id.as_str())
+                        .await?;
+                }
             }
-            turns.push(turn);
         }
         let loaded_thread = self.thread_manager.get_thread(thread_id).await.ok();
         let has_live_running_thread = match loaded_thread.as_ref() {
@@ -4813,19 +4843,19 @@ impl ThreadRequestProcessor {
                 } else {
                     None
                 };
-                let token_usage_turn_id = (include_turns || paginated_resume)
-                    .then(|| {
-                        let turns = if thread.turns.is_empty() {
-                            initial_turns_page
-                                .as_ref()
-                                .map_or(&[][..], |page| page.data.as_slice())
-                        } else {
-                            thread.turns.as_slice()
-                        };
-                        restored_token_usage_turn_id(response_history.get_rollout_items(), turns)
-                    })
-                    .filter(|turn_id| !turn_id.is_empty())
-                    .filter(|_| !paginated_resume || thread.forked_from_id.is_none());
+                let token_usage_turn_id = ((include_turns || paginated_resume)
+                    && (!paginated_resume || thread.forked_from_id.is_none()))
+                .then(|| {
+                    let turns = if thread.turns.is_empty() {
+                        initial_turns_page
+                            .as_ref()
+                            .map_or(&[][..], |page| page.data.as_slice())
+                    } else {
+                        thread.turns.as_slice()
+                    };
+                    restored_token_usage_turn_id(response_history.get_rollout_items(), turns)
+                })
+                .filter(|turn_id| !turn_id.is_empty());
                 if redact_resume_payloads {
                     redact_thread_resume_payloads(&mut thread.turns);
                     if let Some(initial_turns_page) = initial_turns_page.as_mut() {
@@ -5205,6 +5235,7 @@ impl ThreadRequestProcessor {
                 None
             };
             let cold_resume_token_usage_turn_id = cold_resume_history
+                .filter(|_| !paginated_resume || thread_summary.forked_from_id.is_none())
                 .map(|history| {
                     let turns = paginated_turns
                         .as_deref()
@@ -5216,8 +5247,7 @@ impl ThreadRequestProcessor {
                         });
                     restored_token_usage_turn_id(history, turns)
                 })
-                .filter(|turn_id| !turn_id.is_empty())
-                .filter(|_| !paginated_resume || thread_summary.forked_from_id.is_none());
+                .filter(|turn_id| !turn_id.is_empty());
             let paginated_initial_turns_page_with_active_slot = if paginated_resume {
                 match params.initial_turns_page.as_ref() {
                     Some(params)
