@@ -504,8 +504,14 @@ pub fn build_wait_tool_description() -> &'static str {
 }
 
 pub fn normalize_code_mode_identifier(tool_key: &str) -> String {
-    let mut identifier = String::new();
+    if tool_key.is_empty() {
+        return "_".to_string();
+    }
+    if is_valid_code_mode_identifier(tool_key) {
+        return tool_key.to_owned();
+    }
 
+    let mut identifier = String::with_capacity(tool_key.len());
     for (index, ch) in tool_key.chars().enumerate() {
         let is_valid = if index == 0 {
             ch == '_' || ch == '$' || ch.is_ascii_alphabetic()
@@ -520,11 +526,16 @@ pub fn normalize_code_mode_identifier(tool_key: &str) -> String {
         }
     }
 
-    if identifier.is_empty() {
-        "_".to_string()
-    } else {
-        identifier
-    }
+    identifier
+}
+
+pub(crate) fn is_valid_code_mode_identifier(tool_key: &str) -> bool {
+    let mut bytes = tool_key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first == b'_' || first == b'$' || first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte == b'_' || byte == b'$' || byte.is_ascii_alphanumeric())
 }
 
 pub fn augment_tool_definition(
