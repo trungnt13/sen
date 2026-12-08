@@ -1,8 +1,8 @@
 //! Supplies board host capabilities through the public Core runtime interfaces.
 //!
 //! The extension owns backend construction, storage and tool registration. This adapter
-//! selects configuration and supplies host capabilities. It never starts or restores
-//! recipients during lookup. Notifications use ordinary agent-message scheduling.
+//! selects configuration and supplies host capabilities. Only explicit board
+//! follow-ups prepare a child for a possible new turn.
 //! The opt-in local MCP mode uses the generic injection entry point for delivery.
 //! Permanent board deletion uses the thread store's existing host cleanup callback.
 
@@ -12,6 +12,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use codex_agent_message_board_client::RemoteAgentMessageBoard;
 use codex_agent_message_board_extension::BoardBackend;
+use codex_agent_message_board_extension::has_local_board;
 use codex_agent_message_board_extension::local_board_options;
 use codex_core::CodexThread;
 use codex_core::MULTI_AGENT_V2_NAMESPACE_DESCRIPTION;
@@ -20,11 +21,13 @@ use codex_core::config::Config;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ThreadStartInput;
 use codex_features::Feature;
+use codex_message_board::FollowupResult;
 use codex_message_board::LocalAgentMessageBoard;
 use codex_message_board::LocalBoardConnection;
 use codex_message_board::MessageBoardHost;
 use codex_message_board::NotificationDelivery;
 use codex_message_board::PostPreview;
+use codex_message_board::PreparedFollowup;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -94,6 +97,11 @@ pub fn install_agent_message_board(
             } else {
                 BoardBackend::Local(config.sqlite_config().clone())
             };
+            let followup_sqlite = if let BoardBackend::Local(sqlite) = &backend {
+                Some(sqlite.clone())
+            } else {
+                None
+            };
             Some((
                 backend,
                 LocalBoardHost {
@@ -107,6 +115,7 @@ pub fn install_agent_message_board(
                         NotificationRoute::Native
                     },
                     connection,
+                    followup_sqlite,
                 },
             ))
         },
@@ -140,6 +149,7 @@ pub fn local_board_host(manager: Weak<ThreadManager>, root: ThreadId) -> Arc<dyn
         remote_notifications: false,
         notification_route: NotificationRoute::Native,
         connection: None,
+        followup_sqlite: None,
     })
 }
 
@@ -151,6 +161,7 @@ struct LocalBoardHost {
     remote_notifications: bool,
     notification_route: NotificationRoute,
     connection: Option<Arc<LocalBoardConnection>>,
+    followup_sqlite: Option<SqliteConfig>,
 }
 
 #[derive(Clone, Copy)]
@@ -160,6 +171,17 @@ enum NotificationRoute {
 }
 
 impl LocalBoardHost {
+    fn validate_followup_board(&self, thread: &CodexThread) -> Result<()> {
+        if self.followup_sqlite.as_ref().is_some_and(|sqlite| {
+            has_local_board(thread.thread_extension_data(), self.tree, sqlite)
+        }) {
+            return Ok(());
+        }
+        Err(CodexErr::InvalidRequest(
+            "follow-up target has no access to this message board".into(),
+        ))
+    }
+
     async fn actor(&self, caller: ThreadId) -> Result<Arc<CodexThread>> {
         let manager = self
             .manager
@@ -207,6 +229,40 @@ impl LocalBoardHost {
 }
 
 impl MessageBoardHost for LocalBoardHost {
+    fn supports_followup(&self) -> bool {
+        self.followup_sqlite.is_some()
+    }
+
+    fn prepare_followup(
+        &self,
+        caller: ThreadId,
+        path: AgentPath,
+        parent_turn_id: String,
+    ) -> BoxFuture<'_, Result<PreparedFollowup>> {
+        Box::pin(async move {
+            let (child, queue) = self
+                .actor(caller)
+                .await?
+                .prepare_child_followup(&path, &parent_turn_id, |thread| {
+                    self.validate_followup_board(thread)
+                })
+                .await?;
+            Ok(PreparedFollowup {
+                child,
+                dispatch: Box::new(move |message_id| {
+                    Box::pin(async move {
+                        match queue(message_id).await {
+                            Ok(()) => FollowupResult::Queued,
+                            Err(error) => FollowupResult::NotQueued {
+                                reason: error.to_string(),
+                            },
+                        }
+                    })
+                }),
+            })
+        })
+    }
+
     fn agent_path(&self, caller: ThreadId) -> BoxFuture<'_, Result<AgentPath>> {
         Box::pin(async move {
             let actor = self.actor(caller).await?;

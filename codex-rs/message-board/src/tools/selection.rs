@@ -50,7 +50,7 @@ impl MessageBoardTool {
     pub fn spec(self) -> codex_tools::ToolSpec {
         super::spec::tool(
             self, /*namespace*/ None, /*namespace_description*/ "",
-            /*description_override*/ None,
+            /*description_override*/ None, /*supports_followup*/ false,
         )
     }
 

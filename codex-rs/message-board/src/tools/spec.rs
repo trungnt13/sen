@@ -14,6 +14,7 @@ pub(super) fn tool(
     namespace: Option<&str>,
     namespace_description: &str,
     description_override: Option<&str>,
+    supports_followup: bool,
 ) -> ToolSpec {
     let (description, fields, required): (&str, &[&str], &[&str]) = match tool {
         MessageBoardTool::CreateChannel => (
@@ -132,6 +133,15 @@ pub(super) fn tool(
             _ => json!({"type":"string"}),
         };
         properties.insert((*field).into(), schema);
+    }
+    if tool == MessageBoardTool::Post && supports_followup {
+        properties.insert(
+            "followup_task_to".into(),
+            json!({
+                "type": "string",
+                "description": "After saving this post, queue its reference as a follow-up task for one direct child (absolute path or relative reference), even if busy. No separate notification is sent to that child. Returns followup.status: queued or not_queued with a reason. Queued does not mean a turn started. Replaying a request never queues it again."
+            }),
+        );
     }
     let parameters = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     let tool = ResponsesApiTool {

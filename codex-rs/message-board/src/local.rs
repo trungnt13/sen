@@ -10,19 +10,21 @@
 
 use self::connection::Access;
 use self::options::LocalBoardOptions;
+use crate::AgentMessageBoard;
 use crate::AppendRequest;
 use crate::ChannelDescription;
 use crate::ChannelSummary;
 use crate::CreateChannelRequest;
+use crate::FollowupResult;
 use crate::MessageBoardHost;
 use crate::PostDestination;
 use crate::PostMetadata;
 use crate::PostRequest;
+use crate::PostWithFollowup;
 use crate::SubscriptionChange;
 use crate::SubscriptionRequest;
 use crate::SubscriptionState;
 use crate::SubscriptionTarget;
-use crate::api::PostBehavior;
 use crate::validate_channel;
 use caseless::default_case_fold_str;
 use chrono::DateTime;
@@ -77,6 +79,24 @@ pub struct LocalAgentMessageBoard {
 pub struct StoredPost {
     pub metadata: PostMetadata,
     pub text: String,
+}
+
+enum PostOperation {
+    Discussion,
+    Followup {
+        path: AgentPath,
+        parent_turn_id: String,
+    },
+    SilentAppend,
+}
+
+impl PostOperation {
+    fn replay(&self, post: StoredPost) -> (PostMetadata, Option<FollowupResult>) {
+        let followup = matches!(self, Self::Followup { .. }).then(|| FollowupResult::NotQueued {
+            reason: "The post already exists; replay does not queue a follow-up.".into(),
+        });
+        (post.metadata, followup)
+    }
 }
 
 impl LocalAgentMessageBoard {
@@ -171,32 +191,65 @@ impl LocalAgentMessageBoard {
     /// into a recipient's later turn. Once committed, notification failures are
     /// logged without failing the post; the persisted content remains readable.
     pub async fn post(&self, caller: ThreadId, request: PostRequest) -> Result<PostMetadata> {
-        self.write(caller, request, PostBehavior::Discussion).await
+        let (post, _) = self
+            .write(caller, request, PostOperation::Discussion)
+            .await?;
+        Ok(post)
+    }
+
+    pub(super) async fn post_with_followup(
+        &self,
+        caller: ThreadId,
+        request: PostRequest,
+        path: AgentPath,
+        parent_turn_id: String,
+    ) -> Result<PostWithFollowup> {
+        if !self.supports_followup() {
+            return Err(CodexErr::UnsupportedOperation(
+                "posting with follow-up on this message board".into(),
+            ));
+        }
+        let (post, followup) = self
+            .write(
+                caller,
+                request,
+                PostOperation::Followup {
+                    path,
+                    parent_turn_id,
+                },
+            )
+            .await?;
+        Ok(PostWithFollowup {
+            post,
+            followup: followup.expect("follow-up posts return a follow-up disposition"),
+        })
     }
 
     /// Appends evidence without automatic subscriptions or notifications, even on a discussion board.
     /// Uses the same access checks, caller-scoped request IDs and durable write path as posting.
     /// Reusing a request ID for a different payload or operation is an error.
     pub async fn append(&self, caller: ThreadId, request: AppendRequest) -> Result<PostMetadata> {
-        self.write(
-            caller,
-            PostRequest {
-                request_id: request.request_id,
-                destination: request.destination,
-                text: request.text,
-                agents_to_notify: Vec::new(),
-            },
-            PostBehavior::SilentAppend,
-        )
-        .await
+        let (post, _) = self
+            .write(
+                caller,
+                PostRequest {
+                    request_id: request.request_id,
+                    destination: request.destination,
+                    text: request.text,
+                    agents_to_notify: Vec::new(),
+                },
+                PostOperation::SilentAppend,
+            )
+            .await?;
+        Ok(post)
     }
 
     async fn write(
         &self,
         caller: ThreadId,
         request: PostRequest,
-        behavior: PostBehavior,
-    ) -> Result<PostMetadata> {
+        operation: PostOperation,
+    ) -> Result<(PostMetadata, Option<FollowupResult>)> {
         if let Some(access) = self.access {
             access.require_write(
                 self.identity,
@@ -207,17 +260,18 @@ impl LocalAgentMessageBoard {
             )?;
         }
         let board = self.clone();
-        tokio::spawn(async move { board.post_inner(caller, request, behavior).await })
+        tokio::spawn(async move { board.post_inner(caller, request, operation).await })
             .await
             .map_err(storage_error)?
     }
 
+    #[tracing::instrument(skip_all, fields(%caller))]
     async fn post_inner(
         &self,
         caller: ThreadId,
         request: PostRequest,
-        behavior: PostBehavior,
-    ) -> Result<PostMetadata> {
+        operation: PostOperation,
+    ) -> Result<(PostMetadata, Option<FollowupResult>)> {
         if request.text.len() > MAX_POST_BYTES
             || request.text.is_empty()
             || request.request_id.is_empty()
@@ -230,10 +284,13 @@ impl LocalAgentMessageBoard {
         }
         let author = self.host.agent_path(caller).await?;
         let request_id = format!("{caller}:{}", request.request_id);
-        let request_json = match behavior {
+        let request_json = match &operation {
             // Keep existing post fingerprints compatible with persisted retries.
-            PostBehavior::Discussion => serde_json::to_string(&request),
-            PostBehavior::SilentAppend => serde_json::to_string(&("append", &request)),
+            PostOperation::Discussion => serde_json::to_string(&request),
+            PostOperation::Followup { path, .. } => {
+                serde_json::to_string(&("followup", &request, path))
+            }
+            PostOperation::SilentAppend => serde_json::to_string(&("append", &request)),
         }
         .map_err(storage_error)?;
         let mut conn = self.pool.acquire().await.map_err(storage_error)?;
@@ -241,15 +298,32 @@ impl LocalAgentMessageBoard {
             .existing_post(&mut conn, &request_id, &request_json)
             .await?
         {
-            return Ok(post.metadata);
+            return Ok(operation.replay(post));
         }
         drop(conn);
-        let notify_recipients = if behavior == PostBehavior::Discussion {
+        let discussion = !matches!(operation, PostOperation::SilentAppend);
+        let notify_recipients = if discussion {
             let mut recipients = HashSet::new();
             for path in &request.agents_to_notify {
                 recipients.insert(self.host.resolve_agent(path.clone()).await?);
             }
             Some(recipients)
+        } else {
+            None
+        };
+        if let PostDestination::NewChannel(channel) = &request.destination {
+            validate_channel(channel)?;
+        }
+        let prepared_followup = if let PostOperation::Followup {
+            path,
+            parent_turn_id,
+        } = &operation
+        {
+            Some(
+                self.host
+                    .prepare_followup(caller, path.clone(), parent_turn_id.clone())
+                    .await?,
+            )
         } else {
             None
         };
@@ -259,7 +333,7 @@ impl LocalAgentMessageBoard {
             .existing_post(&mut tx, &request_id, &request_json)
             .await?
         {
-            return Ok(post.metadata);
+            return Ok(operation.replay(post));
         }
         let id = Uuid::now_v7();
         let (channel, root, target) = match &request.destination {
@@ -282,7 +356,6 @@ impl LocalAgentMessageBoard {
                 )
             }
             PostDestination::NewChannel(channel) => {
-                validate_channel(channel)?;
                 insert_channel(
                     &mut tx,
                     self.identity,
@@ -292,7 +365,7 @@ impl LocalAgentMessageBoard {
                     now,
                 )
                 .await?;
-                if let PostBehavior::Discussion = behavior {
+                if discussion {
                     self.subscribe(
                         &mut tx,
                         &SubscriptionTarget::Channel(channel.clone()),
@@ -320,9 +393,7 @@ impl LocalAgentMessageBoard {
         };
         // Return one JSON array to avoid handing each subscriber row across
         // SQLite's worker thread while the write transaction is held.
-        let subscribers: Vec<ThreadId> = if behavior == PostBehavior::SilentAppend {
-            Vec::new()
-        } else {
+        let subscribers: Vec<ThreadId> = if discussion {
             let subscribed = sqlx::query_scalar::<_, String>(
                 "SELECT json_group_array(agent) FROM subscriptions WHERE board=? AND target=?",
             )
@@ -332,6 +403,8 @@ impl LocalAgentMessageBoard {
             .await
             .map_err(storage_error)?;
             serde_json::from_str(&subscribed).map_err(storage_error)?
+        } else {
+            Vec::new()
         };
         let post = StoredPost {
             metadata: PostMetadata {
@@ -349,17 +422,20 @@ impl LocalAgentMessageBoard {
             .bind(serde_json::to_string(&post).map_err(storage_error)?).bind(request_id).bind(request_json)
             .execute(&mut *tx).await.map_err(storage_error)?;
         // Participation subscribes by default, without overriding an explicit opt-out.
-        if let PostBehavior::Discussion = behavior {
+        if discussion {
             self.subscribe(&mut tx, &SubscriptionTarget::Thread(root), caller)
                 .await?;
         }
         tx.commit().await.map_err(storage_error)?;
 
         let Some(mut recipients) = notify_recipients else {
-            return Ok(post.metadata);
+            return Ok((post.metadata, None));
         };
         recipients.extend(subscribers);
         recipients.remove(&caller);
+        if let Some(followup) = &prepared_followup {
+            recipients.remove(&followup.child);
+        }
         // A committed post succeeds even if a best-effort notice cannot be delivered.
         let notice = paging::preview(post.clone(), /*max_chars*/ 150);
         futures::stream::iter(recipients)
@@ -372,7 +448,21 @@ impl LocalAgentMessageBoard {
                 }
             })
             .await;
-        Ok(post.metadata)
+        let followup = if let Some(prepared) = prepared_followup {
+            let mut result = (prepared.dispatch)(post.metadata.message_id).await;
+            if let FollowupResult::NotQueued { reason } = &mut result
+                && reason.len() > FollowupResult::MAX_REASON_BYTES
+            {
+                reason.truncate(
+                    reason.floor_char_boundary(FollowupResult::MAX_REASON_BYTES - '…'.len_utf8()),
+                );
+                reason.push('…');
+            }
+            Some(result)
+        } else {
+            None
+        };
+        Ok((post.metadata, followup))
     }
 
     pub async fn set_subscription(

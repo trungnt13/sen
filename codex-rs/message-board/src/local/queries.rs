@@ -27,6 +27,7 @@ use crate::PostMetadata;
 use crate::PostPreview;
 use crate::PostQuery;
 use crate::PostRequest;
+use crate::PostWithFollowup;
 use crate::ReadPostRequest;
 use crate::ReadThreadRequest;
 use crate::SubscriptionRequest;
@@ -37,6 +38,7 @@ use crate::ThreadSort;
 use crate::ThreadSummary;
 use crate::UpsertChannelRequest;
 use caseless::default_case_fold_str;
+use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::error::Result;
@@ -167,6 +169,26 @@ impl AgentMessageBoard for LocalAgentMessageBoard {
 
     fn post(&self, caller: ThreadId, request: PostRequest) -> BoxFuture<'_, Result<PostMetadata>> {
         Box::pin(LocalAgentMessageBoard::post(self, caller, request))
+    }
+
+    fn supports_followup(&self) -> bool {
+        self.access.is_none() && self.host.supports_followup()
+    }
+
+    fn post_with_followup(
+        &self,
+        caller: ThreadId,
+        request: PostRequest,
+        path: AgentPath,
+        parent_turn_id: String,
+    ) -> BoxFuture<'_, Result<PostWithFollowup>> {
+        Box::pin(LocalAgentMessageBoard::post_with_followup(
+            self,
+            caller,
+            request,
+            path,
+            parent_turn_id,
+        ))
     }
 
     fn append(
