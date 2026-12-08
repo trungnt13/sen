@@ -2025,11 +2025,13 @@ impl App {
             self.threads.agent_navigation.mark_parent_owned(thread_id);
         }
         let AppServerStartedThread { session, turns, .. } = started;
+        let keep = ThreadEventStore::event_survives_session_refresh;
+        snapshot.events.retain_mut(keep);
         if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let mut store = channel.store.lock().await;
             store.replay_may_have_output |= snapshot.turns != turns;
             store.set_session(session.clone(), turns.clone());
-            store.rebase_buffer_after_session_refresh();
+            store.rebase_buffer(keep);
             snapshot.active_reasoning_item = store.active_reasoning_item.clone();
             snapshot.output_tps = store.output_tps;
             snapshot.reasoning_state = store.reasoning_state.clone();
@@ -2041,9 +2043,6 @@ impl App {
         snapshot.session = Some(session);
         snapshot.inferred_session = false;
         snapshot.turns = turns;
-        snapshot
-            .events
-            .retain_mut(ThreadEventStore::event_survives_session_refresh);
     }
 
     /// Opens the `/subagents` picker after refreshing cached labels for known threads.

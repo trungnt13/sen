@@ -1436,9 +1436,11 @@ impl App {
             AppEvent::ImagesPrepared(id) => {
                 self.chat_widget.on_images_prepared(id);
             }
-            // The Cloud preview does not have a skills catalog.
+            // Starting or resuming a coding thread reloads its skills.
+            // Cloud has no skills catalog.
             AppEvent::CodexOp(AppCommand::ListSkills { .. })
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud => {}
+                if self.active_thread_id().is_none()
+                    || app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud => {}
             AppEvent::CodexOp(AppCommand::ListSkills { cwd, force_reload: true })
                 if self.awaiting_thread_switch_replay(tui)
                     && let Some(thread_id) = self.active_thread_id()

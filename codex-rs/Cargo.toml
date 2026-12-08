@@ -577,7 +577,7 @@ wildmatch = "2.6.1"
 winapi-util = "0.1.11"
 windows-sys = "0.61.2"
 winreg = "0.55.0"
-zip = { version = "9.0.0", default-features = false, features = ["deflate", "time"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate", "time"] }
 zstd = "0.13"
 
 wiremock = "0.6"

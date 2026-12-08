@@ -1,16 +1,18 @@
-pub(super) fn estimate_seconds(mime: &str, bytes: &[u8]) -> Option<f64> {
-    let seconds = match mime {
-        "audio/wav" => wave_seconds(bytes),
-        "audio/mpeg" => mpeg_seconds(bytes),
-        "audio/mp4" => mp4_seconds(bytes),
-        "audio/ogg" => ogg_seconds(bytes),
-        "audio/webm" => webm_seconds(bytes),
+use super::normalized_samples;
+
+pub(super) fn estimate_samples(mime: &str, bytes: &[u8]) -> Option<u64> {
+    let samples = match mime {
+        "audio/wav" => wave_samples(bytes),
+        "audio/mpeg" => mpeg_samples(bytes),
+        "audio/mp4" => mp4_samples(bytes),
+        "audio/ogg" => ogg_samples(bytes),
+        "audio/webm" => webm_samples(bytes),
         _ => None,
     }?;
-    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+    (samples > 0).then_some(samples)
 }
 
-fn wave_seconds(bytes: &[u8]) -> Option<f64> {
+fn wave_samples(bytes: &[u8]) -> Option<u64> {
     let riff = bytes.strip_prefix(b"RIFF")?;
     let size = u32::from_le_bytes(riff.first_chunk().copied()?) as usize;
     let mut chunks = riff.get(4..)?.get(..size)?.strip_prefix(b"WAVE")?;
@@ -25,14 +27,21 @@ fn wave_seconds(bytes: &[u8]) -> Option<f64> {
             _ => {}
         }
         if let (Some(byte_rate), Some(data_size)) = (byte_rate, data_size) {
-            return Some(data_size as f64 / f64::from(byte_rate));
+            if byte_rate == 0 {
+                return None;
+            }
+            return Some(normalized_samples(
+                data_size as u64,
+                /*numerator*/ 1,
+                byte_rate,
+            ));
         }
         chunks = rest.get(size % 2..)?;
     }
     None
 }
 
-fn mpeg_seconds(mut bytes: &[u8]) -> Option<f64> {
+fn mpeg_samples(mut bytes: &[u8]) -> Option<u64> {
     if bytes.starts_with(b"ID3") {
         let size = bytes.get(6..10)?.iter().try_fold(0usize, |size, &byte| {
             (byte < 128).then_some((size << 7) | usize::from(byte))
@@ -90,10 +99,14 @@ fn mpeg_seconds(mut bytes: &[u8]) -> Option<f64> {
         bytes = bytes.get(frame_size as usize..)?;
         samples += u64::from(frame_samples);
     }
-    Some(samples as f64 / f64::from(sample_rate?))
+    Some(normalized_samples(
+        samples,
+        /*numerator*/ 1,
+        sample_rate?,
+    ))
 }
 
-fn mp4_seconds(bytes: &[u8]) -> Option<f64> {
+fn mp4_samples(bytes: &[u8]) -> Option<u64> {
     let movie = mp4_boxes(bytes).find_map(|(name, data)| (name == b"moov").then_some(data))?;
     let header = mp4_boxes(movie)
         .filter_map(|(name, data)| (name == b"trak").then_some(data))
@@ -120,7 +133,8 @@ fn mp4_seconds(bytes: &[u8]) -> Option<f64> {
         ),
         _ => return None,
     };
-    (samples != unspecified).then_some(samples as f64 / f64::from(rate))
+    (samples != unspecified && rate != 0)
+        .then(|| normalized_samples(samples, /*numerator*/ 1, rate))
 }
 
 fn mp4_boxes(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -141,7 +155,7 @@ fn mp4_boxes(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     })
 }
 
-fn ogg_seconds(mut bytes: &[u8]) -> Option<f64> {
+fn ogg_samples(mut bytes: &[u8]) -> Option<u64> {
     let mut format = None;
     let mut granule = None;
     while let Some(header) = bytes.first_chunk::<27>() {
@@ -173,11 +187,17 @@ fn ogg_seconds(mut bytes: &[u8]) -> Option<f64> {
         bytes = bytes.get(end..)?;
     }
     let (_, rate, skip) = format?;
-    bytes.is_empty().then_some(())?;
-    Some(granule?.checked_sub(skip)? as f64 / f64::from(rate))
+    if !bytes.is_empty() || rate == 0 {
+        return None;
+    }
+    Some(normalized_samples(
+        granule?.checked_sub(skip)?,
+        /*numerator*/ 1,
+        rate,
+    ))
 }
 
-fn webm_seconds(bytes: &[u8]) -> Option<f64> {
+fn webm_samples(bytes: &[u8]) -> Option<u64> {
     let mut bytes = bytes;
     ebml_element(&mut bytes, 0x1a45_dfa3)?;
     let mut segment = ebml_element(&mut bytes, 0x1853_8067)?;
@@ -195,7 +215,9 @@ fn webm_seconds(bytes: &[u8]) -> Option<f64> {
         [a, b, c, d] => f64::from(f32::from_be_bytes([*a, *b, *c, *d])),
         value => f64::from_be_bytes(value.try_into().ok()?),
     };
-    Some(duration * scale as f64 / 1e9)
+    (duration.is_finite() && duration > 0.0 && scale > 0).then(|| {
+        (duration * scale as f64 / 1e9 * super::RESPONSES_SAMPLE_RATE as f64).ceil() as u64
+    })
 }
 
 fn ebml_element<'a>(bytes: &mut &'a [u8], wanted: u64) -> Option<&'a [u8]> {

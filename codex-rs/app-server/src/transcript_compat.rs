@@ -59,7 +59,11 @@ pub(crate) fn filter(message: &mut OutgoingMessage) -> bool {
                     .iter_mut()
                     .for_each(|entry| filter_thread(&mut entry.thread));
             }
-            ClientResponsePayload::ThreadTurnsList(r) => r.data.iter_mut().for_each(filter_turn),
+            ClientResponsePayload::ThreadTurnsList(r) => {
+                r.data
+                    .iter_mut()
+                    .for_each(|entry| filter_turn(&mut entry.turn));
+            }
             ClientResponsePayload::ThreadItemsList(r) => {
                 r.data.retain(|entry| supported(&entry.item))
             }

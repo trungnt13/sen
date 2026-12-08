@@ -55,13 +55,13 @@ use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::ThreadTurnsListParams;
-use codex_app_server_protocol::ThreadTurnsListResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
 use codex_app_server_protocol::ThreadUnsubscribeResponse;
 use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::TurnsPage;
 use codex_app_server_protocol::UserInput;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::ConfigBuilder;
@@ -1473,15 +1473,8 @@ async fn thread_fork_can_exclude_turns_and_skip_restored_token_usage() -> Result
     assert_eq!(thread.preview, "Saved user message");
     assert!(thread.turns.is_empty());
 
-    let note = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_notification_message("thread/tokenUsage/updated"),
-    )
-    .await;
-    assert!(
-        note.is_err(),
-        "excludeTurns=true should not replay token usage"
-    );
+    mcp.assert_no_notification("thread/tokenUsage/updated", DEFAULT_READ_TIMEOUT)
+        .await?;
 
     Ok(())
 }
@@ -1791,14 +1784,8 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
             },
         })
         .await?;
-    assert!(
-        timeout(
-            std::time::Duration::from_millis(250),
-            mcp.read_stream_until_notification_message("thread/closed"),
-        )
-        .await
-        .is_err()
-    );
+    mcp.assert_no_notification("thread/closed", std::time::Duration::from_millis(250))
+        .await?;
     Ok(())
 }
 
@@ -2174,7 +2161,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         })
     }));
 
-    let ThreadTurnsListResponse { data: turns, .. } = mcp
+    let TurnsPage { data: turns, .. } = mcp
         .request(|request_id| ClientRequest::ThreadTurnsList {
             request_id,
             params: ThreadTurnsListParams {
@@ -2229,7 +2216,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
     assert_eq!(search.data.len(), 1);
     assert_eq!(search.data[0].item_id, "before-fork");
     assert!(search.next_cursor.is_none());
-    let searched_turns: ThreadTurnsListResponse = mcp
+    let searched_turns: TurnsPage = mcp
         .request(|request_id| ClientRequest::ThreadTurnsList {
             request_id,
             params: ThreadTurnsListParams {
@@ -2256,7 +2243,7 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
             },
         })
         .await?;
-    let ThreadTurnsListResponse {
+    let TurnsPage {
         data: nested_turns, ..
     } = mcp
         .request(|request_id| ClientRequest::ThreadTurnsList {

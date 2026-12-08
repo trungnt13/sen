@@ -30,6 +30,10 @@ use std::sync::Arc;
 const TEST_WAV_SAMPLE_RATE: u32 = 8_000;
 
 pub(super) fn pcm_wav_data_url(sample_count: u32) -> String {
+    pcm_wav_data_url_at_rate(TEST_WAV_SAMPLE_RATE, sample_count)
+}
+
+pub(super) fn pcm_wav_data_url_at_rate(sample_rate: u32, sample_count: u32) -> String {
     let padding = sample_count % 2;
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"RIFF");
@@ -38,8 +42,8 @@ pub(super) fn pcm_wav_data_url(sample_count: u32) -> String {
     bytes.extend_from_slice(&16u32.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&TEST_WAV_SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&TEST_WAV_SAMPLE_RATE.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&8u16.to_le_bytes());
     bytes.extend_from_slice(b"data");

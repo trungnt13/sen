@@ -25,7 +25,9 @@ use crate::hook_runtime::run_post_compact_hooks;
 use crate::hook_runtime::run_pre_compact_hooks;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CompactionTurnMetadata;
-use crate::responses_retry::ModelCapacityRetryState;
+use crate::responses_retry::ResponsesStreamRequest;
+use crate::responses_retry::ResponsesStreamRetryState;
+use crate::responses_retry::handle_response_stream_error;
 use crate::session::FileAudioDurations;
 use crate::session::RequestEffortUsage;
 use crate::session::session::Session;
@@ -42,13 +44,11 @@ use codex_analytics::CompactionStrategy;
 use codex_analytics::CompactionTrigger;
 use codex_analytics::now_unix_seconds;
 use codex_async_utils::OrCancelExt;
-use codex_client::RetryOperation;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::truncate_annotated_text;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
-use codex_http_client::RetryAfter;
 use codex_protocol::ResponseItemId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -316,22 +316,28 @@ async fn run_compact_task_inner_impl(
         fallback_instructions.text.clear();
     }
 
-    let max_retries = turn_context.provider.info().stream_max_retries();
-    let mut retries = 0;
-    let mut capacity_retry = ModelCapacityRetryState::default();
-
+    let mut retry_state = ResponsesStreamRetryState::default();
+    let mut audio_retries = 0;
+    let budget_audio =
+        crate::compact_audio::applies(&turn_context, &turn_context.model_info().input_modalities);
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
-    let compaction_response = loop {
-        // Clone is required because of the loop
+    let compaction_response = 'rebuild: loop {
         let mut turn_input = history
             .clone()
-            .for_prompt(
+            .for_prompt_annotated(
                 &turn_context.model_info().input_modalities,
                 sess.services.image_store.as_ref(),
             )
             .await;
+        if budget_audio {
+            crate::compact_audio::trim_request(&mut turn_input, &history.file_audio_durations);
+        }
+        let (mut turn_input, mut metadata): (Vec<_>, Vec<_>) = turn_input
+            .into_iter()
+            .map(|entry| (entry.item, entry.metadata))
+            .unzip();
         sess.services
             .executed_tool_calls
             .attach_to_compaction_prompt(&mut turn_input);
@@ -357,61 +363,60 @@ async fn run_compact_task_inner_impl(
         let responses_metadata = sess
             .compaction_responses_metadata(&step_context, compaction_metadata)
             .await;
-        let attempt_result = drain_to_completed(
-            &mut request,
-            &sess,
-            &step_context,
-            &mut client_session,
-            &responses_metadata,
-            &Arc::new(prompt),
-            compaction_metadata.phase(),
-        )
-        .await;
-
-        match attempt_result {
-            Ok(response) => {
-                break response;
-            }
-            Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
-                if turn_input_len > 1 {
-                    // Trim from the beginning to preserve cache (prefix-based) and keep recent messages intact.
-                    error!(
-                        "Context window exceeded while compacting; removing oldest history item. Error: {e}"
-                    );
-                    history.remove_first_item();
-                    retries = 0;
-                    continue;
-                }
-                sess.set_total_tokens_full(turn_context.as_ref()).await;
-                return Err(e);
-            }
-            Err(e) => {
-                let e = match capacity_retry
-                    .wait_for_capacity(e, &sess, &turn_context, RetryOperation::Sampling)
-                    .await
-                {
-                    Ok(()) => continue,
-                    Err(e) => e,
-                };
-
-                if retries >= max_retries {
-                    return Err(e);
-                }
-                retries += 1;
-                let Some(delay) = e.retry_delay(retries) else {
-                    return Err(e);
-                };
-                let retry_after = e.retry_after();
-                sess.notify_stream_error(
-                    turn_context.as_ref(),
-                    format!("Reconnecting... {retries}/{max_retries}"),
-                    e,
+        let mut prompt = Arc::new(prompt);
+        loop {
+            let result = drain_to_completed(
+                &mut request,
+                &sess,
+                &step_context,
+                &mut client_session,
+                &responses_metadata,
+                &prompt,
+                compaction_metadata.phase(),
+            )
+            .await;
+            if budget_audio
+                && let Err(error) = &result
+                && crate::compact_audio::retry_compaction(
+                    error.details(),
+                    &mut audio_retries,
+                    turn_context.history_sequence_at_start,
+                    &mut Arc::make_mut(&mut prompt).input,
+                    &mut metadata,
                 )
-                .await;
-                let retry_at = retry_after
-                    .map(RetryAfter::deadline)
-                    .unwrap_or_else(|| tokio::time::Instant::now() + delay);
-                tokio::time::sleep_until(retry_at).await;
+            {
+                client_session.discard_websocket_continuation("audio_retry");
+                continue;
+            }
+            match result {
+                Ok(response) => {
+                    break 'rebuild response;
+                }
+                Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
+                    if turn_input_len > 1 {
+                        // Trim from the beginning to preserve cache (prefix-based) and keep recent messages intact.
+                        error!(
+                            "Context window exceeded while compacting; removing oldest history item. Error: {e}"
+                        );
+                        history.remove_first_item();
+                        retry_state = ResponsesStreamRetryState::default();
+                        continue 'rebuild;
+                    }
+                    sess.set_total_tokens_full(turn_context.as_ref()).await;
+                    return Err(e);
+                }
+                Err(e) => {
+                    handle_response_stream_error(
+                        &mut retry_state,
+                        e,
+                        &mut client_session,
+                        &sess,
+                        &step_context,
+                        ResponsesStreamRequest::LocalCompaction(compaction_metadata.phase()),
+                    )
+                    .or_cancel(&step_context.turn_cancellation)
+                    .await??;
+                }
             }
         }
     };
