@@ -1072,6 +1072,7 @@ impl MessageProcessor {
             | ClientRequest::ThreadResume { .. }
             | ClientRequest::ThreadRevert { .. }
             | ClientRequest::ThreadSettingsUpdate { .. }
+            | ClientRequest::ThreadEnvironmentAttach { .. }
             | ClientRequest::TurnSettingsUpdate { .. }
             | ClientRequest::ThreadDelete { .. }
             | ClientRequest::ThreadArchive { .. } => (Some(self.turn_admission.admit()?), false),
@@ -1433,6 +1434,11 @@ impl MessageProcessor {
                 .create_directory(params)
                 .await
                 .map(|response| Some(response.into())),
+            ClientRequest::FsCreateUniqueDirectory { params, .. } => self
+                .fs_processor
+                .create_unique_directory(params)
+                .await
+                .map(|response| Some(response.into())),
             ClientRequest::FsGetMetadata { params, .. } => self
                 .fs_processor
                 .get_metadata(params)
@@ -1652,6 +1658,16 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadSectionDelete { params, .. } => {
                 self.thread_processor.thread_section_delete(params).await
+            }
+            ClientRequest::ThreadEnvironmentAttach { params, .. } => {
+                if session.origin != crate::transport::ConnectionOrigin::Stdio {
+                    return Err(invalid_request(
+                        "environment attach requires the stdio host",
+                    ));
+                }
+                self.turn_processor
+                    .thread_environment_attach(&request_id, params)
+                    .await
             }
             ClientRequest::ThreadSettingsUpdate { params, .. } => {
                 self.turn_processor

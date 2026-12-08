@@ -1329,6 +1329,13 @@ class FunctionDynamicToolNamespaceTool(BaseModel):
     description: str
     input_schema: Annotated[Any, Field(alias="inputSchema")]
     name: str
+    output_schema: Annotated[
+        Any | None,
+        Field(
+            alias="outputSchema",
+            description="JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode.",
+        ),
+    ] = None
     type: Annotated[Literal["function"], Field(title="FunctionDynamicToolNamespaceToolType")]
 
 
@@ -1344,6 +1351,13 @@ class FunctionDynamicToolSpec(BaseModel):
     description: str
     input_schema: Annotated[Any, Field(alias="inputSchema")]
     name: str
+    output_schema: Annotated[
+        Any | None,
+        Field(
+            alias="outputSchema",
+            description="JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode.",
+        ),
+    ] = None
     type: Annotated[Literal["function"], Field(title="FunctionDynamicToolSpecType")]
 
 
@@ -3339,6 +3353,9 @@ class PlanType(str, Enum):
     self_serve_business_usage_based = "self_serve_business_usage_based"
     business = "business"
     ent26 = "ent26"
+    hc_consumption = "hc_consumption"
+    law = "law"
+    finserv = "finserv"
     enterprise_cbp_automation = "enterprise_cbp_automation"
     enterprise_cbp_usage_based = "enterprise_cbp_usage_based"
     enterprise = "enterprise"

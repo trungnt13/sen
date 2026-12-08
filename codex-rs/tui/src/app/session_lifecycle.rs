@@ -974,12 +974,15 @@ impl App {
                 }
                 store.session = Some(session.clone());
                 store.inferred_session = snapshot.inferred_session;
-                if !is_replay_only && self.primary_thread_id == Some(thread_id) {
-                    self.primary_session_configured = Some(session.clone());
-                }
             }
             store.recap_progress()
         };
+        if !is_replay_only
+            && self.primary_thread_id == Some(thread_id)
+            && let Some(session) = &snapshot.session
+        {
+            self.primary_session_configured = Some(session.clone());
+        }
         snapshot.input_state = snapshot
             .input_state
             .or(self.agents_overview.input_states.remove(&thread_id));
@@ -2370,9 +2373,7 @@ impl App {
             config: resume_config,
             local_settings,
             thread: resumed,
-            read_only,
-            history_notice,
-            provider_error,
+            view,
             restored_blank_session,
         } = prepared;
         debug_assert_eq!(backend_id, app_server.backend_id());
@@ -2469,10 +2470,10 @@ impl App {
                     self.chat_widget.thread_stream_disconnected = true;
                 }
                 self.remember_attached_host_project(app_server);
-                if !read_only && self.scrollback_side_chats_enabled() {
+                if view.is_interactive() && self.scrollback_side_chats_enabled() {
                     self.refresh_saved_chats(app_server, resumed_thread_id);
                 }
-                let resumed_turn_running = !read_only
+                let resumed_turn_running = view.is_interactive()
                     && self
                         .active_turn_id_for_thread(resumed_thread_id)
                         .await
@@ -2511,7 +2512,7 @@ impl App {
                         input.reconnect_pending |= refreshing_history || !resumed_turn_running;
                     }
                     if refreshing_history
-                        || (reconcile_input && !read_only && !resumed_turn_running)
+                        || (reconcile_input && view.is_interactive() && !resumed_turn_running)
                     {
                         self.chat_widget
                             .restore_reconnected_input(Some(input), &confirmed_message_ids);
@@ -2526,25 +2527,15 @@ impl App {
                     if let Some(settings) = pending_settings {
                         self.chat_widget.on_thread_settings_updated(settings);
                     }
-                    if was_reconnecting && !read_only && provider_error.is_none() {
+                    if was_reconnecting && view.is_interactive() {
                         self.chat_widget.maybe_send_next_queued_input();
                     }
                 }
-                if switched_backend && !read_only {
+                if switched_backend && view.is_interactive() {
                     self.reconcile_local_permissions();
                 }
-                if let Some(error) = provider_error {
-                    self.chat_widget
-                        .show_provider_error(error, /*rejected_message_id*/ None);
-                } else if read_only {
-                    self.ensure_thread_channel(resumed_thread_id)
-                        .mark_external_writer();
-                    self.chat_widget.show_external_writer_thread();
-                }
-                if let Some(notice) = history_notice {
-                    self.chat_widget
-                        .add_info_message(notice.to_string(), /*hint*/ None);
-                }
+                view.apply(self, resumed_thread_id);
+                self.finish_selected_search(resumed_thread_id);
                 if self.agents_overview.workspace.is_open() {
                     self.focus_workspace_composer(tui);
                     self.repaint_agents_overview();
@@ -2565,11 +2556,11 @@ impl App {
                 {
                     self.runtime_permission_profile_override = None;
                 }
-                if !read_only {
+                if view.is_interactive() {
                     self.replay_agents_overview_requests(app_server, resumed_thread_id)
                         .await;
                 }
-                if !read_only {
+                if view.is_interactive() {
                     self.maybe_prompt_resume_paused_goal_after_resume(
                         app_server,
                         resumed_thread_id,

@@ -58,6 +58,8 @@ pub(crate) enum DeviceAuthorizationError {
     Denied,
     #[error("The authorization server returned an invalid device verification URL")]
     InvalidVerificationUrl,
+    #[error("The authorization server returned an invalid user code")]
+    InvalidUserCode,
     #[error(transparent)]
     Policy(NetworkPolicyDenied),
 }
@@ -146,6 +148,13 @@ pub(crate) async fn authorize_device(
         .await
         .map_err(network_policy_denial)?
         .map_err(|_| io::Error::other("Device authorization request failed"))?;
+    let user_code = authorization.user_code().secret();
+    if user_code.contains(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            DeviceAuthorizationError::InvalidUserCode,
+        ));
+    }
     let verification_uri = validate_endpoint_url(
         authorization.verification_uri().url().as_str(),
         "device verification URL",
@@ -159,7 +168,7 @@ pub(crate) async fn authorize_device(
     let token_permit = permit_for(oauth.token_uri().url())?;
     present(&OAuthDeviceCodePrompt {
         verification_uri,
-        user_code: authorization.user_code().secret().clone(),
+        user_code: user_code.clone(),
     });
     let mut poll = oauth.exchange_device_access_token(&authorization);
     if let Some(resource) = options.resource {

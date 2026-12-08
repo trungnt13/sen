@@ -1512,7 +1512,6 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         let mut cursors = Vec::new();
         let mut created_first_pages = 0;
         let mut fail_loaded_list = mixed_sources;
-        let mut restores = 0;
         let mut fail_refresh = true;
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             let JSONRPCMessage::Request(request) = serde_json::from_str(&text)? else {
@@ -1630,15 +1629,6 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                         json!({"data": source_rows[cursor..end], "nextCursor": (end < source_rows.len()).then(|| end.to_string())})
                     }
                 }
-                "thread/unarchive" => {
-                    assert_eq!(params["threadId"], shelf.id);
-                    restores += 1;
-                    if restores == 1 {
-                        socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"try again"}}).to_string().into())).await?;
-                        continue;
-                    }
-                    json!({"thread": shelf})
-                }
                 "thread/read" if params["threadId"] == shelf.id => {
                     socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"cannot open"}}).to_string().into())).await?;
                     continue;
@@ -1675,7 +1665,6 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         }
         // One switch to Created, one search typed in several edits, then the archive query.
         assert_eq!(created_first_pages, 3);
-        assert_eq!(restores, 2);
         Ok::<_, color_eyre::Report>(cursors)
     });
     let mut session = AppServerSession::new(
@@ -2009,7 +1998,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         assert_eq!(search.target, 1);
         assert!(!search.cursor.has_more());
     }
-    // A blocked switch must not send an unarchive request or prevent retry.
+    // First block switching with a pending permission, then let the read fail.
     app.threads.pending_server_profiles.insert(
         reopened_pin_id,
         crate::app_event::PermissionProfileSelection {
@@ -2019,37 +2008,20 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
             display_label: "pending".into(),
         },
     );
-    for restored in [false, false, true] {
+    for _ in 0..2 {
         view = app.agents_overview_view(Vec::new(), Some(shelf_id));
         assert!(view.rows[view.selected_index().unwrap()].archived);
         view.handle_key_event(KeyCode::Enter.into());
-        view.handle_key_event(KeyCode::Enter.into());
         let event = std::iter::from_fn(|| rx.try_recv().ok())
-            .find(|e| matches!(e, AppEvent::RestoreArchivedAgentsOverviewThread { .. }))
-            .expect("restore selected archive");
-        assert!(
-            !std::iter::from_fn(|| rx.try_recv().ok())
-                .any(|e| matches!(e, AppEvent::RestoreArchivedAgentsOverviewThread { .. }))
-        );
+            .find(|e| matches!(e, AppEvent::SelectAgentsOverviewThread { thread_id } if *thread_id == shelf_id))
+            .expect("open selected archive");
         Box::pin(app.handle_event(&mut tui, &mut session, event)).await?;
-        let pending = app.threads.pending_server_profiles.remove(&reopened_pin_id);
-        if pending.is_some() {
-            assert!(app.threads.overview.archived_threads.contains(&shelf_id));
-            continue;
-        }
-        // Both failures preserve the query. Only a failed restore leaves the row archived.
+        app.threads.pending_server_profiles.remove(&reopened_pin_id);
         assert_eq!(
             app.agents_overview.view_state.lock().unwrap().search,
             "Shelf"
         );
-        assert_eq!(
-            app.threads.overview.threads.contains_key(&shelf_id),
-            restored
-        );
-        assert_eq!(
-            app.threads.overview.archived_threads.contains(&shelf_id),
-            !restored
-        );
+        assert!(app.threads.overview.archived_threads.contains(&shelf_id));
         app.chat_widget.handle_key_event(KeyCode::Enter.into());
     }
     session.shutdown().await?;

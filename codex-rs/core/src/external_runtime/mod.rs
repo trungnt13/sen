@@ -421,6 +421,9 @@ async fn run_conversation(
         }
         let needs_pending_input = input.is_empty();
         if let Some(context) = turn.extension_data.remove::<SubmittedAdditionalContext>() {
+            if needs_pending_input {
+                crate::session::turn::record_context_only_prompt(session, turn, &context).await;
+            }
             let mut items = context::submitted_additional_context(session, turn, &context);
             items.append(input);
             *input = items;
