@@ -48,6 +48,55 @@ impl ToolOutputSchema {
             }
         }
     }
+
+    pub(crate) fn render_eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (OutputSchemaStorage::Json(left), OutputSchemaStorage::Json(right)) => {
+                Arc::ptr_eq(left, right) || json_value_render_eq(left, right)
+            }
+            (
+                OutputSchemaStorage::McpCallToolResult(left),
+                OutputSchemaStorage::McpCallToolResult(right),
+            ) => match (left, right) {
+                (Some(left), Some(right)) => {
+                    Arc::ptr_eq(left, right) || json_map_render_eq(left, right)
+                }
+                (None, None) => true,
+                (Some(schema), None) | (None, Some(schema)) => schema.is_empty(),
+            },
+            (OutputSchemaStorage::Json(left), OutputSchemaStorage::McpCallToolResult(_)) => {
+                json_value_render_eq(left, &other.to_value())
+            }
+            (OutputSchemaStorage::McpCallToolResult(_), OutputSchemaStorage::Json(right)) => {
+                json_value_render_eq(&self.to_value(), right)
+            }
+        }
+    }
+}
+
+pub(crate) fn json_value_render_eq(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(left), Value::Object(right)) => json_map_render_eq(left, right),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(left, right)| json_value_render_eq(left, right))
+        }
+        (Value::Number(left), Value::Number(right)) => {
+            left == right && left.as_f64().map(f64::to_bits) == right.as_f64().map(f64::to_bits)
+        }
+        (left, right) => left == right,
+    }
+}
+
+fn json_map_render_eq(left: &Map<String, Value>, right: &Map<String, Value>) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|((lk, lv), (rk, rv))| lk == rk && json_value_render_eq(lv, rv))
 }
 
 impl From<Value> for ToolOutputSchema {

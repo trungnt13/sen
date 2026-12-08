@@ -2,8 +2,11 @@ use crate::FreeformTool;
 use crate::JsonSchema;
 use crate::LoadableToolSpec;
 use crate::ResponsesApiNamespace;
+use crate::ResponsesApiNamespaceTool;
 use crate::ResponsesApiTool;
 use crate::default_namespace_description;
+use crate::json_schema::AdditionalProperties;
+use crate::output_schema::json_value_render_eq;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
 use codex_protocol::config_types::WebSearchContextSize;
 use codex_protocol::config_types::WebSearchFilters as ConfigWebSearchFilters;
@@ -63,6 +66,115 @@ impl ToolSpec {
             ToolSpec::WebSearch { .. } => "web_search",
             ToolSpec::Freeform(tool) => tool.name.as_str(),
         }
+    }
+
+    /// Compares specs including JSON literal key order that affects Code Mode rendering.
+    pub fn code_mode_render_eq(&self, other: &Self) -> bool {
+        if self != other {
+            return false;
+        }
+        match (self, other) {
+            (ToolSpec::Function(left), ToolSpec::Function(right)) => {
+                responses_api_tool_render_eq(left, right)
+            }
+            (ToolSpec::Namespace(left), ToolSpec::Namespace(right)) => left
+                .tools
+                .iter()
+                .zip(&right.tools)
+                .all(|(left, right)| match (left, right) {
+                    (
+                        ResponsesApiNamespaceTool::Function(left),
+                        ResponsesApiNamespaceTool::Function(right),
+                    ) => responses_api_tool_render_eq(left, right),
+                    _ => true,
+                }),
+            (
+                ToolSpec::ToolSearch {
+                    parameters: left, ..
+                },
+                ToolSpec::ToolSearch {
+                    parameters: right, ..
+                },
+            ) => json_schema_literals_render_eq(left, right),
+            _ => true,
+        }
+    }
+}
+
+fn responses_api_tool_render_eq(left: &ResponsesApiTool, right: &ResponsesApiTool) -> bool {
+    json_schema_literals_render_eq(&left.parameters, &right.parameters)
+        && match (&left.output_schema, &right.output_schema) {
+            (Some(left), Some(right)) => left.render_eq(right),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn json_schema_literals_render_eq(left: &JsonSchema, right: &JsonSchema) -> bool {
+    let enums_match = match (&left.enum_values, &right.enum_values) {
+        (Some(left), Some(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(left, right)| json_value_render_eq(left, right))
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if !enums_match {
+        return false;
+    }
+    let items_match = match (&left.items, &right.items) {
+        (Some(left), Some(right)) => json_schema_literals_render_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    };
+    if !items_match {
+        return false;
+    }
+    let additional_match = match (&left.additional_properties, &right.additional_properties) {
+        (Some(AdditionalProperties::Schema(left)), Some(AdditionalProperties::Schema(right))) => {
+            json_schema_literals_render_eq(left, right)
+        }
+        _ => true,
+    };
+    if !additional_match {
+        return false;
+    }
+    schema_map_literals_render_eq(left.properties.as_deref(), right.properties.as_deref())
+        && schema_slice_literals_render_eq(left.any_of.as_deref(), right.any_of.as_deref())
+        && schema_slice_literals_render_eq(left.one_of.as_deref(), right.one_of.as_deref())
+        && schema_slice_literals_render_eq(left.all_of.as_deref(), right.all_of.as_deref())
+        && schema_map_literals_render_eq(left.defs.as_deref(), right.defs.as_deref())
+        && schema_map_literals_render_eq(left.definitions.as_deref(), right.definitions.as_deref())
+}
+
+fn schema_slice_literals_render_eq(
+    left: Option<&[JsonSchema]>,
+    right: Option<&[JsonSchema]>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left
+            .iter()
+            .zip(right.iter())
+            .all(|(left, right)| json_schema_literals_render_eq(left, right)),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn schema_map_literals_render_eq(
+    left: Option<&std::collections::BTreeMap<String, JsonSchema>>,
+    right: Option<&std::collections::BTreeMap<String, JsonSchema>>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left
+            .values()
+            .zip(right.values())
+            .all(|(left, right)| json_schema_literals_render_eq(left, right)),
+        (None, None) => true,
+        _ => false,
     }
 }
 

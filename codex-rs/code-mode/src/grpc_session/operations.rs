@@ -9,8 +9,10 @@ use codex_code_mode_protocol::CodeModeSessionDelegate;
 use codex_code_mode_protocol::DEFAULT_EXEC_YIELD_TIME_MS;
 use codex_code_mode_protocol::ExecuteRequest;
 use codex_code_mode_protocol::RuntimeResponse;
+use codex_code_mode_protocol::SharedExecuteRequest;
 use codex_code_mode_protocol::StartedCell;
 use codex_code_mode_protocol::TerminateRequest;
+use codex_code_mode_protocol::ToolDefinition;
 use codex_code_mode_protocol::WaitOutcome;
 use codex_code_mode_protocol::WaitRequest;
 use codex_code_mode_protocol::grpc;
@@ -28,6 +30,8 @@ use uuid::Uuid;
 use super::SessionInner;
 use super::conversion;
 use super::deadline;
+use crate::tool_catalog::CatalogAdmission;
+use crate::tool_catalog::build_allowlist;
 
 pub(super) struct WaitSlot {
     lock: Arc<tokio::sync::Mutex<()>>,
@@ -38,6 +42,11 @@ struct ExecutionOwnership {
     session: Arc<SessionInner>,
     execution_id: String,
     armed: bool,
+}
+
+enum ExecutionCatalog {
+    Owned(Vec<ToolDefinition>),
+    Shared(Arc<[Arc<ToolDefinition>]>),
 }
 
 impl Drop for ExecutionOwnership {
@@ -73,16 +82,51 @@ impl Drop for ExecutionOwnership {
 impl SessionInner {
     pub(super) async fn execute(
         self: &Arc<Self>,
-        request: ExecuteRequest,
+        mut request: ExecuteRequest,
+        delegate: Arc<dyn CodeModeSessionDelegate>,
+        preempt: Option<CancellationToken>,
+    ) -> Result<StartedCell, String> {
+        let catalog = ExecutionCatalog::Owned(std::mem::take(&mut request.enabled_tools));
+        self.execute_with_catalog(request, catalog, delegate, preempt)
+            .await
+    }
+
+    pub(super) async fn execute_shared(
+        self: &Arc<Self>,
+        request: SharedExecuteRequest,
+        delegate: Arc<dyn CodeModeSessionDelegate>,
+        preempt: Option<CancellationToken>,
+    ) -> Result<StartedCell, String> {
+        self.execute_with_catalog(
+            ExecuteRequest {
+                tool_call_id: request.tool_call_id,
+                enabled_tools: Vec::new(),
+                source: request.source,
+                yield_time_ms: request.yield_time_ms,
+                max_output_tokens: request.max_output_tokens,
+            },
+            ExecutionCatalog::Shared(request.enabled_tools),
+            delegate,
+            preempt,
+        )
+        .await
+    }
+
+    async fn execute_with_catalog(
+        self: &Arc<Self>,
+        mut request: ExecuteRequest,
+        catalog: ExecutionCatalog,
         delegate: Arc<dyn CodeModeSessionDelegate>,
         preempt: Option<CancellationToken>,
     ) -> Result<StartedCell, String> {
         self.require_open()?;
         if !self.supports_tool_catalog_signature
-            && request
-                .enabled_tools
-                .iter()
-                .any(|tool| tool.signature.is_some())
+            && match &catalog {
+                ExecutionCatalog::Owned(tools) => tools.iter().any(|tool| tool.signature.is_some()),
+                ExecutionCatalog::Shared(tools) => {
+                    tools.iter().any(|tool| tool.signature.is_some())
+                }
+            }
         {
             return Err("code-mode host does not support structured ALL_TOOLS metadata; upgrade the host or disable code_mode_all_tools_schema".to_string());
         }
@@ -94,20 +138,37 @@ impl SessionInner {
             call_id = %request.tool_call_id,
         );
         let trace = codex_otel::span_w3c_trace_context(&execute_span);
-        let admission = self.catalog.as_ref().and_then(|cache| {
-            crate::tool_catalog::CatalogAdmission::prepare(cache, &request.enabled_tools)
+        let admission = self.catalog.as_ref().and_then(|cache| match &catalog {
+            ExecutionCatalog::Owned(tools) => CatalogAdmission::prepare(cache, tools),
+            ExecutionCatalog::Shared(tools) => CatalogAdmission::prepare_shared(cache, tools),
         });
+        let allowlist = admission.as_ref().map_or_else(
+            || match &catalog {
+                ExecutionCatalog::Owned(tools) => build_allowlist(tools),
+                ExecutionCatalog::Shared(tools) => build_allowlist(tools.iter().map(Arc::as_ref)),
+            },
+            CatalogAdmission::allowlist,
+        );
+        request.enabled_tools = if admission
+            .as_ref()
+            .is_some_and(CatalogAdmission::reuses_catalog)
+        {
+            drop(catalog);
+            Vec::new()
+        } else {
+            match catalog {
+                ExecutionCatalog::Owned(tools) => tools,
+                ExecutionCatalog::Shared(tools) => {
+                    tools.iter().map(|tool| tool.as_ref().clone()).collect()
+                }
+            }
+        };
         let mut request = conversion::execute_request(&self.id, execution_id.clone(), request)?;
+        request.catalog_revision = admission.as_ref().map(CatalogAdmission::revision);
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .begin_execution(&request, delegate)?;
-        if let Some(admission) = &admission {
-            request.catalog_revision = Some(admission.revision());
-            if admission.reuses_catalog() {
-                request.enabled_tools.clear();
-            }
-        }
+            .begin_execution(&request, allowlist, delegate)?;
         let ownership = ExecutionOwnership {
             session: Arc::clone(self),
             execution_id: execution_id.clone(),

@@ -19,6 +19,7 @@ use codex_code_mode_protocol::CodeModeSessionProvider;
 use codex_code_mode_protocol::CodeModeSessionProviderFuture;
 use codex_code_mode_protocol::CodeModeSessionResultFuture;
 use codex_code_mode_protocol::ExecuteRequest;
+use codex_code_mode_protocol::SharedExecuteRequest;
 use codex_code_mode_protocol::StartedCell;
 use codex_code_mode_protocol::TerminateRequest;
 use codex_code_mode_protocol::WaitOutcome;
@@ -405,6 +406,15 @@ impl CodeModeSession for GrpcCodeModeSession {
         preempt: Option<CancellationToken>,
     ) -> CodeModeSessionResultFuture<'a, StartedCell> {
         Box::pin(self.inner.execute(request, delegate, preempt))
+    }
+
+    fn execute_shared<'a>(
+        &'a self,
+        request: SharedExecuteRequest,
+        delegate: Arc<dyn CodeModeSessionDelegate>,
+        preempt: Option<CancellationToken>,
+    ) -> CodeModeSessionResultFuture<'a, StartedCell> {
+        Box::pin(self.inner.execute_shared(request, delegate, preempt))
     }
 
     fn wait<'a>(

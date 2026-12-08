@@ -99,6 +99,22 @@ impl<'a> IndirectNamespacePrefixes<'a> {
         self.prefixes.is_empty() && self.builtin_headers.is_empty()
     }
 
+    pub fn code_mode_prefixes_match(&self, owned: &BTreeMap<String, String>) -> bool {
+        self.prefixes.len() == owned.len()
+            && self
+                .prefixes
+                .iter()
+                .map(|(name, prefix)| (name, *prefix))
+                .eq(owned.iter().map(|(name, prefix)| (name, prefix.as_str())))
+    }
+
+    pub fn to_owned_code_mode_prefixes(&self) -> BTreeMap<String, String> {
+        self.prefixes
+            .iter()
+            .map(|(name, prefix)| (name.clone(), (*prefix).to_owned()))
+            .collect()
+    }
+
     /// ALL_TOOLS is flat, so each entry carries its namespace's guidance.
     /// Its eventual model-visible output is subject to normal tool-output truncation.
     pub fn apply_code_mode(&self, tools: &mut [ToolDefinition]) {

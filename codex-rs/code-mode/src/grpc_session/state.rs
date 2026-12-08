@@ -39,7 +39,7 @@ struct ExecutionRecord {
     delegate: Arc<dyn CodeModeSessionDelegate>,
     cell_id: Option<CellId>,
     tool_call_id: String,
-    enabled_tools: HashMap<ToolName, i32>,
+    enabled_tools: Arc<HashMap<ToolName, i32>>,
     started: bool,
     ready: bool,
     closed: bool,
@@ -135,6 +135,7 @@ impl SessionState {
     pub(super) fn begin_execution(
         &mut self,
         request: &grpc::ExecuteRequest,
+        enabled_tools: Arc<HashMap<ToolName, i32>>,
         delegate: Arc<dyn CodeModeSessionDelegate>,
     ) -> Result<(), String> {
         self.require_open()?;
@@ -142,21 +143,6 @@ impl SessionState {
             return Err("code-mode execution ID was empty or reused".to_string());
         }
         super::validate_identifier(&request.tool_call_id, "tool call ID")?;
-        let enabled_tools = request
-            .enabled_tools
-            .iter()
-            .map(|definition| {
-                let name = definition
-                    .tool_name
-                    .as_ref()
-                    .ok_or_else(|| "code-mode enabled tool omitted its tool name".to_string())?;
-                Ok((
-                    ToolName::new(name.namespace.clone(), name.name.clone())
-                        .with_default_namespace(),
-                    definition.kind,
-                ))
-            })
-            .collect::<Result<HashMap<_, _>, String>>()?;
         self.executions.insert(
             request.execution_id.clone(),
             ExecutionRecord {

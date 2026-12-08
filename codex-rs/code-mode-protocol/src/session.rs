@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use crate::CodeModeNestedToolCall;
 use crate::ExecuteRequest;
 use crate::RuntimeResponse;
+use crate::SharedExecuteRequest;
 use crate::TerminateRequest;
 use crate::WaitOutcome;
 use crate::WaitRequest;
@@ -218,6 +219,30 @@ pub trait CodeModeSession: Send + Sync {
         delegate: Arc<dyn CodeModeSessionDelegate>,
         preempt: Option<CancellationToken>,
     ) -> CodeModeSessionResultFuture<'a, StartedCell>;
+
+    /// Executes with a shared catalog; providers without catalog reuse receive an owned copy.
+    fn execute_shared<'a>(
+        &'a self,
+        request: SharedExecuteRequest,
+        delegate: Arc<dyn CodeModeSessionDelegate>,
+        preempt: Option<CancellationToken>,
+    ) -> CodeModeSessionResultFuture<'a, StartedCell> {
+        self.execute(
+            ExecuteRequest {
+                tool_call_id: request.tool_call_id,
+                enabled_tools: request
+                    .enabled_tools
+                    .iter()
+                    .map(|tool| tool.as_ref().clone())
+                    .collect(),
+                source: request.source,
+                yield_time_ms: request.yield_time_ms,
+                max_output_tokens: request.max_output_tokens,
+            },
+            delegate,
+            preempt,
+        )
+    }
 
     /// Waits for a cell, yielding the observation if `preempt` is signaled while the cell continues.
     /// Server mode applies the request's output limit; Client mode ignores it.
