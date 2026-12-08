@@ -301,6 +301,19 @@ impl LocalAgentMessageBoard {
             return Ok(operation.replay(post));
         }
         drop(conn);
+        let discussion = !matches!(operation, PostOperation::SilentAppend);
+        let notify_recipients = if discussion {
+            let mut recipients = HashSet::new();
+            for path in &request.agents_to_notify {
+                recipients.insert(self.host.resolve_agent(path.clone()).await?);
+            }
+            Some(recipients)
+        } else {
+            None
+        };
+        if let PostDestination::NewChannel(channel) = &request.destination {
+            validate_channel(channel)?;
+        }
         let prepared_followup = if let PostOperation::Followup {
             path,
             parent_turn_id,
@@ -311,16 +324,6 @@ impl LocalAgentMessageBoard {
                     .prepare_followup(caller, path.clone(), parent_turn_id.clone())
                     .await?,
             )
-        } else {
-            None
-        };
-        let discussion = !matches!(operation, PostOperation::SilentAppend);
-        let notify_recipients = if discussion {
-            let mut recipients = HashSet::new();
-            for path in &request.agents_to_notify {
-                recipients.insert(self.host.resolve_agent(path.clone()).await?);
-            }
-            Some(recipients)
         } else {
             None
         };
@@ -353,7 +356,6 @@ impl LocalAgentMessageBoard {
                 )
             }
             PostDestination::NewChannel(channel) => {
-                validate_channel(channel)?;
                 insert_channel(
                     &mut tx,
                     self.identity,

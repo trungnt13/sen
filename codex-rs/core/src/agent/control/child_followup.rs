@@ -108,32 +108,36 @@ impl CodexThread {
         let dispatch = move |message_id| -> BoxFuture<'static, _> {
             Box::pin(async move {
                 let _membership = membership;
-                if cancel.is_cancelled() {
-                    return Err(CodexErr::InvalidRequest(
+                // Submission returns as soon as the queue takes ownership of the pin.
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Err(CodexErr::InvalidRequest(
                         "originating turn was interrupted".into(),
-                    ));
+                    )),
+                    result = async move {
+                        let communication = AgentMessage::Plaintext(format!(
+                            "Use the message-board read_post tool with message_id {message_id} to read your follow-up task."
+                        )).into_communication(parent_path, child_path, MessageDeliveryMode::TriggerTurn);
+                        child
+                            .ensure_execution_capacity_for_turn_start(&control)
+                            .await?;
+                        control
+                            .submit_loaded_communication(
+                                &state,
+                                &child,
+                                pin,
+                                communication,
+                                AgentCommunicationContext {
+                                    kind: AgentCommunicationKind::Followup,
+                                    sender_thread_id: parent_id,
+                                    source_tool_call_id: None,
+                                },
+                                options,
+                            )
+                            .await
+                            .map(drop)
+                    } => result,
                 }
-                let communication = AgentMessage::Plaintext(format!(
-                    "Use the message-board read_post tool with message_id {message_id} to read your follow-up task."
-                )).into_communication(parent_path, child_path, MessageDeliveryMode::TriggerTurn);
-                child
-                    .ensure_execution_capacity_for_turn_start(&control)
-                    .await?;
-                control
-                    .submit_loaded_communication(
-                        &state,
-                        &child,
-                        pin,
-                        communication,
-                        AgentCommunicationContext {
-                            kind: AgentCommunicationKind::Followup,
-                            sender_thread_id: parent_id,
-                            source_tool_call_id: None,
-                        },
-                        options,
-                    )
-                    .await
-                    .map(drop)
             })
         };
         Ok((child_id, Box::new(dispatch)))
