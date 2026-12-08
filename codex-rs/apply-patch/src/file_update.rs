@@ -10,6 +10,7 @@ use crate::UpdateFileChunk;
 use crate::seek_sequence;
 use crate::text_file::Replacement;
 use crate::text_file::SourceFile;
+use crate::text_file::SourceLine;
 
 #[cfg(test)]
 #[path = "file_update_tests.rs"]
@@ -44,8 +45,7 @@ pub(crate) async fn derive_new_contents_from_chunks(
 
     let path_text = path.inferred_native_path_string();
     let mut source_file = SourceFile::parse(&original_contents);
-    let original_lines = source_file.line_texts();
-    let replacements = compute_replacements(&original_lines, &path_text, chunks)?;
+    let replacements = compute_replacements(source_file.lines(), &path_text, chunks)?;
     source_file.apply_replacements(&replacements);
     let new_contents = source_file.into_contents();
     Ok(AppliedPatch {
@@ -57,12 +57,12 @@ pub(crate) async fn derive_new_contents_from_chunks(
 /// Compute a list of replacements needed to transform `original_lines` into the
 /// new lines, given the patch `chunks`. Each replacement is returned as
 /// `(start_index, old_len, new_lines)`.
-fn compute_replacements(
-    original_lines: &[String],
+fn compute_replacements<'a>(
+    original_lines: &[SourceLine<'_>],
     path: &str,
-    chunks: &[UpdateFileChunk],
-) -> std::result::Result<Vec<Replacement>, ApplyPatchError> {
-    let mut replacements: Vec<Replacement> = Vec::new();
+    chunks: &'a [UpdateFileChunk],
+) -> std::result::Result<Vec<Replacement<'a>>, ApplyPatchError> {
+    let mut replacements: Vec<Replacement<'a>> = Vec::new();
     let mut line_index: usize = 0;
 
     for chunk in chunks {
@@ -84,7 +84,7 @@ fn compute_replacements(
         }
 
         if chunk.old_lines.is_empty() {
-            replacements.push((original_lines.len(), 0, chunk.new_lines.clone()));
+            replacements.push((original_lines.len(), 0, &chunk.new_lines));
             continue;
         }
 
@@ -137,7 +137,7 @@ fn compute_replacements(
                     replacements.push((
                         start_idx + old_start,
                         old_context - old_start,
-                        new_slice[new_start..new_context].to_vec(),
+                        &new_slice[new_start..new_context],
                     ));
                 }
                 old_start = old_context + 1;
@@ -147,7 +147,7 @@ fn compute_replacements(
                 replacements.push((
                     start_idx + old_start,
                     pattern.len() - old_start,
-                    new_slice[new_start..].to_vec(),
+                    &new_slice[new_start..],
                 ));
             }
             line_index = start_idx + pattern.len();

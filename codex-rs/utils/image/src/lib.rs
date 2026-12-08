@@ -57,8 +57,13 @@ impl EncodedImage {
 
 /// Wraps image bytes in a data URL without decoding or validating them.
 pub fn data_url_from_bytes(mime: &str, bytes: &[u8]) -> String {
-    let encoded = BASE64_STANDARD.encode(bytes);
-    format!("data:{mime};base64,{encoded}")
+    let encoded_len = bytes.len().div_ceil(3) * 4;
+    let mut url = String::with_capacity("data:;base64,".len() + mime.len() + encoded_len);
+    url.push_str(DATA_URL_PREFIX);
+    url.push_str(mime);
+    url.push_str(";base64,");
+    BASE64_STANDARD.encode_string(bytes, &mut url);
+    url
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
