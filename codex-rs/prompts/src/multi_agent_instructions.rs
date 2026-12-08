@@ -10,7 +10,11 @@ use codex_protocol::models::input_text;
 const DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT: &str = "Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.";
 const DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT: &str =
     "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
-const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Note that collaboration tools cannot be called from inside `functions.exec`. Call `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, and `list_agents` only as direct tool calls using the recipient shown in their tool definitions, such as `to=functions.collaboration.spawn_agent`, since they are intentionally absent from the `functions.exec` `tools.*` namespace. Available tools in `functions.exec` are explicitly described with a `tools` namespace in the developer message.
+const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Use `spawn_agent` to start workers, `list_agents` to check their status, `wait_agent` (when enabled) to wait for updates, and `interrupt_agent` to interrupt a running turn. These tools do not require direct messaging.
+
+To assign new work to an existing child, call `post` on the agent message board with `followup_task_to`. For an update that does not assign work, use `post` without `followup_task_to`; add `agents_to_notify` to notify specific agents.
+
+In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime exposes a tool as direct-only, use its listed direct entry point. Do not assume a fixed namespace.
 
 All agents share the same directory. In detail:
 - All agents have access to the same container and filesystem as you.
