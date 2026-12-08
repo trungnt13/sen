@@ -858,7 +858,8 @@ impl InitialHistory {
         })
     }
 
-    /// Paginated history can end at a checkpoint before its settings record was written.
+    /// Older writers omit the grant from settings records, and paginated history can
+    /// end at a checkpoint before its settings record was written.
     pub fn resumed_spawn_environment_ids(&self) -> Option<&[String]> {
         let Self::Resumed(resumed) = self else {
             return None;
@@ -869,7 +870,9 @@ impl InitialHistory {
                     event: EventMsg::ThreadSettingsApplied(event),
                     ..
                 } if event.thread_id == Some(resumed.conversation_id) => {
-                    return event.thread_settings.spawn_environment_ids.as_deref();
+                    if let Some(ids) = event.thread_settings.spawn_environment_ids.as_deref() {
+                        return Some(ids);
+                    }
                 }
                 RolloutItem::Compacted(compacted) => {
                     if let Some(grant) = compacted
