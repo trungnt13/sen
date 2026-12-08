@@ -118,9 +118,25 @@ impl ChatWidget {
     }
 
     pub(super) fn model_selection_is_session_only(&self) -> bool {
-        !self.model_catalog.is_default_provider()
+        self.active_side_conversation
+            || !self.model_catalog.is_default_provider()
             || (self.model_catalog.provider().is_none()
                 && self.thread_params_mode != crate::ThreadParamsMode::Cloud)
+    }
+
+    pub(crate) fn side_model_selection_error(&self, preset: &ModelPreset) -> Option<&'static str> {
+        if !self.active_side_conversation {
+            return None;
+        }
+        if self.restrict_model_picker_to_luna_reserve() && preset.model != LUNA_RESERVE_MODEL {
+            return Some("Other models are unavailable while using Reserve.");
+        }
+        if self.model_selection_needs_new_session(&preset.model) {
+            return Some(
+                "This model requires a new chat. Choose a model compatible with this Side chat's provider and runtime.",
+            );
+        }
+        None
     }
 
     pub(super) fn session_model_shortcut(

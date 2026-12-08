@@ -135,6 +135,9 @@ fn resolve_model_command(chat: &ChatWidget, args: &str) -> Result<ModelCommand, 
             "Model '{model_name}' is unavailable. Use /model to see available models."
         ));
     };
+    if let Some(message) = chat.side_model_selection_error(model) {
+        return Err(message.into());
+    }
     Ok(ModelCommand {
         model: model.model.clone(),
         effort: resolve_reasoning_effort(chat, &args, model)?,

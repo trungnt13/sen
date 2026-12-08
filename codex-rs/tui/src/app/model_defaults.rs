@@ -92,6 +92,24 @@ impl App {
         effort: Option<ReasoningEffort>,
         service_tier: Option<String>,
     ) {
+        let side_chat = self.chat_widget.side_conversation_active();
+        if side_chat {
+            let Some(preset) = self
+                .model_catalog
+                .models()
+                .iter()
+                .find(|preset| preset.model == model)
+            else {
+                self.chat_widget.add_error_message(format!(
+                    "Model '{model}' is unavailable. Use /model to see available models."
+                ));
+                return;
+            };
+            if let Some(message) = self.chat_widget.side_model_selection_error(preset) {
+                self.chat_widget.add_error_message(message.into());
+                return;
+            }
+        }
         if app_server.thread_params_mode() == ThreadParamsMode::Cloud {
             let Some(thread_id) = self
                 .active_thread_id()
@@ -175,6 +193,13 @@ impl App {
             };
             if !self.send_model_settings_update(app_server, params).await {
                 if app_server.thread_settings_update_supported {
+                    return;
+                }
+                if side_chat {
+                    self.chat_widget.add_error_message(
+                        "Changing a Side chat's model requires app-server thread settings support."
+                            .into(),
+                    );
                     return;
                 }
                 if app_server.thread_params_mode().settings_owner() == ThreadSettingsOwner::Server {

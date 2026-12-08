@@ -94,7 +94,7 @@ impl App {
             ..ThreadSettingsUpdateParams::default()
         };
 
-        if is_cyber_model {
+        if is_cyber_model && !self.chat_widget.side_conversation_active() {
             let workspace_profile = PermissionProfile::workspace_write();
             let workspace_allowed = self
                 .config

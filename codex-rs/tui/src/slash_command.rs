@@ -216,6 +216,7 @@ impl SlashCommand {
             self,
             SlashCommand::Copy
                 | SlashCommand::CopyId
+                | SlashCommand::Model
                 | SlashCommand::Archive
                 | SlashCommand::Agents
                 | SlashCommand::Export
