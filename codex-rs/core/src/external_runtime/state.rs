@@ -369,6 +369,7 @@ impl ExternalSession {
 }
 
 pub(crate) struct RuntimeSlot {
+    pub(crate) agy_terminal_waits: super::terminal_wake::AgyTerminalWaits,
     // Native queued input is absorbed only after the current tool boundary.
     pub(crate) queued_input_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) authentication_required: std::sync::atomic::AtomicBool,
@@ -391,6 +392,7 @@ pub(super) struct AdditionalContextBaseline {
 impl Default for RuntimeSlot {
     fn default() -> Self {
         Self {
+            agy_terminal_waits: Default::default(),
             queued_input_count: Default::default(),
             authentication_required: Default::default(),
             additional_context_baseline: Default::default(),

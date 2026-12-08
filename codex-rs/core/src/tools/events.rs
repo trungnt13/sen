@@ -572,6 +572,16 @@ async fn emit_exec_end(
     exec_input: ExecCommandInput<'_>,
     exec_result: ExecCommandResult,
 ) {
+    if exec_input.source == ExecCommandSource::UnifiedExecStartup
+        && let Some(process_id) = exec_input.process_id
+    {
+        ctx.session.external_runtime.agy_terminal_waits.publish(
+            ctx.call_id,
+            process_id,
+            exec_result.exit_code,
+            &exec_result.aggregated_output,
+        );
+    }
     let (plugin_id, script_path) = plugin_attribution_fields(exec_input.plugin_attribution);
     ctx.session
         .emit_turn_item_completed(

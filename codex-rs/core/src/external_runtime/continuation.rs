@@ -11,6 +11,8 @@ use anyhow::Context;
 use codex_external_runtime::ClaudeContinuation;
 use codex_protocol::error::CodexErr;
 use codex_protocol::openai_models::NativeRuntime;
+use codex_protocol::turn_input::NotSubmittedReason;
+use codex_protocol::turn_input::TurnInputSubmission;
 use codex_user_input::ResolvedUserInput;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -24,59 +26,14 @@ pub(super) fn listen(session: &Arc<Session>, mut receiver: mpsc::Receiver<Claude
             let Some(session) = weak.upgrade() else {
                 break;
             };
-            let Ok(admission) = session
-                .external_runtime
-                .continuation_admission
-                .acquire()
-                .await
-            else {
-                break;
-            };
-            let Some(_admission) = session.services.extensions.admit_turn_start() else {
-                break;
-            };
-            let reservation = loop {
-                let finished = session.external_runtime.turn_finished.notified();
-                tokio::pin!(finished);
-                finished.as_mut().enable();
-                if continuation.superseded.is_cancelled() {
-                    break None;
-                }
-                {
-                    let mut active = session.active_turn.lock().await;
-                    if active.is_none() {
-                        let turn = active.get_or_insert_with(crate::state::ActiveTurn::default);
-                        break Some(Arc::clone(&turn.turn_state));
-                    }
-                }
-                tokio::select! {
-                    _ = &mut finished => {},
-                    _ = continuation.superseded.cancelled() => {},
-                }
-            };
-            let Some(reservation) = reservation else {
-                continue;
-            };
-            let turn = session
-                .new_turn_with_default_settings(
-                    uuid::Uuid::new_v4().to_string(),
-                    Default::default(),
-                )
-                .await;
-            turn.turn_metadata_state
-                .set_turn_trigger("native_background".to_owned());
-            session
-                .start_task_with_reservation(
-                    turn,
-                    Vec::new(),
-                    NativeContinuationTask(Mutex::new(Some(continuation))),
-                    Some(Arc::clone(&reservation)),
-                )
-                .await;
-            if session.clear_taskless_turn(&reservation).await {
-                session.external_runtime.turn_finished.notify_waiters();
-            }
-            drop(admission);
+            let superseded = continuation.superseded.clone();
+            start(
+                &session,
+                &superseded,
+                NativeContinuationTask(Mutex::new(Some(continuation))),
+                None,
+            )
+            .await;
         }
     });
     *session
@@ -84,6 +41,125 @@ pub(super) fn listen(session: &Arc<Session>, mut receiver: mpsc::Receiver<Claude
         .continuation_listener
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
+}
+
+#[tracing::instrument(skip_all)]
+pub(crate) async fn wake_agy_terminal(
+    session: Arc<Session>,
+    call_id: String,
+    notice: String,
+    cancel: CancellationToken,
+) {
+    let item = codex_protocol::models::ResponseItem::Message {
+        encrypted_content: None,
+        status: None,
+        id: None,
+        role: "developer".to_owned(),
+        content: vec![codex_protocol::models::ContentItem::InputText { text: notice }].into(),
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    };
+    while let Some(TurnInputSubmission::NotSubmitted {
+        reason: NotSubmittedReason::Superseded,
+    }) = start(
+        &session,
+        &cancel,
+        crate::tasks::RegularTask::new(),
+        Some(TurnInput::ResponseItem(item.clone().into())),
+    )
+    .await
+    {}
+    session
+        .external_runtime
+        .agy_terminal_waits
+        .finished(&call_id);
+}
+
+/// Start native background work only after the current turn releases its slot.
+#[tracing::instrument(skip_all)]
+async fn start(
+    session: &Arc<Session>,
+    cancelled: &CancellationToken,
+    task: impl SessionTask,
+    terminal_input: Option<TurnInput>,
+) -> Option<TurnInputSubmission> {
+    let terminal = terminal_input.is_some();
+    let mut resumed = session.services.extensions.turn_start_admission_updates();
+    let mut admission = None;
+    let mut extension = None;
+    let reservation = loop {
+        if admission.is_none() {
+            let permit = tokio::select! {
+                permit = session.external_runtime.continuation_admission.acquire() => permit.ok()?,
+                _ = cancelled.cancelled() => return None,
+            };
+            admission = Some(permit);
+            if !terminal {
+                extension = Some(session.services.extensions.admit_turn_start()?);
+            }
+        }
+        let finished = session.external_runtime.turn_finished.notified();
+        tokio::pin!(finished);
+        finished.as_mut().enable();
+        {
+            let mut active = session.active_turn.lock().await;
+            if cancelled.is_cancelled() || session.turn_starts_closed() {
+                return None;
+            }
+            if active.is_none() {
+                if terminal {
+                    session.check_rollout_budget().ok()?;
+                    extension = session.services.extensions.admit_turn_start();
+                }
+                if extension.is_some() {
+                    let turn = active.get_or_insert_with(crate::state::ActiveTurn::default);
+                    break Arc::clone(&turn.turn_state);
+                }
+                resumed.as_ref()?;
+            }
+        }
+        // Unlike Claude's continuation, a terminal exit owns no active native stream.
+        if terminal {
+            admission = None;
+        }
+        tokio::select! {
+            _ = &mut finished => {},
+            _ = cancelled.cancelled() => return None,
+            changed = async { resumed.as_mut().expect("admission subscription").changed().await },
+                if terminal && resumed.is_some() => { changed.ok()?; }
+        }
+    };
+    let turn = session
+        .new_turn_with_default_settings(uuid::Uuid::new_v4().to_string(), Default::default())
+        .await;
+    let result = if !terminal
+        || (turn.mode() != codex_protocol::config_types::ModeKind::Plan
+            && matches!(
+                NativeRuntime::for_model(&turn.model_info().slug),
+                Some((NativeRuntime::Agy, _))
+            )) {
+        let trigger = if terminal {
+            "terminal_completion"
+        } else {
+            "native_background"
+        };
+        turn.turn_metadata_state
+            .set_turn_trigger(trigger.to_owned());
+        Some(
+            session
+                .start_task_with_reservation(
+                    turn,
+                    terminal_input.into_iter().collect(),
+                    task,
+                    Some(Arc::clone(&reservation)),
+                )
+                .await,
+        )
+    } else {
+        None
+    };
+    session.clear_taskless_turn(&reservation).await;
+    result
 }
 
 struct NativeContinuationTask(Mutex<Option<ClaudeContinuation>>);

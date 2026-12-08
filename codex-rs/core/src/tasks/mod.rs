@@ -808,6 +808,7 @@ impl Session {
             reason,
             TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
         ) {
+            self.external_runtime.agy_terminal_waits.cancel();
             self.mark_interrupted();
         }
         active.take()
@@ -1174,9 +1175,6 @@ impl Session {
             self.send_event(turn_context.as_ref(), event).await;
         }
         drop(outcome_handoff);
-        if cleared_active_turn {
-            self.external_runtime.turn_finished.notify_waiters();
-        }
         // A parent interrupt must not let an idle contributor restart the child.
         if cleared_active_turn && !sampling_interrupted {
             self.emit_thread_idle_lifecycle_if_idle(idle_cause).await;
@@ -1220,6 +1218,12 @@ impl Session {
             // it interrupted too, but leave a finishing turn's status intact
             // until its terminal event is persisted.
             self.mark_interrupted();
+        }
+        if matches!(
+            reason,
+            TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
+        ) {
+            self.external_runtime.agy_terminal_waits.cancel();
         }
         let turn = active.take();
         self.external_runtime.turn_finished.notify_waiters();

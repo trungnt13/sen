@@ -146,9 +146,13 @@ impl CodeModeService {
         mut request: codex_code_mode::ExecuteRequest,
         step_context: Arc<StepContext>,
     ) -> Result<codex_code_mode::StartedCell, String> {
-        request
+        let yield_time_ms = request
             .yield_time_ms
-            .get_or_insert(self.default_exec_yield_time_ms);
+            .unwrap_or(self.default_exec_yield_time_ms);
+        request.yield_time_ms = Some(native_yield_time_ms(
+            &step_context.settings.model_info,
+            yield_time_ms,
+        ));
         let preempt = step_context.preempt.clone();
         let delegate = Arc::new(CodeModeCellDelegate {
             broker: Arc::clone(&self.dispatch_broker),
@@ -327,6 +331,23 @@ fn handle_runtime_response(
         script_status,
         wall_time,
         host_duration,
+    )
+}
+
+// Leave time under AGY's 180s MCP deadline for bridge admission and delivery.
+fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, requested: u64) -> u64 {
+    if is_agy(model) {
+        requested.min(150_000)
+    } else {
+        requested
+    }
+}
+
+fn is_agy(model: &codex_protocol::openai_models::ModelInfo) -> bool {
+    use codex_protocol::openai_models::NativeRuntime;
+    matches!(
+        NativeRuntime::for_model(&model.slug),
+        Some((NativeRuntime::Agy, _))
     )
 }
 
