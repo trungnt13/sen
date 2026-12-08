@@ -95,38 +95,34 @@ where
             }
 
             let chunk = &self.chunk[..self.chunk_position];
-            if let Some(newline_position) = memchr::memrchr(b'\n', chunk) {
-                let fragment = &chunk[newline_position + 1..];
-                if !self.discarding_oversized_record {
-                    if self.max_record_bytes.is_some_and(|max_record_bytes| {
-                        self.record_reversed.len().saturating_add(fragment.len()) > max_record_bytes
-                    }) {
-                        self.record_reversed.clear();
-                        self.discarding_oversized_record = true;
-                    } else {
-                        self.record_reversed.extend(fragment.iter().rev().copied());
-                    }
-                }
-                self.chunk_position = newline_position;
-                if self.discarding_oversized_record {
-                    self.discarding_oversized_record = false;
+            let newline_position = memchr::memrchr(b'\n', chunk);
+            let fragment = &chunk[newline_position.map_or(0, |position| position + 1)..];
+            self.chunk_position = newline_position.unwrap_or(0);
+            let record_complete = newline_position.is_some() || self.next_chunk_end == 0;
+
+            if self.discarding_oversized_record {
+                self.discarding_oversized_record = !record_complete;
+                continue;
+            }
+            if self.max_record_bytes.is_some_and(|max_record_bytes| {
+                self.record_reversed.len().saturating_add(fragment.len()) > max_record_bytes
+            }) {
+                self.record_reversed.clear();
+                self.discarding_oversized_record = !record_complete;
+                continue;
+            }
+
+            let outcome = if record_complete && self.record_reversed.is_empty() {
+                Self::parse_record(fragment)
+            } else {
+                self.record_reversed.extend(fragment.iter().rev().copied());
+                if !record_complete {
                     continue;
                 }
-                if let Some(outcome) = self.finish_record() {
-                    return Ok(Some(outcome));
-                }
-            } else {
-                if !self.discarding_oversized_record {
-                    if self.max_record_bytes.is_some_and(|max_record_bytes| {
-                        self.record_reversed.len().saturating_add(chunk.len()) > max_record_bytes
-                    }) {
-                        self.record_reversed.clear();
-                        self.discarding_oversized_record = true;
-                    } else {
-                        self.record_reversed.extend(chunk.iter().rev().copied());
-                    }
-                }
-                self.chunk_position = 0;
+                self.finish_record()
+            };
+            if let Some(outcome) = outcome {
+                return Ok(Some(outcome));
             }
         }
     }
@@ -147,16 +143,23 @@ where
         T: DeserializeOwned,
     {
         self.record_reversed.reverse();
-        let outcome = if self.record_reversed.iter().all(u8::is_ascii_whitespace) {
+        let outcome = Self::parse_record(&self.record_reversed);
+        self.record_reversed.clear();
+        outcome
+    }
+
+    fn parse_record<T>(record: &[u8]) -> Option<ScanOutcome<T>>
+    where
+        T: DeserializeOwned,
+    {
+        if record.iter().all(u8::is_ascii_whitespace) {
             None
         } else {
-            Some(match serde_json::from_slice::<T>(&self.record_reversed) {
+            Some(match serde_json::from_slice(record) {
                 Ok(value) => ScanOutcome::Parsed(value),
                 Err(error) => ScanOutcome::Rejected(error),
             })
-        };
-        self.record_reversed.clear();
-        outcome
+        }
     }
 }
 

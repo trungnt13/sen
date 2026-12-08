@@ -1,4 +1,4 @@
-pub(super) type Replacement = (usize, usize, Vec<String>);
+pub(super) type Replacement<'a> = (usize, usize, &'a [String]);
 
 #[derive(Clone, Copy)]
 enum LineEnding {
@@ -17,51 +17,53 @@ impl LineEnding {
     }
 }
 
-struct SourceLine {
-    text: String,
+pub(super) struct SourceLine<'a> {
+    text: &'a str,
     ending: Option<LineEnding>,
 }
 
-pub(super) struct SourceFile {
-    lines: Vec<SourceLine>,
+impl AsRef<str> for SourceLine<'_> {
+    fn as_ref(&self) -> &str {
+        self.text
+    }
+}
+
+pub(super) struct SourceFile<'a> {
+    lines: Vec<SourceLine<'a>>,
     preferred_ending: LineEnding,
 }
 
-impl SourceFile {
+impl<'a> SourceFile<'a> {
     /// Splits contents into logical lines while retaining each line ending.
     ///
     /// The first existing ending becomes the preferred style for inserted
     /// lines; files without an ending default to LF.
-    pub(super) fn parse(contents: &str) -> Self {
+    pub(super) fn parse(contents: &'a str) -> Self {
         let mut lines = Vec::new();
         let mut preferred_ending = None;
         let mut line_start = 0;
-        let mut cursor = 0;
+        let bytes = contents.as_bytes();
 
-        while cursor < contents.len() {
-            let (ending, ending_len) = match contents.as_bytes()[cursor] {
-                b'\r' if contents.as_bytes().get(cursor + 1) == Some(&b'\n') => {
-                    (LineEnding::CrLf, 2)
-                }
-                b'\r' => (LineEnding::Cr, 1),
-                b'\n' => (LineEnding::Lf, 1),
-                _ => {
-                    cursor += 1;
-                    continue;
-                }
+        while let Some(offset) = memchr::memchr2(b'\n', b'\r', &bytes[line_start..]) {
+            let ending_start = line_start + offset;
+            let ending = if bytes[ending_start] == b'\n' {
+                LineEnding::Lf
+            } else if bytes.get(ending_start + 1) == Some(&b'\n') {
+                LineEnding::CrLf
+            } else {
+                LineEnding::Cr
             };
             preferred_ending.get_or_insert(ending);
             lines.push(SourceLine {
-                text: contents[line_start..cursor].to_string(),
+                text: &contents[line_start..ending_start],
                 ending: Some(ending),
             });
-            cursor += ending_len;
-            line_start = cursor;
+            line_start = ending_start + ending.as_str().len();
         }
 
         if line_start < contents.len() {
             lines.push(SourceLine {
-                text: contents[line_start..].to_string(),
+                text: &contents[line_start..],
                 ending: None,
             });
         }
@@ -72,8 +74,8 @@ impl SourceFile {
         }
     }
 
-    pub(super) fn line_texts(&self) -> Vec<String> {
-        self.lines.iter().map(|line| line.text.clone()).collect()
+    pub(super) fn lines(&self) -> &[SourceLine<'a>] {
+        &self.lines
     }
 
     /// Rebuilds the file from source-ordered, non-overlapping replacements.
@@ -81,7 +83,7 @@ impl SourceFile {
     /// Unchanged lines retain their original endings, inserted lines use the
     /// preferred ending, and every resulting line receives an ending to match
     /// apply-patch's historical trailing-newline behavior.
-    pub(super) fn apply_replacements(&mut self, replacements: &[Replacement]) {
+    pub(super) fn apply_replacements(&mut self, replacements: &[Replacement<'a>]) {
         let mut source_lines = std::mem::take(&mut self.lines).into_iter();
         let mut new_lines = Vec::new();
         let mut source_index = 0;
@@ -93,7 +95,7 @@ impl SourceFile {
             }
             for _ in source_lines.by_ref().take(*old_len) {}
             new_lines.extend(new_segment.iter().map(|text| SourceLine {
-                text: text.clone(),
+                text,
                 ending: Some(self.preferred_ending),
             }));
             source_index = start_idx + old_len;
@@ -109,9 +111,14 @@ impl SourceFile {
     }
 
     pub(super) fn into_contents(self) -> String {
-        let mut contents = String::new();
+        let capacity = self
+            .lines
+            .iter()
+            .map(|line| line.text.len() + line.ending.map_or(0, |ending| ending.as_str().len()))
+            .sum();
+        let mut contents = String::with_capacity(capacity);
         for line in self.lines {
-            contents.push_str(&line.text);
+            contents.push_str(line.text);
             if let Some(ending) = line.ending {
                 contents.push_str(ending.as_str());
             }
