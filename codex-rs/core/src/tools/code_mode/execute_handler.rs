@@ -4,11 +4,20 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use codex_code_mode::SharedExecuteRequest;
+use codex_code_mode::ToolCatalogFormat;
+use codex_code_mode::ToolDefinition;
 use codex_prompts::ResolvedModelMessages;
+use codex_tools::CodeModeSchemaOptions;
+use codex_tools::IndirectNamespacePrefixes;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::Weak;
 
 use super::ExecContext;
 use super::PUBLIC_TOOL_NAME;
@@ -21,10 +30,19 @@ use super::telemetry::CodeModeToolCallGuard;
 use super::telemetry::trace_id;
 
 type CodeModeNestedTool = (Arc<ToolSpec>, Option<Arc<dyn CoreToolRuntime>>);
+type PreparedNestedTool = (Arc<ToolSpec>, Option<Weak<dyn CoreToolRuntime>>);
+
+pub(super) struct PreparedCodeModeCatalog {
+    catalog_format: ToolCatalogFormat,
+    schema_options: CodeModeSchemaOptions,
+    indirect_prefixes: BTreeMap<String, String>,
+    nested_tools: Vec<PreparedNestedTool>,
+    enabled_tools: Arc<[Arc<ToolDefinition>]>,
+}
 
 pub struct CodeModeExecuteHandler {
     spec: ToolSpec,
-    catalog_format: codex_code_mode::ToolCatalogFormat,
+    catalog_format: ToolCatalogFormat,
     nested_tool_specs: Vec<CodeModeNestedTool>,
 }
 
@@ -32,7 +50,7 @@ impl CodeModeExecuteHandler {
     pub(crate) fn new(
         spec: ToolSpec,
         nested_tool_specs: Vec<CodeModeNestedTool>,
-        catalog_format: codex_code_mode::ToolCatalogFormat,
+        catalog_format: ToolCatalogFormat,
     ) -> Self {
         Self {
             spec,
@@ -57,34 +75,21 @@ impl CodeModeExecuteHandler {
             turn: Arc::clone(&step_context.turn),
         };
         let schema_options = code_mode_schema_options(&step_context.turn.config);
-        let mut enabled_tools = Vec::with_capacity(self.nested_tool_specs.len());
-        for (spec, cached_runtime) in &self.nested_tool_specs {
-            let definitions = prepare_code_mode_tool_definitions(
-                cached_runtime.as_deref(),
-                || Cow::Borrowed(spec.as_ref()),
-                schema_options,
-                self.catalog_format,
-            );
-            match definitions {
-                Cow::Borrowed(definitions) => enabled_tools.extend_from_slice(definitions),
-                Cow::Owned(definitions) => enabled_tools.extend(definitions),
-            }
-        }
-        enabled_tools.sort_by(|left, right| left.name.cmp(&right.name));
-        enabled_tools.dedup_by(|left, right| left.name == right.name);
         let model_messages = ResolvedModelMessages::from_model(&step_context.settings.model_info);
-        step_context
+        let indirect_prefixes = step_context
             .tool_router
             .indirect_namespace_prefixes(model_messages.indirect_description_prefixes())
-            .map_err(|error| FunctionCallError::Fatal(error.to_string()))?
-            .apply_code_mode(&mut enabled_tools);
+            .map_err(|error| FunctionCallError::Fatal(error.to_string()))?;
+        let code_mode_service = &exec.session.services.code_mode_service;
+        let enabled_tools = self.prepare_catalog(
+            &code_mode_service.prepared_catalog,
+            schema_options,
+            indirect_prefixes,
+        );
         let started_at = std::time::Instant::now();
-        let started_cell = exec
-            .session
-            .services
-            .code_mode_service
-            .execute(
-                codex_code_mode::ExecuteRequest {
+        let started_cell = code_mode_service
+            .execute_shared(
+                SharedExecuteRequest {
                     tool_call_id: call_id.clone(),
                     enabled_tools,
                     source: args.code.clone(),
@@ -171,6 +176,76 @@ impl CodeModeExecuteHandler {
             wall_time,
             exec.turn.config.code_mode.experimental_show_cell_overhead,
         ))
+    }
+
+    fn prepare_catalog(
+        &self,
+        cache: &Mutex<Option<PreparedCodeModeCatalog>>,
+        schema_options: CodeModeSchemaOptions,
+        indirect_prefixes: IndirectNamespacePrefixes<'_>,
+    ) -> Arc<[Arc<ToolDefinition>]> {
+        {
+            let prepared = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(prepared) = prepared.as_ref()
+                && prepared.catalog_format == self.catalog_format
+                && prepared.schema_options == schema_options
+                && indirect_prefixes.code_mode_prefixes_match(&prepared.indirect_prefixes)
+                && prepared.nested_tools.len() == self.nested_tool_specs.len()
+                && prepared
+                    .nested_tools
+                    .iter()
+                    .zip(&self.nested_tool_specs)
+                    .all(|((cached_spec, cached_runtime), (spec, runtime))| {
+                        match (cached_runtime, runtime) {
+                            (None, None) => {
+                                Arc::ptr_eq(cached_spec, spec)
+                                    || cached_spec.code_mode_render_eq(spec)
+                            }
+                            (Some(cached_runtime), Some(runtime)) => {
+                                Arc::ptr_eq(cached_spec, spec)
+                                    && cached_runtime
+                                        .upgrade()
+                                        .is_some_and(|cached| Arc::ptr_eq(&cached, runtime))
+                            }
+                            (Some(_), None) | (None, Some(_)) => false,
+                        }
+                    })
+            {
+                return Arc::clone(&prepared.enabled_tools);
+            }
+        }
+
+        let mut enabled_tools = Vec::with_capacity(self.nested_tool_specs.len());
+        for (spec, cached_runtime) in &self.nested_tool_specs {
+            let definitions = prepare_code_mode_tool_definitions(
+                cached_runtime.as_deref(),
+                || Cow::Borrowed(spec.as_ref()),
+                schema_options,
+                self.catalog_format,
+            );
+            match definitions {
+                Cow::Borrowed(definitions) => enabled_tools.extend_from_slice(definitions),
+                Cow::Owned(definitions) => enabled_tools.extend(definitions),
+            }
+        }
+        enabled_tools.sort_by(|left, right| left.name.cmp(&right.name));
+        enabled_tools.dedup_by(|left, right| left.name == right.name);
+        indirect_prefixes.apply_code_mode(&mut enabled_tools);
+        let enabled_tools: Arc<[Arc<ToolDefinition>]> =
+            ToolDefinition::shared_catalog(&enabled_tools).into();
+        let prepared = PreparedCodeModeCatalog {
+            catalog_format: self.catalog_format,
+            schema_options,
+            indirect_prefixes: indirect_prefixes.to_owned_code_mode_prefixes(),
+            nested_tools: self
+                .nested_tool_specs
+                .iter()
+                .map(|(spec, runtime)| (Arc::clone(spec), runtime.as_ref().map(Arc::downgrade)))
+                .collect(),
+            enabled_tools: Arc::clone(&enabled_tools),
+        };
+        *cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(prepared);
+        enabled_tools
     }
 }
 

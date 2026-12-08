@@ -10,6 +10,7 @@ use codex_code_mode_protocol::CodeModeSessionDelegate;
 use codex_code_mode_protocol::CodeModeSessionOptions;
 use codex_code_mode_protocol::CodeModeSessionResultFuture;
 use codex_code_mode_protocol::ExecuteRequest;
+use codex_code_mode_protocol::SharedExecuteRequest;
 use codex_code_mode_protocol::StartedCell;
 use codex_code_mode_protocol::TerminateRequest;
 use codex_code_mode_protocol::WaitOutcome;
@@ -87,16 +88,19 @@ impl CodeModeSession for ReconnectableSession {
         delegate: Arc<dyn CodeModeSessionDelegate>,
         preempt: Option<CancellationToken>,
     ) -> CodeModeSessionResultFuture<'a, StartedCell> {
-        // Capture before polling so queued calls cannot silently cross a runtime reset.
-        let generation = self.inner.binding().map(|binding| binding.generation);
-        Box::pin(async move {
-            let binding = self.inner.binding_for_request(generation).await?;
-            let delegate = Arc::new(GenerationDelegate {
-                delegate,
-                generation: binding.generation,
-            });
-            let started = binding.session.execute(request, delegate, preempt).await?;
-            Ok(generation::public_started_cell(binding.generation, started))
+        self.execute_with_binding(delegate, move |session, delegate| async move {
+            session.execute(request, delegate, preempt).await
+        })
+    }
+
+    fn execute_shared<'a>(
+        &'a self,
+        request: SharedExecuteRequest,
+        delegate: Arc<dyn CodeModeSessionDelegate>,
+        preempt: Option<CancellationToken>,
+    ) -> CodeModeSessionResultFuture<'a, StartedCell> {
+        self.execute_with_binding(delegate, move |session, delegate| async move {
+            session.execute_shared(request, delegate, preempt).await
         })
     }
 
@@ -105,6 +109,7 @@ impl CodeModeSession for ReconnectableSession {
         request: WaitRequest,
         preempt: Option<CancellationToken>,
     ) -> CodeModeSessionResultFuture<'a, WaitOutcome> {
+        // Capture before polling so queued calls cannot silently cross a runtime reset.
         let generation = self.inner.binding().map(|binding| binding.generation);
         Box::pin(async move {
             let binding = self.inner.binding_for_request(generation).await?;
@@ -139,6 +144,29 @@ impl CodeModeSession for ReconnectableSession {
 
     fn shutdown<'a>(&'a self) -> CodeModeSessionResultFuture<'a, ()> {
         Box::pin(wait_for_watch(self.inner.request_shutdown()))
+    }
+}
+
+impl ReconnectableSession {
+    fn execute_with_binding<Fut>(
+        &self,
+        delegate: Arc<dyn CodeModeSessionDelegate>,
+        execute: impl FnOnce(Arc<GrpcCodeModeSession>, Arc<GenerationDelegate>) -> Fut + Send + 'static,
+    ) -> CodeModeSessionResultFuture<'_, StartedCell>
+    where
+        Fut: std::future::Future<Output = Result<StartedCell, String>> + Send,
+    {
+        // Capture before polling so queued calls cannot silently cross a runtime reset.
+        let generation = self.inner.binding().map(|binding| binding.generation);
+        Box::pin(async move {
+            let binding = self.inner.binding_for_request(generation).await?;
+            let delegate = Arc::new(GenerationDelegate {
+                delegate,
+                generation: binding.generation,
+            });
+            let started = execute(binding.session, delegate).await?;
+            Ok(generation::public_started_cell(binding.generation, started))
+        })
     }
 }
 

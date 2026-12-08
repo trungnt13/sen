@@ -9,6 +9,7 @@ mod wait_handler;
 pub(crate) mod wait_spec;
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -22,6 +23,7 @@ use codex_code_mode::CodeModeSessionProvider;
 use codex_code_mode::CodeModeToolKind;
 use codex_code_mode::CodeModeToolResult;
 use codex_code_mode::RuntimeResponse;
+use codex_code_mode::SharedExecuteRequest;
 use codex_features::Feature;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -57,6 +59,7 @@ use delegate::CodeModeCellDelegate;
 use delegate::CodeModeDispatchBroker;
 pub(crate) use delegate::CodeModeDispatchWorker;
 pub(crate) use execute_handler::CodeModeExecuteHandler;
+use execute_handler::PreparedCodeModeCatalog;
 use output::CodeModeToolOutput;
 use response_adapter::into_function_call_output_content_items;
 pub(crate) use tool_definitions::code_mode_schema_options;
@@ -80,6 +83,7 @@ pub(crate) struct ExecContext {
 
 pub(crate) struct CodeModeService {
     session: OnceCell<Arc<dyn CodeModeSession>>,
+    prepared_catalog: Mutex<Option<PreparedCodeModeCatalog>>,
     session_provider: Arc<dyn CodeModeSessionProvider>,
     availability: Result<(), String>,
     dispatch_broker: Arc<CodeModeDispatchBroker>,
@@ -100,6 +104,7 @@ impl CodeModeService {
         let availability = session_provider.availability();
         Self {
             session: OnceCell::new(),
+            prepared_catalog: Mutex::new(None),
             session_provider,
             availability,
             dispatch_broker,
@@ -141,9 +146,9 @@ impl CodeModeService {
             .unwrap_or_default()
     }
 
-    pub(crate) async fn execute(
+    async fn execute_shared(
         &self,
-        mut request: codex_code_mode::ExecuteRequest,
+        mut request: SharedExecuteRequest,
         step_context: Arc<StepContext>,
     ) -> Result<codex_code_mode::StartedCell, String> {
         let yield_time_ms = request
@@ -160,7 +165,7 @@ impl CodeModeService {
         });
         self.session()
             .await?
-            .execute(request, delegate, preempt)
+            .execute_shared(request, delegate, preempt)
             .await
     }
 

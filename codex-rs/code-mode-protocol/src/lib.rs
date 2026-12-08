@@ -45,6 +45,7 @@ pub use runtime::ExecuteRequest;
 pub use runtime::ExecuteToPendingOutcome;
 pub use runtime::MissingCodeModeHostDuration;
 pub use runtime::RuntimeResponse;
+pub use runtime::SharedExecuteRequest;
 pub use runtime::TerminateRequest;
 pub use runtime::WaitOutcome;
 pub use runtime::WaitRequest;

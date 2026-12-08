@@ -1,13 +1,31 @@
 use codex_code_mode_protocol::CellId;
+use codex_code_mode_protocol::CodeModeToolKind;
 use codex_code_mode_protocol::NoopCodeModeSessionDelegate;
+use codex_code_mode_protocol::ToolDefinition;
 use codex_code_mode_protocol::grpc;
 use codex_code_mode_protocol::host::MAX_PENDING_DELEGATE_CALLS;
+use codex_protocol::ToolName;
 use pretty_assertions::assert_eq;
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
 use super::CallbackAdmission;
 use super::SessionState;
+use crate::tool_catalog::build_allowlist;
+
+fn allowlist() -> Arc<HashMap<ToolName, i32>> {
+    build_allowlist(&[ToolDefinition {
+        name: "tool".to_string(),
+        tool_name: ToolName::plain("tool"),
+        description: String::new(),
+        kind: CodeModeToolKind::Function,
+        signature: None,
+        input_schema: None,
+        input_schema_max_bytes: None,
+        output_schema: None,
+    }])
+}
 
 fn request(execution_id: &str) -> grpc::ExecuteRequest {
     grpc::ExecuteRequest {
@@ -16,18 +34,7 @@ fn request(execution_id: &str) -> grpc::ExecuteRequest {
         execution_id: execution_id.to_string(),
         tool_call_id: "call".to_string(),
         source: String::new(),
-        enabled_tools: vec![grpc::ToolDefinition {
-            name: "tool".to_string(),
-            tool_name: Some(grpc::ToolName {
-                name: "tool".to_string(),
-                namespace: None,
-            }),
-            description: String::new(),
-            kind: grpc::ToolKind::Function as i32,
-            signature: None,
-            input_schema_json: None,
-            output_schema_json: None,
-        }],
+        enabled_tools: Vec::new(),
         yield_time_ms: None,
         max_output_tokens: None,
     }
@@ -72,7 +79,7 @@ fn callbacks_use_their_execution_delegate_before_cell_admission() {
     ];
     for (index, delegate) in delegates.iter().enumerate() {
         state
-            .begin_execution(&request(&index.to_string()), delegate.clone())
+            .begin_execution(&request(&index.to_string()), allowlist(), delegate.clone())
             .unwrap();
     }
     for (index, delegate) in delegates.iter().enumerate() {
@@ -100,7 +107,11 @@ fn callbacks_use_their_execution_delegate_before_cell_admission() {
 fn cell_closure_drains_notifications_and_cancels_tool_callbacks() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
     let first = state
         .admit_invocation(&tool_call("execution", /*invocation_id*/ 1))
@@ -154,7 +165,11 @@ fn cell_closure_drains_notifications_and_cancels_tool_callbacks() {
 fn cell_closure_waits_until_the_started_cell_is_claimed() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
 
     assert!(
@@ -183,7 +198,11 @@ fn cell_closure_waits_until_the_started_cell_is_claimed() {
 fn oversized_cell_ids_are_rejected_before_admission() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
 
     assert_eq!(
@@ -200,10 +219,18 @@ fn oversized_cell_ids_are_rejected_before_admission() {
 fn callbacks_cannot_claim_another_executions_cell() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("first"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("first"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register first execution");
     state
-        .begin_execution(&request("second"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("second"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register second execution");
     state
         .admit_invocation(&tool_call("first", /*invocation_id*/ 1))
@@ -239,7 +266,11 @@ fn callbacks_cannot_claim_another_executions_cell() {
 fn abandonment_before_start_ignores_later_cell_closure() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
 
     assert!(state.remove_execution("execution").is_none());
@@ -260,7 +291,11 @@ fn abandonment_before_start_ignores_later_cell_closure() {
 fn abandonment_revokes_callbacks_and_ignores_late_events() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
     let CallbackAdmission::Active(invocation, ..) = state
         .admit_invocation(&tool_call("execution", /*invocation_id*/ 1))
@@ -298,7 +333,11 @@ fn abandonment_revokes_callbacks_and_ignores_late_events() {
 fn invocation_cancellation_revokes_delegate_and_late_completion() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
     state
         .admit_execution("execution", "cell")
@@ -337,7 +376,11 @@ fn invocation_cancellation_revokes_delegate_and_late_completion() {
 fn duplicate_invocation_ids_are_rejected() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
     state
         .admit_execution("execution", "cell")
@@ -355,7 +398,11 @@ fn duplicate_invocation_ids_are_rejected() {
 fn tool_callbacks_must_match_the_executions_enabled_tools() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
 
     let mut disabled = tool_call("execution", /*invocation_id*/ 1);
@@ -405,7 +452,11 @@ fn execution_call_ids_must_be_bounded() {
     oversized.tool_call_id = "x".repeat(grpc::MAX_IDENTIFIER_BYTES + 1);
 
     assert_eq!(
-        state.begin_execution(&oversized, Arc::new(NoopCodeModeSessionDelegate)),
+        state.begin_execution(
+            &oversized,
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate)
+        ),
         Err(format!(
             "gRPC code-mode host returned tool call ID exceeding {} bytes",
             grpc::MAX_IDENTIFIER_BYTES
@@ -418,7 +469,11 @@ fn execution_call_ids_must_be_bounded() {
 fn notification_call_ids_must_match_their_execution() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
 
     let mut oversized = notification("execution", /*notification_id*/ 1);
@@ -447,7 +502,11 @@ fn notification_call_ids_must_match_their_execution() {
 fn malformed_callback_ids_are_rejected_before_retention() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
     let mut invalid_invocation = tool_call("execution", /*invocation_id*/ 1);
     invalid_invocation.invocation_id = "not-a-uuid".to_string();
@@ -486,7 +545,11 @@ fn malformed_callback_ids_are_rejected_before_retention() {
 fn notifications_and_tools_share_the_pending_delegate_limit() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
 
     for index in 0..MAX_PENDING_DELEGATE_CALLS {
@@ -518,7 +581,11 @@ fn notifications_and_tools_share_the_pending_delegate_limit() {
 fn terminated_cells_cancel_pending_notifications() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
     let CallbackAdmission::Active(cancellation, ..) = state
         .admit_notification(&notification("execution", /*notification_id*/ 1))
@@ -537,7 +604,11 @@ fn terminated_cells_cancel_pending_notifications() {
 fn disconnect_revokes_callbacks_and_returns_each_live_cell_once() {
     let mut state = SessionState::default();
     state
-        .begin_execution(&request("execution"), Arc::new(NoopCodeModeSessionDelegate))
+        .begin_execution(
+            &request("execution"),
+            allowlist(),
+            Arc::new(NoopCodeModeSessionDelegate),
+        )
         .expect("register execution");
     state
         .admit_execution("execution", "cell")
