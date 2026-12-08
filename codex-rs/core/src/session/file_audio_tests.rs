@@ -90,7 +90,8 @@ fn decoded_audio_budget_combines_messages_and_custom_tool_parts() {
         .insert("user".into(), Duration::from_micros(797_101_334));
     crate::compact_audio::trim_request(&mut items, &durations);
     let mut expected = original;
-    let ResponseItem::CustomToolCallOutput { output, .. } = &mut expected[0].item else {
+    let ResponseItem::CustomToolCallOutput { output, .. } = Arc::make_mut(&mut expected[0].item)
+    else {
         unreachable!();
     };
     output.content_items_mut().unwrap().remove(0);

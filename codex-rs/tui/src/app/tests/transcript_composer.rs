@@ -69,10 +69,17 @@ async fn proposed_plan_preserves_interleaved_warnings_in_transcript_and_reflow()
 
     assert_eq!(app.transcript_cells.len(), 2);
     assert!(Arc::ptr_eq(&app.transcript_cells[1], &warning));
-    let Some(Overlay::Transcript(overlay)) = &app.overlay else {
+    let Some(Overlay::Transcript(overlay)) = &mut app.overlay else {
         panic!("viewer closed")
     };
-    assert!(overlay.has_same_cells(&app.transcript_cells));
+    let area = ratatui::layout::Rect::new(0, 0, 60, 16);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    overlay.render(area, &mut buffer);
+    let viewer = buffer_text(&buffer);
+    let first = viewer.find("First").expect("first plan step");
+    let second = viewer.find("Second").expect("second plan step");
+    let notice = viewer.find("Diagnostic").expect("interleaved warning");
+    assert!(first < second && second < notice);
     assert!(app.transcript_reflow.has_pending_reflow());
     let lines = app
         .render_transcript_lines_for_reflow(/*width*/ 60)

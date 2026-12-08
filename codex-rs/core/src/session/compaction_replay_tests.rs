@@ -139,10 +139,15 @@ async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
     let output: ResponseItem = serde_json::from_value(serde_json::json!({
         "type":"function_call_output", "call_id":"tool", "output":[{"type":"input_audio","file_id":"shared"}]
     })).unwrap();
+    // The existing tool recording has already been sampled, so it can be trimmed.
+    let mut output = ResponseItemEnvelope::new(output);
+    let metadata = output.metadata.get_or_insert_default();
+    metadata.history_sequence = Some(1);
+    metadata.sampled_through_sequence = Some(1);
     {
         let mut state = session.state.lock().await;
         state.history.replace_annotated(vec![
-            output.into(),
+            output,
             upload("shared").into(),
             upload("newest").into(),
         ]);
