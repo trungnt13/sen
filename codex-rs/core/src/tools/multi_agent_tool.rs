@@ -98,6 +98,12 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                     .as_ref()
                     .and_then(|properties| properties.get("service_tier"))
                     .cloned();
+                let environment_ids = tool
+                    .parameters
+                    .properties
+                    .as_ref()
+                    .and_then(|properties| properties.get("environment_ids"))
+                    .cloned();
                 tool.parameters.clone_from(parameters);
                 match tool.name.as_str() {
                     "spawn_agent" => {
@@ -106,6 +112,12 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                             require_spawn_agent_model(&mut tool.parameters);
                         }
                         let properties = tool.parameters.properties.get_or_insert_default();
+                        // Catalog overrides cannot enable the environment selector or require it.
+                        if let Some(schema) = environment_ids {
+                            properties.insert("environment_ids".to_string(), schema);
+                        } else {
+                            properties.remove("environment_ids");
+                        }
                         if let Some(tier) = service_tier
                             && properties.contains_key("model")
                         {
@@ -115,7 +127,8 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
                         }
                         if let Some(required) = tool.parameters.required.take() {
                             let mut required = required.into_vec();
-                            required.retain(|name| name != "service_tier");
+                            required
+                                .retain(|name| name != "service_tier" && name != "environment_ids");
                             tool.parameters.required = Some(required.into_boxed_slice());
                         }
                     }

@@ -1738,6 +1738,10 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                                 .config
                                 .multi_agent_v2
                                 .expose_spawn_agent_service_tier,
+                            expose_environment_ids: turn_context
+                                .config
+                                .multi_agent_v2
+                                .expose_spawn_agent_environment_ids,
                             usage_hint_text: turn_context
                                 .config
                                 .multi_agent_v2

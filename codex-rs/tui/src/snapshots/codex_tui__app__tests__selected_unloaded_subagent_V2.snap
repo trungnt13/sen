@@ -1,10 +1,13 @@
 ---
 source: tui/src/app/tests.rs
-assertion_line: 3039
-expression: "normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, 80))"
+expression: "format!(\"{composer}\\n\\n{exit}\")"
 ---
                                                                            Main
 › Viewing sub-agent — direct input is disabled
 
   sol62 def·/tmp/project·child-1[worker]
   ← for agents · ? for shortcuts
+
+To continue this session, run:
+  sen resume ROOT_ID
+Or run sen resume --all and select Review changes.

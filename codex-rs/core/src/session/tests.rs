@@ -5794,7 +5794,6 @@ async fn active_profile_update_rebuilds_network_proxy_config(
     Ok(())
 }
 
-#[cfg_attr(windows, ignore)]
 #[tokio::test]
 async fn new_default_turn_uses_config_aware_skills_for_role_overrides() {
     let (session, _turn_context) = make_session_and_context().await;
@@ -5802,9 +5801,8 @@ async fn new_default_turn_uses_config_aware_skills_for_role_overrides() {
     let codex_home = parent_config.codex_home.clone();
     let skill_dir = codex_home.join("skills").join("demo");
     std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    let skill_path = skill_dir.join("SKILL.md");
     std::fs::write(
-        &skill_path,
+        skill_dir.join("SKILL.md"),
         "---\nname: demo-skill\ndescription: demo description\n---\n\n# Body\n",
     )
     .expect("write skill");
@@ -5837,15 +5835,12 @@ async fn new_default_turn_uses_config_aware_skills_for_role_overrides() {
     let role_path = codex_home.join("skills-role.toml");
     std::fs::write(
         &role_path,
-        format!(
-            r#"developer_instructions = "Stay focused"
+        r#"developer_instructions = "Stay focused"
 
 [[skills.config]]
-path = "{}"
+path = "skills/demo/SKILL.md"
 enabled = false
 "#,
-            skill_path.display()
-        ),
     )
     .expect("write role config");
 
@@ -5867,6 +5862,11 @@ enabled = false
         let mut state = session.state.lock().await;
         state.session_configuration.original_config_do_not_use = Arc::new(child_config);
     }
+
+    let prewarm = session
+        .new_startup_prewarm_turn_with_sub_id("role-prewarm".to_string())
+        .await;
+    assert!(prewarm.skills_snapshot().outcome().skills.is_empty());
 
     let child_turn = session
         .new_turn_with_default_settings("role-skill-turn".to_string(), Default::default())
@@ -6168,7 +6168,20 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
         .await;
 
     session.multi_agent_version = std::sync::OnceLock::from(MultiAgentVersion::V2);
+    Arc::make_mut(
+        &mut session
+            .state
+            .lock()
+            .await
+            .session_configuration
+            .original_config_do_not_use,
+    )
+    .spawn_environment_ids = Some(Vec::new());
     let expected = CompactionResumeMetadata {
+        spawn_environment_grant: Some(codex_history::SpawnEnvironmentGrant {
+            thread_id: session.thread_id(),
+            environment_ids: Vec::new(),
+        }),
         next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
         dynamic_tools: Some(Box::new(DynamicToolsSnapshot {
@@ -6270,6 +6283,23 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     else {
         panic!("unexpected compaction records: {compaction_items:#?}");
     };
+    // A crash can leave only the checkpoint. An empty grant must still deny all environments.
+    let checkpoint_only = |conversation_id| {
+        InitialHistory::Resumed(ResumedHistory {
+            history_revision: None,
+            conversation_id,
+            history: Arc::new(vec![RolloutItem::Compacted(compacted.clone())]),
+            rollout_path: None,
+        })
+    };
+    assert_eq!(
+        checkpoint_only(session.thread_id()).resumed_spawn_environment_ids(),
+        Some([].as_slice())
+    );
+    assert_eq!(
+        checkpoint_only(ThreadId::new()).resumed_spawn_environment_ids(),
+        None
+    );
     // A goal edit accepted after installation must not change the saved checkpoint.
     session
         .record_user_goal_update(crate::context::UserGoalUpdate::Clear)
@@ -6988,6 +7018,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     let session = Session {
         external_runtime: Default::default(),
         thread_id,
+        is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
         outcome_reporting: None,
@@ -9268,6 +9299,7 @@ where
     let session = Arc::new(Session {
         external_runtime: Default::default(),
         thread_id,
+        is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
         outcome_reporting: None,
