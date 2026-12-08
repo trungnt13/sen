@@ -26,15 +26,19 @@ const UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER: &str =
     "audio content omitted because its format is not supported; use wav, mp3, m4a, webm, or ogg";
 
 const MAX_PROMPT_AUDIO_BASE64_BYTES: usize = MAX_PROMPT_AUDIO_INPUT_BYTES.div_ceil(3) * 4;
-const AUDIO_TOKEN_ESTIMATE_CACHE_SIZE: usize = 32;
+// A single request can include dozens of short tool clips. Cache only the digest and duration.
+const AUDIO_DURATION_CACHE_SIZE: usize = 128;
 const AUDIO_TOKENS_PER_SECOND: u32 = 10;
+/// The maximum duration accepted for a single recording by Responses.
+pub const MAX_AUDIO_SECONDS: u64 = 20 * 60;
+/// Responses hydrates each recording as 24 kHz mono PCM16.
+pub const RESPONSES_SAMPLE_RATE: u64 = 24_000;
 
-static AUDIO_TOKEN_ESTIMATE_CACHE: LazyLock<BlockingLruCache<[u8; 20], Arc<OnceLock<usize>>>> =
-    LazyLock::new(|| {
-        BlockingLruCache::new(
-            NonZeroUsize::new(AUDIO_TOKEN_ESTIMATE_CACHE_SIZE).unwrap_or(NonZeroUsize::MIN),
-        )
-    });
+type AudioDurationCache = BlockingLruCache<[u8; 20], Arc<OnceLock<Option<u64>>>>;
+
+static AUDIO_DURATION_CACHE: LazyLock<AudioDurationCache> = LazyLock::new(|| {
+    BlockingLruCache::new(NonZeroUsize::new(AUDIO_DURATION_CACHE_SIZE).unwrap_or(NonZeroUsize::MIN))
+});
 
 #[derive(Debug, thiserror::Error)]
 pub enum AudioPreparationError {
@@ -204,7 +208,7 @@ fn canonical_audio_mime(mime: &str) -> Option<&'static str> {
 /// Budget one file reference at the inline audio rate. Missing or unusable metadata
 /// reserves the full 20 minutes accepted by Responses. Admission belongs to Responses.
 pub fn estimate_file_audio_tokens(duration: Option<std::time::Duration>) -> usize {
-    const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+    const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(MAX_AUDIO_SECONDS);
     let duration = duration
         .filter(|value| !value.is_zero())
         .unwrap_or(MAX_DURATION)
@@ -236,30 +240,43 @@ fn estimate_tool_audio_tokens_with(
 
 /// Estimates audio tokens from decoded duration, falling back to the data URL size.
 fn estimate_audio_token_count(audio_url: &str) -> usize {
-    let key = sha1_digest(audio_url.as_bytes());
-    AUDIO_TOKEN_ESTIMATE_CACHE
-        .get_or_init(key, || estimate_audio_token_count_without_cache(audio_url))
+    token_count_from_samples(audio_url, cached_audio_sample_count(audio_url))
 }
 
 /// The same duration-based estimate without accessing the Tokio-dependent cache.
 /// Suitable for bounded output rendered on a current-thread runtime.
 fn estimate_audio_token_count_without_cache(audio_url: &str) -> usize {
-    let Ok((mime, bytes)) = decode_audio(audio_url) else {
-        return approx_token_count(audio_url);
-    };
-    decoded_audio_token_count(mime, &bytes, audio_url)
+    token_count_from_samples(audio_url, audio_sample_count(audio_url))
 }
 
-fn decoded_audio_token_count(mime: &str, bytes: &[u8], audio_url: &str) -> usize {
-    let Some(duration_seconds) = duration::estimate_seconds(mime, bytes) else {
-        return approx_token_count(audio_url);
-    };
-    let token_count = (duration_seconds * f64::from(AUDIO_TOKENS_PER_SECOND)).ceil();
-    if token_count >= usize::MAX as f64 {
-        usize::MAX
-    } else {
-        token_count as usize
+fn token_count_from_samples(audio_url: &str, samples: Option<u64>) -> usize {
+    match samples {
+        Some(samples) => usize::try_from(
+            samples.div_ceil(RESPONSES_SAMPLE_RATE / u64::from(AUDIO_TOKENS_PER_SECOND)),
+        )
+        .unwrap_or(usize::MAX),
+        None => approx_token_count(audio_url),
     }
+}
+
+/// Shares the 24 kHz sample estimate used for token estimation on multi-thread runtimes.
+pub fn cached_audio_sample_count(audio_url: &str) -> Option<u64> {
+    AUDIO_DURATION_CACHE.get_or_init(sha1_digest(audio_url.as_bytes()), || {
+        audio_sample_count(audio_url)
+    })
+}
+
+/// Estimates the number of decoded 24 kHz samples without caching.
+pub fn audio_sample_count(audio_url: &str) -> Option<u64> {
+    let (mime, bytes) = decode_audio(audio_url).ok()?;
+    duration::estimate_samples(mime, &bytes)
+}
+
+// Scale integer time bases once: rounding through floating-point seconds can
+// overcount an exact 24 kHz clip and cross the combined byte limit.
+fn normalized_samples(ticks: u64, numerator: u32, denominator: u32) -> u64 {
+    let scaled = u128::from(ticks) * u128::from(numerator) * u128::from(RESPONSES_SAMPLE_RATE);
+    u64::try_from(scaled.div_ceil(u128::from(denominator))).unwrap_or(u64::MAX)
 }
 
 /// Validate the data URL and measure its decoded duration in the same pass.
@@ -268,7 +285,10 @@ pub fn prepare_and_measure_inline_audio(
 ) -> Result<usize, AudioPreparationError> {
     let (mime, bytes) = decode_audio(audio_url)?;
     normalize_validated_header(audio_url, mime);
-    Ok(decoded_audio_token_count(mime, &bytes, audio_url))
+    Ok(token_count_from_samples(
+        audio_url,
+        duration::estimate_samples(mime, &bytes),
+    ))
 }
 
 fn prepare_audio(audio_url: &mut String) -> Result<(), AudioPreparationError> {

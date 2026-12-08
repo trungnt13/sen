@@ -1,6 +1,7 @@
 //! Stage facts privately until the completion transaction publishes their history position.
 //! Equal positions assume the same rollout prefix, including across restarts.
 use anyhow::Result;
+use codex_app_server_protocol::TURN_METADATA_FORMAT;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_protocol::ThreadId;
 use codex_state::SqliteConfig;
@@ -10,8 +11,7 @@ use sqlx::SqliteConnection;
 use sqlx::SqlitePool;
 use tokio::sync::OnceCell;
 
-use crate::turn_metadata_extractors::FORMAT;
-
+mod reader;
 mod schema;
 mod worker;
 
@@ -21,6 +21,7 @@ const CACHE_FILE: &str = "asm_turn_metadata_1.sqlite";
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,
     writer: OnceCell<SqlitePool>,
+    reader: OnceCell<SqlitePool>,
 }
 
 struct TurnItem {
@@ -41,6 +42,7 @@ impl TurnCache {
         Self {
             sqlite,
             writer: OnceCell::new(),
+            reader: OnceCell::new(),
         }
     }
 
@@ -52,7 +54,7 @@ impl TurnCache {
                 let mut tx = db.begin_immediate().await?;
                 if !initialized(&mut tx).await? {
                     let schema = sqlx::AssertSqlSafe(format!(
-                        "{} PRAGMA user_version={FORMAT}",
+                        "{} PRAGMA user_version={TURN_METADATA_FORMAT}",
                         schema::SCHEMA
                     ));
                     sqlx::raw_sql(schema).execute(&mut *tx).await?;
@@ -68,7 +70,7 @@ async fn initialized(db: &mut SqliteConnection) -> Result<bool> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(db)
         .await?;
-    Ok(version == FORMAT)
+    Ok(version == TURN_METADATA_FORMAT)
 }
 
 impl TurnCache {
