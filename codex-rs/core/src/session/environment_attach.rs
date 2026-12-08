@@ -107,23 +107,33 @@ impl Session {
         let selection =
             TurnEnvironmentSelection::new(environment, &self.services.selected_capability_roots);
         let bindings = &self.services.turn_environments;
-        let append = |mut list: Vec<TurnEnvironmentSelection>| {
-            if !list.iter().any(|existing| {
+        let mut current = bindings.selections();
+        let mut inherited = configuration.environments.clone();
+        let contains = |list: &[TurnEnvironmentSelection]| {
+            list.iter().any(|existing| {
                 existing.environment_id == selection.environment_id && existing.cwd == selection.cwd
-            }) {
-                list.push(selection.clone());
-                list.sort_by(|a, b| a.environment_id.cmp(&b.environment_id));
+            })
+        };
+        match (contains(&current), contains(&inherited)) {
+            (true, true) => return Ok(()),
+            // Neither substitute thread defaults for an owner's binding nor
+            // promote a turn-only binding into the persisted thread settings.
+            (true, false) | (false, true) => {
+                return Err(CodexErr::InvalidRequest(
+                    "Environment is already bound in only one of the active turn and thread defaults".into(),
+                ));
             }
+            (false, false) => {}
+        }
+        for list in [&mut current, &mut inherited] {
+            list.push(selection.clone());
+            list.sort_by(|a, b| a.environment_id.cmp(&b.environment_id));
             validate_environment_ids_and_cwds(
                 &bindings.environment_manager(),
                 list.iter()
                     .map(|env| (env.environment_id.as_str(), &env.cwd)),
             )?;
-            Ok::<_, CodexErr>(list)
-        };
-        // A turn may override its thread's defaults. Extend each list from its own selection.
-        let current = append(bindings.selections())?;
-        let inherited = append(configuration.environments.clone())?;
+        }
         validate_environment_configs(
             &current,
             &self.features,

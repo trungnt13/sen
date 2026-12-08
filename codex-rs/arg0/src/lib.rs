@@ -18,11 +18,6 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
 use std::os::unix::fs::symlink;
 use tempfile::TempDir;
 
-/// Pane-scoped credential. Only the interactive CLI may retain a private copy.
-const TERMINAL_RESUME_TOKEN_ENV: &str = "OSC7577_TOKEN";
-// Older draft terminals also pass a credential. Strip it, but never report with it.
-const LEGACY_RESUME_TOKEN_ENV: &str = "PROGRAM_RESUME_TOKEN";
-
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
 const LOCK_FILENAME: &str = ".lock";
@@ -61,26 +56,6 @@ impl Arg0PathEntryGuard {
     pub fn paths(&self) -> &Arg0DispatchPaths {
         &self.paths
     }
-}
-
-/// Take the pane credential before dispatching helpers or starting threads.
-/// Do not pass it on to subprocesses other than this executable's startup re-exec.
-pub fn take_terminal_resume_token() -> Option<String> {
-    // Linux procfs retains the initial environment even after remove_var.
-    let keys = [TERMINAL_RESUME_TOKEN_ENV, LEGACY_RESUME_TOKEN_ENV];
-    #[cfg(target_os = "linux")]
-    if keys.iter().any(|key| std::env::var_os(key).is_some())
-        && let Err(err) = codex_process_hardening::disable_process_dumping()
-    {
-        eprintln!("Could not protect the terminal resume credential: {err}");
-        std::process::exit(1);
-    }
-    let resume_token = std::env::var(TERMINAL_RESUME_TOKEN_ENV).ok();
-    for key in keys {
-        // SAFETY: single-threaded startup, before even the Linux spawn helper.
-        unsafe { std::env::remove_var(key) };
-    }
-    resume_token
 }
 
 fn dispatch_helpers() {
@@ -156,7 +131,6 @@ fn dispatch_helpers() {
 }
 
 pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
-    drop(take_terminal_resume_token());
     dispatch_helpers();
 
     // This modifies the environment, which is not thread-safe, so do this
@@ -188,14 +162,11 @@ pub fn reexec_with_process_name(name: &str) {
     if std::env::args_os().next().as_deref() == Some(std::ffi::OsStr::new(name)) {
         return;
     }
-    let resume_token = take_terminal_resume_token();
     dispatch_helpers();
-    let mut command = std::process::Command::new("/proc/self/exe");
-    command.arg0(name).args(std::env::args_os().skip(/*n*/ 1));
-    if let Some(token) = resume_token {
-        command.env(TERMINAL_RESUME_TOKEN_ENV, token);
-    }
-    let error = command.exec();
+    let error = std::process::Command::new("/proc/self/exe")
+        .arg0(name)
+        .args(std::env::args_os().skip(/*n*/ 1))
+        .exec();
     eprintln!("WARNING: could not set Linux command name: {error}");
 }
 
@@ -361,10 +332,7 @@ where
             Err(dotenvy::Error::Io(err)) if err.kind() != std::io::ErrorKind::InvalidData => break,
             Err(_) => continue,
         };
-        if !key.to_ascii_uppercase().starts_with(ILLEGAL_ENV_VAR_PREFIX)
-            && !key.eq_ignore_ascii_case(TERMINAL_RESUME_TOKEN_ENV)
-            && !key.eq_ignore_ascii_case(LEGACY_RESUME_TOKEN_ENV)
-        {
+        if !key.to_ascii_uppercase().starts_with(ILLEGAL_ENV_VAR_PREFIX) {
             // It is safe to call set_var() because our process is
             // single-threaded at this point in its execution.
             unsafe { std::env::set_var(&key, &value) };

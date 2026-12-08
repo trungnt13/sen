@@ -107,21 +107,6 @@ fn direct_terminal_name() -> Option<TerminalName> {
         .then_some(terminal.name)
 }
 
-/// Only a local foreground terminal can associate a resume report with this PID.
-pub(crate) fn can_report_program_resume() -> bool {
-    std::io::stdin().is_terminal()
-        && direct_stdout()
-        && is_direct_local_terminal(
-            &terminal_info(),
-            std::env::var("TERM").ok().as_deref(),
-            is_ssh_session(),
-        )
-}
-
-fn is_direct_local_terminal(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> bool {
-    !ssh && is_direct_terminal(terminal, term)
-}
-
 #[cfg(unix)]
 pub(crate) fn supports_live_palette() -> bool {
     direct_stdout()
@@ -134,7 +119,7 @@ pub(crate) fn supports_live_palette() -> bool {
 
 #[cfg(unix)]
 fn live_palette_supported(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> bool {
-    is_direct_local_terminal(terminal, term, ssh)
+    !ssh && is_direct_terminal(terminal, term)
         && matches!(
             terminal.name,
             TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex

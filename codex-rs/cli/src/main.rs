@@ -1058,13 +1058,11 @@ fn main() -> anyhow::Result<()> {
     if std::env::args_os().nth(/*n*/ 1).as_deref()
         == Some(std::ffi::OsStr::new("--asm-native-tools"))
     {
-        drop(codex_arg0::take_terminal_resume_token());
         return codex_core::run_native_tool_cli();
     }
     #[cfg(target_os = "linux")]
     codex_arg0::reexec_with_process_name("sen");
     codex_build_info::initialize!();
-    let resume_token = codex_arg0::take_terminal_resume_token();
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1079,8 +1077,7 @@ fn main() -> anyhow::Result<()> {
                 .await;
         }
         // Finish polling the large subcommand dispatcher before polling interactive TUI events.
-        let dispatch = dispatch_cli(arg0_paths, remote_control_disabled, resume_token);
-        if let Some(tui) = Box::pin(dispatch).await? {
+        if let Some(tui) = Box::pin(dispatch_cli(arg0_paths, remote_control_disabled)).await? {
             tui.await?;
         }
         Ok(())
@@ -1090,7 +1087,6 @@ fn main() -> anyhow::Result<()> {
 async fn dispatch_cli(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
-    resume_token: Option<String>,
 ) -> anyhow::Result<Option<impl Future<Output = anyhow::Result<()>>>> {
     let mut cli = config_override_args::try_parse_from(std::env::args_os())
         .unwrap_or_else(|error| error.exit());
@@ -1177,8 +1173,7 @@ async fn dispatch_cli(
         profile_v2_for_subcommand(&interactive, subcommand)?;
     }
 
-    let launch_tui = move |mut interactive: TuiCli, remote, auth_token_env, arg0_paths| async move {
-        interactive.configure_terminal_resume(resume_token);
+    let launch_tui = move |interactive, remote, auth_token_env, arg0_paths| async move {
         let exit_info =
             run_interactive_tui(interactive, remote, auth_token_env, arg0_paths).await?;
         handle_app_exit(exit_info, daemon_cli_executable.as_deref())
