@@ -1,4 +1,3 @@
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -59,13 +58,12 @@ pub(crate) fn kitty_move_image(id: u32, area: ratatui::layout::Rect) -> String {
     ))
 }
 
-pub fn kitty_transmit_png_with_id(
-    path: &Path,
+pub(crate) fn kitty_transmit_png_bytes(
+    png: &[u8],
     columns: u16,
     rows: u16,
     placement: KittyPlacement,
 ) -> Result<String> {
-    let png = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let payload = general_purpose::STANDARD.encode(png);
     let chunks = payload
         .as_bytes()
@@ -126,12 +124,8 @@ mod tests {
     #[serial]
     fn kitty_png_transmission_encodes_inline_data() {
         let _guard = EnvVarGuard::new("TMUX", /*value*/ None);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("frame.png");
-        fs::write(&path, b"png").unwrap();
-
-        let command = kitty_transmit_png_with_id(
-            &path,
+        let command = kitty_transmit_png_bytes(
+            b"png",
             /*columns*/ 4,
             /*rows*/ 3,
             KittyPlacement::Cursor(7),
@@ -143,9 +137,8 @@ mod tests {
         assert!(command.ends_with("\x1b\\"));
 
         // Base64 encoding expands this payload to three chunks.
-        fs::write(&path, vec![0; 2 * KITTY_CHUNK_SIZE]).unwrap();
-        let command = kitty_transmit_png_with_id(
-            &path,
+        let command = kitty_transmit_png_bytes(
+            &[0; 2 * KITTY_CHUNK_SIZE],
             /*columns*/ 4,
             /*rows*/ 3,
             KittyPlacement::Cursor(7),
@@ -179,7 +172,7 @@ mod tests {
         let _guard = EnvVarGuard::new("TMUX", /*value*/ None);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("frame.png");
-        fs::write(&path, b"png").unwrap();
+        std::fs::write(&path, b"png").unwrap();
 
         let command = kitty_transmit_png_file_with_id(
             &path,

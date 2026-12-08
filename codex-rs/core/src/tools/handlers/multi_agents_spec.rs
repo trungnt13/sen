@@ -31,6 +31,7 @@ pub struct SpawnAgentToolOptions {
     pub expose_spawn_agent_model_overrides: bool,
     pub require_spawn_agent_model: bool,
     pub expose_service_tier: bool,
+    pub expose_environment_ids: bool,
     pub multi_agent_version: MultiAgentVersion,
     pub include_model_catalog_in_spawn_agent_list: bool,
     pub model_catalog_in_context: bool,
@@ -50,6 +51,7 @@ impl Default for SpawnAgentToolOptions {
             expose_spawn_agent_model_overrides: false,
             require_spawn_agent_model: false,
             expose_service_tier: false,
+            expose_environment_ids: false,
             multi_agent_version: MultiAgentVersion::Disabled,
             include_model_catalog_in_spawn_agent_list: true,
             model_catalog_in_context: false,
@@ -111,6 +113,15 @@ pub fn create_spawn_agent_tool_v2(
             .then_some(SPAWN_AGENT_INHERITED_MODEL_GUIDANCE)
     };
     let mut properties = spawn_agent_common_properties_v2(&options.agent_type_description);
+    if options.expose_environment_ids {
+        properties.insert(
+            "environment_ids".to_string(),
+            JsonSchema::array(
+                JsonSchema::string(/*description*/ None),
+                Some("Limit the child and its descendants to these ready, inheritable environment IDs. Omit to inherit as usual. An empty list grants no execution environments.".to_string()),
+            ),
+        );
+    }
     if !options.expose_agent_type {
         properties.remove("agent_type");
     }

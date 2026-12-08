@@ -109,6 +109,7 @@ pub(crate) async fn spawn(
     step_context: &StepContext,
     call_id: &ToolCallId,
     request: ThreadSpawnRequest,
+    environment_ids: Option<Vec<String>>,
 ) -> Result<ThreadSpawnResult, ThreadSpawnError> {
     let spawn_arguments = request.spawn_arguments.clone();
     let (request, message) = request.into_parts()?;
@@ -117,6 +118,14 @@ pub(crate) async fn spawn(
         AgentMessage::Encrypted(_) => None,
     };
     let (mut settings, task_name) = prepare(session, step_context, call_id, request).await?;
+    if let Some(ids) = environment_ids {
+        let selected = step_context
+            .inherited_environments
+            .select_for_child(&ids)
+            .map_err(ThreadSpawnError::Preparation)?;
+        settings.options.environments = Some(selected);
+        settings.config.spawn_environment_ids = Some(ids);
+    }
     settings.options.spawn_arguments = Some(spawn_arguments);
     let fork_mode = settings.options.fork_mode.clone();
     let request = SpawnRequest {
