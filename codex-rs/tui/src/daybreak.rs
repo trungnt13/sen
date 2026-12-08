@@ -5,13 +5,6 @@ use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::turn_input::CyberAccessProgram;
 
-pub(crate) fn model_requires_daybreak(model: &ModelPreset) -> bool {
-    model
-        .available_access_programs
-        .as_ref()
-        .is_some_and(|programs| programs.standard().is_none() && programs.daybreak().is_some())
-}
-
 pub(crate) fn program_for_turn(
     models: &[ModelPreset],
     model: &str,

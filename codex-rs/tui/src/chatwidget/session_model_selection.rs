@@ -136,11 +136,6 @@ impl ChatWidget {
                 "This model requires a new chat. Choose a model compatible with this Side chat's provider and runtime.",
             );
         }
-        if crate::daybreak::model_requires_daybreak(preset) {
-            return Some(
-                "This model requires Daybreak. Side chats need a model with Standard access.",
-            );
-        }
         None
     }
 
