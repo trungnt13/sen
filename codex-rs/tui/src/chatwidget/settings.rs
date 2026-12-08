@@ -53,8 +53,7 @@ impl ChatWidget {
             .models()
             .iter()
             .find(|entry| entry.model == model)
-            .and_then(|entry| entry.available_access_programs.as_ref())
-            .is_some_and(|programs| programs.standard().is_none() && programs.daybreak().is_some())
+            .is_some_and(crate::daybreak::model_requires_daybreak)
     }
 
     pub(crate) fn daybreak_enabled_for_model(&self, model: &str) -> bool {

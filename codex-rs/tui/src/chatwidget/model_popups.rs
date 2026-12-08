@@ -122,7 +122,9 @@ impl ChatWidget {
         }
         let presets: Vec<ModelPreset> = presets
             .into_iter()
-            .filter(|preset| preset.show_in_picker)
+            .filter(|preset| {
+                preset.show_in_picker && self.side_model_selection_error(preset).is_none()
+            })
             .collect();
 
         let current_model = self.current_model();
@@ -259,7 +261,11 @@ impl ChatWidget {
             .try_list_models()
             .unwrap_or_default()
             .into_iter()
-            .filter(|preset| preset.show_in_picker && !Self::is_auto_model(&preset.model))
+            .filter(|preset| {
+                preset.show_in_picker
+                    && !Self::is_auto_model(&preset.model)
+                    && self.side_model_selection_error(preset).is_none()
+            })
             .collect();
         self.open_all_models_popup_with_view_id(presets, ALL_MODELS_SELECTION_VIEW_ID);
     }
