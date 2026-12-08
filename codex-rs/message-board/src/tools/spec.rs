@@ -139,7 +139,7 @@ pub(super) fn tool(
             "followup_task_to".into(),
             json!({
                 "type": "string",
-                "description": "Request a follow-up turn for one direct child, by absolute agent path or relative reference, after saving this post. A new turn receives a post reference; this child does not get a regular notification. Returns followup.status: started, already_running, or not_started with a reason. A retry never starts a second turn."
+                "description": "After saving this post, queue its reference as a follow-up task for one direct child (absolute path or relative reference), even if busy. No separate notification is sent to that child. Returns followup.status: queued or not_queued with a reason. Queued does not mean a turn started. Replaying a request never queues it again."
             }),
         );
     }

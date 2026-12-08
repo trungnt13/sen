@@ -16,8 +16,6 @@ use codex_agent_message_board_extension::has_local_board;
 use codex_agent_message_board_extension::local_board_options;
 use codex_core::CodexThread;
 use codex_core::MULTI_AGENT_V2_NAMESPACE_DESCRIPTION;
-use codex_core::NotSubmittedReason;
-use codex_core::StartIfIdleSubmission;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -242,7 +240,7 @@ impl MessageBoardHost for LocalBoardHost {
         parent_turn_id: String,
     ) -> BoxFuture<'_, Result<PreparedFollowup>> {
         Box::pin(async move {
-            let (child, start) = self
+            let (child, queue) = self
                 .actor(caller)
                 .await?
                 .prepare_child_followup(&path, &parent_turn_id, |thread| {
@@ -253,17 +251,9 @@ impl MessageBoardHost for LocalBoardHost {
                 child,
                 dispatch: Box::new(move |message_id| {
                     Box::pin(async move {
-                        match start(message_id).await {
-                            Ok(StartIfIdleSubmission::Started { .. }) => FollowupResult::Started,
-                            Ok(StartIfIdleSubmission::NotSubmitted {
-                                reason: NotSubmittedReason::NotIdle,
-                            }) => FollowupResult::AlreadyRunning,
-                            Ok(StartIfIdleSubmission::NotSubmitted { reason }) => {
-                                FollowupResult::NotStarted {
-                                    reason: format!("Child turn was declined: {reason:?}"),
-                                }
-                            }
-                            Err(error) => FollowupResult::NotStarted {
+                        match queue(message_id).await {
+                            Ok(()) => FollowupResult::Queued,
+                            Err(error) => FollowupResult::NotQueued {
                                 reason: error.to_string(),
                             },
                         }

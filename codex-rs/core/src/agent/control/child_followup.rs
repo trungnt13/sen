@@ -5,12 +5,13 @@ use crate::agent::api::AgentTarget;
 use crate::agent::host::AgentRuntimeServices;
 use crate::agent::types::AgentMessage;
 use crate::agent::types::MessageDeliveryMode;
+use crate::agent_communication::AgentCommunicationContext;
+use crate::agent_communication::AgentCommunicationKind;
 use codex_protocol::AgentPath;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::protocol::MultiAgentVersion;
-use codex_protocol::turn_input::StartIfIdleSubmission;
 use codex_protocol::turn_input::TurnStartOptions;
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 
 impl CodexThread {
     /// Resolve an owned direct child and validate its board access while it is pinned.
-    /// Dropping the returned dispatch without calling it never schedules a turn.
+    /// Dropping the returned dispatch without calling it never submits input.
     #[tracing::instrument(skip_all)]
     pub async fn prepare_child_followup(
         self: &Arc<Self>,
@@ -27,7 +28,7 @@ impl CodexThread {
         validate_board: impl FnOnce(&CodexThread) -> Result<()> + Send,
     ) -> Result<(
         ThreadId,
-        Box<dyn FnOnce(Uuid) -> BoxFuture<'static, Result<StartIfIdleSubmission>> + Send>,
+        Box<dyn FnOnce(Uuid) -> BoxFuture<'static, Result<()>> + Send>,
     )> {
         let parent_id = self.session.thread_id;
         let runtime = &self.session.services.local_agent_runtime;
@@ -106,7 +107,7 @@ impl CodexThread {
         };
         let dispatch = move |message_id| -> BoxFuture<'static, _> {
             Box::pin(async move {
-                let (_membership, _pin) = (membership, pin);
+                let _membership = membership;
                 if cancel.is_cancelled() {
                     return Err(CodexErr::InvalidRequest(
                         "originating turn was interrupted".into(),
@@ -116,9 +117,23 @@ impl CodexThread {
                     "Use the message-board read_post tool with message_id {message_id} to read your follow-up task."
                 )).into_communication(parent_path, child_path, MessageDeliveryMode::TriggerTurn);
                 child
-                    .session
-                    .start_followup_if_idle(communication, options)
+                    .ensure_execution_capacity_for_turn_start(&control)
+                    .await?;
+                control
+                    .submit_loaded_communication(
+                        &state,
+                        &child,
+                        pin,
+                        communication,
+                        AgentCommunicationContext {
+                            kind: AgentCommunicationKind::Followup,
+                            sender_thread_id: parent_id,
+                            source_tool_call_id: None,
+                        },
+                        options,
+                    )
                     .await
+                    .map(drop)
             })
         };
         Ok((child_id, Box::new(dispatch)))

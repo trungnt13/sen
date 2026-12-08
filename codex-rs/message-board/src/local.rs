@@ -92,8 +92,8 @@ enum PostOperation {
 
 impl PostOperation {
     fn replay(&self, post: StoredPost) -> (PostMetadata, Option<FollowupResult>) {
-        let followup = matches!(self, Self::Followup { .. }).then(|| FollowupResult::NotStarted {
-            reason: "The post already exists; replay does not start a follow-up.".into(),
+        let followup = matches!(self, Self::Followup { .. }).then(|| FollowupResult::NotQueued {
+            reason: "The post already exists; replay does not queue a follow-up.".into(),
         });
         (post.metadata, followup)
     }
@@ -448,7 +448,7 @@ impl LocalAgentMessageBoard {
             .await;
         let followup = if let Some(prepared) = prepared_followup {
             let mut result = (prepared.dispatch)(post.metadata.message_id).await;
-            if let FollowupResult::NotStarted { reason } = &mut result
+            if let FollowupResult::NotQueued { reason } = &mut result
                 && reason.len() > FollowupResult::MAX_REASON_BYTES
             {
                 reason.truncate(

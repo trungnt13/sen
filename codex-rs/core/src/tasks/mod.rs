@@ -36,7 +36,6 @@ use crate::session::InputQueueEntry;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
-use crate::session::session::SessionConfiguration;
 use crate::session::turn::McpStartupRequirements;
 use crate::session::turn::record_delivered_additional_context;
 use crate::session::turn::run_hooks_and_record_input_entries;
@@ -71,7 +70,6 @@ use codex_protocol::protocol::TurnDiffEvent;
 use codex_protocol::protocol::WarningEvent;
 use codex_protocol::turn_input::NotSubmittedReason;
 use codex_protocol::turn_input::TurnInputSubmission;
-use codex_protocol::turn_input::TurnStartOptions;
 use codex_thread_store::PersistContext;
 
 pub(crate) use admission::HostTurnStarted;
@@ -638,54 +636,24 @@ impl Session {
         let previous_options = reservation.previous_options;
 
         let helper_admission = HelperTurnAdmission::capture(self);
-        let Ok(Some(configuration)) = self
-            .pending_work_turn_configuration(&turn_state, /*explicit_followup*/ false)
-            .await
-        else {
+        self.services
+            .models_manager
+            .refresh_after_auth_change(self.get_config().await.http_client_factory())
+            .await;
+        let Some(configuration) = self.pending_work_turn_configuration(&turn_state).await else {
             return;
         };
         // Read the routing options now and leave the mail queued until task registration.
         let wake_options = self.input_queue.pending_wake_options().await;
         let triggered = wake_options.is_some();
         let start_options = wake_options.unwrap_or(previous_options);
-        let turn_context = self
-            .new_pending_work_turn_context(
-                sub_id,
-                configuration,
-                start_options,
-                triggered.then_some(helper_admission).flatten(),
-            )
-            .await;
-        // Context construction can outlive an interrupt or replacement. Do not let
-        // start_task recreate a turn whose reservation is no longer ours.
-        if self
-            .active_turn
-            .lock()
-            .await
-            .as_ref()
-            .is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, &turn_state))
-        {
-            return;
-        }
-        self.start_task(turn_context, Vec::new(), RegularTask::new())
-            .await;
-    }
-
-    #[tracing::instrument(skip_all)]
-    pub(crate) async fn new_pending_work_turn_context(
-        &self,
-        sub_id: String,
-        configuration: SessionConfiguration,
-        start_options: TurnStartOptions,
-        helper_admission: Option<HelperTurnAdmission>,
-    ) -> Arc<TurnContext> {
         let options = NewTurnContextOptions {
             client_turn_id: None,
             direct_only_tool_namespaces: start_options.direct_only_tool_namespaces,
             final_output_json_schema: start_options.final_output_json_schema,
             prompt_cache_ttl: start_options.prompt_cache_ttl,
             cyber_access_program: start_options.cyber_access_program,
-            helper_admission,
+            helper_admission: triggered.then_some(helper_admission).flatten(),
             goal_daybreak: None,
         };
         let turn_context = self
@@ -715,7 +683,19 @@ impl Session {
             );
         self.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
-        turn_context
+        // Context construction can outlive an interrupt or replacement. Do not let
+        // start_task recreate a turn whose reservation is no longer ours.
+        if self
+            .active_turn
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, &turn_state))
+        {
+            return;
+        }
+        self.start_task(turn_context, Vec::new(), RegularTask::new())
+            .await;
     }
 
     pub(crate) fn interrupt_task(

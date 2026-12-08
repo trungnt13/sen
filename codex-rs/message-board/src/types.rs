@@ -28,13 +28,12 @@ pub struct PostWithFollowup {
     pub followup: FollowupResult,
 }
 
-/// Whether the host started a new turn after the post committed.
+/// Whether the existing follow-up queue accepted the post reference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum FollowupResult {
-    Started,
-    AlreadyRunning,
-    NotStarted { reason: String },
+    Queued,
+    NotQueued { reason: String },
 }
 
 impl FollowupResult {

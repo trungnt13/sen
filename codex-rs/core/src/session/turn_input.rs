@@ -64,8 +64,6 @@ use std::sync::Arc;
 
 #[path = "turn_input_agent.rs"]
 mod agent;
-#[path = "turn_input_followup.rs"]
-mod followup;
 
 #[cfg(test)]
 #[path = "turn_input_tests.rs"]
@@ -1040,45 +1038,34 @@ impl Session {
     pub(crate) async fn pending_work_turn_configuration(
         &self,
         turn_state: &Arc<tokio::sync::Mutex<TurnState>>,
-        explicit_followup: bool,
-    ) -> CodexResult<Option<SessionConfiguration>> {
-        self.services
-            .models_manager
-            .refresh_after_auth_change(self.get_config().await.http_client_factory())
-            .await;
+    ) -> Option<SessionConfiguration> {
         // Discovery can outlive an interrupt or a settings update. Keep cancellation
         // atomic with admission so newly arriving mail can retry a rejected wake.
         let mut active = self.active_turn.lock().await;
-        if active.as_ref().is_none_or(|turn| {
-            !Arc::ptr_eq(&turn.turn_state, turn_state)
-                || (explicit_followup
-                    && (turn.turn_id.is_some() || turn.task.is_some() || turn.finishing.is_some()))
-        }) {
-            return Ok(None);
+        if active
+            .as_ref()
+            .is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, turn_state))
+        {
+            return None;
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
         let state = self.state.lock().await;
         let configuration = &state.session_configuration;
-        if !explicit_followup
-            && self.enabled(Feature::WakeOnAgentMessages)
+        if (self.enabled(Feature::WakeOnAgentMessages)
             && !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
             && !TurnStartKind::Automatic
-                .permits_mode(configuration.step_settings.collaboration_mode.mode)
+                .permits_mode(configuration.step_settings.collaboration_mode.mode))
+            || configuration
+                .step_settings
+                .validate(&configuration.step_settings_constraints(&configuration.environments))
+                .is_err()
         {
             *active = None;
             self.external_runtime.turn_finished.notify_waiters();
-            return Ok(None);
+            return None;
         }
-        if let Err(error) = configuration
-            .step_settings
-            .validate(&configuration.step_settings_constraints(&configuration.environments))
-        {
-            *active = None;
-            self.external_runtime.turn_finished.notify_waiters();
-            return Err(CodexErr::InvalidRequest(error.to_string()));
-        }
-        Ok(Some(configuration.clone()))
+        Some(configuration.clone())
     }
 
     pub(crate) async fn should_wake_on_agent_messages(&self) -> bool {
