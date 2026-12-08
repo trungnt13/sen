@@ -444,11 +444,7 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
     let turn = if state.runtime == NativeRuntime::Agy {
         // Cleanup can hold the slot while draining active calls.
         let Ok(slot) = state.turn.try_lock() else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                AGY_ADMISSION_TIMEOUT_MESSAGE,
-            )
-                .into_response();
+            return Json(json!({"isError":true,"content":[{"type":"text","text":AGY_ADMISSION_TIMEOUT_MESSAGE}]})).into_response();
         };
         slot.clone()
     } else {
