@@ -16,9 +16,7 @@ mod input;
 mod messages;
 mod portable;
 mod state;
-mod terminal_wake;
 use bridge::ExternalMessageBridge;
-pub(crate) use continuation::wake_agy_terminal;
 use cursor::record_cursor_frame;
 pub(crate) use cursor_resume::admit as admit_cursor_resume;
 pub(crate) use deletion::delete_thread_data;
@@ -1148,16 +1146,6 @@ async fn run_conversation(
             match result {
                 Ok(result) => {
                     cleanup?;
-                    if native_runtime == NativeRuntime::Agy
-                        && result.result.is_some()
-                        && !result.interrupted
-                        && result.failure.is_none()
-                    {
-                        session
-                            .external_runtime
-                            .agy_terminal_waits
-                            .finish_delivery(&turn.sub_id);
-                    }
                     break (result, stream);
                 }
                 Err(error) => {
@@ -1281,15 +1269,6 @@ async fn record_frame(
     frame: &Value,
     stream: &mut events::MessageStream,
 ) -> anyhow::Result<Option<String>> {
-    if native_runtime == NativeRuntime::Agy && frame["type"] == "agy_mcp_result" {
-        if let Some(output) = frame["output"].as_str() {
-            session
-                .external_runtime
-                .agy_terminal_waits
-                .record_received(&turn.sub_id, output);
-        }
-        return Ok(None);
-    }
     if native_runtime == NativeRuntime::ClaudeCode
         && frame["type"] == "result"
         && frame.get("parent_tool_use_id").is_none_or(Value::is_null)

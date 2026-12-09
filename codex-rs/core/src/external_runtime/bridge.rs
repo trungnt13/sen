@@ -796,32 +796,12 @@ async fn invoke_message_tool(
     session
         .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
         .await;
-    let response = if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
+    if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
         && mailbox.take_wake()
         && !turn.cancel.is_cancelled()
     {
         mailbox.append(&session, &step.turn, &mut body).await?;
-        bounded_tool_response(&body)?
-    } else {
-        response
-    };
-    if native_runtime == NativeRuntime::Agy && !turn.cancel.is_cancelled() {
-        // A cell can discard or transform nested tool results. Put the exit in the
-        // actual MCP response rather than treating a completed cell as delivery.
-        let notices = session
-            .external_runtime
-            .agy_terminal_waits
-            .offer_ready(&step.turn.sub_id);
-        if !notices.is_empty()
-            && let Some(content) = body["content"].as_array_mut()
-        {
-            for notice in notices {
-                content.push(json!({"type":"text","text":notice}));
-            }
-            if let Ok(response) = bounded_tool_response(&body) {
-                return Ok(response);
-            }
-        }
+        return bounded_tool_response(&body);
     }
     Ok(response)
 }

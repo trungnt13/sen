@@ -172,10 +172,10 @@ pub(crate) fn exit_watcher(
             drop(plugin_metrics_sidecar);
             emit_failed_exec_end_for_unified_exec(
                 process.sandbox_type(),
-                Arc::clone(&session_ref),
+                session_ref,
                 turn_ref,
                 model_info,
-                call_id.clone(),
+                call_id,
                 command,
                 cwd,
                 Some(process_id.to_string()),
@@ -200,10 +200,10 @@ pub(crate) fn exit_watcher(
             .await;
             emit_exec_end_for_unified_exec(
                 process.sandbox_type(),
-                Arc::clone(&session_ref),
+                session_ref,
                 turn_ref,
                 model_info,
-                call_id.clone(),
+                call_id,
                 command,
                 cwd,
                 Some(process_id.to_string()),
@@ -215,18 +215,6 @@ pub(crate) fn exit_watcher(
                 timed_out,
             )
             .await;
-        }
-        if let Some((cancel, notice)) = session_ref
-            .external_runtime
-            .agy_terminal_waits
-            .completion(&call_id)
-        {
-            tokio::spawn(crate::external_runtime::wake_agy_terminal(
-                session_ref,
-                call_id,
-                notice,
-                cancel,
-            ));
         }
     }
 }

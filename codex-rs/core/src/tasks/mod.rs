@@ -808,7 +808,6 @@ impl Session {
             reason,
             TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
         ) {
-            self.external_runtime.agy_terminal_waits.cancel();
             self.mark_interrupted();
         }
         active.take()
@@ -1218,12 +1217,6 @@ impl Session {
             // it interrupted too, but leave a finishing turn's status intact
             // until its terminal event is persisted.
             self.mark_interrupted();
-        }
-        if matches!(
-            reason,
-            TurnAbortReason::Interrupted | TurnAbortReason::BudgetLimited
-        ) {
-            self.external_runtime.agy_terminal_waits.cancel();
         }
         let turn = active.take();
         self.external_runtime.turn_finished.notify_waiters();
