@@ -72,6 +72,22 @@ pub(super) async fn complete_response(
         )
         .await
         .err();
+        if native_runtime == NativeRuntime::Agy {
+            let latest = agy_usage_counts(&result["last_request_usage"])
+                .and_then(agy_token_usage)
+                .filter(|usage| usage.input_tokens > 0)
+                .zip(
+                    runtime
+                        .checkpoint
+                        .auto_compact_window
+                        .filter(|window| *window > 0),
+                );
+            let (usage, window) = latest.map_or_else(
+                || (TokenUsage::default(), None),
+                |(usage, window)| (usage, Some(window)),
+            );
+            session.set_reported_context_usage(usage, window).await;
+        }
     } else if cumulative_usage {
         let model_context_window = stream.context.as_ref().and_then(|context| {
             result["modelUsage"].get(&context.model)?["contextWindow"]
@@ -139,30 +155,38 @@ pub(super) async fn complete_response(
 }
 
 fn agy_usage_delta(baseline: &mut Option<[i64; 4]>, result: &Value) -> Option<TokenUsage> {
-    let current = (|| {
-        let count = |key: &str| result["usage"][key].as_i64().filter(|count| *count >= 0);
-        let output = count("output_tokens")?;
-        let thinking = count("thinking_tokens").filter(|thinking| *thinking <= output)?;
-        Some([
-            count("input_tokens")?,
-            count("cache_read_tokens")?,
-            output,
-            thinking,
-        ])
-    })();
+    let current = agy_usage_counts(&result["usage"]);
     let [old_input, old_cached, old_output, old_thinking] = std::mem::replace(baseline, current)?;
     let [input, cached, output, thinking] = current?;
     let delta = |current: i64, old| current.checked_sub(old).filter(|count| *count >= 0);
-    let cached_input_tokens = delta(cached, old_cached)?;
-    let input_tokens = delta(input, old_input)?.checked_add(cached_input_tokens)?;
-    let output_tokens = delta(output, old_output)?;
+    agy_token_usage([
+        delta(input, old_input)?,
+        delta(cached, old_cached)?,
+        delta(output, old_output)?,
+        delta(thinking, old_thinking)?,
+    ])
+}
+
+fn agy_usage_counts(usage: &Value) -> Option<[i64; 4]> {
+    let count = |key: &str| usage[key].as_i64().filter(|count| *count >= 0);
+    let output = count("output_tokens")?;
+    let thinking = count("thinking_tokens").filter(|thinking| *thinking <= output)?;
+    Some([
+        count("input_tokens")?,
+        count("cache_read_tokens")?,
+        output,
+        thinking,
+    ])
+}
+
+fn agy_token_usage([uncached, cached, output, thinking]: [i64; 4]) -> Option<TokenUsage> {
+    let input_tokens = uncached.checked_add(cached)?;
     Some(TokenUsage {
         input_tokens,
-        cached_input_tokens,
-        output_tokens,
-        reasoning_output_tokens: delta(thinking, old_thinking)
-            .filter(|delta| *delta <= output_tokens)?,
-        total_tokens: input_tokens.checked_add(output_tokens)?,
+        cached_input_tokens: cached,
+        output_tokens: output,
+        reasoning_output_tokens: (thinking <= output).then_some(thinking)?,
+        total_tokens: input_tokens.checked_add(output)?,
         ..Default::default()
     })
 }

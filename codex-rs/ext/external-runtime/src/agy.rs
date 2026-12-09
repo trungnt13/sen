@@ -269,13 +269,12 @@ async fn confirm_init(
     );
     let init = &frame["init"];
     ensure!(
-        init["permission_mode"] == "always-proceed"
-            && init["model"] == model
+        init["model"] == model
             && init["agent"] == AGENT_NAME
             && init["cwd"]
                 .as_str()
                 .is_some_and(|cwd| Path::new(cwd) == workspace),
-        "Antigravity did not confirm the requested model, agent, permissions, and workspace"
+        "Antigravity did not confirm the requested model, agent, and workspace"
     );
     Ok(id.to_owned())
 }
@@ -296,7 +295,8 @@ async fn read_turn(
     };
     let mut streamed = String::new();
     let mut previous_step = None;
-    let result = loop {
+    let mut last_request_usage = Value::Null;
+    let mut result = loop {
         let mut frame = process
             .frames
             .recv()
@@ -305,13 +305,16 @@ async fn read_turn(
         let step = &frame["step_update"];
         match frame["event"].as_str() {
             Some("step_update") if step["step_type"] == "agent_response" => {
-                let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
-                    continue;
-                };
                 ensure!(
                     step["conversation_id"] == id,
                     "Wrong Antigravity print update conversation ID"
                 );
+                if step["state"] == "DONE" {
+                    last_request_usage = step["usage"].clone();
+                }
+                let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
+                    continue;
+                };
                 let index = step["step_index"]
                     .as_u64()
                     .context("Antigravity print update omitted its step index")?;
@@ -336,7 +339,20 @@ async fn read_turn(
         "Wrong Antigravity print result conversation ID"
     );
     if result["status"] == "ERROR" {
-        return Err(NativeRunFailed::new("Antigravity reported a print turn error", result).into());
+        let message = result["error"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
+            .take(1024)
+            .collect::<String>();
+        let message = message.trim();
+        let message = if message.is_empty() {
+            "Antigravity reported a print turn error"
+        } else {
+            message
+        };
+        return Err(NativeRunFailed::new(message, result).into());
     }
     ensure!(
         result["status"] == "SUCCESS",
@@ -354,6 +370,8 @@ async fn read_turn(
     if !remaining.is_empty() {
         send(json!({"type": "assistant_delta", "text": remaining})).await?;
     }
+    // The result's own usage counters are cumulative; keep this sample separate.
+    result["last_request_usage"] = last_request_usage;
     Ok(result)
 }
 
