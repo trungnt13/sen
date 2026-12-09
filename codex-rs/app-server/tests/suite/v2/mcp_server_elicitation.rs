@@ -122,7 +122,6 @@ enum StrictReviewScenario {
     ApproveForMe,
     Never,
     FullAccess,
-    DeniedBurst,
     GuardianDisabled,
     ManagedGuardianDisabled,
     ManagedReviewerForbidden,
@@ -138,26 +137,11 @@ enum StrictReviewScenario {
 
 impl StrictReviewScenario {
     fn expects_user_confirmation(self) -> bool {
-        matches!(self, Self::Approved | Self::ApproveForMe)
+        false
     }
 
     fn review_outcomes(self) -> &'static [bool] {
-        match self {
-            Self::Approved | Self::ApproveForMe | Self::Never => &[true],
-            Self::DeniedBurst => &[false, false, false],
-            Self::FullAccess
-            | Self::GuardianDisabled
-            | Self::ManagedGuardianDisabled
-            | Self::ManagedReviewerForbidden
-            | Self::AppReviewerUser
-            | Self::ToolReviewerUser
-            | Self::AppReviewerNoncanonicalId
-            | Self::AppReviewerSpoofedId
-            | Self::AppReviewerSpoofedAction
-            | Self::AppReviewerMissingCallId
-            | Self::AppDefaultReviewerUser
-            | Self::Persistent => &[],
-        }
+        &[]
     }
 }
 
@@ -316,7 +300,6 @@ async fn mcp_server_openai_elicitation_form_round_trip() -> Result<()> {
 #[test_case(Review::ApproveForMe; "approve_for_me")]
 #[test_case(Review::Never; "never")]
 #[test_case(Review::FullAccess; "full_access")]
-#[test_case(Review::DeniedBurst; "three_denials_interrupt")]
 #[test_case(Review::GuardianDisabled; "guardian_disabled")]
 #[test_case(Review::ManagedGuardianDisabled; "managed_guardian_disabled")]
 #[test_case(Review::ManagedReviewerForbidden; "managed_reviewer_forbidden")]
@@ -582,9 +565,7 @@ async fn start_elicitation_services(
                     responses::ev_completed("resp-guardian"),
                 ]));
             }
-            if strict != Review::DeniedBurst {
-                streams.push(completion.clone());
-            }
+            streams.push(completion.clone());
             if strict == Review::Approved {
                 streams.extend([
                     responses::sse(vec![
@@ -1176,12 +1157,7 @@ impl ServerHandler for ElicitationAppsMcpServer {
                             .map_err(|err| {
                                 rmcp::ErrorData::internal_error(err.to_string(), None)
                             })?;
-                        let expected = match strict
-                            .review_outcomes()
-                            .get(index)
-                            .copied()
-                            .or_else(|| (strict == Review::FullAccess).then_some(true))
-                        {
+                        let expected = match strict.review_outcomes().get(index).copied() {
                             Some(true) => json!({
                                 "action": "accept",
                                 "content": {},

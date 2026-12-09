@@ -81,7 +81,6 @@ pub use residency::ThreadEvictionOutcome;
 mod root_handoff;
 mod runtime;
 mod runtime_context;
-mod sender_context;
 mod service_tier;
 mod spawn;
 mod spawn_guard;

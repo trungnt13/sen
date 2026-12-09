@@ -93,7 +93,7 @@ pub(super) enum RequestKind {
 #[test_case(Caller::FullAccessHost(Some(RestrictRootCapabilities)), RequestKind::FormInput; "restricted_full_access_host_declines_form_input")]
 #[test_case(Caller::Subagent, RequestKind::Permission; "subagent_permission_remains_interactive")]
 #[test_case(Caller::FullAccessSubagent, RequestKind::Permission; "full_access_subagent_automatically_approves_permission")]
-#[test_case(Caller::Subagent, RequestKind::StrictReview; "subagent_keeps_strict_automatic_safety_review")]
+#[test_case(Caller::Subagent, RequestKind::StrictReview; "subagent_rejects_strict_guardian_review")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_server_elicitations_follow_approval_policy(
     caller: Caller,
@@ -335,10 +335,7 @@ pub(super) async fn mcp_server_elicitation_scenario(
             .expect("MCP response must reach the model"),
     )?;
     let expected = if matches!(request_kind, RequestKind::StrictReview) {
-        json!({
-            "action": "accept", "content": {},
-            "_meta": {"approvals_reviewer": "auto_review"}
-        })
+        json!({"action": "decline"})
     } else if matches!(caller, Caller::FullAccessHost(Some(_))) {
         json!({"action": "decline"})
     } else {
@@ -347,8 +344,10 @@ pub(super) async fn mcp_server_elicitation_scenario(
     assert_eq!(response, expected);
     let mut requests = tool_call.requests();
     if let Some(guardian) = guardian {
-        assert!(guardian.single_request().body_contains_text("write_record"));
-        requests.extend(guardian.requests());
+        assert!(
+            guardian.requests().is_empty(),
+            "the retired reviewer must not run"
+        );
     }
     requests.extend(follow_up.requests());
     thread.shutdown_and_wait().await?;
