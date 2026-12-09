@@ -12,7 +12,7 @@ const DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT: &str =
     "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
 const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Use `spawn_agent` to start workers, `list_agents` to check their status, `wait_agent` (when enabled) to wait for updates, and `interrupt_agent` to interrupt a running turn. These tools do not require direct messaging.
 
-To assign new work to an existing child, call `post` on the agent message board with `followup_task_to`. For an update that does not assign work, use `post` without `followup_task_to`; add `agents_to_notify` to notify specific agents.
+When available, use `post_task` to save a task on the agent message board and queue it for an existing child. Use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
 
 In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime exposes a tool as direct-only, use its listed direct entry point. Do not assume a fixed namespace.
 
@@ -83,7 +83,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                     String::new()
                 };
                 let shared = if *version == codex_protocol::protocol::MultiAgentVersion::V3 {
-                    "Agents share the working directory and can see each other's edits.\n"
+                    "Agents share the working directory and can see each other's edits.\n\nWhen available, use `post_task` for board-backed follow-ups and `post` for passive updates.\n"
                 } else {
                     DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT
                 };

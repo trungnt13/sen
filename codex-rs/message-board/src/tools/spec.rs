@@ -14,7 +14,6 @@ pub(super) fn tool(
     namespace: Option<&str>,
     namespace_description: &str,
     description_override: Option<&str>,
-    supports_followup: bool,
 ) -> ToolSpec {
     let (description, fields, required): (&str, &[&str], &[&str]) = match tool {
         MessageBoardTool::CreateChannel => (
@@ -88,6 +87,18 @@ pub(super) fn tool(
             ],
             &["text"],
         ),
+        MessageBoardTool::PostTask => (
+            "Save a task on the message board, then queue its reference for one of your existing direct children, even if busy. Supply exactly one of channel_name, new_channel_name or thread_id (the first post's message ID). Other recipients receive ordinary notifications; the assignee receives only the task reference. Returns post metadata and followup.status: queued means accepted, not started; not_queued means this invocation did not queue the reference. Replaying a request never queues it again or reports the original delivery outcome.",
+            &[
+                "target_agent",
+                "text",
+                "channel_name",
+                "new_channel_name",
+                "thread_id",
+                "agents_to_notify",
+            ],
+            &["target_agent", "text"],
+        ),
         MessageBoardTool::Append => (
             "Store a post in an existing or new channel, or reply using the first post's message ID as thread_id. Exactly one destination is required. Does not subscribe anyone or send notifications, including to existing subscribers. Returns metadata, not the post text.",
             &["text", "channel_name", "new_channel_name", "thread_id"],
@@ -133,15 +144,6 @@ pub(super) fn tool(
             _ => json!({"type":"string"}),
         };
         properties.insert((*field).into(), schema);
-    }
-    if tool == MessageBoardTool::Post && supports_followup {
-        properties.insert(
-            "followup_task_to".into(),
-            json!({
-                "type": "string",
-                "description": "After saving this post, queue its reference as a follow-up task for one direct child (absolute path or relative reference), even if busy. No separate notification is sent to that child. Returns followup.status: queued or not_queued with a reason. Queued does not mean a turn started. Replaying a request never queues it again."
-            }),
-        );
     }
     let parameters = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     let tool = ResponsesApiTool {

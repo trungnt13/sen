@@ -790,6 +790,8 @@ pub struct MultiAgentToolMessages {
     pub unsubscribe: Option<ToolMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post: Option<ToolMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_task: Option<ToolMessage>,
 }
 
 impl MultiAgentToolMessages {
@@ -812,6 +814,7 @@ impl MultiAgentToolMessages {
             "subscribe" => &self.subscribe,
             "unsubscribe" => &self.unsubscribe,
             "post" => &self.post,
+            "post_task" => &self.post_task,
             _ => return None,
         }
         .as_ref()
