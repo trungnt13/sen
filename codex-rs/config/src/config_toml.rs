@@ -514,7 +514,7 @@ pub struct ConfigToml {
     pub background_terminal_min_timeout: Option<u64>,
 
     /// Maximum poll window for background terminal output (`write_stdin`), in milliseconds.
-    /// Default: `300000` (5 minutes).
+    /// Default: `1800000` (30 minutes).
     pub background_terminal_max_timeout: Option<u64>,
 
     /// Seconds a thread must have no subscribers and no activity before app-server

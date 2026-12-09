@@ -1286,7 +1286,7 @@ pub struct Config {
     pub background_terminal_min_timeout: u64,
 
     /// Maximum poll window for background terminal output (`write_stdin`), in milliseconds.
-    /// Default: `300000` (5 minutes).
+    /// Default: `1800000` (30 minutes).
     pub background_terminal_max_timeout: u64,
 
     /// Idle timeout for unsubscribed app-server threads.
