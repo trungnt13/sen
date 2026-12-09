@@ -1260,6 +1260,25 @@ impl UnifiedExecProcessManager {
             }
         };
 
+        if agy_poll
+            && let Some(exit_code) = exit_code
+            && output.output_closed.is_cancelled()
+        {
+            // The watcher cannot publish until this poll releases the interaction lock.
+            // Use the closed transcript, not the delta drained by this poll.
+            let transcript = output
+                .output_buffer
+                .lock()
+                .await
+                .transcript
+                .to_bytes_with_omission_marker();
+            context.session.external_runtime.agy_terminal_waits.publish(
+                &event_call_id,
+                &request.terminal.process_id.to_string(),
+                exit_code,
+                &String::from_utf8_lossy(&transcript),
+            );
+        }
         let response = ExecCommandToolOutput {
             wait_reminder: None,
             event_call_id,

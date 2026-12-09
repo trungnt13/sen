@@ -321,6 +321,23 @@ async fn read_turn(
                 streamed.push_str(text);
                 send(json!({"type": "assistant_delta", "text": text})).await?;
             }
+            Some("step_update")
+                if step["step_type"] == "tool"
+                    && step["state"] == "DONE"
+                    && matches!(
+                        step["tool_name"].as_str(),
+                        Some("mcp_asm_exec" | "mcp_asm_wait")
+                    )
+                    && step["tool_info"]["error"].is_null()
+                    && step["tool_info"]["output"].is_string() =>
+            {
+                ensure!(
+                    step["conversation_id"] == id,
+                    "Wrong Antigravity print update conversation ID"
+                );
+                let output = frame["step_update"]["tool_info"]["output"].take();
+                send(json!({"type": "agy_mcp_result", "output": output})).await?;
+            }
             Some("result") => break frame["result"].take(),
             Some("init") => bail!("Duplicate Antigravity print init"),
             Some(_) => {}
