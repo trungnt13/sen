@@ -303,6 +303,7 @@ impl ThreadState {
             self.note_turn_started(event_turn_id, payload.started_at);
             self.forwarded_turn_id =
                 (payload.turn_id != event_turn_id).then(|| payload.turn_id.clone());
+            self.current_turn_history.discard_turn_snapshots();
         } else if let EventMsg::ItemStarted(payload) = event
             && matches!(payload.item, CoreTurnItem::EnteredReviewMode(_))
         {
@@ -330,11 +331,30 @@ impl ThreadState {
                 .get_or_insert_default()
                 .add_assign(usage);
         }
-        if self.evict_superseded_agent_text {
-            self.current_turn_history.handle_live_paginated_event(event);
-        } else {
-            self.current_turn_history
-                .handle_event_for_history_mode(event, self.history_mode);
+        let targets_current_turn = match event {
+            EventMsg::TurnComplete(payload) => Some(payload.turn_id.as_str()),
+            EventMsg::TurnAborted(payload) => {
+                Some(payload.turn_id.as_deref().unwrap_or(event_turn_id))
+            }
+            _ => None,
+        }
+        .is_none_or(|terminal_turn_id| {
+            let active_turn_id = self.current_turn_history.active_turn_id();
+            active_turn_id == Some(terminal_turn_id)
+                || (self.last_started_turn_id.as_deref() == Some(event_turn_id)
+                    && self
+                        .forwarded_turn_id
+                        .as_deref()
+                        .is_some_and(|forwarded_id| active_turn_id == Some(forwarded_id)))
+                || self.last_started_turn_id.is_none()
+        });
+        if targets_current_turn {
+            if self.evict_superseded_agent_text {
+                self.current_turn_history.handle_live_paginated_event(event);
+            } else {
+                self.current_turn_history
+                    .handle_event_for_history_mode(event, self.history_mode);
+            }
         }
         if matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_)) {
             self.last_terminal_turn_id = Some(event_turn_id.to_string());
