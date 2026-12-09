@@ -30,6 +30,7 @@ fn normalize_voice_snapshot_directory(rendered: &str, cwd: &Path) -> String {
     );
     rendered
         .replace(&cwd, &padded_placeholder)
+        .replace(CODEX_CLI_VERSION, "<VER>")
         .lines()
         .map(str::trim_end)
         .collect::<Vec<_>>()

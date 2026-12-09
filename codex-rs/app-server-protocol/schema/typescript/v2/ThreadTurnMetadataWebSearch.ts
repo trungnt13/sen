@@ -4,10 +4,10 @@
 import type { ThreadTurnSearchLink } from "./ThreadTurnSearchLink";
 
 /**
- * Search occurrences and result links can span multiple entries for the same item.
+ * Queries and links from a single web search item, in provider order.
  */
 export type ThreadTurnMetadataWebSearch = {
 /**
- * The search action's singular query, carried only on the item's first record.
+ * The search action's singular query, when present.
  */
 query: string | null, queries: Array<string>, viewedUrl: string | null, links: Array<ThreadTurnSearchLink>, };

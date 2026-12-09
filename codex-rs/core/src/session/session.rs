@@ -2449,7 +2449,7 @@ impl Session {
                 state.queue_pending_session_start_source(session_start_source);
             }
             if let Some(sender) = history_ready {
-                let _ = sender.send(sess.clone_history().await);
+                let _ = sender.send(());
             }
             Ok(sess)
         })

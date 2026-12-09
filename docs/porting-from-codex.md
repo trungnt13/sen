@@ -231,7 +231,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `a2919f476cdcabbff8b1c8d8388f7373e5e2ce4f`, 2026-12-09. Subject: Bump `aws-config` to 1.8.13 (#66608).
+Last incorporated commit: `5e9ddf4a6a1ae632655ad8ea50880295e08f85bf`, 2026-12-09. Subject: Dismiss TUI getting-started tips after the first submission (#66714).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
