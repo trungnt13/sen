@@ -49,12 +49,12 @@ pub const MAX_TOOL_ARGUMENT_KIB: usize = 128;
 /// Maximum response size including JSON escaping and metadata, for direct and Code Mode calls.
 pub const MAX_TOOL_RESPONSE_BYTES: usize = 11_900;
 
-/// Creates only the selected tools, in the supplied order, without registering them.
+/// Creates the selected tools supported by the board, in the supplied order.
 /// The caller and its path must come from the host's authoritative tree metadata.
 /// Namespace metadata must match the consumer's other tools. Optional model-catalog
 /// descriptions override the bundled descriptions without changing tool parameters.
-pub fn message_board_tools(
-    tools: &[MessageBoardTool],
+pub fn message_board_tools<'a>(
+    tools: impl IntoIterator<Item = &'a MessageBoardTool>,
     board: Arc<dyn AgentMessageBoard>,
     caller: ThreadId,
     caller_path: AgentPath,
@@ -63,7 +63,8 @@ pub fn message_board_tools(
     tool_messages: Option<&MultiAgentToolMessages>,
 ) -> Vec<Arc<dyn ToolExecutor>> {
     tools
-        .iter()
+        .into_iter()
+        .filter(|&&tool| tool != MessageBoardTool::PostFollowupTask || board.supports_followup())
         .map(|&tool| {
             let name = tool.name();
             let tool_message = tool_messages.and_then(|tools| tools.by_name(name));
@@ -106,7 +107,6 @@ impl ToolExecutor for BoardTool {
             self.namespace.as_deref(),
             &self.namespace_description,
             self.description.as_deref(),
-            self.board.supports_followup(),
         )
     }
     fn supports_parallel_tool_calls(&self) -> bool {
@@ -363,34 +363,48 @@ impl BoardTool {
                         .await,
                 )
             }
-            MessageBoardTool::Post | MessageBoardTool::Append => {
+            MessageBoardTool::Post
+            | MessageBoardTool::PostFollowupTask
+            | MessageBoardTool::Append => {
+                let (args, assignee) = match self.tool {
+                    MessageBoardTool::Append => {
+                        let args: arguments::Append =
+                            serde_json::from_str(raw).map_err(model_error)?;
+                        (
+                            arguments::Post {
+                                text: args.text,
+                                channel_name: args.channel_name,
+                                new_channel_name: args.new_channel_name,
+                                thread_id: args.thread_id,
+                                agents_to_notify: None,
+                            },
+                            None,
+                        )
+                    }
+                    MessageBoardTool::PostFollowupTask => {
+                        let args: arguments::PostFollowupTask =
+                            serde_json::from_str(raw).map_err(model_error)?;
+                        (
+                            arguments::Post {
+                                text: args.message,
+                                channel_name: args.channel_name,
+                                new_channel_name: args.new_channel_name,
+                                thread_id: args.thread_id,
+                                agents_to_notify: None,
+                            },
+                            Some(args.target),
+                        )
+                    }
+                    _ => (serde_json::from_str(raw).map_err(model_error)?, None),
+                };
                 let arguments::Post {
                     text,
                     channel_name,
                     new_channel_name,
                     thread_id,
                     agents_to_notify,
-                    followup_task_to,
-                } = if self.tool == MessageBoardTool::Append {
-                    let args: arguments::Append = serde_json::from_str(raw).map_err(model_error)?;
-                    arguments::Post {
-                        text: args.text,
-                        channel_name: args.channel_name,
-                        new_channel_name: args.new_channel_name,
-                        thread_id: args.thread_id,
-                        agents_to_notify: None,
-                        followup_task_to: None,
-                    }
-                } else {
-                    serde_json::from_str(raw).map_err(model_error)?
-                };
-                let followup_budget = if followup_task_to.is_some() {
-                    if !board.supports_followup() {
-                        return Err(model_error(
-                            "followup_task_to is not supported on this message board",
-                        )
-                        .into());
-                    }
+                } = args;
+                let followup_budget = if assignee.is_some() {
                     // Reserve the nested object and the worst-case JSON escaping of a reason.
                     64 + 6 * FollowupResult::MAX_REASON_BYTES
                 } else {
@@ -444,7 +458,7 @@ impl BoardTool {
                         .collect::<Result<_, _>>()
                         .map_err(model_error)?,
                 };
-                if let Some(path) = followup_task_to {
+                if let Some(path) = assignee {
                     let path = self.caller_path.resolve(&path).map_err(model_error)?;
                     encode(
                         board

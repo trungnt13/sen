@@ -18,6 +18,8 @@ pub enum MessageBoardTool {
     Unsubscribe,
     /// Posts, subscribes the author unless opted out, and notifies recipients.
     Post,
+    /// Posts an assignment and queues its reference for a direct child.
+    PostFollowupTask,
     /// Writes evidence without automatic subscriptions or notifications.
     Append,
 }
@@ -50,7 +52,7 @@ impl MessageBoardTool {
     pub fn spec(self) -> codex_tools::ToolSpec {
         super::spec::tool(
             self, /*namespace*/ None, /*namespace_description*/ "",
-            /*description_override*/ None, /*supports_followup*/ false,
+            /*description_override*/ None,
         )
     }
 
@@ -67,6 +69,7 @@ impl MessageBoardTool {
             Self::Subscribe => "subscribe",
             Self::Unsubscribe => "unsubscribe",
             Self::Post => "post",
+            Self::PostFollowupTask => "post_followup_task",
             Self::Append => "append",
         }
     }

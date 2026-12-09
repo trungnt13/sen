@@ -311,14 +311,15 @@ impl LocalAgentMessageBoard {
         } else {
             None
         };
-        if let PostDestination::NewChannel(channel) = &request.destination {
-            validate_channel(channel)?;
-        }
         let prepared_followup = if let PostOperation::Followup {
             path,
             parent_turn_id,
         } = &operation
         {
+            // A malformed assignment must not load a child.
+            if let PostDestination::NewChannel(channel) = &request.destination {
+                validate_channel(channel)?;
+            }
             Some(
                 self.host
                     .prepare_followup(caller, path.clone(), parent_turn_id.clone())
@@ -356,6 +357,9 @@ impl LocalAgentMessageBoard {
                 )
             }
             PostDestination::NewChannel(channel) => {
+                if prepared_followup.is_none() {
+                    validate_channel(channel)?;
+                }
                 insert_channel(
                     &mut tx,
                     self.identity,

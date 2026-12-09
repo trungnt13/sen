@@ -861,9 +861,11 @@ fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> b
 
 pub(super) fn is_native_agent_tool(tool: &RegisteredTool, turn: &TurnContext) -> bool {
     let name = tool.runtime.tool_name();
-    // The board registers post as a built-in extension. Client and MCP tools can share its name.
+    // Board writes are built-in extensions. Client and MCP tools can share their names.
     name.namespace == turn.config.multi_agent_v2.tool_namespace
-        && (tool.is_trusted || (name.name == "post" && !tool.runtime.is_third_party_tool()))
+        && (tool.is_trusted
+            || (matches!(name.name.as_str(), "post" | "post_followup_task")
+                && !tool.runtime.is_third_party_tool()))
 }
 
 fn required_child_management_tool_names(
