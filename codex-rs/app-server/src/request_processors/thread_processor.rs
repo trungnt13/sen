@@ -4,6 +4,8 @@ mod daemon_continuation;
 #[path = "daemon_snapshot.rs"]
 mod daemon_snapshot;
 
+#[path = "realtime_history.rs"]
+mod realtime_history;
 #[path = "system1_stats.rs"]
 mod system1_stats;
 

@@ -1103,7 +1103,7 @@ async fn inactive_caption_precedes_later_buffered_turn_without_start_event() {
 #[tokio::test]
 async fn rejected_realtime_speech_restores_the_delegated_final_answer() -> Result<()> {
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
-    // Forward appendSpeech to the embedded ASM server, which rejects voice requests.
+    // Forward appendSpeech to the embedded app-server so the missing thread triggers rejection.
     let (mut app_server, requests, proxy) = start_recording_remote_app_server(&app.config).await?;
     let thread_id = ThreadId::new();
     app.bind_thread_view(Some(thread_id));
@@ -1187,7 +1187,12 @@ async fn rejected_realtime_speech_restores_the_delegated_final_answer() -> Resul
             .iter()
             .any(|line| line.contains("Voice conversation failed:"))
     );
-    insta::assert_snapshot!("rejected_realtime_speech", rendered.join("\n"));
+    insta::assert_snapshot!(
+        "rejected_realtime_speech",
+        rendered
+            .join("\n")
+            .replace(&thread_id.to_string(), "<thread-id>")
+    );
     app_server.shutdown().await?;
     proxy.await??;
     Ok(())

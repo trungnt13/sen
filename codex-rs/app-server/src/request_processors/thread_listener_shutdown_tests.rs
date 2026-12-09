@@ -732,10 +732,16 @@ async fn revert_settles_interrupts_before_replacing_a_runtime() -> Result<()> {
         .await;
     let turn_processor = TurnRequestProcessor::new(
         test.thread_manager.clone(),
+        test.thread_store.clone(),
         processor.outgoing.clone(),
         AnalyticsEventsClient::disabled(),
+        processor.config.clone(),
         processor.config_manager.clone(),
+        processor.pending_thread_unloads.clone(),
         processor.thread_state_manager.clone(),
+        processor.thread_watch_manager.clone(),
+        processor.skills_watcher.clone(),
+        /*turn_cost_worker*/ None,
     );
     let request_id = |id| ConnectionRequestId {
         connection_id,

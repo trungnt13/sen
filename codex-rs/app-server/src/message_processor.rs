@@ -624,7 +624,7 @@ impl MessageProcessor {
             Arc::clone(&thread_store),
             Arc::clone(&pending_thread_unloads),
             thread_state_manager.clone(),
-            thread_watch_manager,
+            thread_watch_manager.clone(),
             Arc::clone(&thread_list_state_permit),
             thread_goal_processor.clone(),
             state_db.clone(),
@@ -636,10 +636,16 @@ impl MessageProcessor {
         );
         let turn_processor = TurnRequestProcessor::new(
             Arc::clone(&thread_manager),
+            Arc::clone(&thread_store),
             outgoing.clone(),
             analytics_events_client.clone(),
+            Arc::clone(&config),
             config_manager.clone(),
+            pending_thread_unloads,
             thread_state_manager,
+            thread_watch_manager,
+            Arc::clone(&skills_watcher),
+            turn_cost_worker.as_ref().map(TurnCostWorker::handle),
         );
         if let Some(startup_config) = plugin_startup_tasks {
             let reload_config = match startup_config {
@@ -1083,7 +1089,10 @@ impl MessageProcessor {
             | ClientRequest::ReviewStart { .. }
             | ClientRequest::ThreadCompactStart { .. }
             | ClientRequest::ThreadShellCommand { .. }
-            | ClientRequest::ThreadQueueStart { .. } => (Some(self.turn_admission.admit()?), true),
+            | ClientRequest::ThreadQueueStart { .. }
+            | ClientRequest::ThreadRealtimeStart { .. } => {
+                (Some(self.turn_admission.admit()?), true)
+            }
             _ => (None, false),
         };
 
@@ -1973,19 +1982,42 @@ impl MessageProcessor {
                     .turn_interrupt(&request_id, params)
                     .await
             }
-            ClientRequest::ThreadRealtimeStart { .. }
-            | ClientRequest::ThreadRealtimeAppendAudio { .. }
-            | ClientRequest::ThreadRealtimeAppendText { .. }
-            | ClientRequest::ThreadRealtimeAppendSpeech { .. }
-            | ClientRequest::ThreadRealtimeStop { .. }
-            | ClientRequest::ThreadRealtimeList { .. }
-            | ClientRequest::ThreadRealtimeListVoices { .. } => Err(method_not_found(
-                "Realtime conversations are not supported in SEN",
-            )),
+            ClientRequest::ThreadRealtimeStart { params, .. } => {
+                let sideband_base_url = None;
+                self.turn_processor
+                    .thread_realtime_start(&request_id, params, sideband_base_url)
+                    .await
+            }
+            ClientRequest::ThreadRealtimeAppendAudio { params, .. } => {
+                self.turn_processor
+                    .thread_realtime_append_audio(&request_id, params)
+                    .await
+            }
+            ClientRequest::ThreadRealtimeAppendText { params, .. } => {
+                self.turn_processor
+                    .thread_realtime_append_text(&request_id, params)
+                    .await
+            }
+            ClientRequest::ThreadRealtimeAppendSpeech { params, .. } => {
+                self.turn_processor
+                    .thread_realtime_append_speech(&request_id, params)
+                    .await
+            }
+            ClientRequest::ThreadRealtimeStop { params, .. } => {
+                self.turn_processor
+                    .thread_realtime_stop(&request_id, params)
+                    .await
+            }
             ClientRequest::ThreadTimelineList { params, .. } => {
                 self.thread_processor
                     .thread_timeline_list(params, transcript_support)
                     .await
+            }
+            ClientRequest::ThreadRealtimeList { params, .. } => {
+                self.thread_processor.thread_realtime_list(params).await
+            }
+            ClientRequest::ThreadRealtimeListVoices { .. } => {
+                self.turn_processor.thread_realtime_list_voices().await
             }
             ClientRequest::ReviewStart { params, .. } => {
                 // Keep review setup from inflating the shared request dispatcher's stack frame.

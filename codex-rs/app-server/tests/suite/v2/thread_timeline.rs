@@ -29,14 +29,18 @@ use codex_protocol::user_input::UserInput;
 use codex_rollout::RolloutItem;
 use codex_thread_store::AppendThreadItemsParams;
 use codex_thread_store::CreateThreadParams;
+use codex_thread_store::ForkBoundary;
+use codex_thread_store::LiveThread;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::LocalThreadStoreConfig;
 use codex_thread_store::PersistContext;
+use codex_thread_store::PrepareForkParams;
 use codex_thread_store::ThreadPersistenceMetadata;
 use codex_thread_store::ThreadStore;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
 use std::path::Path;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 async fn local_store(codex_home: &Path) -> Result<LocalThreadStore> {
@@ -169,6 +173,52 @@ async fn timeline_pages_mix_items_and_resolve_the_opening_realtime_session() -> 
         .without_auto_env()
         .build_initialized()
         .await?;
+    let realtime: codex_app_server_protocol::ThreadRealtimeListResponse = app_server
+        .request(|request_id| ClientRequest::ThreadRealtimeList {
+            request_id,
+            params: codex_app_server_protocol::ThreadRealtimeListParams {
+                thread_id: thread_id.to_string(),
+                session_id: Some("voice-1".into()),
+                from_observed_at_ms: Some(1_000),
+                to_observed_at_ms: Some(2_000),
+                order: None,
+                after_position: None,
+                event_id: None,
+                cursor: None,
+                limit: Some(10),
+                snapshot_end: None,
+                required_through_position: None,
+            },
+        })
+        .await?;
+    assert_eq!(
+        realtime.coverage,
+        codex_app_server_protocol::ThreadRealtimeCoverage::Ready
+    );
+    assert_eq!(realtime.data.len(), 1);
+    assert_eq!(realtime.data[0].item.id, "voice-1:started");
+    assert_eq!(realtime.data[0].item.observed_at_ms, Some(1_000));
+
+    let by_id: codex_app_server_protocol::ThreadRealtimeListResponse = app_server
+        .request(|request_id| ClientRequest::ThreadRealtimeList {
+            request_id,
+            params: codex_app_server_protocol::ThreadRealtimeListParams {
+                thread_id: thread_id.to_string(),
+                event_id: Some("voice-1:transcript-1".into()),
+                ..Default::default()
+            },
+        })
+        .await?;
+    let [entry] = by_id.data.as_slice() else {
+        panic!("expected the persisted voice frame");
+    };
+    assert_eq!(entry.item.observed_at_ms, Some(2_100));
+    assert!(matches!(
+        &entry.item.content,
+        ThreadRealtimeItemContent::Frame { channels }
+            if channels.voice_transcript.text == "Checking staging"
+    ));
+
     let page: ThreadTimelineListResponse = app_server
         .request(|request_id| ClientRequest::ThreadTimelineList {
             request_id,
@@ -250,5 +300,95 @@ async fn timeline_pages_mix_items_and_resolve_the_opening_realtime_session() -> 
     assert_eq!(ordinary.data.len(), 1);
     assert_eq!(ordinary.data[0].turn_id, "turn-1");
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn realtime_list_reads_only_frames_sealed_on_the_paginated_fork() -> Result<()> {
+    let server = create_mock_responses_server_repeating_assistant("Done").await;
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    let store = Arc::new(local_store(codex_home.path()).await?);
+    let parent_id = ThreadId::default();
+    let child_id = ThreadId::default();
+    let frame = |id: &str, session: &str| RealtimeItem {
+        id: id.to_owned(),
+        realtime_session_id: session.to_owned(),
+        observed_at_ms: Some(1_000),
+        content: RealtimeItemContent::Frame {
+            channels: codex_protocol::realtime::RealtimeFrameChannels {
+                voice_transcript: codex_protocol::realtime::RealtimeVoiceTranscript {
+                    role: RealtimeTranscriptRole::User,
+                    text: session.to_owned(),
+                },
+            },
+        },
+    };
+    let parent =
+        LiveThread::create(store.clone(), create_params(codex_home.path(), parent_id)).await?;
+    parent.persist(PersistContext::Standard).await?;
+    parent
+        .append_items(&[RolloutItem::RealtimeItem(frame(
+            "parent-frame",
+            "parent-call",
+        ))])
+        .await?;
+    parent.flush().await?;
+    parent.shutdown().await?;
+
+    let fork = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: parent_id,
+            boundary: ForkBoundary::Latest,
+        })
+        .await?;
+    let child = LiveThread::create(
+        store,
+        CreateThreadParams {
+            forked_from_id: Some(fork.source_thread_id),
+            history_base: fork.history_base,
+            ..create_params(codex_home.path(), child_id)
+        },
+    )
+    .await?;
+    child.persist(PersistContext::Standard).await?;
+    child
+        .append_items(&[RolloutItem::RealtimeItem(frame(
+            "child-frame",
+            "child-call",
+        ))])
+        .await?;
+    child.flush().await?;
+    child.shutdown().await?;
+    drop(fork);
+
+    let mut app_server = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .without_auto_env()
+        .build_initialized()
+        .await?;
+    for event_id in [None, Some("child-frame".to_owned())] {
+        let page: codex_app_server_protocol::ThreadRealtimeListResponse = app_server
+            .request(|request_id| ClientRequest::ThreadRealtimeList {
+                request_id,
+                params: codex_app_server_protocol::ThreadRealtimeListParams {
+                    thread_id: child_id.to_string(),
+                    event_id,
+                    ..Default::default()
+                },
+            })
+            .await?;
+        assert_eq!(
+            page.coverage,
+            codex_app_server_protocol::ThreadRealtimeCoverage::Ready
+        );
+        assert_eq!(
+            page.data
+                .iter()
+                .map(|entry| entry.item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["child-frame"],
+        );
+    }
     Ok(())
 }
