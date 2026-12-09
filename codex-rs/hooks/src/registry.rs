@@ -67,7 +67,9 @@ pub struct HookListOutcome {
 #[derive(Clone)]
 pub struct Hooks {
     environment: Arc<Vec<(OsString, OsString)>>,
+    mcp_executor: Arc<dyn HookMcpExecutor>,
     after_agent: Arc<[Hook]>,
+    cleanup_handlers: Arc<[crate::bundled_cleanup::BundledCleanupHandler]>,
     plugin_hook_sources: Arc<[PluginHookSource]>,
     plugin_hook_load_warnings: Arc<[String]>,
 }
@@ -76,16 +78,20 @@ impl Hooks {
     pub fn new(
         config: HooksConfig,
         _thread_id: ThreadId,
-        _mcp_executor: Arc<dyn HookMcpExecutor>,
+        mcp_executor: Arc<dyn HookMcpExecutor>,
     ) -> anyhow::Result<(Self, Receiver<HookCompletedEvent>)> {
         let (_result_sender, result_receiver) = async_channel::unbounded();
         let environment = Arc::new(std::env::vars_os().collect());
-        let hooks = Self::from_config(config, environment);
+        let hooks = Self::from_config(config, mcp_executor, environment);
         Ok((hooks, result_receiver))
     }
 
     pub fn reconfigured(&self, config: HooksConfig) -> Self {
-        Self::from_config(config, Arc::clone(&self.environment))
+        Self::from_config(
+            config,
+            Arc::clone(&self.mcp_executor),
+            Arc::clone(&self.environment),
+        )
     }
 
     pub fn matches_plugin_hooks<'a>(
@@ -112,15 +118,38 @@ impl Hooks {
         HookListOutcome::default()
     }
 
-    pub fn with_executor_hooks(&self, _executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
-        self.clone()
+    pub fn with_executor_hooks(&self, executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
+        let mut hooks = self.clone();
+        hooks.cleanup_handlers = crate::bundled_cleanup::replace_executor_cleanup_handlers(
+            &self.cleanup_handlers,
+            executor_hooks,
+        )
+        .into();
+        hooks
     }
 
-    pub fn for_memory_consolidation(&self, _executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
-        self.clone()
+    pub fn for_memory_consolidation(&self, executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
+        let mut hooks = self.with_executor_hooks(executor_hooks);
+        let executor_only: Vec<_> = hooks
+            .cleanup_handlers
+            .iter()
+            .filter(|handler| handler.executor_scoped)
+            .cloned()
+            .collect();
+        hooks.cleanup_handlers = executor_only.into();
+        hooks
     }
 
-    fn from_config(config: HooksConfig, environment: Arc<Vec<(OsString, OsString)>>) -> Self {
+    fn from_config(
+        config: HooksConfig,
+        mcp_executor: Arc<dyn HookMcpExecutor>,
+        environment: Arc<Vec<(OsString, OsString)>>,
+    ) -> Self {
+        let cleanup_handlers = crate::bundled_cleanup::collect_local_cleanup_handlers(
+            &config.plugin_hook_sources,
+            config.config_layer_stack.as_ref(),
+        )
+        .into();
         let after_agent = config
             .legacy_notify_argv
             .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
@@ -129,7 +158,9 @@ impl Hooks {
             .collect();
         Self {
             environment,
+            mcp_executor,
             after_agent,
+            cleanup_handlers,
             plugin_hook_sources: config.plugin_hook_sources.into(),
             plugin_hook_load_warnings: config.plugin_hook_load_warnings.into(),
         }
@@ -245,12 +276,15 @@ impl Hooks {
         UserPromptSubmitOutcome::default()
     }
 
-    pub fn preview_stop(&self, _request: &StopRequest) -> Vec<HookRunSummary> {
-        Vec::new()
+    pub fn preview_stop(&self, request: &StopRequest) -> Vec<HookRunSummary> {
+        crate::bundled_cleanup::preview_for_event(
+            &self.cleanup_handlers,
+            crate::bundled_cleanup::stop_event_name(&request.target),
+        )
     }
 
-    pub async fn run_stop(&self, _request: StopRequest) -> StopOutcome {
-        StopOutcome::default()
+    pub async fn run_stop(&self, request: StopRequest) -> StopOutcome {
+        crate::bundled_cleanup::run_stop(&self.cleanup_handlers, &self.mcp_executor, request).await
     }
 
     pub fn preview_session_end(&self) -> Vec<HookRunSummary> {
@@ -262,11 +296,12 @@ impl Hooks {
     }
 
     pub fn preview_interrupt(&self) -> Vec<HookRunSummary> {
-        Vec::new()
+        crate::bundled_cleanup::preview_for_event(&self.cleanup_handlers, HookEventName::Interrupt)
     }
 
-    pub async fn run_interrupt(&self, _request: InterruptRequest) -> InterruptOutcome {
-        InterruptOutcome::default()
+    pub async fn run_interrupt(&self, request: InterruptRequest) -> InterruptOutcome {
+        crate::bundled_cleanup::run_interrupt(&self.cleanup_handlers, &self.mcp_executor, request)
+            .await
     }
 
     pub fn execution_mode_for_event(&self, _event: HookEventName) -> Option<HookExecutionMode> {

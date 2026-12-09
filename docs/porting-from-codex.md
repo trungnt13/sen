@@ -44,7 +44,7 @@ The local Cargo wrapper must:
 
 Local profiles:
 
-- Keep `dev-small` settings unchanged for ordinary `just` Cargo recipes, schema generators, source runners, package assembly, and VS Code Rust checks. Use the same recipe for the npm hooks generator.
+- Keep `dev-small` settings unchanged for ordinary `just` Cargo recipes, schema generators, source runners, package assembly, and VS Code Rust checks.
 - Preserve supported `--profile`, nextest `--cargo-profile`, and `--release` overrides. Nextest `--profile` selects runner settings, not the Cargo profile.
 - Keep existing profiles for CI, benchmarks, source-built Dylint, VS Code run and test buttons, inherited Windows setup, and sandbox smoke utilities.
 - Plain Cargo has no local default. For direct build, run, check, or clippy, pass `--profile dev-small`. For tests, use `just test`.

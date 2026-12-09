@@ -1,28 +1,176 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use anyhow::Context;
+use anyhow::bail;
+use anyhow::ensure;
+use http::HeaderName;
+use regex::RegexBuilder;
+use url::Url;
+
 use crate::NetworkProxy;
 use crate::NetworkProxyConfig;
 use crate::PreparedManagedNetwork;
+use crate::domain_matcher::normalize_host;
+use crate::policy::Host;
+use crate::policy::is_loopback_host;
 
 pub use codex_network_policy_types::CredentialAuthMethod;
 pub use codex_network_policy_types::CredentialProviderConfig;
 
 pub const CREDENTIAL_BROKER_ACTIVE_ENV_KEY: &str = "CODEX_NETWORK_PROXY_CREDENTIAL_BROKER_ACTIVE";
 pub(crate) const BROKERED_CREDENTIALS_ENV_KEY: &str = "CODEX_NETWORK_PROXY_BROKERED_CREDENTIALS";
+const MAX_REGEX_BYTES: usize = 2048;
+const BUILTIN_CREDENTIAL_PROVIDER_ENV_KEYS: &[&str] = &[
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_HOST",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+];
 
 pub(crate) fn env_value<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
     env.get(key).map(String::as_str)
 }
 
+fn valid_environment_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|character| character == '_' || character.is_ascii_alphabetic())
+        && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
+}
+
+fn auth_methods(config: &CredentialProviderConfig) -> &[CredentialAuthMethod] {
+    if config.auth.is_empty() {
+        &[CredentialAuthMethod::Bearer]
+    } else {
+        &config.auth
+    }
+}
+
+fn validate_destination(value: &str) -> anyhow::Result<()> {
+    let value = value.trim();
+    let (explicit_scheme, authority) = value
+        .split_once("://")
+        .map_or((None, value), |(scheme, authority)| {
+            (Some(scheme), authority)
+        });
+    let (wildcard, authority) = authority
+        .strip_prefix("*.")
+        .map_or((false, authority), |suffix| (true, suffix));
+    let authority = if wildcard {
+        format!("wildcard.{authority}")
+    } else {
+        authority.to_string()
+    };
+    let url = Url::parse(&format!("https://{authority}"))?;
+    ensure!(
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "credential destination cannot include user information, a query, or a fragment"
+    );
+    let host = url
+        .host_str()
+        .context("credential destination has no hostname")?;
+    let host = if wildcard {
+        host.strip_prefix("wildcard.")
+            .context("credential destination has an invalid wildcard")?
+    } else {
+        host
+    };
+    let host = normalize_host(host);
+    ensure!(
+        !host.is_empty() && !host.contains('*') && !host.contains('/'),
+        "credential destination must have an exact hostname or scoped wildcard"
+    );
+    let loopback = !wildcard && is_loopback_host(&Host::parse(&host)?);
+    match explicit_scheme {
+        None => {}
+        Some(scheme) if scheme.eq_ignore_ascii_case("https") => {}
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") && loopback => {}
+        Some(_) => {
+            bail!("credential destination must use HTTPS unless it targets loopback over HTTP")
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_credential_provider(
     id: &str,
-    _config: &CredentialProviderConfig,
+    config: &CredentialProviderConfig,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !id.trim().is_empty(),
-        "credential provider id must not be empty"
+    ensure!(!id.is_empty(), "credential provider name must not be empty");
+    ensure!(
+        !config.env.is_empty(),
+        "credential provider `{id}` has no environment keys"
     );
+    ensure!(
+        !config.patterns.is_empty(),
+        "credential provider `{id}` has no credential patterns"
+    );
+    ensure!(
+        !config.url_prefixes.is_empty() || config.url_prefix_from_env.is_some(),
+        "credential provider `{id}` has no destination URL prefixes"
+    );
+    ensure!(
+        config.env.iter().all(|key| valid_environment_key(key)),
+        "credential provider `{id}` has an invalid environment key"
+    );
+    ensure!(
+        !config
+            .env
+            .iter()
+            .any(|key| is_credential_broker_provider_env_key(key)),
+        "credential provider `{id}` overlaps a built-in credential source"
+    );
+    if let Some(key) = config.url_prefix_from_env.as_deref() {
+        ensure!(
+            valid_environment_key(key)
+                && !config.env.iter().any(|source| {
+                    source.as_str() == key || cfg!(windows) && source.eq_ignore_ascii_case(key)
+                }),
+            "credential provider `{id}` has an invalid host environment key"
+        );
+    }
+    for destination in &config.url_prefixes {
+        validate_destination(destination)
+            .with_context(|| format!("invalid destination for credential provider `{id}`"))?;
+    }
+    let methods = auth_methods(config);
+    let header = config
+        .header
+        .as_deref()
+        .map(|header| HeaderName::from_bytes(header.as_bytes()))
+        .transpose()
+        .with_context(|| format!("invalid header for credential provider `{id}`"))?;
+    ensure!(
+        methods.contains(&CredentialAuthMethod::Header) == header.is_some(),
+        "credential provider `{id}` requires a header name exactly when using header authentication"
+    );
+    ensure!(
+        config.prefix.is_none() || header.is_some(),
+        "credential provider `{id}` requires header authentication to use a header prefix"
+    );
+    for pattern in &config.patterns {
+        ensure!(
+            pattern.len() <= MAX_REGEX_BYTES,
+            "invalid credential pattern for provider `{id}`: credential pattern exceeds {MAX_REGEX_BYTES} bytes"
+        );
+        let compiled = RegexBuilder::new(pattern)
+            .size_limit(1 << 20)
+            .dfa_size_limit(1 << 20)
+            .build()
+            .with_context(|| format!("invalid credential pattern for provider `{id}`"))?;
+        ensure!(
+            !compiled.is_match(""),
+            "invalid credential pattern for provider `{id}`: credential pattern must not match an empty value"
+        );
+    }
     Ok(())
 }
 
@@ -172,8 +320,16 @@ pub fn credential_broker_provider_sources_allowed(
     false
 }
 
-pub fn is_credential_broker_provider_env_key(_key: &str) -> bool {
-    false
+pub fn is_credential_broker_provider_env_key(key: &str) -> bool {
+    BUILTIN_CREDENTIAL_PROVIDER_ENV_KEYS
+        .iter()
+        .any(|candidate| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case(candidate)
+            } else {
+                key == *candidate
+            }
+        })
 }
 
 pub fn brokered_credential_env_keys(

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+mod bundled_cleanup;
 mod config_rules;
 mod context;
 mod declarations;
@@ -130,10 +131,15 @@ pub struct HookListEntry {
 }
 
 pub fn validate_environment_hooks(
-    _environment_id: &str,
+    environment_id: &str,
     _cwd: &PathUri,
-    _hooks: &HookEventsToml,
+    hooks: &HookEventsToml,
 ) -> anyhow::Result<()> {
+    if !hooks.is_empty() {
+        anyhow::bail!(
+            "environment `{environment_id}` requires hooks, which are not supported in SEN"
+        );
+    }
     Ok(())
 }
 

@@ -59,10 +59,13 @@ pub enum SessionDisposition {
 pub struct GuardianReviewState;
 
 pub fn routes_approval_policy_to_guardian(
-    _approval_policy: AskForApproval,
-    _approvals_reviewer: ApprovalsReviewer,
+    approval_policy: AskForApproval,
+    approvals_reviewer: ApprovalsReviewer,
 ) -> bool {
-    false
+    matches!(
+        approval_policy,
+        AskForApproval::OnRequest | AskForApproval::Granular(_)
+    ) && approvals_reviewer == ApprovalsReviewer::AutoReview
 }
 
 pub fn guardian_truncate_text(content: &str, max_tokens: usize) -> (String, bool) {

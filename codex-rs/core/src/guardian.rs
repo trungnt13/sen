@@ -212,13 +212,30 @@ impl From<GuardianApprovalRequest> for ReviewAction {
     }
 }
 
+fn approval_action_guardian_scope(action: &ApprovalAction) -> GuardianScope {
+    match action {
+        ApprovalAction::ExecCommand { .. } | ApprovalAction::WriteStdin { .. } => {
+            GuardianScope::Shell
+        }
+        ApprovalAction::ApplyPatch { .. } => GuardianScope::FileChanges,
+        ApprovalAction::McpToolCall {
+            server,
+            connector_id,
+            ..
+        } => GuardianScope::for_mcp_connector(server, connector_id.as_deref()),
+        ApprovalAction::NetworkAccess { .. } => GuardianScope::Network,
+        ApprovalAction::RequestPermissions { .. } => GuardianScope::Permissions,
+    }
+}
+
 pub(crate) fn from_approval_action(
-    _action: ApprovalAction,
+    action: ApprovalAction,
     _context: &GuardianReviewContext,
 ) -> ReviewAction {
+    let category = approval_action_guardian_scope(&action);
     ReviewAction {
         action: Err("Guardian review is disabled in SEN".to_owned()),
-        category: GuardianScope::Shell,
+        category,
         tool_call_id: None,
         request: Err("Guardian review is disabled in SEN".to_owned()),
     }
@@ -353,20 +370,35 @@ pub(crate) fn decide_approval(
     session: Arc<Session>,
     context: impl Into<GuardianReviewContext>,
     _review_id: String,
-    _request: impl Into<ReviewAction>,
+    request: impl Into<ReviewAction>,
     _reasons: ApprovalRequestReasons,
     options: GuardianReviewOptions,
 ) -> futures::future::BoxFuture<'static, Option<ReviewDecision>> {
     let context: GuardianReviewContext = context.into();
+    let request: ReviewAction = request.into();
     Box::pin(async move {
         let live_config = session.get_config().await;
-        let reqs = live_config.config_layer_stack.requirements();
+        let mcp_requirements = (matches!(
+            request.request,
+            Ok(GuardianApprovalRequest::McpToolCall { .. })
+        ) || (request.request.is_err()
+            && matches!(
+                request.category,
+                GuardianScope::Mcp | GuardianScope::ComputerUse
+            )))
+        .then(|| context.turn.config.config_layer_stack.requirements());
+        let requirements = [
+            Some(live_config.config_layer_stack.requirements()),
+            mcp_requirements,
+        ];
         let require_guardian = options.require_guardian
-            || reqs.auto_review_required_for_model(&context.model_info.slug)
-            || reqs
-                .approvals_reviewer
-                .can_set(&ApprovalsReviewer::User)
-                .is_err();
+            || requirements.iter().flatten().any(|reqs| {
+                reqs.auto_review_required_for_model(&context.model_info.slug)
+                    || reqs
+                        .approvals_reviewer
+                        .can_set(&ApprovalsReviewer::User)
+                        .is_err()
+            });
         if require_guardian {
             Some(ReviewDecision::denied(
                 "Guardian review is not supported in SEN",

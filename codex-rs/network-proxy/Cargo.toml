@@ -21,6 +21,7 @@ codex-utils-path-uri = { workspace = true }
 globset = { workspace = true }
 http = { workspace = true }
 opentelemetry = { workspace = true }
+regex = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_ignored = { workspace = true }

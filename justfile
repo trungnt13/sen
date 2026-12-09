@@ -186,10 +186,6 @@ write-config-schema:
 write-app-server-schema *args:
     {{ python }} app-server-protocol/scripts/write_schema_fixtures.py {args}
 
-[no-cd]
-write-hooks-schema *args:
-    {{ python }} "{{ justfile_directory() }}/scripts/local-cargo.py" run --manifest-path {{ justfile_directory() }}/codex-rs/Cargo.toml -p codex-hooks --bin write_hooks_schema_fixtures {args}
-
 # Run the argument-comment Dylint checks across codex-rs.
 [no-cd]
 [unix]
