@@ -16,7 +16,7 @@ impl MultiAgentModeInstructions {
     pub(super) fn from_mode(multi_agent_mode: MultiAgentMode) -> Option<Self> {
         if matches!(
             &multi_agent_mode,
-            MultiAgentMode::Custom(hint_text) if hint_text.is_empty()
+            MultiAgentMode::Custom(hint_text) if hint_text.trim().is_empty()
         ) {
             return None;
         }

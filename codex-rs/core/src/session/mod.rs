@@ -39,6 +39,7 @@ use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
 use crate::context::RecommendedPluginsInstructions;
 use crate::context::world_state::AgentsMdState;
+use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::Placement;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSection;
@@ -6292,6 +6293,19 @@ impl Session {
             {
                 items.push(message);
             }
+            // Keep the concurrency guidance next to mode instructions, ahead of user context.
+            let guidance_follows_mode = matches!(
+                &next_item,
+                Some(ResponseItem::Message {
+                    internal_chat_message_metadata_passthrough: Some(metadata),
+                    ..
+                }) if metadata.content_item_kinds.as_deref().is_some_and(|kinds| {
+                    matches!(kinds, [kind] if kind.as_str() == MultiAgentGuidanceState::KIND)
+                })
+            );
+            if guidance_follows_mode {
+                items.extend(next_item.take());
+            }
             if let Some(contextual_user_message) =
                 crate::context_manager::updates::build_rendered_message(std::mem::take(
                     &mut contextual_user_sections,
@@ -6323,7 +6337,7 @@ impl Session {
 
             if let Some(item) = next_item {
                 items.push(item);
-            } else {
+            } else if !guidance_follows_mode {
                 break;
             }
         }

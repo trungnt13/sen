@@ -210,9 +210,10 @@ pub(crate) fn effective_multi_agent_mode(step_context: &StepContext) -> Option<M
 
     if config.disable_native_tools
         && let MultiAgentMode::Custom(text) = &mut multi_agent_mode
+        && !text.trim().is_empty()
         && !text.contains(HOSTED_MULTI_AGENT_SKILL_GUIDANCE)
     {
-        text.push_str(if text.is_empty() { "\n" } else { "\n\n" });
+        text.push_str("\n\n");
         text.push_str(HOSTED_MULTI_AGENT_SKILL_GUIDANCE);
         text.push('\n');
     }
