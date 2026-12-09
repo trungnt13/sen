@@ -26,6 +26,8 @@ pub(super) struct MessageStream {
     non_reasoning_tokens: Option<i64>,
     pub(super) output_tps: Option<f64>,
     pub(super) context: Option<RequestContext>,
+    pub(super) pending_steer: Option<u64>,
+    pub(super) steer_declined: bool,
     pub(super) cursor_thinking: Option<super::cursor::CursorThinking>,
 }
 

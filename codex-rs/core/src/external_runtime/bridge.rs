@@ -800,7 +800,13 @@ async fn invoke_message_tool(
         && mailbox.take_wake()
         && !turn.cancel.is_cancelled()
     {
-        mailbox.append(&session, &step.turn, &mut body).await?;
+        mailbox
+            .append(
+                &session,
+                &step.turn,
+                super::cursor_mail::Delivery::Mail(&mut body),
+            )
+            .await?;
         return bounded_tool_response(&body);
     }
     Ok(response)

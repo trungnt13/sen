@@ -1,12 +1,17 @@
 //! Projects Cursor SDK text and reasoning into the ASM transcript.
 
 use super::ExternalSession;
+use super::Linkage;
+use super::NativeMailbox;
+use super::RuntimeProcess;
 use super::SessionStart;
+use super::cursor_mail::Delivery;
 use super::events::MessageStream;
 use super::events::complete_message;
 use super::events::emit_message_started;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use anyhow::Context;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::ClaudeSessionKind;
 use codex_external_runtime::CursorReplay;
@@ -30,45 +35,58 @@ pub(super) const RECOVERY_CONTEXT: &str = "SEN recovery context: The previous at
     original request from the current state and use your judgment about what still needs doing.";
 
 #[tracing::instrument(skip_all)]
-pub(super) async fn prepare_replay(
+pub(super) async fn prepare_prompt(
     session: &Session,
     turn: &TurnContext,
     runtime: &mut ExternalSession,
-    replay: CursorReplay,
-    delay: Duration,
+    replay: Option<(CursorReplay, Duration)>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
-    session
-        .send_event(
-            turn,
-            EventMsg::Warning(WarningEvent {
-                message: format!("Cursor transport failed. Replaying this turn in {}s; tool actions may run again.", delay.as_secs()),
-            }),
-        )
-        .await;
-    tokio::time::sleep(delay)
-        .or_cancel(cancellation)
-        .await
-        .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))?;
-    match replay {
-        CursorReplay::Warm => {}
-        CursorReplay::RestartHelper => {
-            runtime.runtime = ExternalSession::spawn_runtime(
-                &runtime.bridge,
-                session.get_prompt_base_instructions().await.text,
-                ClaudeSessionKind::Chat,
-                Arc::clone(&session.external_runtime.queued_input_count),
-                &runtime.checkpoint,
-                SessionStart::Resume {
-                    id: runtime.checkpoint.session_id.clone(),
-                },
-                Some(&runtime.checkpoint_path),
-            )
+    if let Some((replay, delay)) = replay {
+        session.send_event(turn, EventMsg::Warning(WarningEvent {
+            message: format!("Cursor transport failed. Replaying this turn in {}s; tool actions may run again.", delay.as_secs()),
+        })).await;
+        tokio::time::sleep(delay)
             .or_cancel(cancellation)
             .await
-            .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))??;
+            .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))?;
+        if matches!(replay, CursorReplay::Warm) {
+            return Ok(());
         }
+    } else {
+        let RuntimeProcess::Cursor(process) = &mut runtime.runtime else {
+            return Ok(());
+        };
+        if !process.is_finalizing() {
+            return Ok(());
+        }
+        if let Some(checkpoint) = process.finalize_previous(cancellation).await? {
+            if runtime.cursor_input_confirmed {
+                runtime.checkpoint.cursor_checkpoint = Some(checkpoint);
+                super::save_reconciled_checkpoint(
+                    runtime, /*generation*/ None, /*successful*/ true,
+                )?;
+            }
+            return Ok(());
+        }
+        session.send_event(turn, EventMsg::Warning(WarningEvent {
+            message: "Cursor did not confirm the previous turn was saved. SEN stopped it and will recover without resending the previous prompt.".to_owned(),
+        })).await;
     }
+    runtime.runtime = ExternalSession::spawn_runtime(
+        &runtime.bridge,
+        session.get_prompt_base_instructions().await.text,
+        ClaudeSessionKind::Chat,
+        Arc::clone(&session.external_runtime.queued_input_count),
+        &runtime.checkpoint,
+        SessionStart::Resume {
+            id: runtime.checkpoint.session_id.clone(),
+        },
+        matches!(runtime.linkage, Linkage::Saved).then_some(runtime.checkpoint_path.as_path()),
+    )
+    .or_cancel(cancellation)
+    .await
+    .map_err(|_| anyhow::anyhow!("Cursor recovery cancelled"))??;
     Ok(())
 }
 
@@ -79,13 +97,35 @@ pub(super) struct CursorThinking {
 
 #[tracing::instrument(skip_all)]
 pub(super) async fn record_cursor_frame(
-    session: &Session,
-    turn: &TurnContext,
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
     frame: &Value,
     stream: &mut MessageStream,
 ) -> anyhow::Result<Option<String>> {
     let kind = frame["type"].as_str();
     match kind {
+        Some("steer_ack") => {
+            let order = stream
+                .pending_steer
+                .take()
+                .context("Unexpected Cursor steer acknowledgement")?;
+            stream.steer_declined = frame["outcome"] == "declined";
+            if !stream.steer_declined {
+                turn.extension_data
+                    .get::<NativeMailbox>()
+                    .context("Cursor input boundary missing")?
+                    .append(
+                        session,
+                        turn,
+                        Delivery::Steer {
+                            order,
+                            confirmed: frame["outcome"] == "delivered",
+                        },
+                    )
+                    .await?;
+            }
+            return Ok(None);
+        }
         Some("assistant_end") => {
             return complete_cursor_message(session, turn, stream).await;
         }
@@ -216,6 +256,7 @@ async fn complete_cursor_thinking(
 pub(super) fn reported_usage(result: &Value) -> Option<TokenUsage> {
     let usage = &result["usage"];
     let count = |field: &str| usage[field].as_i64().filter(|count| *count >= 0);
+    let input_tokens = count("inputTokens")?;
     let output_tokens = count("outputTokens")?;
     let reasoning_output_tokens = if usage.get("reasoningTokens").is_some() {
         count("reasoningTokens").filter(|count| *count <= output_tokens)?
@@ -224,12 +265,12 @@ pub(super) fn reported_usage(result: &Value) -> Option<TokenUsage> {
         0
     };
     Some(TokenUsage {
-        input_tokens: count("inputTokens")?,
+        input_tokens,
         cached_input_tokens: count("cacheReadTokens")?,
         cache_write_input_tokens: count("cacheWriteTokens")?,
         output_tokens,
         reasoning_output_tokens,
-        total_tokens: count("totalTokens")?,
+        total_tokens: input_tokens.checked_add(output_tokens)?,
         codex_rollout_budget_units: None,
     })
 }

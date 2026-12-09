@@ -142,6 +142,7 @@ pub(crate) struct ExternalSession {
     pub(super) initial_context: Option<serde_json::Value>,
     pub(super) runtime: RuntimeProcess,
     pub(super) foreground_idle: bool,
+    pub(super) cursor_input_confirmed: bool,
     pub(super) page_context: codex_config::PageContextPolicy,
     pub(super) bridge: ExternalMessageBridge,
     pub(super) checkpoint: Checkpoint,
@@ -258,9 +259,7 @@ impl ExternalSession {
                     None
                 }
                 SessionStart::Resume { .. } => {
-                    let directory = store_directory
-                        .as_deref()
-                        .context(cursor_resume::RESUME_STATE_UNAVAILABLE)?;
+                    let directory = store_directory.as_deref().unwrap_or(bridge.directory());
                     cursor_resume::check_directory(directory)?;
                     Some(cursor_resume::reference(checkpoint)?)
                 }
