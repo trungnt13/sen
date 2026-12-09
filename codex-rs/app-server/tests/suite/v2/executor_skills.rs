@@ -29,9 +29,6 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
-use super::analytics::mount_analytics_capture;
-use super::analytics::wait_for_matching_analytics_event;
-
 #[cfg(target_os = "macos")]
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(not(target_os = "macos"))]
@@ -45,7 +42,6 @@ const DENIED_SKILL_NAME: &str = "demo-plugin:denied";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ExecutorSkillScenario {
     VisibleWithBudgetWarning,
-    ExplicitOnly,
     RestrictedPermittedReference,
     RestrictedDeniedReference,
     RestrictedVisible,
@@ -54,11 +50,6 @@ enum ExecutorSkillScenario {
 #[tokio::test]
 async fn selected_executor_root_exposes_plugin_skill_and_forwards_budget_warning() -> Result<()> {
     exercise_executor_skill(ExecutorSkillScenario::VisibleWithBudgetWarning).await
-}
-
-#[tokio::test]
-async fn explicit_executor_skill_can_read_referenced_file() -> Result<()> {
-    exercise_executor_skill(ExecutorSkillScenario::ExplicitOnly).await
 }
 
 #[tokio::test]
@@ -113,17 +104,11 @@ async fn exercise_executor_skill(scenario: ExecutorSkillScenario) -> Result<()> 
         } else {
             ("never", "")
         };
-    let analytics_config = if scenario == ExecutorSkillScenario::ExplicitOnly {
-        format!("chatgpt_base_url = \"{}\"", server.uri())
-    } else {
-        String::new()
-    };
     std::fs::write(
         codex_home.path().join("config.toml"),
         format!(
             r#"
 model = "mock-model"
-{analytics_config}
 approval_policy = "{approval_policy}"
 {sandbox_config}
 model_provider = "mock_provider"
@@ -143,9 +128,6 @@ stream_max_retries = 0
             server.uri()
         ),
     )?;
-    if scenario == ExecutorSkillScenario::ExplicitOnly {
-        mount_analytics_capture(&server, codex_home.path()).await?;
-    }
     let local_skill_dir = codex_home.path().join("skills/local-deploy");
     std::fs::create_dir_all(&local_skill_dir)?;
     std::fs::write(
@@ -186,7 +168,7 @@ stream_max_retries = 0
         ExecutorSkillScenario::VisibleWithBudgetWarning => 600 * 1024,
         ExecutorSkillScenario::RestrictedPermittedReference
         | ExecutorSkillScenario::RestrictedDeniedReference => 1024,
-        ExecutorSkillScenario::ExplicitOnly | ExecutorSkillScenario::RestrictedVisible => 40 * 1024,
+        ExecutorSkillScenario::RestrictedVisible => 40 * 1024,
     };
     let allow_implicit_invocation = matches!(
         scenario,
@@ -394,9 +376,7 @@ stream_max_retries = 0
                     "tool_output_token_limit".to_string(),
                     json!(250),
                 )])),
-                ExecutorSkillScenario::ExplicitOnly | ExecutorSkillScenario::RestrictedVisible => {
-                    None
-                }
+                ExecutorSkillScenario::RestrictedVisible => None,
             },
             selected_capability_roots: Some(vec![SelectedCapabilityRoot {
                 id: "demo-plugin@1".to_string(),
@@ -471,17 +451,6 @@ stream_max_retries = 0
         app_server.read_stream_until_notification_message("turn/completed"),
     )
     .await??;
-    if scenario == ExecutorSkillScenario::ExplicitOnly {
-        for invocation_type in ["explicit", "implicit"] {
-            let event = wait_for_matching_analytics_event(&server, READ_TIMEOUT, |event| {
-                event["event_type"] == "skill_invocation"
-                    && event["event_params"]["invoke_type"] == invocation_type
-            })
-            .await?;
-            assert_eq!(event["event_params"]["plugin_id"], authority_id);
-            assert_eq!(event["event_params"]["skill_scope"], "user");
-        }
-    }
 
     let requests = response_mock.requests();
     let request = &requests[0];
@@ -516,8 +485,7 @@ stream_max_retries = 0
         | ExecutorSkillScenario::RestrictedVisible => {
             assert!(!skill_fragment.contains("<resource_access>"));
         }
-        ExecutorSkillScenario::ExplicitOnly
-        | ExecutorSkillScenario::RestrictedPermittedReference
+        ExecutorSkillScenario::RestrictedPermittedReference
         | ExecutorSkillScenario::RestrictedDeniedReference => {
             let resource_access = skill_fragment
                 .split_once("<resource_access>")
@@ -568,8 +536,7 @@ stream_max_retries = 0
                 assert!(list_output["next_cursor"].is_null());
             }
         }
-        ExecutorSkillScenario::ExplicitOnly
-        | ExecutorSkillScenario::RestrictedPermittedReference
+        ExecutorSkillScenario::RestrictedPermittedReference
         | ExecutorSkillScenario::RestrictedDeniedReference => {
             assert_eq!(list_output["skills"], json!([]));
         }

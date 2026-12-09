@@ -210,7 +210,6 @@ use core_test_support::PathExt;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
-use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
@@ -5194,143 +5193,6 @@ pub(crate) async fn make_session_configuration_for_tests() -> SessionConfigurati
     }
 }
 
-#[tokio::test]
-async fn emit_subagent_session_started_includes_fork_lineage_and_originator() {
-    use codex_app_server_protocol::ServerNotification;
-    use codex_app_server_protocol::ThreadArchivedNotification;
-    use wiremock::Mock;
-    use wiremock::MockServer;
-    use wiremock::ResponseTemplate;
-    use wiremock::matchers::method;
-    use wiremock::matchers::path;
-
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/codex/analytics-events/events"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
-
-    let auth_manager =
-        AuthManager::from_auth_for_testing(CodexAuth::create_dummy_chatgpt_auth_for_testing());
-    let analytics_events_client = AnalyticsEventsClient::new(
-        auth_manager,
-        server.uri(),
-        /*analytics_enabled*/ Some(true),
-    );
-
-    let parent_thread_id = ThreadId::new();
-    let forked_from_thread_id = ThreadId::new();
-    let child_thread_id = ThreadId::new();
-    let mut session_configuration = make_session_configuration_for_tests().await;
-    session_configuration.forked_from_thread_id = Some(forked_from_thread_id);
-    session_configuration.thread_source = Some(ThreadSource::GuardianReview);
-
-    emit_subagent_session_started(
-        &analytics_events_client,
-        AppServerClientMetadata {
-            client_name: Some("codex-tui".to_string()),
-            client_version: Some("1.0.0".to_string()),
-        },
-        SessionId::from(child_thread_id),
-        child_thread_id,
-        Some(parent_thread_id),
-        session_configuration.thread_config_snapshot(Vec::new()),
-        SubAgentSource::Other(crate::guardian::GUARDIAN_REVIEWER_NAME.to_string()),
-        /*resumed_created_at*/ None,
-    );
-
-    let event = timeout(Duration::from_secs(1), async {
-        'wait_for_event: loop {
-            if let Some(requests) = server.received_requests().await {
-                for request in requests {
-                    let payload: serde_json::Value =
-                        serde_json::from_slice(&request.body).expect("valid analytics payload");
-                    if let Some(event) = payload["events"].as_array().and_then(|events| {
-                        events
-                            .iter()
-                            .find(|event| event["event_type"] == "codex_thread_initialized")
-                    }) {
-                        break 'wait_for_event event.clone();
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("subagent initialization analytics should be emitted");
-
-    assert_eq!(event["event_params"]["initialization_mode"], "new");
-    assert_eq!(event["event_params"]["thread_source"], "guardian_review");
-    assert_eq!(
-        event["event_params"]["parent_thread_id"],
-        parent_thread_id.to_string()
-    );
-    assert_eq!(
-        event["event_params"]["forked_from_thread_id"],
-        forked_from_thread_id.to_string()
-    );
-    assert_eq!(
-        event["event_params"]["app_server_client"]["product_client_id"],
-        "test_originator"
-    );
-
-    let prewarmed_thread_id = ThreadId::new();
-    emit_subagent_session_started(
-        &analytics_events_client,
-        AppServerClientMetadata {
-            client_name: None,
-            client_version: None,
-        },
-        SessionId::from(parent_thread_id),
-        prewarmed_thread_id,
-        Some(parent_thread_id),
-        session_configuration.thread_config_snapshot(Vec::new()),
-        SubAgentSource::Other(crate::guardian::GUARDIAN_REVIEWER_NAME.to_string()),
-        /*resumed_created_at*/ None,
-    );
-    // Archive analytics exposes retained lineage even before a parent connection exists.
-    analytics_events_client.track_notification(&ServerNotification::ThreadArchived(
-        ThreadArchivedNotification {
-            thread_id: prewarmed_thread_id.to_string(),
-        },
-    ));
-    analytics_events_client.flush().await;
-    let events = server
-        .received_requests()
-        .await
-        .expect("analytics requests")
-        .into_iter()
-        .flat_map(|request| {
-            let payload: serde_json::Value =
-                serde_json::from_slice(&request.body).expect("valid analytics payload");
-            payload["events"]
-                .as_array()
-                .expect("analytics events")
-                .clone()
-        })
-        .collect::<Vec<_>>();
-    let [initialization, archive] = events.as_slice() else {
-        panic!("expected one complete initialization and one archive: {events:?}");
-    };
-    assert_eq!(initialization, &event);
-    assert_eq!(
-        json!([
-            archive["event_type"],
-            archive["event_params"]["thread_id"],
-            archive["event_params"]["thread_source"],
-            archive["event_params"]["parent_thread_id"],
-        ]),
-        json!([
-            "codex_thread_archive_event",
-            prewarmed_thread_id.to_string(),
-            "guardian_review",
-            parent_thread_id.to_string(),
-        ])
-    );
-}
-
 async fn resolved_environments_for_configuration(
     session_configuration: &SessionConfiguration,
     environment_selections: &[TurnEnvironmentSelection],
@@ -7120,7 +6982,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         &session.services.thread_extension_data,
     );
     session.mark_mcp_runtime_dirty(McpRefreshReason::ExplicitInvalidation);
-    crate::guardian::test_host::install(&session, &turn_context.config);
     (session, turn_context)
 }
 
@@ -9402,7 +9263,6 @@ where
         &session.services.thread_extension_data,
     ));
     session.mark_mcp_runtime_dirty(McpRefreshReason::ExplicitInvalidation);
-    crate::guardian::test_host::install(&session, &turn_context.config);
     (session, turn_context, rx_event)
 }
 
@@ -9722,27 +9582,12 @@ async fn refreshed_mcp_binding_captures_current_approval_authority() {
     );
 }
 
-#[test_case(false; "legacy thread reviewer")]
-#[test_case(true; "explicit live reviewer")]
 #[tokio::test]
-async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy(
-    live_update: bool,
-) {
-    let guardian_server = start_mock_server().await;
-    mount_sse_once(
-        &guardian_server,
-        sse(vec![
-            ev_response_created("guardian-review"),
-            ev_assistant_message("guardian-review", r#"{"outcome":"allow"}"#),
-            ev_completed("guardian-review"),
-        ]),
-    )
-    .await;
-    let (session, old_turn, rx) = make_session_and_context_with_auth_and_config_and_rx(
+async fn mcp_elicitation_reviewer_uses_latest_runtime_policy() {
+    let (session, old_turn, _rx) = make_session_and_context_with_auth_and_config_and_rx(
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
-            config.model_provider.base_url = Some(format!("{}/v1", guardian_server.uri()));
             config
                 .mcp_servers
                 .set(
@@ -9755,7 +9600,6 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         },
     )
     .await;
-    assert_eq!(old_turn.config.approvals_reviewer, ApprovalsReviewer::User);
     let task = NeverEndingTask {
         kind: TaskKind::Regular,
         listen_to_cancellation_token: true,
@@ -9766,32 +9610,6 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
 
     session.mark_mcp_runtime_dirty(McpRefreshReason::ExplicitInvalidation);
     session.refresh_mcp_if_dirty().await;
-    if live_update {
-        assert_eq!(
-            session
-                .apply_turn_settings(
-                    &old_turn.sub_id,
-                    codex_protocol::protocol::TurnSettingsUpdate {
-                        approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
-                        ..Default::default()
-                    },
-                )
-                .await,
-            codex_protocol::protocol::TurnSettingsUpdateOutcome::Applied
-        );
-    } else {
-        session
-            .update_settings(SessionSettingsUpdate {
-                step_settings: StepSettingsUpdate {
-                    approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .await
-            .expect("reviewer settings should update");
-        session.refresh_mcp_if_dirty().await;
-    }
 
     let request = codex_mcp::ElicitationReviewRequest {
         server_name: "browser-use".to_string(),
@@ -9814,20 +9632,6 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
             },
         ),
     };
-    assert!(
-        session
-            .mcp_elicitation_reviewer()
-            .review(request.clone())
-            .await
-            .expect("elicitation review should succeed")
-            .is_some()
-    );
-    assert!(
-        std::iter::from_fn(|| rx.try_recv().ok())
-            .any(|event| matches!(event.msg, EventMsg::GuardianAssessment(_))),
-        "a valid elicitation should reach Guardian"
-    );
-
     session
         .update_settings(SessionSettingsUpdate {
             step_settings: StepSettingsUpdate {

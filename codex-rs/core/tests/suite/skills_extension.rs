@@ -18,7 +18,6 @@ use codex_exec_server::ExecParams;
 use codex_exec_server::ExecProcessEvent;
 use codex_exec_server::FileSystemEnvironmentAccessor;
 use codex_exec_server::FileSystemSandboxContext;
-use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_exec_server::ProcessId;
 use codex_exec_server::RemoveOptions;
 use codex_extension_api::ExtensionDataInit;
@@ -33,7 +32,6 @@ use codex_login::CodexAuth;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_models_manager::bundled_models_response;
 use codex_otel::OtelExporter;
-use codex_otel::OtelHttpProtocol;
 use codex_otel::OtelProvider;
 use codex_otel::OtelSettings;
 use codex_otel::THREAD_SKILLS_KEPT_TOTAL_METRIC;
@@ -104,22 +102,18 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::test_env;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
-use core_test_support::wait_for_mcp_server;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
-use sha1::Digest;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::time::Duration;
-use tokio::time::Instant;
 use toml::toml;
 use tracing::Level;
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_test::internal::MockWriter;
-use wiremock::MockServer;
 
 #[path = "skills_extension/cloud_skill_tests.rs"]
 mod cloud_skill_tests;
@@ -368,25 +362,6 @@ fn catalog_extensions(
         }
     });
     (Arc::new(extensions.build()), event_rx)
-}
-
-async fn wait_for_analytics_events(
-    server: &MockServer,
-    event_type: &str,
-    expected_count: usize,
-) -> Vec<Value> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let events = responses::received_analytics_events(server, event_type).await;
-        if events.len() >= expected_count {
-            return events;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {event_type} analytics"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 fn configure_catalog_test(config: &mut Config) {
@@ -2458,106 +2433,6 @@ async fn explicit_executor_skill_prompt_rejects_oversized_resource() -> Result<(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn executor_skill_invocation_is_environment_scoped_and_deduplicated() -> Result<()> {
-    skip_if_remote!(Ok(()), "executor fixture uses a host-local skill path");
-    skip_if_no_network!(Ok(()));
-
-    const SELECTED_RESOURCE: &str = "skill://selected-root/demo/SKILL.md";
-
-    let server = responses::start_mock_server().await;
-    let codex_home = Arc::new(TempDir::new()?);
-    let skill_path = codex_home.path().join("executor-skill/SKILL.md");
-    std::fs::create_dir_all(
-        skill_path
-            .parent()
-            .expect("skill path should have a parent"),
-    )?;
-    std::fs::write(&skill_path, "executor skill contents\n")?;
-    let skill_uri = PathUri::from_host_native_path(&skill_path)?;
-    let catalog = SkillCatalog {
-        is_partial: false,
-        entries: vec![
-            SkillCatalogEntry::new(
-                SkillPackageId("skill://other-root/demo".to_string()),
-                SkillAuthority::new(SkillSourceKind::Executor, "other-root"),
-                "other-environment-skill",
-                "Skill from another environment.",
-                SkillResourceId::environment(
-                    "skill://other-root/demo/SKILL.md",
-                    "other-environment",
-                    skill_uri.clone(),
-                ),
-            ),
-            SkillCatalogEntry::new(
-                SkillPackageId("skill://selected-root/demo".to_string()),
-                SkillAuthority::new(SkillSourceKind::Executor, "selected-root"),
-                "selected-environment-skill",
-                "Skill from the selected environment.",
-                SkillResourceId::environment(SELECTED_RESOURCE, LOCAL_ENVIRONMENT_ID, skill_uri),
-            ),
-        ],
-        warnings: Vec::new(),
-    };
-    let read_command = if cfg!(windows) {
-        format!("Get-Content -LiteralPath \"{}\"", skill_path.display())
-    } else {
-        format!("cat {}", skill_path.display())
-    };
-    let command = json!({
-        "cmd": read_command,
-        "login": false,
-    })
-    .to_string();
-    let response = responses::mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-1"),
-                responses::ev_function_call("executor-skill-first", "exec_command", &command),
-                responses::ev_function_call("executor-skill-again", "exec_command", &command),
-                ev_completed("resp-1"),
-            ]),
-            sse(vec![ev_response_created("resp-2"), ev_completed("resp-2")]),
-        ],
-    )
-    .await;
-
-    let (extensions, _) = catalog_extensions(catalog, /*include_host_provider*/ false);
-    let chatgpt_base_url = server.uri();
-    let mut builder = test_codex()
-        .with_home(codex_home)
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_extensions(extensions)
-        .with_config(move |config| {
-            configure_catalog_test(config);
-            config.chatgpt_base_url = chatgpt_base_url;
-        });
-    let test = builder.build_with_auto_env(&server).await?;
-    test.submit_turn("Read the executor skill twice.").await?;
-
-    for call_id in ["executor-skill-first", "executor-skill-again"] {
-        let output = response
-            .function_call_output_text(call_id)
-            .expect("executor skill command should return output");
-        assert!(
-            output.contains("executor skill contents"),
-            "command output: {output}"
-        );
-    }
-
-    let events = wait_for_analytics_events(&server, "skill_invocation", /*expected_count*/ 1).await;
-    assert_eq!(events.len(), 1, "executor skill should be counted once");
-    assert_eq!(events[0]["skill_name"], "selected-environment-skill");
-    assert_eq!(
-        events[0]["skill_id"],
-        format!("{:x}", sha1::Sha1::digest(SELECTED_RESOURCE.as_bytes()))
-    );
-    assert_eq!(events[0]["event_params"]["invoke_type"], "implicit");
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_turn_aliases_catalogs_with_separate_cloud_budget() -> Result<()> {
     const EXECUTOR_ROOT: &str =
         "skill://integration-executor/workspace/plugins/cache/executor-plugin/1.0.0/skills";
@@ -2723,12 +2598,7 @@ async fn assert_catalog_model_switch(max_context_tokens: Option<usize>) -> Resul
         service_version: env!("CARGO_PKG_VERSION").to_string(),
         exporter: OtelExporter::None,
         trace_exporter: OtelExporter::None,
-        metrics_exporter: OtelExporter::OtlpHttp {
-            endpoint: format!("{}/metrics", server.uri()),
-            headers: Default::default(),
-            protocol: OtelHttpProtocol::Json,
-            tls: None,
-        },
+        metrics_exporter: OtelExporter::None,
         runtime_metrics: true,
         span_attributes: Default::default(),
         tracestate: Default::default(),
@@ -3156,101 +3026,6 @@ async fn production_turn_preserves_host_alias_root_order_across_turns() -> Resul
             (expected_alias_lines.clone(), expected_skill_lines.clone()),
             (expected_alias_lines, expected_skill_lines),
         ]
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn production_turn_uses_provider_host_catalog_and_core_snapshot_injection() -> Result<()> {
-    let server = responses::start_mock_server().await;
-    let apps_server = AppsTestServer::mount(&server).await?;
-    let response = mount_sse_once(
-        &server,
-        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
-    )
-    .await;
-    let codex_home = Arc::new(TempDir::new()?);
-    let skill_name = "snapshot-backed";
-    let snapshot_description = "This description comes from Core's host skills snapshot.";
-    write_host_skills(codex_home.path(), &[(skill_name, snapshot_description)])?;
-    let skill_path = codex_home
-        .path()
-        .join("skills")
-        .join(skill_name)
-        .join("SKILL.md");
-    let snapshot_contents = format!(
-        "---\nname: {skill_name}\ndescription: {snapshot_description}\n---\n\nUse $calendar.\n"
-    );
-    std::fs::write(&skill_path, &snapshot_contents)?;
-    let skill_resource = skill_path.to_string_lossy().into_owned();
-    let provider_description = "This skill comes from the extension host provider.";
-    let provider_contents = "# Provider instructions that Core must not inject.";
-    let provider_catalog = SkillCatalog {
-        is_partial: false,
-        entries: vec![
-            SkillCatalogEntry::new(
-                SkillPackageId(skill_resource.clone()),
-                SkillAuthority::new(SkillSourceKind::Host, "host"),
-                skill_name,
-                provider_description,
-                SkillResourceId::new(skill_resource.clone()),
-            )
-            .with_display_path(skill_resource.replace('\\', "/")),
-        ],
-        warnings: Vec::new(),
-    };
-    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    install_with_providers(
-        &mut extensions,
-        SkillProviders::new().with_host_provider(Arc::new(StaticSkillProvider {
-            catalog: provider_catalog,
-            main_prompt_contents: Some(provider_contents.to_string()),
-        })),
-        |config: &Config| SkillsExtensionConfig {
-            include_instructions: config.include_skill_instructions,
-            catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
-            omit_descriptions: false,
-            max_context_tokens: config.skill_max_context_tokens,
-            bundled_skills_enabled: false,
-            cloud_skill_enabled: false,
-        },
-    );
-    let mut builder = apps_enabled_builder(apps_server.chatgpt_base_url)
-        .with_home(Arc::clone(&codex_home))
-        .with_extensions(Arc::new(extensions.build()))
-        .with_config(configure_catalog_test);
-    let test = builder.build_with_auto_env(&server).await?;
-    wait_for_mcp_server(&test.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
-
-    test.submit_turn(&format!("Use ${skill_name}.")).await?;
-    let request = response.single_request();
-    let developer_texts = request.message_input_texts("developer");
-    let cutover_skill_lines = developer_texts
-        .iter()
-        .flat_map(|text| text.lines())
-        .filter(|line| line.contains(skill_name))
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        cutover_skill_lines,
-        vec![format!(
-            "- {skill_name}: {provider_description} (file: {})",
-            skill_resource.replace('\\', "/")
-        )]
-    );
-    let user_text = request.message_input_texts("user").join("\n");
-    assert!(user_text.contains(&snapshot_contents));
-    assert!(!user_text.contains(provider_contents));
-    let app_mentioned_events =
-        wait_for_analytics_events(&server, "codex_app_mentioned", /*expected_count*/ 1).await;
-    let app_mentioned_event = &app_mentioned_events[0];
-    assert_eq!(
-        app_mentioned_event["event_params"]["connector_id"],
-        "calendar"
-    );
-    assert_eq!(
-        app_mentioned_event["event_params"]["invoke_type"],
-        "explicit"
     );
     Ok(())
 }

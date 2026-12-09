@@ -249,19 +249,18 @@ max_section_entry_tokens = 1
 
 #[tokio::test]
 async fn transcript_audio_elastic_budget_loads_for_both_reviewers() {
+    use codex_guardian_context::ElasticBudgetConfig;
     use codex_guardian_context::ElasticSection;
     use codex_guardian_context::ElasticSectionLimits;
 
     const AUDIO_RESERVATION_TOKENS: usize = 2_000;
     const AUDIO_ENTRY_TOKENS: usize = 500;
     const AUDIO_MAXIMUM_TOKENS: usize = 4_000;
-    let mut policy = core_test_support::guardian::elastic_budget_config();
-    let messages = policy.sections[&ElasticSection::TranscriptMessages];
+    let mut policy = ElasticBudgetConfig::default();
     policy.sections.insert(
         ElasticSection::TranscriptMessages,
         ElasticSectionLimits::new(
-            messages.min_total_section_tokens() - AUDIO_RESERVATION_TOKENS,
-            messages.max_section_entry_tokens(),
+            /*min_total_section_tokens*/ 6_000, /*max_section_entry_tokens*/ 4_000,
         )
         .unwrap(),
     );
@@ -294,7 +293,7 @@ async fn transcript_audio_elastic_budget_loads_for_both_reviewers() {
 async fn async_elastic_opt_in_preserves_fixed_capture() {
     let mut config = super::test_config().await;
     config.guardian_async_elastic_budget =
-        Some(core_test_support::guardian::elastic_budget_config());
+        Some(codex_guardian_context::ElasticBudgetConfig::default());
     assert_eq!(
         config.guardian_context_budgeting(),
         codex_guardian_context::ContextBudgeting::Fixed,

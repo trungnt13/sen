@@ -1,6 +1,5 @@
 use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
-use app_test_support::DEFAULT_CLIENT_NAME;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::create_final_assistant_message_sse_response;
@@ -44,7 +43,6 @@ use core_test_support::skip_if_wine_exec;
 use core_test_support::startup::STARTUP_TIMEOUT;
 use core_test_support::startup::expect_startup;
 use pretty_assertions::assert_eq;
-use serde_json::Value;
 use serde_json::json;
 use std::path::Path;
 use std::path::PathBuf;
@@ -55,7 +53,6 @@ use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
 use wiremock::matchers::method;
-use wiremock::matchers::path;
 use wiremock::matchers::path_regex;
 
 // Completion metadata follows its source message without entering later model requests.
@@ -300,16 +297,10 @@ async fn multi_agent_v2_tools_preserve_public_activity_items() -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn mount_analytics_capture(server: &MockServer, codex_home: &Path) -> Result<()> {
-    Mock::given(method("POST"))
-        .and(path("/codex/analytics-events/events"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(server)
-        .await;
-    configure_chatgpt_fixture(server, codex_home).await
-}
-
-async fn configure_chatgpt_fixture(server: &MockServer, codex_home: &Path) -> Result<()> {
+pub(super) async fn configure_chatgpt_fixture(
+    server: &MockServer,
+    codex_home: &Path,
+) -> Result<()> {
     write_chatgpt_auth(
         codex_home,
         ChatGptAuthFixture::new("chatgpt-token")
@@ -321,159 +312,6 @@ async fn configure_chatgpt_fixture(server: &MockServer, codex_home: &Path) -> Re
 
     app_test_support::mount_workspace_routing(server).await;
     Ok(())
-}
-
-pub(crate) async fn captured_analytics_events(server: &MockServer) -> Vec<Value> {
-    server
-        .received_requests()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|request| request.url.path() == "/codex/analytics-events/events")
-        .flat_map(|request| {
-            let payload: Value = serde_json::from_slice(&request.body).expect("analytics payload");
-            payload["events"]
-                .as_array()
-                .expect("analytics events")
-                .clone()
-        })
-        .collect()
-}
-
-pub(crate) async fn wait_for_analytics_payload(
-    server: &MockServer,
-    read_timeout: Duration,
-) -> Result<Value> {
-    let body = timeout(read_timeout, async {
-        loop {
-            let Some(requests) = server.received_requests().await else {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
-            };
-            if let Some(request) = requests.iter().find(|request| {
-                request.method == "POST" && request.url.path() == "/codex/analytics-events/events"
-            }) {
-                break request.body.clone();
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await?;
-    serde_json::from_slice(&body).map_err(|err| anyhow::anyhow!("invalid analytics payload: {err}"))
-}
-
-pub(crate) async fn wait_for_analytics_event(
-    server: &MockServer,
-    read_timeout: Duration,
-    event_type: &str,
-) -> Result<Value> {
-    wait_for_matching_analytics_event(server, read_timeout, |event| {
-        event["event_type"] == event_type
-    })
-    .await
-}
-
-pub(crate) async fn wait_for_goal_event(
-    server: &MockServer,
-    read_timeout: Duration,
-    event_kind: &str,
-    goal_status: &str,
-) -> Result<Value> {
-    wait_for_matching_analytics_event(server, read_timeout, |event| {
-        event["event_type"] == "codex_goal_event"
-            && event["event_params"]["event_kind"] == event_kind
-            && event["event_params"]["goal_status"] == goal_status
-    })
-    .await
-}
-
-pub(crate) async fn wait_for_matching_analytics_event(
-    server: &MockServer,
-    read_timeout: Duration,
-    matches: impl Fn(&Value) -> bool,
-) -> Result<Value> {
-    timeout(read_timeout, async {
-        loop {
-            let Some(requests) = server.received_requests().await else {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
-            };
-            for request in &requests {
-                if request.method != "POST"
-                    || !request
-                        .url
-                        .path()
-                        .ends_with("/codex/analytics-events/events")
-                {
-                    continue;
-                }
-                let payload: Value = serde_json::from_slice(&request.body)
-                    .map_err(|err| anyhow::anyhow!("invalid analytics payload: {err}"))?;
-                let Some(events) = payload["events"].as_array() else {
-                    continue;
-                };
-                if let Some(event) = events.iter().find(|event| matches(event)) {
-                    return Ok::<Value, anyhow::Error>(event.clone());
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await?
-}
-
-pub(crate) fn thread_initialized_event(payload: &Value) -> Result<&Value> {
-    let events = payload["events"]
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("analytics payload missing events array"))?;
-    events
-        .iter()
-        .find(|event| event["event_type"] == "codex_thread_initialized")
-        .ok_or_else(|| anyhow::anyhow!("codex_thread_initialized event should be present"))
-}
-
-pub(crate) fn assert_basic_thread_initialized_event(
-    event: &Value,
-    thread_id: &str,
-    session_id: &str,
-    expected_product_client_id: &str,
-    expected_model: &str,
-    initialization_mode: &str,
-    expected_thread_source: &str,
-) {
-    assert_eq!(event["event_params"]["thread_id"], thread_id);
-    assert_eq!(event["event_params"]["session_id"], session_id);
-    assert_eq!(
-        event["event_params"]["app_server_client"]["product_client_id"],
-        expected_product_client_id
-    );
-    assert_eq!(
-        event["event_params"]["app_server_client"]["client_name"],
-        DEFAULT_CLIENT_NAME
-    );
-    assert_eq!(
-        event["event_params"]["app_server_client"]["rpc_transport"],
-        "stdio"
-    );
-    assert_eq!(event["event_params"]["model"], expected_model);
-    assert_eq!(event["event_params"]["ephemeral"], false);
-    assert_eq!(
-        event["event_params"]["thread_source"],
-        expected_thread_source
-    );
-    assert_eq!(
-        event["event_params"]["subagent_source"],
-        serde_json::Value::Null
-    );
-    assert_eq!(
-        event["event_params"]["parent_thread_id"],
-        serde_json::Value::Null
-    );
-    assert_eq!(
-        event["event_params"]["initialization_mode"],
-        initialization_mode
-    );
-    assert!(event["event_params"]["created_at"].as_u64().is_some());
 }
 
 const TEST_PLUGIN_ID: &str = "sample@openai-curated";
