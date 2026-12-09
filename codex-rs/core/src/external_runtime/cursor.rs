@@ -5,6 +5,7 @@ use super::Linkage;
 use super::NativeMailbox;
 use super::RuntimeProcess;
 use super::SessionStart;
+use super::cursor_mail::Delivery;
 use super::events::MessageStream;
 use super::events::complete_message;
 use super::events::emit_message_started;
@@ -60,10 +61,13 @@ pub(super) async fn prepare_prompt(
             return Ok(());
         }
         if let Some(checkpoint) = process.finalize_previous(cancellation).await? {
-            runtime.checkpoint.cursor_checkpoint = Some(checkpoint);
-            return super::save_reconciled_checkpoint(
-                runtime, /*generation*/ None, /*successful*/ true,
-            );
+            if runtime.cursor_input_confirmed {
+                runtime.checkpoint.cursor_checkpoint = Some(checkpoint);
+                super::save_reconciled_checkpoint(
+                    runtime, /*generation*/ None, /*successful*/ true,
+                )?;
+            }
+            return Ok(());
         }
         session.send_event(turn, EventMsg::Warning(WarningEvent {
             message: "Cursor did not confirm the previous turn was saved. SEN stopped it and will recover without resending the previous prompt.".to_owned(),
@@ -105,7 +109,7 @@ pub(super) async fn record_cursor_frame(
                 .pending_steer
                 .take()
                 .context("Unexpected Cursor steer acknowledgement")?;
-            stream.steer_declined = frame["outcome"] == "revert_to_followup";
+            stream.steer_declined = frame["outcome"] == "declined";
             if !stream.steer_declined {
                 turn.extension_data
                     .get::<NativeMailbox>()
@@ -113,13 +117,12 @@ pub(super) async fn record_cursor_frame(
                     .append(
                         session,
                         turn,
-                        &mut serde_json::json!({"content":[]}),
-                        Some(order),
+                        Delivery::Steer {
+                            order,
+                            confirmed: frame["outcome"] == "delivered",
+                        },
                     )
                     .await?;
-                if frame["outcome"] != "complete_delivered" {
-                    session.send_event(turn, EventMsg::Warning(WarningEvent { message: "Cursor did not confirm delivery of your steer. SEN did not resend it.".to_owned() })).await;
-                }
             }
             return Ok(None);
         }

@@ -326,6 +326,7 @@ pub(crate) mod token_budget;
 pub(crate) mod turn;
 pub(crate) mod turn_context;
 mod turn_input;
+pub(crate) use turn_input::PendingWorkTurnReservation;
 mod turn_suspension;
 mod world_state;
 use self::code_mode_warning::unsupported_code_mode_warning;

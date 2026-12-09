@@ -577,7 +577,7 @@ async function prompt(frame, turn) {
         } else if (update.type === "tool-call-started") {
           emit({ type: "assistant_end" });
         } else if (update.type === "turn-ended") {
-          if (turn.steering) emit({ type: "steer_ack" });
+          if (turn.steering) emit({ type: "steer_ack", outcome: "uncertain" });
           turn.ended = { type: "result", status: "finished", finalizing: true, usage: update.usage, receivedMailBatches: turn.receivedMailBatches };
           if (turn.run) emit({ ...turn.ended, uuid: turn.run.id });
         }
@@ -629,11 +629,16 @@ try {
     } else if (frame.type === "steer") {
       const turn = active;
       if (turn?.run?.id === frame.runId && !turn.ended && !turn.cancelled) {
-        turn.steering = true;
-        void turn.run.steer(frame.text).catch(() => undefined).then(outcome => {
-          turn.steering = false;
-          if (!turn.ended) emit({ type: "steer_ack", outcome });
-        });
+        if (typeof turn.run.steer !== "function" || turn.run.status !== "running") {
+          emit({ type: "steer_ack", outcome: "declined" });
+        } else {
+          turn.steering = true;
+          void turn.run.steer(frame.text).catch(() => undefined).then(outcome => {
+            turn.steering = false;
+            // The SDK also returns revert_to_followup on an ACK timeout.
+            if (!turn.ended) emit({ type: "steer_ack", outcome: outcome === "complete_delivered" ? "delivered" : "uncertain" });
+          });
+        }
       }
     } else if (frame.type === "cancel" && active) {
       active.cancelled = true;

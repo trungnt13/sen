@@ -33,6 +33,7 @@ use crate::config::Config;
 use crate::context::ContextualUserFragment;
 use crate::hook_runtime::run_turn_interrupt_hooks;
 use crate::session::InputQueueEntry;
+use crate::session::PendingWorkTurnReservation;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
@@ -631,6 +632,22 @@ impl Session {
         let Some(reservation) = self.reserve_pending_work_turn().await else {
             return;
         };
+        self.start_reserved_pending_work(sub_id, reservation).await;
+    }
+
+    fn start_reserved_pending_work(
+        self: &Arc<Self>,
+        sub_id: String,
+        reservation: PendingWorkTurnReservation,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(self.run_reserved_pending_work(sub_id, reservation))
+    }
+
+    async fn run_reserved_pending_work(
+        self: &Arc<Self>,
+        sub_id: String,
+        reservation: PendingWorkTurnReservation,
+    ) {
         let _admission = reservation.admission;
         let turn_state = reservation.turn_state;
         let previous_options = reservation.previous_options;
@@ -683,19 +700,18 @@ impl Session {
             );
         self.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
-        // Context construction can outlive an interrupt or replacement. Do not let
-        // start_task recreate a turn whose reservation is no longer ours.
-        if self
-            .active_turn
-            .lock()
-            .await
-            .as_ref()
-            .is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, &turn_state))
-        {
-            return;
-        }
-        self.start_task(turn_context, Vec::new(), RegularTask::new())
+        let result = self
+            .start_task_with_reservation(
+                turn_context,
+                Vec::new(),
+                RegularTask::new(),
+                Some(Arc::clone(&turn_state)),
+            )
             .await;
+        if matches!(result, TurnInputSubmission::NotSubmitted { .. }) {
+            self.clear_taskless_turn(&turn_state).await;
+        }
+        self.external_runtime.turn_finished.notify_waiters();
     }
 
     pub(crate) fn interrupt_task(
@@ -1189,7 +1205,11 @@ impl Session {
                     .await;
                 let reservation = Arc::clone(&next.turn_state);
                 *active = Some(next);
-                Some(reservation)
+                Some(PendingWorkTurnReservation {
+                    turn_state: reservation,
+                    previous_options: Default::default(),
+                    admission: None,
+                })
             } else {
                 None
             }
@@ -1214,38 +1234,12 @@ impl Session {
             warn!("failed to flush rollout after emitting terminal turn event: {err}");
         }
         if let Some(reservation) = successor {
-            self.start_cursor_followup(reservation).await;
+            self.start_reserved_pending_work(uuid::Uuid::new_v4().to_string(), reservation)
+                .await;
         } else if cleared_active_turn {
             self.maybe_start_turn_for_pending_work().await;
         }
         None
-    }
-
-    fn start_cursor_followup(
-        self: &Arc<Self>,
-        reservation: Arc<Mutex<crate::state::TurnState>>,
-    ) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            let turn = self
-                .new_turn_with_default_settings(
-                    uuid::Uuid::new_v4().to_string(),
-                    NewTurnContextOptions::default(),
-                )
-                .await;
-            if matches!(
-                self.start_task_with_reservation(
-                    turn,
-                    Vec::new(),
-                    RegularTask::new(),
-                    Some(Arc::clone(&reservation))
-                )
-                .await,
-                TurnInputSubmission::NotSubmitted { .. }
-            ) {
-                self.clear_taskless_turn(&reservation).await;
-            }
-            self.external_runtime.turn_finished.notify_waiters();
-        })
     }
 
     async fn finish_turn_diff(&self, turn: &TurnContext, terminal_event: &EventMsg) {

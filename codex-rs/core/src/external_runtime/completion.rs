@@ -115,10 +115,12 @@ pub(super) async fn complete_response(
         .await;
     session.flush_rollout().await?;
     if !interrupted && let Some(mailbox) = turn.extension_data.remove::<super::NativeMailbox>() {
-        mailbox.confirm(&result, &mut runtime.checkpoint).await?;
+        runtime.cursor_input_confirmed = mailbox.confirm(&result, &mut runtime.checkpoint).await?;
     }
     let successful = !interrupted && failure.is_none();
-    if cursor && successful && !cursor_finalizing && matches!(runtime.linkage, Linkage::Saved) {
+    let checkpoint_ready =
+        successful && (!cursor || !cursor_finalizing && runtime.cursor_input_confirmed);
+    if cursor && checkpoint_ready && matches!(runtime.linkage, Linkage::Saved) {
         let checkpoint = result["checkpoint"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -126,7 +128,7 @@ pub(super) async fn complete_response(
         runtime.checkpoint.cursor_checkpoint = Some(checkpoint.to_owned());
     }
     // The answer is final in SEN, but the SDK's resume boundary is still unconfirmed.
-    save_reconciled_checkpoint(runtime, generation, successful && !cursor_finalizing)?;
+    save_reconciled_checkpoint(runtime, generation, checkpoint_ready)?;
     if interrupted {
         if let Err(error) = budget_result {
             tracing::warn!(%error, "Native interrupted-turn accounting failed");

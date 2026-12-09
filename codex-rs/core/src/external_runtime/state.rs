@@ -142,6 +142,7 @@ pub(crate) struct ExternalSession {
     pub(super) initial_context: Option<serde_json::Value>,
     pub(super) runtime: RuntimeProcess,
     pub(super) foreground_idle: bool,
+    pub(super) cursor_input_confirmed: bool,
     pub(super) page_context: codex_config::PageContextPolicy,
     pub(super) bridge: ExternalMessageBridge,
     pub(super) checkpoint: Checkpoint,

@@ -423,6 +423,12 @@ async fn run_conversation(
         if cancellation.is_cancelled() {
             bail!("turn interrupted");
         }
+        let mut lease = RuntimeLease::take(&session.external_runtime)?;
+        if let Some(runtime) = lease.runtime.as_mut() {
+            cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation)
+                .await
+                .map_err(NativePromptRejected)?;
+        }
         let needs_pending_input = input.is_empty();
         if let Some(context) = turn.extension_data.remove::<SubmittedAdditionalContext>() {
             if needs_pending_input {
@@ -450,12 +456,6 @@ async fn run_conversation(
         if page_context != codex_config::PageContextPolicy::Inherit {
             let history = session.clone_history().await;
             input::filter_page_context(input, page_context, history.raw_items());
-        }
-        let mut lease = RuntimeLease::take(&session.external_runtime)?;
-        if let Some(runtime) = lease.runtime.as_mut() {
-            cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation)
-                .await
-                .map_err(NativePromptRejected)?;
         }
         if let Some(runtime) = lease.runtime.as_mut()
             && runtime.foreground_idle
@@ -807,6 +807,7 @@ async fn run_conversation(
             lease.runtime = Some(ExternalSession {
                 initial_context,
                 foreground_idle: true,
+                cursor_input_confirmed: true,
                 runtime,
                 page_context,
                 bridge,

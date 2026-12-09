@@ -1053,6 +1053,7 @@ impl Session {
         let configuration = &state.session_configuration;
         if (self.enabled(Feature::WakeOnAgentMessages)
             && !has_trigger_turn
+            && !turn_state.lock().await.pending_input.has_user_input()
             && !self.has_outstanding_durable_sleep()
             && !TurnStartKind::Automatic
                 .permits_mode(configuration.step_settings.collaboration_mode.mode))
