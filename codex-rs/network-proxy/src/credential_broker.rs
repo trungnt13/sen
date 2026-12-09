@@ -161,6 +161,17 @@ pub fn validate_credential_provider(
             pattern.len() <= MAX_REGEX_BYTES,
             "invalid credential pattern for provider `{id}`: credential pattern exceeds {MAX_REGEX_BYTES} bytes"
         );
+        let parsed = regex_syntax::parse(pattern)
+            .with_context(|| format!("invalid credential pattern for provider `{id}`"))?;
+        let min_len = parsed.properties().minimum_len();
+        ensure!(
+            min_len.is_some_and(|length| length > 0),
+            "invalid credential pattern for provider `{id}`: credential pattern must not match an empty value"
+        );
+        ensure!(
+            min_len.is_some_and(|length| length <= MAX_REGEX_BYTES),
+            "invalid credential pattern for provider `{id}`: credential pattern must match bounded UTF-8 values"
+        );
         let compiled = RegexBuilder::new(pattern)
             .size_limit(1 << 20)
             .dfa_size_limit(1 << 20)

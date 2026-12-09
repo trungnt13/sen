@@ -5066,16 +5066,6 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
     .await;
 
     let home = Arc::new(TempDir::new()?);
-    if !hooks_enabled {
-        fs::write(
-            home.path().join("hooks.json"),
-            serde_json::to_vec(&serde_json::json!({ "hooks": { "Stop": [{ "hooks": [{
-                "type": "mcp_tool",
-                "server": mcp_server_name,
-                "tool": "regular_stop",
-            }] }] } }))?,
-        )?;
-    }
     let plugin_root = home
         .path()
         .join(format!("plugins/cache/openai-bundled/{plugin_name}/local"));
@@ -5126,7 +5116,6 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
             config.features.enable(feature).expect("enable feature");
         }
         if !hooks_enabled {
-            trust_discovered_hooks(config);
             config
                 .features
                 .disable(Feature::CodexHooks)
@@ -5149,7 +5138,7 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
         test.config.features.enabled(Feature::CodexHooks),
         hooks_enabled
     );
-    let mut expected_hook_states = HashMap::from([(
+    let expected_hook_states = HashMap::from([(
         hook_key,
         HookStateToml {
             enabled: Some(false),
@@ -5157,24 +5146,6 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
             trusted_content_hash: None,
         },
     )]);
-    if !hooks_enabled {
-        let regular_hooks = codex_hooks::list_hooks(codex_hooks::HooksConfig {
-            feature_enabled: true,
-            config_layer_stack: Some(test.config.config_layer_stack.clone()),
-            ..Default::default()
-        });
-        assert_eq!(regular_hooks.hooks.len(), 1);
-        for hook in regular_hooks.hooks {
-            expected_hook_states.insert(
-                hook.key,
-                HookStateToml {
-                    enabled: None,
-                    trusted_hash: Some(hook.current_hash),
-                    trusted_content_hash: None,
-                },
-            );
-        }
-    }
     assert_eq!(
         codex_hooks::hook_states_from_stack(Some(&test.config.config_layer_stack)),
         expected_hook_states

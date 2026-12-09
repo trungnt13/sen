@@ -3587,6 +3587,7 @@ dependencies = [
  "http",
  "opentelemetry",
  "regex",
+ "regex-syntax",
  "schemars 0.8.22",
  "serde",
  "serde_ignored",

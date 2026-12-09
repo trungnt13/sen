@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
-use codex_config::ConfigLayerStack;
 use codex_config::HookHandlerConfig;
 use codex_plugin::ExecutorPluginHookSource;
 use codex_plugin::PluginHookSource;
@@ -25,18 +24,59 @@ use codex_utils_path_uri::LegacyAppPathString;
 use futures::future::join_all;
 use serde_json::Map;
 use serde_json::Value;
+use tokio::sync::Mutex;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::InterruptOutcome;
 use crate::InterruptRequest;
 use crate::StopHookTarget;
 use crate::StopOutcome;
 use crate::StopRequest;
-use crate::config_rules::hook_states_from_stack;
 use crate::declarations::plugin_hook_key_source;
 use crate::mcp::HookMcpCall;
 use crate::mcp::HookMcpExecutor;
 
 const DEFAULT_CLEANUP_TIMEOUT_SEC: u64 = 600;
+const DEFAULT_INTERRUPT_TIMEOUT_SEC: u64 = 1;
+const MAX_INTERRUPT_TIMEOUT_SEC: u64 = 3;
+const MAX_CONCURRENT_EXECUTOR_CLEANUP_TASKS: usize = 8;
+
+#[derive(Clone)]
+pub(crate) struct AsyncCleanupTasks {
+    tasks: Arc<Mutex<JoinSet<()>>>,
+    permits: Arc<Semaphore>,
+}
+
+impl AsyncCleanupTasks {
+    pub(crate) fn new() -> Self {
+        Self {
+            tasks: Arc::new(Mutex::new(JoinSet::new())),
+            permits: Arc::new(Semaphore::new(MAX_CONCURRENT_EXECUTOR_CLEANUP_TASKS)),
+        }
+    }
+
+    pub(crate) async fn spawn<F>(&self, task: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let permits = Arc::clone(&self.permits);
+        let mut tasks = self.tasks.lock().await;
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(async move {
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            task.await;
+        });
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let mut tasks = self.tasks.lock().await;
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct BundledCleanupHandler {
@@ -56,9 +96,7 @@ pub(crate) struct BundledCleanupHandler {
 
 pub(crate) fn collect_local_cleanup_handlers(
     plugin_hook_sources: &[PluginHookSource],
-    config_layer_stack: Option<&ConfigLayerStack>,
 ) -> Vec<BundledCleanupHandler> {
-    let hook_states = hook_states_from_stack(config_layer_stack);
     let mut handlers = Vec::new();
     let mut display_order = 0_i64;
 
@@ -79,13 +117,6 @@ pub(crate) fn collect_local_cleanup_handlers(
                         continue;
                     }
                     let key = crate::hook_key(&key_source, event_name, group_index, handler_index);
-                    if hook_states
-                        .get(&key)
-                        .and_then(|state| state.enabled)
-                        .is_some_and(|enabled| !enabled)
-                    {
-                        continue;
-                    }
                     let HookHandlerConfig::McpTool {
                         server,
                         tool,
@@ -100,15 +131,19 @@ pub(crate) fn collect_local_cleanup_handlers(
                     if server.trim().is_empty() || tool.trim().is_empty() {
                         continue;
                     }
+                    let timeout_sec = match event_name {
+                        HookEventName::Interrupt => timeout_sec
+                            .unwrap_or(DEFAULT_INTERRUPT_TIMEOUT_SEC)
+                            .clamp(1, MAX_INTERRUPT_TIMEOUT_SEC),
+                        _ => timeout_sec.unwrap_or(DEFAULT_CLEANUP_TIMEOUT_SEC).max(1),
+                    };
                     handlers.push(BundledCleanupHandler {
                         id: key,
                         event_name,
                         server,
                         tool,
                         input,
-                        timeout_sec: timeout_sec
-                            .filter(|&secs| secs > 0)
-                            .unwrap_or(DEFAULT_CLEANUP_TIMEOUT_SEC),
+                        timeout_sec,
                         status_message,
                         source_path: LegacyAppPathString::from(source.source_path.clone()),
                         display_order,
@@ -210,7 +245,11 @@ pub(crate) fn replace_executor_cleanup_handlers(
 pub(crate) fn preview_for_event(
     handlers: &[BundledCleanupHandler],
     event_name: HookEventName,
+    executor_only: bool,
 ) -> Vec<HookRunSummary> {
+    if executor_only {
+        return Vec::new();
+    }
     handlers
         .iter()
         .filter(|handler| handler.event_name == event_name && !handler.executor_scoped)
@@ -228,12 +267,16 @@ pub(crate) fn stop_event_name(target: &StopHookTarget) -> HookEventName {
 pub(crate) async fn run_stop(
     handlers: &[BundledCleanupHandler],
     mcp_executor: &Arc<dyn HookMcpExecutor>,
+    async_tasks: &AsyncCleanupTasks,
     request: StopRequest,
 ) -> StopOutcome {
     let event_name = stop_event_name(&request.target);
+    let executor_only = matches!(request.target, StopHookTarget::MemoryConsolidation);
     let matched: Vec<BundledCleanupHandler> = handlers
         .iter()
-        .filter(|handler| handler.event_name == event_name)
+        .filter(|handler| {
+            handler.event_name == event_name && (!executor_only || handler.executor_scoped)
+        })
         .cloned()
         .collect();
     if matched.is_empty() {
@@ -244,6 +287,7 @@ pub(crate) async fn run_stop(
     let hook_events = dispatch_cleanup_handlers(
         matched,
         mcp_executor,
+        async_tasks,
         &hook_event,
         request.request_metadata.as_ref(),
         Some(request.turn_id),
@@ -258,6 +302,7 @@ pub(crate) async fn run_stop(
 pub(crate) async fn run_interrupt(
     handlers: &[BundledCleanupHandler],
     mcp_executor: &Arc<dyn HookMcpExecutor>,
+    async_tasks: &AsyncCleanupTasks,
     request: InterruptRequest,
 ) -> InterruptOutcome {
     let matched: Vec<BundledCleanupHandler> = handlers
@@ -273,6 +318,7 @@ pub(crate) async fn run_interrupt(
     let hook_events = dispatch_cleanup_handlers(
         matched,
         mcp_executor,
+        async_tasks,
         &hook_event,
         request.request_metadata.as_ref(),
         Some(request.turn_id),
@@ -284,6 +330,7 @@ pub(crate) async fn run_interrupt(
 async fn dispatch_cleanup_handlers(
     matched: Vec<BundledCleanupHandler>,
     mcp_executor: &Arc<dyn HookMcpExecutor>,
+    async_tasks: &AsyncCleanupTasks,
     hook_event: &Value,
     request_metadata: Option<&Map<String, Value>>,
     turn_id: Option<String>,
@@ -294,20 +341,22 @@ async fn dispatch_cleanup_handlers(
             let executor = Arc::clone(mcp_executor);
             let event = hook_event.clone();
             let metadata = request_metadata.cloned();
-            tokio::spawn(async move {
-                if let Err(err) =
-                    execute_cleanup_call(executor.as_ref(), &handler, &event, metadata.as_ref())
-                        .await
-                {
-                    tracing::debug!(
-                        hook_id = %handler.id,
-                        server = %handler.server,
-                        tool = %handler.tool,
-                        error = %err,
-                        "executor-scoped bundled cleanup hook failed"
-                    );
-                }
-            });
+            async_tasks
+                .spawn(async move {
+                    if let Err(err) =
+                        execute_cleanup_call(executor.as_ref(), &handler, &event, metadata.as_ref())
+                            .await
+                    {
+                        tracing::debug!(
+                            hook_id = %handler.id,
+                            server = %handler.server,
+                            tool = %handler.tool,
+                            error = %err,
+                            "executor-scoped bundled cleanup hook failed"
+                        );
+                    }
+                })
+                .await;
         } else {
             local_handlers.push(handler);
         }
@@ -319,9 +368,13 @@ async fn dispatch_cleanup_handlers(
         async move {
             let started_at = chrono::Utc::now().timestamp();
             let started = Instant::now();
-            let outcome =
-                execute_cleanup_call(executor.as_ref(), &handler, hook_event, request_metadata)
-                    .await;
+            let outcome = execute_cleanup_call(
+                executor.as_ref(),
+                &handler,
+                hook_event,
+                /*request_metadata*/ None,
+            )
+            .await;
             let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
             let completed_at = chrono::Utc::now().timestamp();
             let (status, entries) = match outcome {
@@ -373,7 +426,7 @@ async fn execute_cleanup_call(
             .get_or_insert_with(Map::new)
             .extend(metadata.clone());
     }
-    executor
+    let output = executor
         .execute(HookMcpCall {
             skip_dormant_repl_cleanup: is_node_repl_backed_server(&handler.server)
                 && handler.tool == "turn_ended",
@@ -386,6 +439,13 @@ async fn execute_cleanup_call(
             timeout: Duration::from_secs(handler.timeout_sec),
         })
         .await?;
+    if output.result.is_error == Some(true) {
+        anyhow::bail!(
+            "bundled cleanup MCP tool `{}/{}` returned an error",
+            handler.server,
+            handler.tool
+        );
+    }
     Ok(())
 }
 

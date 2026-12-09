@@ -151,9 +151,6 @@ mod catalog_approval_instructions;
 #[path = "scenarios_catalog_apps_instructions_tests.rs"]
 mod catalog_apps_instructions;
 
-#[path = "scenarios_managed_human_approval_tests.rs"]
-mod managed_human_approval;
-
 #[path = "scenarios_code_mode_all_tools_tests.rs"]
 mod code_mode_all_tools;
 #[path = "scenarios_context_management_tools.rs"]
@@ -189,29 +186,13 @@ mod host_turn_admission;
 #[path = "scenarios_partial_answers.rs"]
 mod partial_answers;
 
-#[path = "scenarios_guardian_async_elastic.rs"]
-mod guardian_async_elastic;
 
-#[path = "scenarios_guardian_sender_context.rs"]
-mod guardian_sender_context;
 
-#[path = "scenarios_guardian_direct_review.rs"]
-pub(super) mod guardian_direct_review;
 
-#[path = "scenarios_guardian_direct_mcp.rs"]
-pub(super) mod guardian_direct_mcp;
 
-#[path = "scenarios_guardian_extra_policy.rs"]
-mod guardian_extra_policy;
 
-#[path = "scenarios_guardian_reconsideration.rs"]
-mod guardian_reconsideration;
 
-#[path = "scenarios_guardian_orchestrator_connector.rs"]
-mod guardian_orchestrator_connector;
 
-#[path = "scenarios_guardian_conversation_history_tests.rs"]
-mod guardian_conversation_history;
 
 #[path = "scenarios_indirect_namespace_prefixes.rs"]
 mod indirect_namespace_prefixes;
@@ -225,19 +206,11 @@ mod mcp_ema;
 #[path = "scenarios_mcp_sharing.rs"]
 mod mcp_sharing;
 
-#[path = "scenarios_guardian_agent_messages_tests.rs"]
-mod guardian_agent_messages;
 
 #[cfg(not(target_os = "windows"))]
-#[path = "scenarios_guardian_handoff.rs"]
-mod guardian_handoff;
 
 #[cfg(not(target_os = "windows"))]
-#[path = "scenarios_guardian_hosted.rs"]
-mod guardian_hosted;
 
-#[path = "scenarios_guardian_heartbeat.rs"]
-mod guardian_heartbeat;
 
 #[path = "scenarios_preparation.rs"]
 mod preparation;

@@ -68,6 +68,7 @@ pub struct HookListOutcome {
 pub struct Hooks {
     environment: Arc<Vec<(OsString, OsString)>>,
     mcp_executor: Arc<dyn HookMcpExecutor>,
+    async_cleanup_tasks: crate::bundled_cleanup::AsyncCleanupTasks,
     after_agent: Arc<[Hook]>,
     cleanup_handlers: Arc<[crate::bundled_cleanup::BundledCleanupHandler]>,
     plugin_hook_sources: Arc<[PluginHookSource]>,
@@ -82,7 +83,8 @@ impl Hooks {
     ) -> anyhow::Result<(Self, Receiver<HookCompletedEvent>)> {
         let (_result_sender, result_receiver) = async_channel::unbounded();
         let environment = Arc::new(std::env::vars_os().collect());
-        let hooks = Self::from_config(config, mcp_executor, environment);
+        let async_cleanup_tasks = crate::bundled_cleanup::AsyncCleanupTasks::new();
+        let hooks = Self::from_config(config, mcp_executor, async_cleanup_tasks, environment);
         Ok((hooks, result_receiver))
     }
 
@@ -90,6 +92,7 @@ impl Hooks {
         Self::from_config(
             config,
             Arc::clone(&self.mcp_executor),
+            self.async_cleanup_tasks.clone(),
             Arc::clone(&self.environment),
         )
     }
@@ -143,13 +146,12 @@ impl Hooks {
     fn from_config(
         config: HooksConfig,
         mcp_executor: Arc<dyn HookMcpExecutor>,
+        async_cleanup_tasks: crate::bundled_cleanup::AsyncCleanupTasks,
         environment: Arc<Vec<(OsString, OsString)>>,
     ) -> Self {
-        let cleanup_handlers = crate::bundled_cleanup::collect_local_cleanup_handlers(
-            &config.plugin_hook_sources,
-            config.config_layer_stack.as_ref(),
-        )
-        .into();
+        let cleanup_handlers =
+            crate::bundled_cleanup::collect_local_cleanup_handlers(&config.plugin_hook_sources)
+                .into();
         let after_agent = config
             .legacy_notify_argv
             .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
@@ -159,6 +161,7 @@ impl Hooks {
         Self {
             environment,
             mcp_executor,
+            async_cleanup_tasks,
             after_agent,
             cleanup_handlers,
             plugin_hook_sources: config.plugin_hook_sources.into(),
@@ -166,7 +169,9 @@ impl Hooks {
         }
     }
 
-    pub async fn shutdown(&self) {}
+    pub async fn shutdown(&self) {
+        self.async_cleanup_tasks.shutdown().await;
+    }
 
     pub fn startup_warnings(&self) -> &[String] {
         &[]
@@ -280,11 +285,18 @@ impl Hooks {
         crate::bundled_cleanup::preview_for_event(
             &self.cleanup_handlers,
             crate::bundled_cleanup::stop_event_name(&request.target),
+            matches!(request.target, crate::StopHookTarget::MemoryConsolidation),
         )
     }
 
     pub async fn run_stop(&self, request: StopRequest) -> StopOutcome {
-        crate::bundled_cleanup::run_stop(&self.cleanup_handlers, &self.mcp_executor, request).await
+        crate::bundled_cleanup::run_stop(
+            &self.cleanup_handlers,
+            &self.mcp_executor,
+            &self.async_cleanup_tasks,
+            request,
+        )
+        .await
     }
 
     pub fn preview_session_end(&self) -> Vec<HookRunSummary> {
@@ -296,12 +308,21 @@ impl Hooks {
     }
 
     pub fn preview_interrupt(&self) -> Vec<HookRunSummary> {
-        crate::bundled_cleanup::preview_for_event(&self.cleanup_handlers, HookEventName::Interrupt)
+        crate::bundled_cleanup::preview_for_event(
+            &self.cleanup_handlers,
+            HookEventName::Interrupt,
+            /*executor_only*/ false,
+        )
     }
 
     pub async fn run_interrupt(&self, request: InterruptRequest) -> InterruptOutcome {
-        crate::bundled_cleanup::run_interrupt(&self.cleanup_handlers, &self.mcp_executor, request)
-            .await
+        crate::bundled_cleanup::run_interrupt(
+            &self.cleanup_handlers,
+            &self.mcp_executor,
+            &self.async_cleanup_tasks,
+            request,
+        )
+        .await
     }
 
     pub fn execution_mode_for_event(&self, _event: HookEventName) -> Option<HookExecutionMode> {
