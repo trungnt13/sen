@@ -129,7 +129,7 @@ pub(crate) enum InputQueueActivity {
 }
 
 impl TurnInput {
-    fn is_queue_only_mail(&self) -> bool {
+    pub(crate) fn is_queue_only_mail(&self) -> bool {
         match self {
             Self::InterAgentCommunication(communication) => !communication.trigger_turn,
             Self::ResponseItem(envelope)
@@ -671,6 +671,28 @@ impl InputQueue {
 }
 
 impl TurnInputQueue {
+    pub(crate) fn front_text_steer(&self) -> Option<(u64, &str)> {
+        let InputQueueEntry {
+            input: TurnInput::UserInput {
+                content, metadata, ..
+            },
+            additional_context: None,
+        } = self.items.first()?
+        else {
+            return None;
+        };
+        let [text] = content.as_slice() else {
+            return None;
+        };
+        let text = text.as_text()?;
+        (!text.trim().is_empty() && metadata.realtime_handoff_id.is_none())
+            .then_some((metadata.acceptance_order?, text))
+    }
+
+    pub(crate) fn take_text_steer(&mut self, order: u64) -> Option<InputQueueEntry> {
+        (self.front_text_steer()?.0 == order).then(|| self.items.remove(/*index*/ 0))
+    }
+
     pub(crate) fn has_user_input(&self) -> bool {
         self.items
             .iter()

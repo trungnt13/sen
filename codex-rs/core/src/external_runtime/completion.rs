@@ -30,6 +30,7 @@ pub(super) async fn complete_response(
     let has_result = outcome.result.is_some();
     let result = outcome.result.unwrap_or(Value::Null);
     let cursor = native_runtime == NativeRuntime::CursorAgent;
+    let cursor_finalizing = cursor && result["finalizing"] == true;
     let cumulative_usage = native_runtime == NativeRuntime::ClaudeCode;
     if has_result && cumulative_usage && stream.results.is_empty() {
         stream.results.push(result.clone());
@@ -114,17 +115,20 @@ pub(super) async fn complete_response(
         .await;
     session.flush_rollout().await?;
     if !interrupted && let Some(mailbox) = turn.extension_data.remove::<super::NativeMailbox>() {
-        mailbox.confirm(&result, &mut runtime.checkpoint)?;
+        runtime.cursor_input_confirmed = mailbox.confirm(&result, &mut runtime.checkpoint).await?;
     }
     let successful = !interrupted && failure.is_none();
-    if cursor && successful && matches!(runtime.linkage, Linkage::Saved) {
+    let checkpoint_ready =
+        successful && (!cursor || !cursor_finalizing && runtime.cursor_input_confirmed);
+    if cursor && checkpoint_ready && matches!(runtime.linkage, Linkage::Saved) {
         let checkpoint = result["checkpoint"]
             .as_str()
             .filter(|id| !id.is_empty())
             .context("Cursor SDK did not confirm the saved conversation checkpoint")?;
         runtime.checkpoint.cursor_checkpoint = Some(checkpoint.to_owned());
     }
-    save_reconciled_checkpoint(runtime, generation, successful)?;
+    // The answer is final in SEN, but the SDK's resume boundary is still unconfirmed.
+    save_reconciled_checkpoint(runtime, generation, checkpoint_ready)?;
     if interrupted {
         if let Err(error) = budget_result {
             tracing::warn!(%error, "Native interrupted-turn accounting failed");

@@ -48,12 +48,20 @@ for line in sys.stdin:
     let (events, mut received) = mpsc::channel(/*buffer*/ 32);
     let cancel = CancellationToken::new();
     let prompt = Prompt::Text("hello".to_owned());
-    let (stopped, ()) = tokio::join!(runtime.run_turn(&prompt, events, cancel.clone()), async {
-        if received.recv().await.is_some() {
-            cancel.cancel();
+    let (stopped, ()) = tokio::join!(
+        runtime.run_turn(
+            &prompt,
+            events,
+            cancel.clone(),
+            mpsc::channel(/*buffer*/ 1).1
+        ),
+        async {
+            if received.recv().await.is_some() {
+                cancel.cancel();
+            }
+            while received.recv().await.is_some() {}
         }
-        while received.recv().await.is_some() {}
-    });
+    );
     bystander.kill()?;
     bystander.wait()?;
     assert!(stopped?.interrupted);

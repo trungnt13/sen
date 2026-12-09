@@ -33,6 +33,7 @@ use crate::config::Config;
 use crate::context::ContextualUserFragment;
 use crate::hook_runtime::run_turn_interrupt_hooks;
 use crate::session::InputQueueEntry;
+use crate::session::PendingWorkTurnReservation;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
@@ -631,6 +632,22 @@ impl Session {
         let Some(reservation) = self.reserve_pending_work_turn().await else {
             return;
         };
+        self.start_reserved_pending_work(sub_id, reservation).await;
+    }
+
+    fn start_reserved_pending_work(
+        self: &Arc<Self>,
+        sub_id: String,
+        reservation: PendingWorkTurnReservation,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(self.run_reserved_pending_work(sub_id, reservation))
+    }
+
+    async fn run_reserved_pending_work(
+        self: &Arc<Self>,
+        sub_id: String,
+        reservation: PendingWorkTurnReservation,
+    ) {
         let _admission = reservation.admission;
         let turn_state = reservation.turn_state;
         let previous_options = reservation.previous_options;
@@ -683,19 +700,18 @@ impl Session {
             );
         self.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
-        // Context construction can outlive an interrupt or replacement. Do not let
-        // start_task recreate a turn whose reservation is no longer ours.
-        if self
-            .active_turn
-            .lock()
-            .await
-            .as_ref()
-            .is_none_or(|turn| !Arc::ptr_eq(&turn.turn_state, &turn_state))
-        {
-            return;
-        }
-        self.start_task(turn_context, Vec::new(), RegularTask::new())
+        let result = self
+            .start_task_with_reservation(
+                turn_context,
+                Vec::new(),
+                RegularTask::new(),
+                Some(Arc::clone(&turn_state)),
+            )
             .await;
+        if matches!(result, TurnInputSubmission::NotSubmitted { .. }) {
+            self.clear_taskless_turn(&turn_state).await;
+        }
+        self.external_runtime.turn_finished.notify_waiters();
     }
 
     pub(crate) fn interrupt_task(
@@ -916,11 +932,20 @@ impl Session {
         turn_context
             .turn_metadata_state
             .cancel_git_enrichment_task();
+        let cursor =
+            regular_output.is_some() && turn_context.model_info().slug.starts_with("cursor-agent/");
         let last_agent_message = regular_output.and_then(|output| output.last_agent_message);
         let pending_input = self
             .input_queue
             .take_pending_input_for_turn_state(turn_state.as_ref())
             .await;
+        let followup = cursor
+            && !sampling_interrupted
+            && !self.turn_starts_closed()
+            && !self.work_budget().is_exhausted()
+            && pending_input
+                .iter()
+                .any(|entry| !entry.input.is_queue_only_mail());
         let (
             turn_had_memory_citation,
             turn_tool_calls,
@@ -940,7 +965,7 @@ impl Session {
             &turn_context,
             &turn_context.capture_current_model_info(),
             initial_input.as_deref(),
-            &pending_input,
+            if followup { &[] } else { &pending_input },
             PersistContext::Standard,
         )
         .await;
@@ -1167,7 +1192,32 @@ impl Session {
             self.send_event(turn_context.as_ref(), event.clone()).await;
         }
 
-        let cleared_active_turn = self.clear_taskless_turn(&turn_state).await;
+        let successor = if followup {
+            let mut active = self.active_turn.lock().await;
+            if active
+                .as_ref()
+                .is_some_and(|turn| Arc::ptr_eq(&turn.turn_state, &turn_state))
+                && !self.turn_starts_closed()
+            {
+                let next = ActiveTurn::default();
+                self.input_queue
+                    .extend_pending_input_for_turn_state(&next.turn_state, pending_input)
+                    .await;
+                let reservation = Arc::clone(&next.turn_state);
+                *active = Some(next);
+                Some(PendingWorkTurnReservation {
+                    turn_state: reservation,
+                    previous_options: Default::default(),
+                    admission: None,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let cleared_active_turn =
+            successor.is_none() && self.clear_taskless_turn(&turn_state).await;
         drop(slot_released);
         if saved_guardian_completion {
             // The parent can request another review as soon as it receives this event.
@@ -1183,7 +1233,10 @@ impl Session {
         if !saved_guardian_completion && let Err(err) = self.flush_rollout().await {
             warn!("failed to flush rollout after emitting terminal turn event: {err}");
         }
-        if cleared_active_turn {
+        if let Some(reservation) = successor {
+            self.start_reserved_pending_work(uuid::Uuid::new_v4().to_string(), reservation)
+                .await;
+        } else if cleared_active_turn {
             self.maybe_start_turn_for_pending_work().await;
         }
         None

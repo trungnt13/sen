@@ -118,7 +118,7 @@ async function toolDefinitions(activeTurn) {
       description,
       inputSchema,
       async execute(args) {
-        if (active !== activeTurn || activeTurn.cancelled) {
+        if (active !== activeTurn || activeTurn.cancelled || activeTurn.ended) {
           throw new Error("No active ASM tool turn.");
         }
         if (durableSession?.storeFailed) {
@@ -357,6 +357,7 @@ async function init(frame) {
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
   const resume = frame.resume;
+  frame.storeDirectory ??= frame.bridgeDirectory;
   if (resume != null && (frame.storeDirectory == null || !isLocalAgentId(resume.agentId) ||
       !(resume.kind === "retry" || (resume.kind === "clean" && isId(resume.checkpoint))))) {
     throw new Rejection("checkpoint");
@@ -565,6 +566,7 @@ async function prompt(frame, turn) {
       model: selection,
       local: { customTools },
       onDelta({ update }) {
+        if (turn.ended) return;
         if (update.type === "text-delta" && update.text) {
           emit({ type: "assistant_delta", text: update.text });
           displayedText = true;
@@ -574,14 +576,19 @@ async function prompt(frame, turn) {
           emit({ type: "thinking_end" });
         } else if (update.type === "tool-call-started") {
           emit({ type: "assistant_end" });
+        } else if (update.type === "turn-ended") {
+          if (turn.steering) emit({ type: "steer_ack", outcome: "uncertain" });
+          turn.ended = { type: "result", status: "finished", finalizing: true, usage: update.usage, receivedMailBatches: turn.receivedMailBatches };
+          if (turn.run) emit({ ...turn.ended, uuid: turn.run.id });
         }
       },
     });
     emit({ type: "run_started", runId: run.id });
     turn.run = run;
+    if (turn.ended) emit({ ...turn.ended, uuid: run.id });
     if (turn.cancelled) await run.cancel();
     const result = await run.wait();
-    if (!displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
+    if (!turn.ended && !displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
       receivedMailBatches: turn.receivedMailBatches,
       code: result.status === "error" ? errorCode(result.error) : undefined };
@@ -619,6 +626,20 @@ try {
     } else if (frame.type === "prompt" && agent && !active) {
       active = { stop: new AbortController(), receivedMailBatches: 0 };
       void prompt(frame, active);
+    } else if (frame.type === "steer") {
+      const turn = active;
+      if (turn?.run?.id === frame.runId && !turn.ended && !turn.cancelled) {
+        if (typeof turn.run.steer !== "function" || turn.run.status !== "running") {
+          emit({ type: "steer_ack", outcome: "declined" });
+        } else {
+          turn.steering = true;
+          void turn.run.steer(frame.text).catch(() => undefined).then(outcome => {
+            turn.steering = false;
+            // The SDK also returns revert_to_followup on an ACK timeout.
+            if (!turn.ended) emit({ type: "steer_ack", outcome: outcome === "complete_delivered" ? "delivered" : "uncertain" });
+          });
+        }
+      }
     } else if (frame.type === "cancel" && active) {
       active.cancelled = true;
       active.stop.abort();
