@@ -3595,9 +3595,6 @@ name = "codex-network-proxy"
 version = "0.176.1-alpha.44"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
- "chrono",
- "clap",
  "codex-network-policy-types",
  "codex-utils-absolute-path",
  "codex-utils-home-dir",
@@ -3605,23 +3602,14 @@ dependencies = [
  "globset",
  "http",
  "opentelemetry",
- "pretty_assertions",
- "rand 0.9.3",
- "rand_regex",
- "regex",
- "regex-automata",
- "regex-syntax",
  "schemars 0.8.22",
  "serde",
  "serde_ignored",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "thiserror 2.0.18",
- "time",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
 ]
 
@@ -10293,16 +10281,6 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
-
-[[package]]
-name = "rand_regex"
-version = "0.18.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04db2e382d13679a1e42400e90e306cdbb79dc5cd41bb035ba4eae72e78cdf37"
-dependencies = [
- "rand 0.9.3",
- "regex-syntax",
-]
 
 [[package]]
 name = "rand_xorshift"

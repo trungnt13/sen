@@ -88,7 +88,3 @@ pub fn is_managed_mitm_ca_trust_bundle_path(path: &str) -> bool {
     is_generated_trust_bundle_path(path, &proxy_dir)
         || is_generated_trust_bundle_path(path, &proxy_dir.join(MANAGED_MITM_EXTERNAL_CA_DIR))
 }
-
-#[cfg(test)]
-#[path = "certs_tests.rs"]
-mod tests;

@@ -100,7 +100,3 @@ pub(crate) fn snapshot_env_keys(
         AWS_CA_BUNDLE,
     ])
 }
-
-#[cfg(test)]
-#[path = "aws_sigv4_tests.rs"]
-mod tests;

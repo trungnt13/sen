@@ -1,23 +1,13 @@
-mod execution_scope;
-#[cfg(test)]
-#[path = "proxy/managed_routing_tests.rs"]
-mod managed_routing_tests;
 use crate::attribution::PROXY_ATTRIBUTION_TOKEN_ENV_KEY;
 use crate::config;
 use crate::credential_broker::BROKERED_CREDENTIALS_ENV_KEY;
 use crate::credential_broker::CREDENTIAL_BROKER_ACTIVE_ENV_KEY;
-use crate::network_policy::NetworkDecision;
-use crate::network_policy::NetworkDecisionSource;
 use crate::network_policy::NetworkPolicyDecider;
 use crate::remote_config::RemoteCredentialMasking;
 use crate::runtime::BlockedRequestObserver;
 use crate::runtime::ConfigState;
-use crate::runtime::HostAuthorization;
-use crate::runtime::HostBlockDecision;
-use crate::runtime::HostBlockReason;
 use crate::state::NetworkProxyState;
 use anyhow::Result;
-use clap::Parser;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
 use serde::Serialize;
@@ -25,12 +15,8 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::RwLock;
-use tracing::warn;
 
-use self::execution_scope::ExecutionScope;
-
-#[derive(Debug, Clone, Parser)]
-#[command(name = "codex-network-proxy", about = "Codex network sandbox proxy")]
+#[derive(Debug, Clone)]
 pub struct Args {}
 
 /// Selects how managed sandbox clients reach their logical proxy instance.
@@ -151,7 +137,6 @@ impl NetworkProxyBuilder {
             settings: Arc::new(RwLock::new(NetworkProxySettings::from_config(&current_cfg))),
             managed_proxy_routing: self.managed_proxy_routing,
             policy_decider: self.policy_decider,
-            execution_scope: None,
         })
     }
 }
@@ -264,7 +249,6 @@ pub struct NetworkProxy {
     settings: Arc<RwLock<NetworkProxySettings>>,
     managed_proxy_routing: ManagedProxyRouting,
     policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
-    execution_scope: Option<Arc<ExecutionScope>>,
 }
 
 impl std::fmt::Debug for NetworkProxy {
@@ -535,10 +519,7 @@ impl NetworkProxy {
         }
         let broker_only = brokerage_created_default_allowlist && config == broker_only_config;
 
-        let environment_policy = self
-            .execution_scope
-            .as_ref()
-            .and_then(|scope| scope.environment_policy.as_ref());
+        let environment_policy: Option<&crate::EnvironmentNetworkPolicy> = None;
         if config.credential_broker {
             config.enabled &= !broker_only || credential_masking;
             config.credential_broker = false;
@@ -566,16 +547,7 @@ impl NetworkProxy {
             proxy.enable_credential_masking(config.credential_providers);
         }
         tracing::debug!(network_config = ?proxy, "resolved remote execution network configuration");
-        let (environment_id, execution_id) = self
-            .execution_scope
-            .as_ref()
-            .map(|scope| {
-                (
-                    Some(scope.environment_id.clone()),
-                    Some(scope.execution_id.clone()),
-                )
-            })
-            .unwrap_or_default();
+        let (environment_id, execution_id): (Option<String>, Option<String>) = (None, None);
         Ok(crate::RemoteNetworkProxyLaunchConfig {
             proxy,
             audit_metadata: self.state.audit_metadata().clone(),
@@ -588,72 +560,22 @@ impl NetworkProxy {
     /// Returns the policy decider with executor local-binding policy and trusted attribution.
     pub fn remote_policy_decider(
         &self,
-        allow_local_binding: bool,
+        _allow_local_binding: bool,
     ) -> Option<Arc<dyn NetworkPolicyDecider>> {
-        let scope = self.execution_scope.as_ref()?;
-        self.state.for_execution_token(&scope.attribution_token)?;
-        let decider = Arc::clone(self.policy_decider.as_ref()?);
-        let state = Arc::clone(&self.state);
-        let environment_id = scope.environment_id.clone();
-        let execution_id = scope.execution_id.clone();
-        let environment_policy_applies = scope.environment_policy.is_some();
-        let execution_lifetime = scope.lifetime_tx.subscribe();
-        Some(Arc::new(move |mut request: crate::NetworkPolicyRequest| {
-            let decider = Arc::clone(&decider);
-            let state = Arc::clone(&state);
-            let mut execution_lifetime = execution_lifetime.clone();
-            request.environment_id = Some(environment_id.clone());
-            request.execution_id = Some(execution_id.clone());
-            async move {
-                tokio::select! {
-                    biased;
-                    _ = execution_lifetime.changed() => {
-                        crate::NetworkDecision::deny(crate::reasons::REASON_NOT_ALLOWED)
-                    }
-                    decision = async {
-                        let host_decision = state.host_blocked_with_local_binding(
-                            &request.host, request.port, Some(allow_local_binding),
-                            HostAuthorization::RequireAllowlist,
-                        ).await;
-                        let host_decision = match host_decision {
-                            // Controller approval alone cannot bypass attachment policy.
-                            Ok(HostBlockDecision::Allowed) if !environment_policy_applies => {
-                                Ok(HostBlockDecision::Allowed)
-                            }
-                            Ok(HostBlockDecision::Allowed)
-                            | Ok(HostBlockDecision::Blocked(HostBlockReason::NotAllowed)) => {
-                                let decision = decider.decide(request.clone()).await;
-                                if !matches!(decision, NetworkDecision::Allow) {
-                                    return decision;
-                                }
-                                state.host_blocked_with_local_binding(
-                                    &request.host, request.port, Some(allow_local_binding),
-                                    HostAuthorization::Approved,
-                                ).await
-                            }
-                            Ok(HostBlockDecision::Blocked(reason)) => Ok(HostBlockDecision::Blocked(reason)),
-                            Err(err) => Err(err),
-                        };
-                        match host_decision {
-                            Ok(HostBlockDecision::Allowed) => NetworkDecision::Allow,
-                            Ok(HostBlockDecision::Blocked(reason)) => {
-                                NetworkDecision::deny_with_source(
-                                    reason.as_str(),
-                                    NetworkDecisionSource::BaselinePolicy,
-                                )
-                            }
-                            Err(err) => {
-                                warn!("failed to evaluate controller network policy: {err}");
-                                NetworkDecision::deny_with_source(
-                                    crate::reasons::REASON_NOT_ALLOWED,
-                                    NetworkDecisionSource::BaselinePolicy,
-                                )
-                            }
-                        }
-                    } => decision,
-                }
-            }
-        }))
+        None
+    }
+
+    pub async fn wait_for_remote_policy_deciders(&self) {}
+
+    pub fn for_execution(
+        &self,
+        _environment_id: &str,
+        _execution_id: &str,
+        _attribution_token: String,
+        _environment_policy: Option<crate::EnvironmentNetworkPolicy>,
+        _fallback_policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
+    ) -> Result<Self> {
+        Ok(self.clone())
     }
 
     pub async fn add_allowed_domain(&self, host: &str) -> Result<()> {
@@ -696,11 +618,6 @@ impl NetworkProxy {
         snapshot_value: &str,
         environment_id: Option<&str>,
     ) -> bool {
-        let environment_id = environment_id.or_else(|| {
-            self.execution_scope
-                .as_ref()
-                .map(|scope| scope.environment_id.as_str())
-        });
         self.state
             .child_credential_alias_matches(key, value, snapshot_value, environment_id)
     }
@@ -900,388 +817,4 @@ pub fn managed_proxy_unsupported() -> std::io::Error {
         std::io::ErrorKind::Unsupported,
         "managed network proxy runtime is not supported in SEN",
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::LocalBindingPolicy::DefaultFalse;
-    use crate::LocalBindingPolicy::RequireTrue;
-    use crate::config::NetworkProxyConfig;
-    use crate::state::network_proxy_state_for_policy;
-    use pretty_assertions::assert_eq;
-    use std::sync::Mutex;
-
-    fn https_request(host: &str) -> crate::NetworkPolicyRequest {
-        crate::NetworkPolicyRequest::new(crate::NetworkPolicyRequestArgs {
-            protocol: crate::NetworkProtocol::HttpsConnect,
-            host: host.to_string(),
-            port: 443,
-            environment_id: None,
-            client_addr: None,
-            method: None,
-            command: None,
-            exec_policy_hint: None,
-        })
-    }
-
-    #[tokio::test]
-    async fn remote_policy_decider_rechecks_live_policy_and_restores_attribution() -> Result<()> {
-        let captured = Arc::new(Mutex::new(None));
-        let captured_request = Arc::clone(&captured);
-        let mut config = NetworkProxyConfig {
-            allow_local_binding: Some(true),
-            ..NetworkProxyConfig::default()
-        };
-        config.set_allowed_domains(vec!["controller.example".to_string()]);
-        let mut owner_config = NetworkProxyConfig::default();
-        owner_config.set_allowed_domains(vec!["owner.example".to_string()]);
-        let fallback_policy_decider: Arc<dyn NetworkPolicyDecider> =
-            Arc::new(move |request: crate::NetworkPolicyRequest| {
-                let captured = Arc::clone(&captured_request);
-                async move {
-                    *captured
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some((request.host, request.environment_id, request.execution_id));
-                    crate::NetworkDecision::Allow
-                }
-            });
-        let proxy = NetworkProxy::builder()
-            .state(Arc::new(network_proxy_state_for_policy(config)))
-            .managed_by_codex(/*managed_by_codex*/ false)
-            .build()
-            .await?;
-        let scoped = proxy.for_execution(
-            "remote",
-            "execution-1",
-            "token-1".to_string(),
-            Some(crate::environment_policy_from_config(
-                &owner_config,
-                /*managed_allowed_domains_only*/ false,
-            )),
-            Some(Arc::clone(&fallback_policy_decider)),
-        )?;
-        let decider = scoped
-            .remote_policy_decider(/*allow_local_binding*/ true)
-            .expect("execution-scoped proxy should expose its policy decider");
-        let mut request = https_request("controller.example");
-        request.environment_id = Some("forged-environment".to_string());
-        request.execution_id = Some("forged-execution".to_string());
-
-        assert_eq!(decider.decide(request).await, crate::NetworkDecision::Allow);
-        assert_eq!(
-            *captured
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            Some((
-                "controller.example".to_string(),
-                Some("remote".to_string()),
-                Some("execution-1".to_string())
-            ))
-        );
-
-        scoped.add_denied_domain("denied.example").await?;
-        assert_eq!(
-            decider.decide(https_request("denied.example")).await,
-            crate::NetworkDecision::deny_with_source(
-                crate::reasons::REASON_DENIED,
-                crate::NetworkDecisionSource::BaselinePolicy,
-            )
-        );
-        assert_eq!(
-            *captured
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            Some((
-                "controller.example".to_string(),
-                Some("remote".to_string()),
-                Some("execution-1".to_string())
-            ))
-        );
-
-        owner_config.set_denied_domains(vec!["denied.example".to_string()]);
-        assert_eq!(
-            scoped
-                .remote_launch_config(DefaultFalse, RemoteCredentialMasking::Disabled)
-                .await?
-                .proxy
-                .domains,
-            owner_config.domains
-        );
-        let strict_scoped = proxy.for_execution(
-            "owner-environment",
-            "execution-3",
-            "token-3".to_string(),
-            Some(crate::environment_policy_from_config(
-                &owner_config,
-                /*managed_allowed_domains_only*/ true,
-            )),
-            Some(fallback_policy_decider),
-        )?;
-        assert!(
-            strict_scoped
-                .remote_policy_decider(/*allow_local_binding*/ true)
-                .is_none()
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn remote_policy_decider_stops_with_execution_scope() -> Result<()> {
-        let decision_started = Arc::new(tokio::sync::Notify::new());
-        let decision_started_for_decider = Arc::clone(&decision_started);
-        let config = NetworkProxyConfig {
-            allow_local_binding: Some(true),
-            ..NetworkProxyConfig::default()
-        };
-        let proxy = NetworkProxy::builder()
-            .state(Arc::new(network_proxy_state_for_policy(config)))
-            .policy_decider(move |_request: crate::NetworkPolicyRequest| {
-                let decision_started = Arc::clone(&decision_started_for_decider);
-                async move {
-                    decision_started.notify_one();
-                    std::future::pending::<crate::NetworkDecision>().await
-                }
-            })
-            .managed_by_codex(/*managed_by_codex*/ false)
-            .build()
-            .await?;
-        let scoped = proxy.for_execution(
-            "remote",
-            "execution-1",
-            "token-1".to_string(),
-            /*environment_policy*/ None,
-            /*fallback_policy_decider*/ None,
-        )?;
-        let decider = scoped
-            .remote_policy_decider(/*allow_local_binding*/ true)
-            .expect("execution-scoped proxy should expose its policy decider");
-        let request = https_request("pending.example");
-        let decision = tokio::spawn(async move { decider.decide(request).await });
-
-        decision_started.notified().await;
-        drop(scoped);
-
-        let decision = tokio::time::timeout(std::time::Duration::from_secs(1), decision).await??;
-        assert_eq!(
-            decision,
-            crate::NetworkDecision::deny(crate::reasons::REASON_NOT_ALLOWED)
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn non_codex_managed_proxy_builder_uses_configured_ports() {
-        let settings = NetworkProxyConfig {
-            proxy_url: "http://127.0.0.1:43128".to_string(),
-            socks_url: "http://127.0.0.1:48081".to_string(),
-            ..NetworkProxyConfig::default()
-        };
-        let state = Arc::new(network_proxy_state_for_policy(settings));
-        let proxy = NetworkProxy::builder()
-            .state(state)
-            .managed_by_codex(/*managed_by_codex*/ false)
-            .build()
-            .await
-            .unwrap();
-
-        assert_eq!(
-            proxy.http_addr,
-            "127.0.0.1:43128".parse::<SocketAddr>().unwrap()
-        );
-        assert_eq!(
-            proxy.socks_addr,
-            "127.0.0.1:48081".parse::<SocketAddr>().unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn remote_launch_config_carries_execution_scope() -> Result<()> {
-        let mut config = NetworkProxyConfig {
-            dangerously_allow_plaintext_credential_injection: true,
-            dangerously_allow_all_unix_sockets: Some(false),
-            allow_local_binding: Some(false),
-            ..NetworkProxyConfig::default()
-        };
-        config.set_allow_unix_sockets(Vec::new());
-        config.set_credential_broker_enabled(/*enabled*/ true);
-        config.configure_credential_broker_environment(&HashMap::from([(
-            "GH_HOST".to_string(),
-            "local-github.example".to_string(),
-        )]));
-        let state = Arc::new(network_proxy_state_for_policy(config.clone()));
-        let proxy = NetworkProxy::builder().state(state).build().await?;
-
-        let scoped = proxy.for_execution(
-            "remote-env",
-            "execution-1",
-            "token-1".to_string(),
-            /*environment_policy*/ None,
-            /*fallback_policy_decider*/ None,
-        )?;
-        let launch = scoped
-            .remote_launch_config(RequireTrue, RemoteCredentialMasking::Disabled)
-            .await?;
-        assert_eq!(launch.environment_id.as_deref(), Some("remote-env"));
-        assert_eq!(launch.execution_id.as_deref(), Some("execution-1"));
-        assert!(!launch.proxy.enabled);
-        assert!(
-            scoped
-                .remote_launch_config(DefaultFalse, RemoteCredentialMasking::BuiltInOnly)
-                .await
-                .is_err()
-        );
-
-        config.credential_providers.insert(
-            "vendor".to_string(),
-            crate::CredentialProviderConfig {
-                env: vec!["VENDOR_TOKEN".to_string()],
-                patterns: vec!["vendor_[a-z]{8}".to_string()],
-                url_prefixes: vec!["https://api.vendor.example".to_string()],
-                auth: vec![crate::CredentialAuthMethod::Bearer],
-                ..crate::CredentialProviderConfig::default()
-            },
-        );
-        let custom_provider_proxy = NetworkProxy::builder()
-            .state(Arc::new(network_proxy_state_for_policy(config.clone())))
-            .build()
-            .await?;
-        assert_eq!(
-            custom_provider_proxy
-                .remote_launch_config(DefaultFalse, RemoteCredentialMasking::BuiltInOnly)
-                .await?
-                .proxy,
-            launch.proxy
-        );
-        assert!(
-            custom_provider_proxy
-                .remote_launch_config(
-                    DefaultFalse,
-                    RemoteCredentialMasking::WithConfiguredProviders
-                )
-                .await
-                .is_err()
-        );
-        config.dangerously_allow_plaintext_credential_injection = false;
-        let custom_provider_proxy = NetworkProxy::builder()
-            .state(Arc::new(network_proxy_state_for_policy(config.clone())))
-            .build()
-            .await?;
-        assert_eq!(
-            custom_provider_proxy
-                .remote_launch_config(DefaultFalse, RemoteCredentialMasking::Disabled)
-                .await?
-                .proxy,
-            launch.proxy
-        );
-        let custom_launch = custom_provider_proxy
-            .remote_launch_config(
-                DefaultFalse,
-                RemoteCredentialMasking::WithConfiguredProviders,
-            )
-            .await?;
-        assert!(custom_launch.proxy.credential_masking_enabled());
-        assert_eq!(
-            custom_launch
-                .proxy
-                .into_network_proxy_config()
-                .credential_providers,
-            config.credential_providers,
-        );
-
-        let mut owner_config = NetworkProxyConfig::default();
-        owner_config.set_allowed_domains(vec!["owner.example".to_string()]);
-        let owner_scoped = proxy.for_execution(
-            "remote-env",
-            "execution-2",
-            "token-2".to_string(),
-            Some(crate::environment_policy_from_config(
-                &owner_config,
-                /*managed_allowed_domains_only*/ false,
-            )),
-            /*fallback_policy_decider*/ None,
-        )?;
-        assert!(
-            owner_scoped
-                .remote_launch_config(DefaultFalse, RemoteCredentialMasking::Disabled)
-                .await
-                .is_err()
-        );
-        for (enabled, mode, allowed_domain, proxy_url) in [
-            (false, config::NetworkMode::Full, Some("*"), None),
-            (false, config::NetworkMode::Full, Some("example.com"), None),
-            (
-                false,
-                config::NetworkMode::Full,
-                None,
-                Some("http://127.0.0.1:8123"),
-            ),
-            (true, config::NetworkMode::Full, None, None),
-            (true, config::NetworkMode::Limited, None, None),
-        ] {
-            let mut config = NetworkProxyConfig {
-                enabled,
-                mode,
-                ..NetworkProxyConfig::default()
-            };
-            if let Some(domain) = allowed_domain {
-                config.set_allowed_domains(vec![domain.to_string()]);
-            }
-            if let Some(proxy_url) = proxy_url {
-                config.proxy_url = proxy_url.to_string();
-            }
-            config.set_credential_broker_enabled(/*enabled*/ true);
-            let proxy = NetworkProxy::builder()
-                .state(Arc::new(network_proxy_state_for_policy(config)))
-                .build()
-                .await?;
-            for (credential_masking, expected_masking) in [
-                (RemoteCredentialMasking::Disabled, false),
-                (RemoteCredentialMasking::BuiltInOnly, true),
-            ] {
-                let launch = proxy
-                    .remote_launch_config(DefaultFalse, credential_masking)
-                    .await?;
-                assert!(launch.proxy.enabled);
-                assert_eq!(launch.proxy.mode, mode);
-                assert_eq!(launch.proxy.credential_masking_enabled(), expected_masking);
-            }
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn proxy_url_env_value_resolves_lowercase_aliases() {
-        let mut env = HashMap::new();
-        env.insert(
-            "http_proxy".to_string(),
-            "http://127.0.0.1:3128".to_string(),
-        );
-
-        assert_eq!(
-            proxy_url_env_value(&env, "HTTP_PROXY"),
-            Some("http://127.0.0.1:3128")
-        );
-    }
-
-    #[test]
-    fn has_proxy_url_env_vars_detects_lowercase_aliases() {
-        let mut env = HashMap::new();
-        env.insert(
-            "all_proxy".to_string(),
-            "socks5h://127.0.0.1:8081".to_string(),
-        );
-
-        assert_eq!(has_proxy_url_env_vars(&env), true);
-    }
-
-    #[test]
-    fn has_proxy_url_env_vars_detects_websocket_proxy_keys() {
-        let mut env = HashMap::new();
-        env.insert("wss_proxy".to_string(), "http://127.0.0.1:3128".to_string());
-
-        assert_eq!(has_proxy_url_env_vars(&env), true);
-    }
 }

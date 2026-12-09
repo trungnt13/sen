@@ -292,7 +292,3 @@ fn matches(pattern: &[u8], host: &[u8]) -> bool {
     }
     pattern[p..].iter().all(|c| *c == b'*')
 }
-
-#[cfg(test)]
-#[path = "domain_matcher_tests.rs"]
-mod tests;

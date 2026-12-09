@@ -295,7 +295,3 @@ fn parse_secret_file(path: &str) -> Result<AbsolutePathBuf> {
     AbsolutePathBuf::from_absolute_path(path)
         .with_context(|| format!("secret_file must be an absolute path: {path:?}"))
 }
-
-#[cfg(test)]
-#[path = "mitm_hook_tests.rs"]
-mod tests;

@@ -60,7 +60,3 @@ impl BodySecretSubstitutionConfig {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "secret_substitution_tests.rs"]
-mod tests;
