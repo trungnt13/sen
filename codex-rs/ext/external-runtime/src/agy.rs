@@ -296,7 +296,8 @@ async fn read_turn(
     };
     let mut streamed = String::new();
     let mut previous_step = None;
-    let result = loop {
+    let mut last_request_usage = Value::Null;
+    let mut result = loop {
         let mut frame = process
             .frames
             .recv()
@@ -305,13 +306,16 @@ async fn read_turn(
         let step = &frame["step_update"];
         match frame["event"].as_str() {
             Some("step_update") if step["step_type"] == "agent_response" => {
-                let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
-                    continue;
-                };
                 ensure!(
                     step["conversation_id"] == id,
                     "Wrong Antigravity print update conversation ID"
                 );
+                if step["state"] == "DONE" {
+                    last_request_usage = step["usage"].clone();
+                }
+                let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
+                    continue;
+                };
                 let index = step["step_index"]
                     .as_u64()
                     .context("Antigravity print update omitted its step index")?;
@@ -354,6 +358,8 @@ async fn read_turn(
     if !remaining.is_empty() {
         send(json!({"type": "assistant_delta", "text": remaining})).await?;
     }
+    // The result's own usage counters are cumulative; keep this sample separate.
+    result["last_request_usage"] = last_request_usage;
     Ok(result)
 }
 

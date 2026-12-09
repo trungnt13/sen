@@ -2644,7 +2644,8 @@ impl Session {
         rollout_items: &[RolloutItem],
         model: &str,
     ) -> Option<TokenUsageInfo> {
-        let mut info = rollout_items.iter().rev().find_map(|item| match item {
+        let mut items = rollout_items.iter().rev();
+        let mut info = items.find_map(|item| match item {
             RolloutItem::EventMsg {
                 event: EventMsg::TokenCount(ev),
                 ..
@@ -2654,7 +2655,12 @@ impl Session {
         if matches!(
             NativeRuntime::for_model(model),
             Some((NativeRuntime::Agy, _))
-        ) {
+        ) && (info.model_context_window.is_none_or(|window| window <= 0)
+            || items.find_map(|item| match item {
+                RolloutItem::TurnContext(context) => Some(context.model.as_str()),
+                _ => None,
+            }) != Some(model))
+        {
             // Older Antigravity rollouts saved spending deltas as latest-request usage.
             info.last_token_usage = TokenUsage::default();
             info.last_usage_includes_reasoning = None;
@@ -6918,13 +6924,13 @@ impl Session {
                             total_token_usage: TokenUsage::default(),
                             last_usage_includes_reasoning: None,
                             last_token_usage: TokenUsage::default(),
-                            model_context_window: turn_context.model_context_window(),
+                            model_context_window: match context {
+                                TokenUsageContext::SpendingOnly => {
+                                    turn_context.model_context_window()
+                                }
+                                _ => None,
+                            },
                         });
-                        if matches!(context, TokenUsageContext::AggregateSpending) {
-                            info.last_token_usage = TokenUsage::default();
-                            info.last_usage_includes_reasoning = None;
-                            info.model_context_window = None;
-                        }
                         info.total_token_usage.add_assign(token_usage);
                         state.set_token_info(Some(info.clone()));
 
