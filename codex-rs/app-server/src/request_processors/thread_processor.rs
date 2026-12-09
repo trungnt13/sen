@@ -1194,12 +1194,10 @@ impl ThreadRequestProcessor {
 
     pub(crate) async fn thread_approve_guardian_denied_action(
         &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadApproveGuardianDeniedActionParams,
+        _request_id: &ConnectionRequestId,
+        _params: ThreadApproveGuardianDeniedActionParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        self.thread_approve_guardian_denied_action_inner(request_id, params)
-            .await
-            .map(|response| Some(response.into()))
+        Err(method_not_found("Guardian review is not supported in SEN"))
     }
 
     pub(crate) async fn conversation_summary(
@@ -2881,27 +2879,6 @@ impl ThreadRequestProcessor {
         .await
         .map_err(|err| internal_error(format!("failed to start shell command: {err}")))?;
         Ok(ThreadShellCommandResponse {})
-    }
-
-    async fn thread_approve_guardian_denied_action_inner(
-        &self,
-        request_id: &ConnectionRequestId,
-        params: ThreadApproveGuardianDeniedActionParams,
-    ) -> Result<ThreadApproveGuardianDeniedActionResponse, JSONRPCErrorError> {
-        let ThreadApproveGuardianDeniedActionParams { thread_id, event } = params;
-        let event = serde_json::from_value(event)
-            .map_err(|err| invalid_request(format!("invalid Guardian denial event: {err}")))?;
-        let (_, thread) = self.load_thread(&thread_id).await?;
-        ensure_direct_input_allowed(thread.as_ref()).await?;
-
-        self.submit_core_op(
-            request_id,
-            thread.as_ref(),
-            Op::ApproveGuardianDeniedAction { event },
-        )
-        .await
-        .map_err(|err| internal_error(format!("failed to approve Guardian denial: {err}")))?;
-        Ok(ThreadApproveGuardianDeniedActionResponse {})
     }
 
     async fn thread_list_response_inner(

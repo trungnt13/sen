@@ -290,17 +290,6 @@ async fn transcript_audio_elastic_budget_loads_for_both_reviewers() {
 }
 
 #[tokio::test]
-async fn async_elastic_opt_in_preserves_fixed_capture() {
-    let mut config = super::test_config().await;
-    config.guardian_async_elastic_budget =
-        Some(codex_guardian_context::ElasticBudgetConfig::default());
-    assert_eq!(
-        config.guardian_context_budgeting(),
-        codex_guardian_context::ContextBudgeting::Fixed,
-    );
-}
-
-#[tokio::test]
 async fn requirements_guardian_policy_beats_auto_review() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     for (managed_extra, expected_extra) in [

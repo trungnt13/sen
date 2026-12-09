@@ -3407,18 +3407,6 @@ impl ThreadManagerState {
         } else {
             Arc::new(mcp_manager.for_plugins_manager(Arc::clone(&plugins_manager)))
         };
-        let inherited_guardian =
-            thread_extension_init.get::<crate::guardian::GuardianReviewerInference>();
-        if inherited_guardian.is_some()
-            && !matches!(
-                &session_source,
-                SessionSource::Internal(InternalSessionSource::Guardian)
-            )
-        {
-            return Err(CodexErr::InvalidRequest(
-                "a shared Guardian catalog requires an internal Guardian reviewer".to_string(),
-            ));
-        }
         let models_manager = tokio::select! {
             biased;
             _ = agent_control.runtime().shutdown.cancelled() => {
@@ -3426,45 +3414,12 @@ impl ThreadManagerState {
             }
             manager = async {
                 let provider_auth = self.thread_provider_auth(&config, &auth_manager, &runtime_auth);
-                if let Some(guardian_provider) = &config.guardian_model_provider {
-                    let provider = provider_auth.model_provider(guardian_provider.info.clone());
-                    // A trusted provider catalog must not read snapshots from the Actor's cache.
-                    let mut settings = codex_models_manager::manager::ModelCatalogSettings::default();
-                    settings.skip_bundled_seed = guardian_provider.info.model_catalog_url.is_some();
-                    settings.api_key_model_discovery_default = config
-                        .config_layer_stack
-                        .requirements_toml()
-                        .feature_requirements
-                        .as_ref()
-                        .and_then(|requirements| requirements.entries.get(Feature::ApiKeyModelDiscovery.key()))
-                        .copied()
-                        .unwrap_or(true);
-                    let guardian_catalog = provider.models_manager_with_settings(
-                        /*config_model_catalog*/ None,
-                        settings,
-                    );
-                    let guardian_catalog = guardian_catalog
-                        .for_originator(&startup_context.originator)
-                        .unwrap_or(guardian_catalog);
-                    thread_extension_init.insert(crate::guardian::GuardianInferenceContext::resolve(
-                        &config,
-                        guardian_provider,
-                        provider_auth.clone(),
-                        provider,
-                        guardian_catalog,
-                    ));
-                }
-                if let Some(inference) = inherited_guardian {
-                    Arc::clone(&inference.0.models_manager)
-                } else {
-                    self.models_for_thread(
-                        &config,
-                        &provider_auth,
-                        &startup_context.originator,
-                        session_source.is_non_root_agent(),
-                    )
-                    .await
-                }
+                self.models_for_thread(
+                    &config,
+                    &provider_auth,
+                    &startup_context.originator,
+                    session_source.is_non_root_agent(),
+                ).await
             } => Ok(manager),
         };
         let models_manager = match models_manager {

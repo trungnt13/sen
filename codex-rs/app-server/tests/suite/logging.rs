@@ -23,8 +23,6 @@ use codex_app_server_protocol::MergeStrategy;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SandboxPolicy;
 use codex_app_server_protocol::ServerRequest;
-use codex_app_server_protocol::ThreadApproveGuardianDeniedActionParams;
-use codex_app_server_protocol::ThreadApproveGuardianDeniedActionResponse;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
@@ -87,27 +85,6 @@ async fn submission_metadata_reaches_persisted_and_feedback_logs() -> Result<()>
         .start_thread(ThreadStartParams::default())
         .await?
         .thread;
-    let _: ThreadApproveGuardianDeniedActionResponse = app_server
-        .request(
-            |request_id| ClientRequest::ThreadApproveGuardianDeniedAction {
-                request_id,
-                params: ThreadApproveGuardianDeniedActionParams {
-                    thread_id: thread.id.clone(),
-                    event: json!({
-                        "id": "guardian-review",
-                        "target_item_id": "guardian-item",
-                        "turn_id": "guardian-turn",
-                        "status": "denied",
-                        "action": {
-                            "type": "mcp_tool_call",
-                            "server": "example",
-                            "tool_name": "write",
-                        },
-                    }),
-                },
-            },
-        )
-        .await?;
     let _: TurnStartResponse = app_server
         .request(|request_id| ClientRequest::TurnStart {
             request_id,
@@ -171,15 +148,6 @@ async fn submission_metadata_reaches_persisted_and_feedback_logs() -> Result<()>
                 format!("id: \"{approval_id}\""),
                 format!("turn_id: Some(\"{}\")", params.turn_id),
                 "decision: denied".into(),
-            ],
-        ),
-        (
-            "approve_guardian_denied_action",
-            vec![
-                "review_id: \"guardian-review\"".into(),
-                "target_item_id: Some(\"guardian-item\")".into(),
-                "turn_id: \"guardian-turn\"".into(),
-                "status: Denied".into(),
             ],
         ),
         (

@@ -1,5 +1,5 @@
 //! Shared Guardian approval/evidence types for SEN.
-//! Guardian model review is retired in SEN; approval routing always stays off.
+//! Guardian model review is retired in SEN; retain routing to reject requests that require it.
 
 #![allow(dead_code)]
 

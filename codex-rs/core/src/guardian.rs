@@ -11,12 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use codex_analytics::GuardianApprovalRequestSource;
-use codex_extension_api::ExtensionData;
 use codex_http_client::ChatGptRoutingAffinity;
-use codex_http_client::HttpClientFactory;
-use codex_model_provider::ProviderAuthContext;
-use codex_model_provider::SharedModelProvider;
-use codex_models_manager::manager::SharedModelsManager;
 use codex_protocol::RequestCountry;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::Personality;
@@ -44,7 +39,6 @@ use crate::client_common::ResponseEvent;
 use crate::client_common::SamplingEvent;
 use crate::client_common::SamplingStream;
 use crate::config::Config;
-use crate::config::GuardianInferenceProvider;
 use crate::context::GuardianPermissionContext;
 use crate::context_manager::ContextManager;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -71,7 +65,6 @@ pub(crate) use codex_guardian_reviewer::REVIEW_TIMEOUT as GUARDIAN_REVIEW_TIMEOU
 pub(crate) use codex_guardian_reviewer::guardian_approval_request_to_json;
 pub(crate) use codex_guardian_reviewer::guardian_truncate_text;
 pub(crate) use codex_guardian_reviewer::is_basic_session_source;
-pub(crate) use codex_guardian_reviewer::prompt_cache_key_override_for_review_session;
 pub(crate) use codex_guardian_reviewer::routes_approval_policy_to_guardian;
 
 pub(crate) const AUTO_REVIEW_DENIED_ACTION_APPROVAL_DEVELOPER_PREFIX: &str =
@@ -92,48 +85,6 @@ pub(crate) enum ExhaustedReviewBudget {
     Detected,
     Compacting,
 }
-
-#[derive(Clone)]
-pub struct GuardianInferenceContext {
-    pub(crate) auth: ProviderAuthContext,
-    pub provider_id: String,
-    pub provider: SharedModelProvider,
-    pub models_manager: SharedModelsManager,
-    pub http_client_factory: HttpClientFactory,
-    pub service_tier: Option<String>,
-}
-
-impl GuardianInferenceContext {
-    pub(crate) fn resolve(
-        _config: &Config,
-        guardian_provider: &GuardianInferenceProvider,
-        auth: ProviderAuthContext,
-        provider: SharedModelProvider,
-        models_manager: SharedModelsManager,
-    ) -> Self {
-        Self {
-            auth,
-            provider_id: guardian_provider.id.clone(),
-            provider,
-            models_manager,
-            http_client_factory: HttpClientFactory::new(
-                codex_http_client::OutboundProxyPolicy::ReqwestDefault,
-            ),
-            service_tier: None,
-        }
-    }
-
-    pub fn for_config(
-        _config: &Config,
-        _store: &ExtensionData,
-    ) -> anyhow::Result<Option<Arc<Self>>> {
-        Ok(None)
-    }
-
-    pub(crate) fn configure_reviewer(&self, _config: &mut Config) {}
-}
-
-pub(crate) struct GuardianReviewerInference(pub(crate) Arc<GuardianInferenceContext>);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreAuthorization {
@@ -392,6 +343,10 @@ pub(crate) fn decide_approval(
             mcp_requirements,
         ];
         let require_guardian = options.require_guardian
+            || routes_approval_policy_to_guardian(
+                context.approval_policy,
+                context.approvals_reviewer,
+            )
             || requirements.iter().flatten().any(|reqs| {
                 reqs.auto_review_required_for_model(&context.model_info.slug)
                     || reqs

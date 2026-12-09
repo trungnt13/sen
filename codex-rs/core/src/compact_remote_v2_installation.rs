@@ -216,7 +216,6 @@ async fn build_and_install_compaction(
         &ActiveInputContext::from_history(&sess.clone_history().await),
         (prompt_input, prompt_input_metadata),
         compaction_output,
-        sess.services.model_client.quotes_guardian_replies(),
         sess.features().get(),
         if sess.enabled(Feature::CompactionImageBudget) {
             RetainedImageBudget::Enabled
@@ -225,7 +224,6 @@ async fn build_and_install_compaction(
         },
         crate::session::file_audio::snapshot(sess).await.as_ref(),
     );
-    let reviewer_compaction_hash = reviewer_compaction_hash(sess, turn_context).await;
     let installed = if let Some((prefix, model_info, cutoff_world_state)) = prefix {
         // Render token-budget metadata for the destination without advancing a
         // window until the prepared result passes validation under the state lock.
@@ -264,7 +262,7 @@ async fn build_and_install_compaction(
                     .collect(),
                 model_info: &model_info,
                 compaction_response_id,
-                reviewer_compaction_hash,
+                reviewer_compaction_hash: None,
                 turn_context,
                 started_item: needs_start.then_some(&compaction_item),
             }),
@@ -287,7 +285,7 @@ async fn build_and_install_compaction(
             window: CompactionWindow::Planned(window_ids),
             compaction_response_id: Some(compaction_response_id),
             compaction_model_hash: compaction_turn_context.model_info().comp_hash.clone(),
-            reviewer_compaction_hash,
+            reviewer_compaction_hash: None,
         };
         if needs_start && defer_start {
             sess.emit_turn_item_started(turn_context, &compaction_item)
@@ -329,23 +327,4 @@ async fn build_and_install_compaction(
     sess.emit_turn_item_completed(compaction_turn_context, compaction_item)
         .await;
     Ok(true)
-}
-
-async fn reviewer_compaction_hash(sess: &Session, turn_context: &TurnContext) -> Option<String> {
-    if crate::context::GuardianContextMode::from_history(
-        sess.conversation_history_snapshot().await.as_ref(),
-    ) == crate::context::GuardianContextMode::Legacy
-        && let Some(review_turn) = sess.turn_context_for_sub_id(&turn_context.sub_id).await
-    {
-        // Previous-model compaction must remain compatible with the continuing turn's
-        // reviewer, including model changes accepted while compaction was running.
-        let mut review_context = crate::guardian::GuardianReviewContext::from(&review_turn);
-        review_context.model_info = review_turn.capture_current_model_info();
-        let (_, reviewer) = crate::guardian::resolve_review_model(sess, &review_context)
-            .await
-            .ok()?;
-        reviewer.comp_hash.clone()
-    } else {
-        None
-    }
 }

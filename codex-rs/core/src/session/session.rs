@@ -17,7 +17,6 @@ use crate::agents_md_manager::SessionInstructions;
 use crate::config::ConstraintError;
 use crate::environment_selection::ThreadEnvironments;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::guardian_review::PreserveReviewWrites;
 use crate::hook_mcp_executor::CoreHookMcpExecutor;
 use crate::mcp_tool_call::McpToolApprovalContext;
 use crate::responses_metadata::CodexResponsesMetadata;
@@ -44,7 +43,6 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::models::ProfileWorkspaceRoot;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::protocol::EnvironmentConfig;
-use codex_protocol::protocol::GuardianRetentionPolicy;
 use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadHistoryMode;
@@ -83,8 +81,6 @@ pub(crate) struct Session {
     pub(crate) outcome_reporting: Option<AgentOutcomeReporting>,
     /// Drain accepted settings writes and command approval results before closing the rollout.
     pub(super) approval_publications: TaskTracker,
-    /// Finish saving review evidence even if the turn that recorded it is interrupted.
-    pub(super) preserve_review_writes: bool,
     pub(crate) installation_id: String,
     pub(super) tx_event: Sender<Event>,
     /// Installed by Guardian before its first review; forwards items and cancellation without
@@ -177,9 +173,6 @@ pub(crate) struct SessionConfiguration {
     pub(super) thread_name: Option<String>,
     /// Thread-owned plugin selection inherited by future turns.
     pub(super) disabled_plugin_ids: Vec<String>,
-    /// Recorder policy resolved at startup and shared with persisted settings.
-    pub(super) guardian_retention: Option<GuardianRetentionPolicy>,
-
     // TODO(pakrym): Remove config from here
     pub(super) original_config_do_not_use: Arc<Config>,
     /// Optional service name tag for session metrics.
@@ -375,7 +368,7 @@ impl SessionConfiguration {
             personality: self.step_settings.personality,
             collaboration_mode,
             disabled_plugin_ids: self.disabled_plugin_ids.clone(),
-            guardian_retention: self.guardian_retention,
+            guardian_retention: None,
         }
     }
 
@@ -1257,8 +1250,6 @@ impl Session {
         {
             thread_extension_data.insert(crate::agent::helper_daybreak::Enrollment::Root);
         }
-        let guardian_evidence = Arc::new(crate::context::GuardianReviewEvidence::default());
-        thread_extension_data.insert_arc(Arc::clone(&guardian_evidence));
         // Kick off independent async setup tasks in parallel to reduce startup latency.
         //
         // - initialize thread persistence with new or resumed session info
@@ -1478,9 +1469,6 @@ impl Session {
                 error!("failed to initialize thread persistence: {e:#}");
                 e
             })?;
-        let retention = session_configuration
-            .guardian_retention
-            .map(|policy| codex_history::MessageRetention { thread_id, policy });
         // Keep the large initialization future out of callers' stack frames.
         let session_result: anyhow::Result<Arc<Self>> = Box::pin(async {
             // Only an independent fork copies assignments into a new session.
@@ -1806,18 +1794,8 @@ impl Session {
             let mut state = SessionState::new_with_auto_compact_window_ids(
                 session_configuration.clone(),
                 initial_auto_compact_window_ids.clone(),
-                ContextManager::for_session(
-                    session_configuration.root_capabilities_restricted,
-                    &config.features,
-                    config.guardian_reuses_parent_compaction(),
-                    config.guardian_context_budgeting(),
-                    context_ids.clone(),
-                    retention,
-                ),
+                ContextManager::new(context_ids.clone(), /*retention*/ None),
             );
-            state
-                .history
-                .attach_guardian_evidence_changes(Arc::downgrade(&guardian_evidence));
             if matches!(initial_history, InitialHistory::Resumed(_)) {
                 state.persisted_dynamic_tools = initial_history
                     .get_dynamic_tools()
@@ -2089,19 +2067,9 @@ impl Session {
                     .enabled(Feature::ConcurrentReasoningSummaries),
                 config.features.enabled(Feature::OutputTokenReplay),
                 attestation_provider.clone(),
-                thread_extension_data
-                    .get::<crate::guardian::GuardianReviewerInference>()
-                    .map_or_else(
-                        || config.http_client_factory(),
-                        |inference| inference.0.http_client_factory.clone(),
-                    ),
+                config.http_client_factory(),
                 workspace_routing.as_ref().clone(),
                 extensions.model_request_contributors().to_vec(),
-            )
-            .with_guardian_reply_rendering(
-                thread_extension_data
-                    .get::<crate::client::QuoteGuardianReplies>()
-                    .is_some(),
             )
             .with_budget_policy(budget_policy.clone())
             .with_executed_tool_calls(executed_tool_calls.clone())
@@ -2114,11 +2082,7 @@ impl Session {
             ))
             .with_session_context(
                 prompt_cache_key_policy,
-                crate::guardian::prompt_cache_key_override_for_review_session(
-                    &session_configuration.session_source,
-                    session_configuration.parent_thread_id,
-                )
-                .or(prompt_cache_key.map(|key| key.to_string())),
+                prompt_cache_key.map(|key| key.to_string()),
                 tx_event.clone(),
                 &thread_extension_data,
                 crate::cyber_access_program::ApiKeyCyberAccessPrograms::from_config(&config),
@@ -2236,10 +2200,6 @@ impl Session {
                 agent_runtime,
                 outcome_reporting,
                 approval_publications: TaskTracker::new(),
-                preserve_review_writes: services
-                    .thread_extension_data
-                    .get::<PreserveReviewWrites>()
-                    .is_some(),
                 installation_id,
                 tx_event: tx_event.clone(),
                 parent_observer_event_tx: OnceLock::new(),

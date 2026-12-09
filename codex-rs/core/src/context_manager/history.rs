@@ -90,7 +90,6 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
-use std::sync::Weak;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -105,27 +104,8 @@ fn next_guardian_review_context_revision() -> u64 {
 }
 
 /// Only the committed live history reports changes; speculative clones stay silent.
-#[derive(Default)]
-struct LiveGuardianEvidenceChanges(Weak<crate::context::GuardianReviewEvidence>);
-
-impl Clone for LiveGuardianEvidenceChanges {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
-
-impl LiveGuardianEvidenceChanges {
-    fn notify(&self) {
-        if let Some(evidence) = self.0.upgrade() {
-            evidence.changes.notify();
-        }
-    }
-}
-
-/// Transcript of thread history
 #[derive(Clone)]
 pub(crate) struct ContextManager {
-    guardian_evidence_changes: LiveGuardianEvidenceChanges,
     context_ids: ThreadContextIds,
     sampling: super::sampling::SamplingProgress,
     /// Inclusive sequence cutoff for calls that may still be running in the fork source.
@@ -417,7 +397,6 @@ impl ContextManager {
 
     pub(crate) fn new(context_ids: ThreadContextIds, retention: Option<MessageRetention>) -> Self {
         Self {
-            guardian_evidence_changes: LiveGuardianEvidenceChanges::default(),
             context_ids,
             sampling: Default::default(),
             restored_through_sequence: 0,
@@ -441,20 +420,6 @@ impl ContextManager {
             reference_context_item: None,
             world_state_baseline: None,
         }
-    }
-
-    pub(crate) fn attach_guardian_evidence_changes(
-        &mut self,
-        evidence: Weak<crate::context::GuardianReviewEvidence>,
-    ) {
-        self.guardian_evidence_changes.0 = evidence;
-    }
-
-    pub(crate) fn guardian_revisions(&self) -> (u64, u64) {
-        (
-            self.user_message_revision,
-            self.guardian_review_context_revision,
-        )
     }
 
     pub(crate) fn conversation_history_snapshot(&self) -> Arc<dyn ConversationHistorySnapshot> {
@@ -525,7 +490,6 @@ impl ContextManager {
                 self.guardian_review_context_revision = next_guardian_review_context_revision();
             }
         }
-        self.guardian_evidence_changes.notify();
         true
     }
 
@@ -792,7 +756,7 @@ impl ContextManager {
         }
     }
 
-    /// Records output and annotates the original envelopes with captured provenance.
+    /// Records output and annotates its position in the sampling history.
     /// Tool output truncation applies only to live history, preserving full rollout payloads.
     pub(crate) fn record_annotated_items(
         &mut self,
@@ -801,26 +765,12 @@ impl ContextManager {
     ) {
         for envelope in items {
             self.sampling.record(envelope);
-            if self
-                .retained_context
-                .elastic_assistant_record_bytes()
-                .is_some()
-                && let Some((message, _)) =
-                    self.retained_direct_delivery(&envelope.item, envelope.metadata.as_ref())
-                && !message.complete
-            {
-                let metadata = envelope.metadata.get_or_insert_default();
-                metadata.delivered_assistant_message = None;
-                metadata.delivered_assistant_message_incomplete = true;
-            }
-            if let Some(source) = self.record_item_with_metadata(
+            self.record_item_with_metadata(
                 &envelope.item,
                 Arc::clone(&envelope.item),
                 envelope.metadata.as_ref(),
                 policy,
-            ) {
-                envelope.metadata.get_or_insert_default().retained_source = Some(source);
-            }
+            );
         }
     }
 
@@ -829,70 +779,45 @@ impl ContextManager {
         self.sampling.record(envelope);
     }
 
-    /// Capture a realtime input's retained provenance without copying or appending model history.
-    pub(crate) fn stage_realtime_input(
-        &mut self,
-        envelope: &mut ResponseItemEnvelope,
-    ) -> Arc<RetainedContext> {
-        let original_context = Arc::clone(&self.retained_context);
-        let original_revision = self.user_message_revision;
-        let captured = self.record_retained_message(
-            &envelope.item,
-            envelope.metadata.as_ref(),
-            user_authorization::RetainedMessageSource::Original,
-        );
-        if let Some(source) = envelope
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.retained_source.as_ref())
-        {
-            if captured.as_ref().is_some_and(|captured| {
-                captured.id == source.id && captured.complete == source.complete
-            }) {
-                Arc::make_mut(&mut self.retained_context).restore_source_revision(source);
-            }
-        } else if let Some(source) = captured {
-            envelope.metadata.get_or_insert_default().retained_source = Some(source);
-        }
-        self.user_message_revision = original_revision;
-        std::mem::replace(&mut self.retained_context, original_context)
-    }
-
-    /// Install staged provenance and append the accepted input only after its seal succeeds.
-    pub(crate) fn record_sealed_realtime_input(
-        &mut self,
-        envelope: &ResponseItemEnvelope,
-        retained_context: Arc<RetainedContext>,
-        policy: TruncationPolicy,
-    ) {
-        self.retained_context = retained_context;
-        self.replay_annotated_item(envelope, policy);
-    }
-
     /// Replays persisted originals without assigning new identities to known versions.
     pub(crate) fn replay_annotated_item(
         &mut self,
         envelope: &ResponseItemEnvelope,
         policy: TruncationPolicy,
     ) {
-        let captured = self.record_item_with_metadata(
-            &envelope.item,
-            Arc::clone(&envelope.item),
-            envelope.metadata.as_ref(),
-            policy,
-        );
-        if let Some(source) = envelope
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.retained_source.as_ref())
-            && captured.as_ref().is_some_and(|captured| {
-                captured.id == source.id && captured.complete == source.complete
-            })
-            && Arc::make_mut(&mut self.retained_context).restore_source_revision(source)
-            && let Some(recorded) = Arc::make_mut(&mut self.items).last_mut()
-        {
-            recorded.metadata.get_or_insert_default().retained_source = Some(source.clone());
+        let item = &envelope.item;
+        let metadata = envelope.metadata.as_ref();
+        if !is_api_message(item, metadata) {
+            return;
         }
+        if let Some(review_history) = &mut self.review_history
+            && !is_guardian_context_message(item)
+        {
+            review_history.record(envelope);
+        }
+        if let Some(metadata) = metadata
+            && Arc::make_mut(&mut self.retained_context).record_sender_user_messages(metadata)
+        {
+            self.user_message_revision = self.user_message_revision.saturating_add(1);
+        }
+        // Rehydrate saved evidence without manufacturing new Guardian provenance.
+        if let Some(metadata) = metadata
+            && (metadata.retained_source.is_some() || metadata.confirmed_delivery().is_some())
+        {
+            let captured = self.record_retained_message(
+                item,
+                Some(metadata),
+                user_authorization::RetainedMessageSource::Original,
+            );
+            if let Some(source) = &metadata.retained_source
+                && captured.as_ref().is_some_and(|captured| {
+                    captured.id == source.id && captured.complete == source.complete
+                })
+            {
+                Arc::make_mut(&mut self.retained_context).restore_source_revision(source);
+            }
+        }
+        self.record_item_with_metadata(item, Arc::clone(item), metadata, policy);
     }
 
     fn record_item_with_metadata(
@@ -901,9 +826,9 @@ impl ContextManager {
         shared_item: Arc<ResponseItem>,
         metadata: Option<&CodexHarnessMetadata>,
         policy: TruncationPolicy,
-    ) -> Option<codex_history::RetainedSource> {
+    ) {
         if !is_api_message(item, metadata) {
-            return None;
+            return;
         }
         let mut processed = ResponseItemEnvelope {
             item: shared_item,
@@ -928,30 +853,10 @@ impl ContextManager {
                 .unwrap_or_else(|| with_serialization_allowance(policy));
             truncate_function_output_payload(output, policy, estimate_tool_audio_tokens);
         }
-        if let Some(review_history) = &mut self.review_history
-            && !is_guardian_context_message(item)
-        {
-            review_history.record(&processed);
-        }
-        if let Some(metadata) = metadata
-            && Arc::make_mut(&mut self.retained_context).record_sender_user_messages(metadata)
-        {
-            self.user_message_revision = self.user_message_revision.saturating_add(1);
-        }
-        let source = self.record_retained_message(
-            item,
-            metadata,
-            user_authorization::RetainedMessageSource::Original,
-        );
-        if let Some(source) = &source {
-            processed.metadata.get_or_insert_default().retained_source = Some(source.clone());
-        }
         if is_model_generated_item(&processed.item) {
             self.last_model_output_item_count = Some(self.items.len() + 1);
         }
         Arc::make_mut(&mut self.items).push(processed);
-        self.guardian_evidence_changes.notify();
-        source
     }
 
     /// Returns the history prepared for sending to the model. This applies a proper
@@ -1051,7 +956,6 @@ impl ContextManager {
             }
             self.history_version = self.history_version.saturating_add(1);
             self.guardian_review_context_revision = next_guardian_review_context_revision();
-            self.guardian_evidence_changes.notify();
         }
     }
 
@@ -1177,7 +1081,6 @@ impl ContextManager {
         self.history_version = self.history_version.saturating_add(1);
         self.reset_version = self.history_version;
         self.world_state_baseline = None;
-        self.guardian_evidence_changes.notify();
     }
 
     /// Returns whether compaction changed Guardian's evidence policy, invalidating older reviews.
@@ -1200,21 +1103,6 @@ impl ContextManager {
         {
             self.review_history = None;
         }
-        if self.guardian_review_mode == GuardianContextMode::Legacy && self.review_history.is_none()
-        {
-            let mut retained = TranscriptHistory::new(
-                self.history_version.saturating_add(1),
-                self.review_budgeting,
-            );
-            for item in self
-                .annotated_items()
-                .iter()
-                .filter(|entry| !is_guardian_context_message(&entry.item))
-            {
-                retained.record(item);
-            }
-            self.review_history = Some(retained);
-        }
         self.items = Arc::new(items);
         self.reset_last_usage_boundary();
         self.history_version = self.history_version.saturating_add(1);
@@ -1222,7 +1110,6 @@ impl ContextManager {
             self.reset_version = self.history_version;
         }
         self.world_state_baseline = None;
-        self.guardian_evidence_changes.notify();
         promoted
     }
 
