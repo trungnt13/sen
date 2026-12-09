@@ -3776,7 +3776,7 @@ fn thread_store_metadata_update_error(thread_id: ThreadId, err: ThreadStoreError
     }
 }
 
-fn is_side_source(source: Option<&ThreadSource>) -> bool {
+pub(crate) fn is_side_source(source: Option<&ThreadSource>) -> bool {
     matches!(
         source.map(ThreadSource::as_str),
         Some(ThreadSource::TUI_SIDE_CHAT_SOURCE | ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)

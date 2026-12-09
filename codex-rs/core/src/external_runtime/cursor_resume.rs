@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
-pub(super) const MISSING_CHECKPOINT: &str = "This Cursor chat has no resumable SDK checkpoint. Start a new chat; saved history remains readable.";
+pub(super) const RESUME_STATE_UNAVAILABLE: &str = "Cursor couldn't resume this chat because its saved session state is unavailable. Start a new chat. Your saved history is still readable.";
 
 pub(crate) fn admit(
     codex_home: &Path,
@@ -23,10 +23,10 @@ pub(crate) fn admit(
             // A saved Side can be closed before its first native prompt creates a checkpoint.
             return Ok(());
         }
-        Err(_) => return Err(invalid(MISSING_CHECKPOINT)),
+        Err(_) => return Err(invalid(RESUME_STATE_UNAVAILABLE)),
     };
     let checkpoint: Checkpoint =
-        serde_json::from_slice(&bytes).map_err(|_| invalid(MISSING_CHECKPOINT))?;
+        serde_json::from_slice(&bytes).map_err(|_| invalid(RESUME_STATE_UNAVAILABLE))?;
     if checkpoint.model != model {
         return Err(invalid(
             "Cursor chats resume with their saved model; start a fresh thread to change models.",
@@ -43,7 +43,7 @@ pub(crate) fn admit(
 pub(super) fn reference(checkpoint: &Checkpoint) -> anyhow::Result<CursorResume> {
     anyhow::ensure!(
         !checkpoint.session_id.is_empty() && !checkpoint.session_id.starts_with("bc-"),
-        MISSING_CHECKPOINT
+        RESUME_STATE_UNAVAILABLE
     );
     if checkpoint.in_flight {
         return Ok(CursorResume::Retry {
@@ -54,7 +54,7 @@ pub(super) fn reference(checkpoint: &Checkpoint) -> anyhow::Result<CursorResume>
         .cursor_checkpoint
         .as_ref()
         .filter(|id| !id.is_empty())
-        .context(MISSING_CHECKPOINT)?;
+        .context(RESUME_STATE_UNAVAILABLE)?;
     Ok(CursorResume::Clean {
         agent_id: checkpoint.session_id.clone(),
         checkpoint: blob_id.clone(),
@@ -83,8 +83,8 @@ pub(super) fn create_directory(path: &Path) -> anyhow::Result<()> {
 }
 
 pub(super) fn check_directory(path: &Path) -> anyhow::Result<()> {
-    let metadata = fs::symlink_metadata(path).context(MISSING_CHECKPOINT)?;
-    anyhow::ensure!(metadata.is_dir(), MISSING_CHECKPOINT);
+    let metadata = fs::symlink_metadata(path).context(RESUME_STATE_UNAVAILABLE)?;
+    anyhow::ensure!(metadata.is_dir(), RESUME_STATE_UNAVAILABLE);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

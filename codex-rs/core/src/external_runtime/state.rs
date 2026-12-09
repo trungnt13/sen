@@ -259,7 +259,7 @@ impl ExternalSession {
                 SessionStart::Resume { .. } => {
                     let directory = store_directory
                         .as_deref()
-                        .context(cursor_resume::MISSING_CHECKPOINT)?;
+                        .context(cursor_resume::RESUME_STATE_UNAVAILABLE)?;
                     cursor_resume::check_directory(directory)?;
                     Some(cursor_resume::reference(checkpoint)?)
                 }
