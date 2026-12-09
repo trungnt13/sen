@@ -7,12 +7,6 @@ pub(crate) mod trace_context;
 
 mod agent_response;
 mod guardian_assessment;
-#[cfg(feature = "otlp")]
-mod headers_helper;
-#[cfg(feature = "otlp")]
-mod network_policy;
-#[cfg(feature = "otlp")]
-mod otlp;
 mod skill_invocation;
 mod subagent;
 mod targets;
@@ -62,7 +56,7 @@ pub use crate::trace_context::w3c_trace_context_from_context;
 pub use codex_utils_string::sanitize_metric_tag_value;
 
 /// Whether this build supports exporting telemetry to OTLP collectors.
-pub const OTLP_ENABLED: bool = cfg!(feature = "otlp");
+pub const OTLP_ENABLED: bool = false;
 
 #[derive(Debug, Clone, Serialize, Display)]
 #[serde(rename_all = "snake_case")]

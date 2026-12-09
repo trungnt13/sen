@@ -96,7 +96,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-codex-otel = { workspace = true, features = ["otlp"] }
+codex-otel = { workspace = true }
 h2 = "0.4.19"
 anyhow = { workspace = true }
 codex-exec-server-test-support = { workspace = true }

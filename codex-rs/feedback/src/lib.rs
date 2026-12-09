@@ -29,15 +29,6 @@ pub use daemon_logs::daemon_log_attachments;
 pub(crate) mod feedback_diagnostics;
 mod feedback_report;
 mod guardian;
-#[cfg(feature = "sentry-upload")]
-mod interactive_upload;
-#[cfg(feature = "sentry-upload")]
-mod report_upload;
-#[cfg(feature = "sentry-upload")]
-mod rollout_archive;
-#[cfg(feature = "sentry-upload")]
-mod upload;
-#[cfg(not(feature = "sentry-upload"))]
 mod upload_disabled;
 pub use feedback_diagnostics::FEEDBACK_DIAGNOSTICS_ATTACHMENT_FILENAME;
 pub use feedback_diagnostics::FeedbackDiagnostic;
@@ -46,13 +37,7 @@ pub use guardian::GuardianReviewFailures;
 pub use guardian::GuardianReviewRecord;
 pub use guardian::guardian_review_failures;
 pub use guardian::record_guardian_review_failure;
-#[cfg(feature = "sentry-upload")]
-pub use report_upload::FeedbackTransport;
-#[cfg(feature = "sentry-upload")]
-pub use report_upload::prepare_report_attachment;
-#[cfg(not(feature = "sentry-upload"))]
 pub use upload_disabled::FeedbackTransport;
-#[cfg(not(feature = "sentry-upload"))]
 pub use upload_disabled::prepare_report_attachment;
 
 /// Filename used for the redacted `codex doctor --json` feedback attachment.
@@ -64,7 +49,7 @@ pub const CODEX_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME: &str = "codex-app-direc
 /// Filename used for the Windows sandbox log feedback attachment.
 pub const WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME: &str = "windows-sandbox.log";
 /// Whether this build can send feedback to Sentry.
-pub const SENTRY_UPLOAD_ENABLED: bool = cfg!(feature = "sentry-upload");
+pub const SENTRY_UPLOAD_ENABLED: bool = false;
 const DEFAULT_MAX_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 // Raw collection budgets used by the report API, not the interactive upload.
 pub const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;

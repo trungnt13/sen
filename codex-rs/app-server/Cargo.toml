@@ -131,8 +131,6 @@ tikv-jemallocator = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-codex-feedback = { workspace = true, features = ["sentry-upload"] }
-codex-otel = { workspace = true, features = ["otlp"] }
 codex-message-board-mcp = { workspace = true }
 zip = { workspace = true }
 codex-uds = { workspace = true }

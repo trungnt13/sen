@@ -123,8 +123,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-codex-feedback = { workspace = true, features = ["sentry-upload"] }
-codex-otel = { workspace = true, features = ["otlp"] }
 app_test_support = { workspace = true }
 assert_cmd = { workspace = true }
 assert_matches = { workspace = true }

@@ -1,7 +1,5 @@
 use crate::config::OtelExporter;
 use crate::config::StatsigMetricsSettings;
-#[cfg(feature = "otlp")]
-use crate::headers_helper::HeadersHelper;
 use crate::metrics::Result;
 use crate::metrics::names::API_CALL_COUNT_METRIC;
 use crate::metrics::names::API_CALL_DURATION_METRIC;
@@ -70,8 +68,6 @@ impl MetricsExporter {
 
 #[derive(Clone, Debug)]
 pub struct MetricsConfig {
-    #[cfg(feature = "otlp")]
-    pub(crate) headers_helper: Option<Arc<HeadersHelper>>,
     pub(crate) http_client_factory: codex_http_client::HttpClientFactory,
     pub(crate) environment: String,
     pub(crate) service_name: String,
@@ -104,8 +100,6 @@ impl MetricsConfig {
                 environment: environment.clone(),
             });
         Self {
-            #[cfg(feature = "otlp")]
-            headers_helper: None,
             http_client_factory: codex_http_client::HttpClientFactory::new(
                 codex_http_client::OutboundProxyPolicy::ReqwestDefault,
             ),
@@ -128,8 +122,6 @@ impl MetricsConfig {
         exporter: impl PushMetricExporter + Clone,
     ) -> Self {
         Self {
-            #[cfg(feature = "otlp")]
-            headers_helper: None,
             http_client_factory: codex_http_client::HttpClientFactory::new(
                 codex_http_client::OutboundProxyPolicy::ReqwestDefault,
             ),
