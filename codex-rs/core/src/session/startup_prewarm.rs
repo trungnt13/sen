@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use futures::FutureExt;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -30,18 +29,16 @@ use codex_otel::STARTUP_PREWARM_AGE_AT_FIRST_TURN_METRIC;
 use codex_otel::STARTUP_PREWARM_DURATION_METRIC;
 use codex_otel::SessionTelemetry;
 use codex_otel::SpanLink;
+use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::BaseInstructions;
-use codex_protocol::models::ContentItem;
-use codex_protocol::models::FunctionCallOutputContentItem;
-use codex_protocol::models::ImageReference;
-use codex_protocol::models::ResponseItem;
+use futures::FutureExt;
 
 #[derive(Debug)]
 pub(crate) enum PrewarmInput {
     Base,
     History,
-    Restoring(tokio::sync::oneshot::Receiver<crate::context_manager::ContextManager>),
+    Restoring(tokio::sync::oneshot::Receiver<()>),
 }
 
 impl PrewarmInput {
@@ -333,35 +330,6 @@ impl Session {
     }
 }
 
-fn has_file_image(item: &ResponseItem) -> bool {
-    match item {
-        ResponseItem::Message { content, .. } => content.iter().any(|part| {
-            matches!(
-                part,
-                ContentItem::InputImage {
-                    image: ImageReference::File { .. },
-                    ..
-                }
-            )
-        }),
-        ResponseItem::FunctionCallOutput { output, .. }
-        | ResponseItem::CustomToolCallOutput { output, .. } => {
-            output.content_items().is_some_and(|content| {
-                content.iter().any(|part| {
-                    matches!(
-                        part,
-                        FunctionCallOutputContentItem::InputImage {
-                            image: ImageReference::File { .. },
-                            ..
-                        }
-                    )
-                })
-            })
-        }
-        _ => false,
-    }
-}
-
 async fn schedule_startup_prewarm_inner(
     session: Arc<Session>,
     input: PrewarmInput,
@@ -449,22 +417,21 @@ async fn schedule_startup_prewarm_inner(
     // Start the handshake with the expected route while capturing tools for generate=false.
     let restoring = matches!(input, PrewarmInput::Restoring(_));
     let loaded_history = matches!(input, PrewarmInput::History);
-    let ((step_context, base_instructions, restored_history), ()) = tokio::try_join!(
+    let ((step_context, base_instructions), ()) = tokio::try_join!(
         async {
             // Restoration can change settings and the context window. Only the handshake
             // may use their provisional values.
-            let (prompt_context, restored_history) = if let PrewarmInput::Restoring(ready) = input {
-                let snapshot = ready
+            let prompt_context = if let PrewarmInput::Restoring(ready) = input {
+                ready.await.map_err(|_| {
+                    CodexErr::Fatal(
+                        "thread initialization ended before history was restored".into(),
+                    )
+                })?;
+                session
+                    .new_startup_prewarm_turn_with_sub_id(INITIAL_SUBMIT_ID.to_owned())
                     .await
-                    .map_err(|_| codex_protocol::error::CodexErr::TurnAborted)?;
-                (
-                    session
-                        .new_startup_prewarm_turn_with_sub_id(INITIAL_SUBMIT_ID.to_owned())
-                        .await,
-                    Some(snapshot),
-                )
             } else {
-                (Arc::clone(&startup_turn_context), None)
+                Arc::clone(&startup_turn_context)
             };
             let base_instructions = instructions.await.text;
             let built_tools_started_at = Instant::now();
@@ -476,7 +443,7 @@ async fn schedule_startup_prewarm_inner(
                 built_tools_started_at.elapsed(),
                 /*status*/ None,
             );
-            Ok((step_context, base_instructions, restored_history))
+            Ok((step_context, base_instructions))
         },
         client_session.preconnect_websocket(
             &preconnect_model_info,
@@ -490,13 +457,8 @@ async fn schedule_startup_prewarm_inner(
         return Ok(client_session);
     }
     let build_prompt_started_at = Instant::now();
-    let history = if loaded_history {
-        Some(session.clone_history().await)
-    } else {
-        restored_history
-    };
-    let prompt_input = if let Some(snapshot) = history {
-        // Use the same history projection and tool metadata as a sampling request.
+    let prompt_input = if loaded_history {
+        let snapshot = session.clone_history().await;
         let durations = Arc::clone(&snapshot.file_audio_durations);
         let mut history = snapshot
             .for_prompt(
@@ -504,12 +466,10 @@ async fn schedule_startup_prewarm_inner(
                 session.services.image_store.as_ref(),
             )
             .await;
-        if (!restoring || history.iter().map(Arc::as_ref).any(has_file_image))
-            && crate::compact_audio::applies(
-                &step_context.turn,
-                &step_context.settings.model_info.input_modalities,
-            )
-            && crate::compact_audio::request_exceeds_budget(&history, &durations)
+        if crate::compact_audio::applies(
+            &step_context.turn,
+            &step_context.settings.model_info.input_modalities,
+        ) && crate::compact_audio::request_exceeds_budget(&history, &durations)
         {
             return Ok(client_session);
         }
@@ -521,14 +481,6 @@ async fn schedule_startup_prewarm_inner(
     } else {
         Vec::new()
     };
-    // Only file images can benefit from the socket's normalized-image cache.
-    let warm_restored_images = restoring && prompt_input.iter().any(|item| has_file_image(item));
-    let prompt_input = if restoring && !warm_restored_images {
-        Vec::new()
-    } else {
-        prompt_input
-    };
-    let reuse_response = !warm_restored_images;
     let startup_prompt = build_prompt(
         prompt_input,
         step_context.as_ref(),
@@ -562,7 +514,6 @@ async fn schedule_startup_prewarm_inner(
             step_context.settings.reasoning_summary,
             step_context.settings.service_tier.clone(),
             &responses_metadata,
-            reuse_response,
         )
         .await?;
     startup_turn_context.session_telemetry.record_startup_phase(
@@ -572,3 +523,7 @@ async fn schedule_startup_prewarm_inner(
     );
     Ok(client_session)
 }
+
+#[cfg(test)]
+#[path = "startup_prewarm_tests.rs"]
+mod tests;

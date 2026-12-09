@@ -24,6 +24,7 @@ use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::thread_lifecycle::thread_closing_for_resume;
 use super::*;
+use crate::config_manager::supports_search_mcp;
 use crate::config_manager::validate_saved_model_provider;
 use crate::connection_rpc_gate::ConnectionRpcGate;
 use crate::error_code::method_not_found;
@@ -5101,13 +5102,15 @@ impl ThreadRequestProcessor {
                 &config_snapshot,
                 selected_service_tier.as_deref(),
             )?;
-            if let Some(requested) = params.use_search_mcp
-                && let active = existing_thread.config().await.use_search_mcp
-                && Some(requested) != active
-            {
-                mismatch_details.push(format!(
-                    "useSearchMcp requested={requested} active={active:?}"
-                ));
+            if let Some(requested) = params.use_search_mcp {
+                let config = existing_thread.config().await;
+                let effective = requested && supports_search_mcp(&config);
+                let active = config.use_search_mcp;
+                if Some(effective) != active {
+                    mismatch_details.push(format!(
+                        "useSearchMcp requested={requested} effective={effective} active={active:?}"
+                    ));
+                }
             }
             if !mismatch_details.is_empty() {
                 let has_subscribers = !self

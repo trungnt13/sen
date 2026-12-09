@@ -15,8 +15,8 @@ mod reader;
 mod schema;
 mod worker;
 
-// Version 2 rebuilds steering and attachment facts from the same history projection.
-const CACHE_FILE: &str = "asm_turn_metadata_2.sqlite";
+// Old facts and cursor indices cannot represent grouped searches and the new record types.
+const CACHE_FILE: &str = "asm_turn_metadata_3.sqlite";
 
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,
