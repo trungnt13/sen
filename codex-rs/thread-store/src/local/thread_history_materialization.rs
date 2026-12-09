@@ -29,6 +29,7 @@ const SQLITE_PROJECTION_METRIC: &str = "codex.thread_history.sqlite_projection";
 const SQLITE_PROJECTION_ANOMALY_METRIC: &str = "codex.thread_history.sqlite_projection.anomaly";
 const BATCH_SOURCE_BYTES: u64 = 1024 * 1024;
 const BATCH_STEPS: usize = 256;
+const BULK_BATCH_EFFECTIVE_STEPS: usize = 2048;
 
 struct ProjectionRollout {
     path: PathBuf,
@@ -201,6 +202,8 @@ fn read_projection_batches(
     let mut line_start_offset = start_offset;
     let mut batch_start_offset = start_offset;
     let mut batch = Vec::new();
+    let mut emitted_batches: usize = 0;
+    let mut effective_steps: usize = 0;
     loop {
         if is_cancelled() {
             return Err(thread_store_io_error(std::io::Error::other(
@@ -209,9 +212,25 @@ fn read_projection_batches(
         }
         // Flush only between complete records: an ordinal gap and its following line must
         // share a checkpoint. Byte-only progress from skipped records also bounds batches.
-        if next_offset - batch_start_offset >= BATCH_SOURCE_BYTES || batch.len() >= BATCH_STEPS {
+        // Ramp up batch step limits geometrically (256, 256, 512, 1024, then 2048 effective
+        // write steps) so early batches overlap quickly and preserve bounded recovery checkpoints
+        // while large backfills amortize WAL commits.
+        let step_limit_reached = if emitted_batches == 0 {
+            batch.len() >= BATCH_STEPS
+        } else {
+            let effective_limit = match emitted_batches {
+                1 => BATCH_STEPS,
+                2 => BATCH_STEPS * 2,
+                3 => BATCH_STEPS * 4,
+                _ => BULK_BATCH_EFFECTIVE_STEPS,
+            };
+            effective_steps >= effective_limit
+        };
+        if next_offset - batch_start_offset >= BATCH_SOURCE_BYTES || step_limit_reached {
             emit(std::mem::take(&mut batch), next_offset)?;
             batch_start_offset = next_offset;
+            emitted_batches += 1;
+            effective_steps = 0;
         }
         line_bytes.clear();
         if reader
@@ -386,6 +405,9 @@ fn read_projection_batches(
                 .ok_or_else(|| ThreadStoreError::Internal {
                     message: "rollout ordinal exceeds SQLite integer range".to_string(),
                 })?;
+        if !changes.is_empty() || realtime_item.is_some() {
+            effective_steps += 1;
+        }
         batch.push(RolloutProjectionStep::Line(Box::new(
             ProjectedRolloutLine {
                 ordinal,
