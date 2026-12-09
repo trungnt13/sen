@@ -269,13 +269,12 @@ async fn confirm_init(
     );
     let init = &frame["init"];
     ensure!(
-        init["permission_mode"] == "always-proceed"
-            && init["model"] == model
+        init["model"] == model
             && init["agent"] == AGENT_NAME
             && init["cwd"]
                 .as_str()
                 .is_some_and(|cwd| Path::new(cwd) == workspace),
-        "Antigravity did not confirm the requested model, agent, permissions, and workspace"
+        "Antigravity did not confirm the requested model, agent, and workspace"
     );
     Ok(id.to_owned())
 }
