@@ -241,6 +241,7 @@ impl ExternalSession {
                 ),
                 model: model.to_owned(),
                 effort: checkpoint.effort.clone(),
+                auto_compact_window: checkpoint.auto_compact_window,
                 conversation_id,
                 system_instructions,
                 mcp_server: bridge.agy_mcp_config(),

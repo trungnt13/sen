@@ -44,6 +44,7 @@ pub struct AgyOptions {
     pub workspace: PathBuf,
     pub model: String,
     pub effort: Option<String>,
+    pub auto_compact_window: Option<i64>,
     pub conversation_id: Option<String>,
     pub system_instructions: String,
     pub mcp_server: Value,
@@ -129,6 +130,9 @@ impl AgyRuntime {
         let resume_id = options.conversation_id.as_deref();
         let mut command = isolated_command("agy", &workspace);
         pass_network_env(&mut command)?;
+        if let Some(window) = options.auto_compact_window {
+            command.env("AGY_CLI_AUTO_COMPACT_OVERRIDE", window.to_string());
+        }
         command
             .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
             .args([
@@ -292,7 +296,8 @@ async fn read_turn(
     };
     let mut streamed = String::new();
     let mut previous_step = None;
-    let result = loop {
+    let mut last_request_usage = Value::Null;
+    let mut result = loop {
         let mut frame = process
             .frames
             .recv()
@@ -301,13 +306,16 @@ async fn read_turn(
         let step = &frame["step_update"];
         match frame["event"].as_str() {
             Some("step_update") if step["step_type"] == "agent_response" => {
-                let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
-                    continue;
-                };
                 ensure!(
                     step["conversation_id"] == id,
                     "Wrong Antigravity print update conversation ID"
                 );
+                if step["state"] == "DONE" {
+                    last_request_usage = step["usage"].clone();
+                }
+                let Some(text) = step["text_delta"].as_str().filter(|text| !text.is_empty()) else {
+                    continue;
+                };
                 let index = step["step_index"]
                     .as_u64()
                     .context("Antigravity print update omitted its step index")?;
@@ -350,6 +358,8 @@ async fn read_turn(
     if !remaining.is_empty() {
         send(json!({"type": "assistant_delta", "text": remaining})).await?;
     }
+    // The result's own usage counters are cumulative; keep this sample separate.
+    result["last_request_usage"] = last_request_usage;
     Ok(result)
 }
 

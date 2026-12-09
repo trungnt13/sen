@@ -167,7 +167,7 @@ impl ChatWidget {
         if self.has_misalignment_policy_violation() {
             return (false, None);
         }
-        self.empty_state_animation.borrow_mut().dismiss();
+        self.dismiss_empty_state();
         if self.input_queue.rate_limit_recovery_pending
             || self.pending_image_submission.is_some()
             || self.input_queue.thread_switch_pending

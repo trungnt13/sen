@@ -100,7 +100,7 @@ impl ChatComposer {
                 .take(height)
                 .collect::<Vec<_>>(),
         )
-        .style(user_message_style())
+        .style(draft_prompt_style())
         .render(area, buf);
     }
 

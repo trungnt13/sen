@@ -118,7 +118,13 @@ impl From<&ChatWidget> for Usage {
             context: Context {
                 context_window_size,
                 used_tokens: chat.token_info.as_ref().and_then(|info| {
-                    (!agy).then(|| info.last_token_usage.tokens_in_context_window())
+                    if agy {
+                        let input = info.last_token_usage.input_tokens;
+                        (input > 0 && context_window_size.is_some_and(|window| window > 0))
+                            .then_some(input)
+                    } else {
+                        Some(info.last_token_usage.tokens_in_context_window())
+                    }
                 }),
                 used_percentage: context_window_size
                     .and_then(|_| chat.status_line_context_used_percent()),

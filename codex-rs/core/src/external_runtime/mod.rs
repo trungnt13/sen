@@ -400,6 +400,8 @@ async fn run_conversation(
         && !turn.session_source.is_non_root_agent()
     {
         turn.config.model_context_window
+    } else if agy {
+        settings.model_info.max_context_window
     } else {
         None
     };
@@ -459,7 +461,8 @@ async fn run_conversation(
                 }
                 RuntimeProcess::Agy(process) => {
                     let settings_changed = runtime.checkpoint.model != settings.model_info.slug
-                        || runtime.checkpoint.effort != effort;
+                        || runtime.checkpoint.effort != effort
+                        || runtime.checkpoint.auto_compact_window != auto_compact_window;
                     match runtime.linkage {
                         Linkage::Saved => settings_changed || process.has_exited()?,
                         Linkage::Temporary => {
@@ -469,7 +472,7 @@ async fn run_conversation(
                             );
                             if settings_changed {
                                 return Err(NativePromptRejected(anyhow::anyhow!(
-                                    "Temporary Antigravity Side chats keep their starting model and effort; restore those settings or open a new Side chat"
+                                    "Temporary Antigravity Side chats keep their starting model, effort, and compaction window; restore those settings or open a new Side chat"
                                 ))
                                 .into());
                             }
@@ -609,6 +612,7 @@ async fn run_conversation(
                 checkpoint.model.clone_from(&settings.model_info.slug);
                 checkpoint.cwd.clone_from(&cwd);
                 checkpoint.effort.clone_from(&effort);
+                checkpoint.auto_compact_window = auto_compact_window;
                 if matches!(session_start, SessionStart::Resume { .. }) {
                     // AGY owns its transcript. Never replay uncertain in-flight input,
                     // but deliver unread worker mail saved to history after a clean turn.

@@ -369,7 +369,11 @@ impl StatusReport {
                 window,
                 external_runtime,
             ),
-            tokens_in_context: context_usage.tokens_in_context_window(),
+            tokens_in_context: if native_runtime == Some(NativeRuntime::Agy) {
+                context_usage.input_tokens
+            } else {
+                context_usage.tokens_in_context_window()
+            },
             window,
         });
 

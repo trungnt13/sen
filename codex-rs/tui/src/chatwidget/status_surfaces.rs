@@ -24,6 +24,7 @@ use codex_config::os_host_name;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_utils_sandbox_summary::summarize_permission_profile_category;
 
 /// Items shown in the terminal title when the user has not configured a
@@ -889,6 +890,15 @@ impl ChatWidget {
                 )
             }),
             StatusLineItem::CacheHitRate => {
+                if matches!(
+                    NativeRuntime::for_model(self.current_model()),
+                    Some((NativeRuntime::Agy, _))
+                ) && self
+                    .status_line_context_window_size()
+                    .is_none_or(|window| window <= 0)
+                {
+                    return None;
+                }
                 let usage = &self.token_info.as_ref()?.last_token_usage;
                 if self.token_usage_pending || usage.input_tokens <= 0 {
                     None
