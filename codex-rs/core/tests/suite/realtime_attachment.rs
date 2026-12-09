@@ -888,6 +888,123 @@ async fn thread_stop_recovers_and_finishes_the_latest_persisted_session() -> Res
     Ok(())
 }
 
+/// A hangup timeout aborts the turn that owns an unconfirmed steer.
+#[tokio::test(flavor = "current_thread")]
+async fn hangup_timeout_aborts_the_turn_with_a_pending_steer() -> Result<()> {
+    use super::realtime_conversation::realtime_history_store::HostedClockStore;
+    use codex_core::TurnInputRequest;
+    use codex_history::RolloutItem;
+    use codex_protocol::realtime::RealtimeItemContent;
+    use codex_protocol::user_input::UserInput;
+    use codex_thread_store::LoadThreadHistoryParams;
+    use codex_thread_store::ThreadStore;
+    use core_test_support::responses;
+    use core_test_support::streaming_sse::StreamingSseChunk;
+    use core_test_support::streaming_sse::start_streaming_sse_server;
+
+    let (release_response, response_gate) = oneshot::channel();
+    let (server, _completions) = start_streaming_sse_server(vec![vec![
+        StreamingSseChunk {
+            gate: None,
+            body: responses::sse(vec![responses::ev_response_created("active")]),
+        },
+        StreamingSseChunk {
+            gate: Some(response_gate),
+            body: responses::sse(vec![responses::ev_completed("active")]),
+        },
+    ]])
+    .await;
+    let store = Arc::new(HostedClockStore::blocking_input_seal());
+    let test = test_codex()
+        .with_history_mode(ThreadHistoryMode::Paginated)
+        .with_thread_store(store.clone())
+        .build_with_streaming_server(&server)
+        .await?;
+    let started = test
+        .codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "initial active turn".to_owned(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let turn_id = match started {
+        codex_core::TurnInputSubmission::Started { turn_id, .. } => turn_id,
+        other => anyhow::bail!("expected started turn, got {other:?}"),
+    };
+    timeout(
+        Duration::from_secs(10),
+        server.wait_for_request_count(/*count*/ 1),
+    )
+    .await?;
+    let (events, incoming) = mpsc::channel(8);
+    let (outgoing, _commands) = mpsc::channel(8);
+    let (reply, ready) = oneshot::channel();
+    test.codex
+        .submit(Op::RealtimeConversationAttachStream {
+            params: params("hangup-timeout", "ws://unused.invalid"),
+            transport: RealtimeSidebandTransport { incoming, outgoing },
+            reply,
+        })
+        .await?;
+    timeout(Duration::from_secs(10), ready).await???;
+    events.send(json!({"type":"delegation.created", "item":{"id":"steer-timeout", "type":"delegation", "target":"client", "content":[{"type":"input_text", "text":"steer-timeout"}]}}).to_string()).await?;
+    wait_for_event(&test.codex, |event| matches!(event,
+        EventMsg::RealtimeConversationRealtime(event)
+            if matches!(&event.payload, RealtimeEvent::HandoffRequested(handoff) if handoff.handoff_id == "steer-timeout")
+    )).await;
+    release_response.send(()).expect("first response gate");
+    timeout(Duration::from_secs(10), store.wait_for_blocked_input_seal()).await?;
+    let (reply, mut stopped) = oneshot::channel();
+    test.codex
+        .submit(Op::RealtimeConversationEnd {
+            realtime_session_id: "hangup-timeout".to_owned(),
+            reply,
+        })
+        .await?;
+    assert!(
+        timeout(Duration::from_millis(100), &mut stopped)
+            .await
+            .is_err()
+    );
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    let result = timeout(Duration::from_secs(10), stopped).await;
+    tokio::time::resume();
+    assert!(result??.is_err(), "timeout must require recovery");
+    wait_for_event(&test.codex, |event| matches!(event, EventMsg::TurnAborted(aborted) if aborted.turn_id.as_deref() == Some(turn_id.as_str()))).await;
+    store.release_input_seal();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        server.requests().await.len(),
+        1,
+        "the released steer must not sample"
+    );
+    let history = store
+        .load_latest_model_context(LoadThreadHistoryParams {
+            thread_id: test.session_configured.thread_id,
+            include_archived: false,
+        })
+        .await?;
+    assert_eq!(history.items.iter().filter(|item| matches!(item,
+        RolloutItem::EventMsg { event: EventMsg::TurnAborted(aborted), .. } if aborted.turn_id.as_deref() == Some(turn_id.as_str())
+    ) || matches!(item,
+        RolloutItem::EventMsg { event: EventMsg::TurnComplete(completed), .. } if completed.turn_id == turn_id
+    )).count(), 1);
+    let session = store
+        .load_realtime_session(
+            test.session_configured.thread_id,
+            "hangup-timeout".to_owned(),
+        )
+        .await?
+        .expect("started session");
+    assert!(!session.iter().any(|item| matches!(&item.content,
+        RealtimeItemContent::TurnInputAccepted { handoff_id, .. } if handoff_id == "steer-timeout"
+    )));
+    test.codex.shutdown_and_wait().await?;
+    server.shutdown().await;
+    Ok(())
+}
+
 /// Reattaching an open logical call does not start a second session; a later cold stop closes it.
 #[tokio::test]
 async fn reconnect_restores_sealed_pending_speech_and_rejects_closed_reuse() -> Result<()> {

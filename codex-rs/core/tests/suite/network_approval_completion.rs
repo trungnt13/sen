@@ -14,6 +14,8 @@ use codex_exec_server::WriteParams;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::ToolCallOutcome;
+use codex_extension_api::ToolCallSource;
 use codex_extension_api::ToolFinishInput;
 use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
@@ -556,6 +558,195 @@ impl TurnLifecycleContributor for HistoryGate {
             self.release.cancelled().await;
         })
     }
+}
+
+#[test_case(false; "direct")]
+#[test_case(true; "code_mode")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_during_stdin_review_preserves_the_terminal(code_mode: bool) -> Result<()> {
+    use codex_features::Feature;
+    use codex_protocol::approvals::ExecApprovalKind;
+    use core_test_support::fs_wait::wait_for_path_exists;
+    use core_test_support::responses::ev_custom_tool_call;
+    use core_test_support::responses::mount_sse_sequence;
+
+    core_test_support::skip_if_host_windows!(Ok(()));
+    core_test_support::skip_if_no_network!(Ok(()));
+    core_test_support::skip_if_sandbox!(Ok(()));
+    struct StdinOutcome(tokio::sync::watch::Sender<Option<(ToolCallOutcome, ToolCallSource)>>);
+
+    impl ToolLifecycleContributor for StdinOutcome {
+        fn on_tool_finish<'a>(&'a self, input: ToolFinishInput<'a>) -> ToolLifecycleFuture<'a> {
+            Box::pin(async move {
+                if input.tool_name.name == "write_stdin" {
+                    self.0.send_replace(Some((input.outcome, input.source)));
+                }
+            })
+        }
+    }
+
+    let (outcome, mut stdin_finished) = tokio::sync::watch::channel(None);
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.tool_lifecycle_contributor(Arc::new(StdinOutcome(outcome)));
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_history_mode(ThreadHistoryMode::Paginated)
+        .with_config(move |config| {
+            config.approvals_reviewer = ApprovalsReviewer::User;
+            if code_mode {
+                config
+                    .features
+                    .enable(Feature::CodeMode)
+                    .expect("enable Code Mode");
+                // Keep the callback live after the originating turn is cancelled.
+                config
+                    .features
+                    .disable(Feature::CodeModeInterrupt)
+                    .expect("disable cell interruption");
+            }
+        })
+        .build(&server)
+        .await?;
+
+    // Capture only the first line so a fresh write cannot mask a stale write.
+    let terminal = ev_exec_command_call_with_args(
+        "shell",
+        &json!({
+            "cmd": r#"read -r line && echo "$line" > first.tmp && mv first.tmp first-line"#,
+            "tty": true,
+            "yield_time_ms": 250,
+        }),
+    );
+    let stdin = |chars: &str| {
+        json!({"session_id": 1000, "chars": chars, "yield_time_ms": 5000}).to_string()
+    };
+    let stale = stdin("stale\n");
+    let mut responses = vec![
+        sse(vec![terminal, ev_completed("open")]),
+        sse(vec![ev_completed("opened")]),
+    ];
+    let mut batch = Vec::new();
+    if code_mode {
+        // Let exec yield its exclusive dispatch lock before the sibling can ask for approval.
+        responses.push(sse(vec![
+            ev_custom_tool_call(
+                "nested",
+                "exec",
+                &format!("yield_control(); await tools.write_stdin({stale});"),
+            ),
+            ev_completed("yielded"),
+        ]));
+    } else {
+        batch.push(ev_function_call("write", "write_stdin", &stale));
+    }
+    batch.push(ev_exec_command_call_with_args(
+        "prompt",
+        &json!({
+            "cmd": "echo pending",
+            "sandbox_permissions": "require_escalated",
+            "justification": "Run outside the sandbox?",
+        }),
+    ));
+    batch.push(ev_completed("batch"));
+    responses.push(sse(batch));
+    mount_sse_sequence(&server, responses).await;
+
+    test.submit_turn("open a terminal").await?;
+    // Narrow the next turn's permissions so writing to the existing terminal needs approval.
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "send input".into(),
+                text_elements: Vec::new(),
+            }])
+            .with_thread_settings(ThreadSettingsOverrides {
+                approval_policy: Some(AskForApproval::OnRequest),
+                permission_profile: Some(PermissionProfile::workspace_write()),
+                ..Default::default()
+            }),
+        )
+        .await?;
+    // A sibling command prompt keeps the originating turn live even after Code Mode yields.
+    let mut stdin_prompt = None;
+    for _ in 0..2 {
+        let prompt = wait_for_event_match(&test.codex, |event| match event {
+            EventMsg::ExecApprovalRequest(prompt) => Some(prompt.clone()),
+            _ => None,
+        })
+        .await;
+        if prompt.kind == ExecApprovalKind::WriteStdin {
+            assert_eq!(prompt.call_id, "shell");
+            assert!(stdin_prompt.replace(prompt).is_none());
+        } else {
+            assert_eq!(prompt.call_id, "prompt");
+        }
+    }
+    let prompt = stdin_prompt.context("missing stdin review")?;
+    let turn_id = prompt.turn_id.clone();
+    test.codex
+        .submit(Op::ExecApproval {
+            id: prompt.effective_approval_id(),
+            turn_id: Some(prompt.turn_id),
+            decision: ReviewDecision::Abort,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnAborted(event) if event.turn_id.as_deref() == Some(turn_id.as_str()))
+    })
+    .await;
+    timeout(STARTUP_TIMEOUT, stdin_finished.changed()).await??;
+    let (outcome, source) = stdin_finished
+        .borrow()
+        .clone()
+        .context("missing stdin outcome")?;
+    let first_line = test.workspace_path("first-line");
+    assert!(!first_line.exists(), "cancelled input reached the terminal");
+
+    let mut retry = Vec::new();
+    if code_mode {
+        // A surviving cell receives a rejected approval rather than a cancelled tool task.
+        assert_eq!(
+            outcome,
+            ToolCallOutcome::Failed {
+                handler_executed: true
+            }
+        );
+        let ToolCallSource::CodeMode { cell_id, .. } = source else {
+            anyhow::bail!("expected a nested stdin call");
+        };
+        retry.push(ev_function_call(
+            "observe",
+            "wait",
+            &json!({"cell_id": cell_id, "reason": "observe the cancelled stdin review"})
+                .to_string(),
+        ));
+    } else {
+        assert_eq!(
+            (outcome, source),
+            (ToolCallOutcome::Aborted, ToolCallSource::Direct)
+        );
+    }
+    retry.push(ev_function_call("retry", "write_stdin", &stdin("fresh\n")));
+    retry.push(ev_completed("retry"));
+    let mock = mount_sse_sequence(&server, vec![sse(retry), sse(vec![ev_completed("done")])]).await;
+    test.submit_turn("use the same terminal").await?;
+    let first_line = wait_for_path_exists(first_line, STARTUP_TIMEOUT).await?;
+    assert_eq!(fs::read_to_string(first_line)?, "fresh\n");
+    if code_mode {
+        let output = mock
+            .last_request()
+            .context("missing wait result")?
+            .function_call_output("observe");
+        assert!(
+            output["output"][1]["text"]
+                .as_str()
+                .is_some_and(|text| text
+                    .starts_with("Script error:\nwrite_stdin approval failed: turn aborted")),
+            "{output}"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq)]
