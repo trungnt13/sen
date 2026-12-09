@@ -156,7 +156,6 @@ nix = { version = "0.31.3", features = ["socket"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4.3"
-codex-windows-sandbox = { workspace = true }
 image = { workspace = true, features = ["bmp"] }
 which = { workspace = true }
 windows-sys = { workspace = true, features = [

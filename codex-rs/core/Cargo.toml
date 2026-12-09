@@ -143,9 +143,6 @@ url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4", "v5", "v7"] }
 which = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
-codex-windows-sandbox = { workspace = true }
-
 [dev-dependencies]
 codex-analytics = { workspace = true, features = ["analytics-export"] }
 codex-app-server = { workspace = true }
@@ -167,7 +164,6 @@ codex-utils-cargo-bin = { workspace = true }
 codex-utils-redacted-string = { workspace = true }
 codex-utils-rustls-provider = { workspace = true }
 codex-web-search-extension = { workspace = true }
-codex-windows-sandbox-test-support = { workspace = true }
 core_test_support = { workspace = true }
 ctor = { workspace = true }
 insta = { workspace = true }
