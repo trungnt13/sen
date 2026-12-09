@@ -33,7 +33,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const AGENT_NAME: &str = "sen-code-mode";
-const AUTO_COMPACT_OVERRIDE: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 const WORKSPACE_DIRS: [(&str, u32); 4] = [
     (".sen-home/.gemini/config", 0o022),
     (".sen-home/.gemini/config/agents", 0o022),
@@ -74,14 +73,6 @@ impl AgyRuntime {
         );
         if let Some(id) = &options.conversation_id {
             Uuid::parse_str(id).context("Invalid Antigravity print conversation ID")?;
-        }
-        let env_window = std::env::var_os(AUTO_COMPACT_OVERRIDE);
-        let catalog_window = options.auto_compact_window.map(|window| window.to_string());
-        if let (Some(env_window), Some(catalog_window)) = (&env_window, &catalog_window) {
-            ensure!(
-                env_window == catalog_window.as_str(),
-                "{AUTO_COMPACT_OVERRIDE} must match the Antigravity model's max_context_window ({catalog_window})"
-            );
         }
         ensure!(
             options.workspace.is_absolute(),
@@ -139,8 +130,8 @@ impl AgyRuntime {
         let resume_id = options.conversation_id.as_deref();
         let mut command = isolated_command("agy", &workspace);
         pass_network_env(&mut command)?;
-        if let Some(window) = env_window.or_else(|| catalog_window.map(Into::into)) {
-            command.env(AUTO_COMPACT_OVERRIDE, window);
+        if let Some(window) = options.auto_compact_window {
+            command.env("AGY_CLI_AUTO_COMPACT_OVERRIDE", window.to_string());
         }
         command
             .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
