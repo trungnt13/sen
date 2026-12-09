@@ -84,12 +84,11 @@ pub(super) struct Post {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PostFollowupTask {
-    pub(super) target_agent: String,
-    pub(super) text: String,
+    pub(super) target: String,
+    pub(super) message: String,
     pub(super) channel_name: Option<String>,
     pub(super) new_channel_name: Option<String>,
     pub(super) thread_id: Option<Uuid>,
-    pub(super) agents_to_notify: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]

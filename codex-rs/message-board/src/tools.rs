@@ -386,13 +386,13 @@ impl BoardTool {
                             serde_json::from_str(raw).map_err(model_error)?;
                         (
                             arguments::Post {
-                                text: args.text,
+                                text: args.message,
                                 channel_name: args.channel_name,
                                 new_channel_name: args.new_channel_name,
                                 thread_id: args.thread_id,
-                                agents_to_notify: args.agents_to_notify,
+                                agents_to_notify: None,
                             },
-                            Some(args.target_agent),
+                            Some(args.target),
                         )
                     }
                     _ => (serde_json::from_str(raw).map_err(model_error)?, None),
