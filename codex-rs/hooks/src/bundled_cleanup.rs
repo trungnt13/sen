@@ -40,6 +40,7 @@ use crate::declarations::plugin_hook_key_source;
 use crate::mcp::HookMcpCall;
 use crate::mcp::HookMcpExecutor;
 use crate::mcp::HookMcpOutput;
+use crate::stop_control;
 
 const DEFAULT_CLEANUP_TIMEOUT_SEC: u64 = 600;
 const DEFAULT_INTERRUPT_TIMEOUT_SEC: u64 = 1;
@@ -297,7 +298,7 @@ pub(crate) async fn run_stop(
     let outcome =
         run_local_cleanup_handlers(local_handlers, mcp_executor, &hook_event, &request.turn_id)
             .await;
-    if !outcome.should_block && !outcome.should_stop {
+    if !outcome.should_block {
         schedule_executor_cleanup(
             executor_handlers,
             mcp_executor,
@@ -395,48 +396,46 @@ async fn run_local_cleanup_handlers(
             handler.event_name,
             HookEventName::Stop | HookEventName::SubagentStop
         );
-        let mut fragment = None;
-        match result {
-            Ok(output) if is_stop => {
-                let (status, entry) = stop_control(&output.result.content);
-                run.status = status;
-                if let Some(entry) = entry {
-                    if status == HookRunStatus::Blocked {
-                        fragment = Some(HookPromptFragment {
-                            text: entry.text.clone(),
-                            hook_run_id: run.id.clone(),
-                            metadata: ContentItemMetadata::tool(
-                                output.source_tool_namespace.map(Into::into),
-                            ),
-                        });
-                    }
-                    run.entries.push(entry);
-                }
+        run.status = HookRunStatus::Completed;
+        let result = result.and_then(|output| {
+            if !is_stop {
+                return Ok(None);
             }
-            Ok(_) => run.status = HookRunStatus::Completed,
+            let reason = stop_control::parse(&output.result.content, &mut run)?;
+            Ok(reason.map(|text| HookPromptFragment {
+                text,
+                hook_run_id: run.id.clone(),
+                metadata: ContentItemMetadata::tool(output.source_tool_namespace.map(Into::into)),
+            }))
+        });
+        let fragment = match result {
+            Ok(fragment) => fragment,
             Err(error) => {
-                let text = error.to_string();
-                let text = if text.trim().is_empty() {
-                    "Bundled cleanup hook failed.".to_string()
-                } else {
-                    text
-                };
-                if is_stop && handler.on_failure == HookFailurePolicy::Block {
-                    run.status = HookRunStatus::Blocked;
-                    fragment = Some(HookPromptFragment {
-                        text: text.clone(),
-                        hook_run_id: run.id.clone(),
-                        metadata: ContentItemMetadata::harness(),
-                    });
-                } else {
-                    run.status = HookRunStatus::Failed;
-                }
                 run.entries.push(HookOutputEntry {
                     kind: HookOutputEntryKind::Error,
-                    text,
+                    text: format!("{error:#}"),
                 });
+                if is_stop && handler.on_failure == HookFailurePolicy::Block {
+                    run.status = HookRunStatus::Blocked;
+                    let text = format!(
+                        "{:?} hook failed. This hook is configured to block continuation on failure.",
+                        handler.event_name
+                    );
+                    run.entries.push(HookOutputEntry {
+                        kind: HookOutputEntryKind::Feedback,
+                        text: text.clone(),
+                    });
+                    Some(HookPromptFragment {
+                        text,
+                        hook_run_id: run.id.clone(),
+                        metadata: ContentItemMetadata::harness(),
+                    })
+                } else {
+                    run.status = HookRunStatus::Failed;
+                    None
+                }
             }
-        }
+        };
         let event = HookCompletedEvent {
             turn_id: Some(turn_id.to_string()),
             run,
@@ -449,7 +448,12 @@ async fn run_local_cleanup_handlers(
         if event.run.status == HookRunStatus::Stopped {
             outcome.should_stop = true;
             if outcome.stop_reason.is_none() {
-                outcome.stop_reason = event.run.entries.first().map(|entry| entry.text.clone());
+                outcome.stop_reason = event
+                    .run
+                    .entries
+                    .iter()
+                    .find(|entry| entry.kind == HookOutputEntryKind::Stop)
+                    .map(|entry| entry.text.clone());
             }
         }
         outcome.hook_events.push(event);
@@ -457,54 +461,17 @@ async fn run_local_cleanup_handlers(
     }
     if outcome.should_stop {
         outcome.continuation_fragments.clear();
-    } else if let Some(fragment) = outcome.continuation_fragments.first() {
-        outcome.should_block = true;
-        outcome.block_reason = Some(fragment.text.clone());
+    } else {
+        for fragment in &mut outcome.continuation_fragments {
+            fragment.text = stop_control::preview(std::mem::take(&mut fragment.text)).await;
+        }
+        outcome.block_reason = outcome
+            .continuation_fragments
+            .first()
+            .map(|fragment| fragment.text.clone());
+        outcome.should_block = outcome.block_reason.is_some();
     }
     outcome
-}
-
-fn stop_control(content: &[Value]) -> (HookRunStatus, Option<HookOutputEntry>) {
-    let mut block_reason = None;
-    for control in content
-        .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-        .filter_map(|block| {
-            serde_json::from_str::<Map<String, Value>>(block.get("text")?.as_str()?).ok()
-        })
-    {
-        if control.get("continue").and_then(Value::as_bool) == Some(false) {
-            let entry = control
-                .get("stopReason")
-                .and_then(Value::as_str)
-                .map(|text| HookOutputEntry {
-                    kind: HookOutputEntryKind::Stop,
-                    text: text.to_string(),
-                });
-            return (HookRunStatus::Stopped, entry);
-        }
-        if control.get("decision").and_then(Value::as_str) == Some("block") {
-            block_reason.get_or_insert_with(|| {
-                control
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|reason| !reason.is_empty())
-                    .unwrap_or("Bundled cleanup hook blocked completion.")
-                    .to_string()
-            });
-        }
-    }
-    match block_reason {
-        Some(text) => (
-            HookRunStatus::Blocked,
-            Some(HookOutputEntry {
-                kind: HookOutputEntryKind::Feedback,
-                text,
-            }),
-        ),
-        None => (HookRunStatus::Completed, None),
-    }
 }
 
 async fn execute_cleanup_call(

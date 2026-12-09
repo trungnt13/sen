@@ -9,6 +9,7 @@ mod events;
 mod legacy_notify;
 mod mcp;
 mod registry;
+mod stop_control;
 mod types;
 
 use codex_config::HookEventsToml;
