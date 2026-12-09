@@ -5,8 +5,9 @@ use std::path::Path;
 use codex_protocol::ThreadId;
 
 use super::super::LocalThreadStore;
+use super::super::thread_history::FreshThreadTurnTracker;
 use super::super::thread_history::RolloutProjectionStep;
-use super::super::thread_history::apply_projection;
+use super::super::thread_history::apply_projection_with_tracker;
 use super::ProjectionRollout;
 use super::read_projection_batches;
 use crate::ThreadStoreError;
@@ -89,6 +90,7 @@ pub(super) async fn apply_batches(
     initial_ordinal: u64,
     mut receiver: tokio::sync::mpsc::Receiver<ProjectionMessage>,
 ) -> ThreadStoreResult<()> {
+    let mut fresh_turn_tracker = FreshThreadTurnTracker::for_start_offset(start_offset);
     // Receive before opening the transaction so a slow reader cannot hold the SQLite writer.
     while let Some(message) = receiver.recv().await {
         match message {
@@ -96,7 +98,7 @@ pub(super) async fn apply_batches(
                 projections,
                 next_offset,
             } => {
-                apply_projection(
+                apply_projection_with_tracker(
                     store,
                     thread_id,
                     Some(rollout_path),
@@ -104,6 +106,7 @@ pub(super) async fn apply_batches(
                     next_offset,
                     initial_ordinal,
                     projections,
+                    &mut fresh_turn_tracker,
                 )
                 .await?;
                 start_offset = next_offset;

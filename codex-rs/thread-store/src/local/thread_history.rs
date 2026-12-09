@@ -15,6 +15,7 @@ use crate::ThreadStoreResult;
 
 mod batch_items;
 mod page_segments;
+mod projection_batch;
 mod read;
 mod realtime;
 mod realtime_stream;
@@ -24,6 +25,11 @@ mod turn_lookup;
 pub(super) mod turn_sources;
 
 pub(super) use batch_items::list_full_items_for_turns;
+pub(super) use projection_batch::FreshThreadTurnTracker;
+use projection_batch::ITEM_INSERT_BATCH_SIZE;
+use projection_batch::PendingItemInsert;
+use projection_batch::flush_pending_items;
+use projection_batch::thread_item_type;
 pub(super) use read::list_items;
 pub(super) use read::list_turns;
 pub(super) use realtime::list_timeline;
@@ -129,6 +135,31 @@ pub(super) async fn apply_projection(
     initial_ordinal: u64,
     projections: Vec<RolloutProjectionStep>,
 ) -> ThreadStoreResult<()> {
+    let mut fresh_turn_tracker = FreshThreadTurnTracker::disabled();
+    apply_projection_with_tracker(
+        store,
+        thread_id,
+        rollout_path,
+        start_offset,
+        next_offset,
+        initial_ordinal,
+        projections,
+        &mut fresh_turn_tracker,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn apply_projection_with_tracker(
+    store: &LocalThreadStore,
+    thread_id: ThreadId,
+    rollout_path: Option<&Path>,
+    start_offset: u64,
+    next_offset: u64,
+    initial_ordinal: u64,
+    projections: Vec<RolloutProjectionStep>,
+    fresh_turn_tracker: &mut FreshThreadTurnTracker,
+) -> ThreadStoreResult<()> {
     let pool = store.thread_history_db().await?;
     // Write the projected rows and advance the JSONL offset and ordinal in one transaction. If
     // SQLite fails, it stays behind the durable rollout instead of claiming data it did not
@@ -187,11 +218,14 @@ WHERE thread_id = ?
     }
 
     let replaying = expected_offset > start_offset;
+    fresh_turn_tracker
+        .reconcile_checkpoint(projection_state.map(|(offset, _)| offset), start_offset);
     if replaying && expected_offset >= next_offset {
         return transaction.rollback().await.map_err(thread_history_error);
     }
 
     let mut next_ordinal = committed_ordinal;
+    let mut pending_items = Vec::with_capacity(ITEM_INSERT_BATCH_SIZE);
     for projection in projections {
         match projection {
             RolloutProjectionStep::Line(projection) => {
@@ -210,7 +244,9 @@ WHERE thread_id = ?
                 let line_start =
                     sqlite_integer(projection.start_byte_offset, "rollout byte offset")?;
                 verified &= projection.verifiable && verified_end == line_start;
-                verified_end = line_end;
+                if verified {
+                    verified_end = line_end;
+                }
                 apply_change_set(
                     &mut transaction,
                     thread_id.as_str(),
@@ -219,6 +255,8 @@ WHERE thread_id = ?
                     line_end,
                     projection.fallback_created_at_ms,
                     &projection.changes,
+                    &mut pending_items,
+                    fresh_turn_tracker,
                 )
                 .await?;
                 if verified && !projection.changes.is_empty() {
@@ -290,6 +328,7 @@ ON CONFLICT(thread_id, item_id) DO NOTHING
             }
         }
     }
+    flush_pending_items(&mut transaction, thread_id.as_str(), &mut pending_items).await?;
 
     sqlx::query(
         r#"
@@ -315,6 +354,13 @@ ON CONFLICT(thread_id) DO UPDATE SET
             coordination
                 .turn_change_notifications_stopped
                 .store(true, Ordering::Relaxed);
+            if verified_end > expected_offset && !changed.is_empty() {
+                sender(crate::TurnChange::Updated {
+                    rollout,
+                    range: expected_offset..verified_end,
+                    changes: changed,
+                });
+            }
         } else {
             sender(crate::TurnChange::Updated {
                 rollout,
@@ -387,6 +433,7 @@ pub(super) async fn delete_thread(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn apply_change_set(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     thread_id: &str,
@@ -395,6 +442,8 @@ async fn apply_change_set(
     rollout_end_byte_offset: i64,
     fallback_created_at_ms: Option<i64>,
     changes: &ThreadHistoryChangeSet,
+    pending_items: &mut Vec<PendingItemInsert>,
+    fresh_turn_tracker: &mut FreshThreadTurnTracker,
 ) -> ThreadStoreResult<()> {
     for turn in &changes.changed_turns {
         let turn_id = &turn.turn_id;
@@ -413,7 +462,7 @@ async fn apply_change_set(
         // The same turn can appear again as it moves from started to completed. Update its latest
         // status, error, and timestamps, but keep the rollout ordinal from the first record that
         // created it.
-        sqlx::query(
+        let turn_summaries = sqlx::query_as::<_, (Option<String>, Option<String>)>(
             r#"
 INSERT INTO thread_turns (
     thread_id,
@@ -441,6 +490,7 @@ ON CONFLICT(thread_id, turn_id) DO UPDATE SET
     duration_ms = excluded.duration_ms
 WHERE thread_turns.rollout_end_ordinal IS NULL
   AND thread_turns.status = 'inProgress'
+RETURNING first_user_item_id, final_agent_item_id
             "#,
         )
         .bind(thread_id)
@@ -456,14 +506,40 @@ WHERE thread_turns.rollout_end_ordinal IS NULL
         .bind(turn.started_at)
         .bind(turn.completed_at)
         .bind(turn.duration_ms)
-        .execute(&mut **transaction)
+        .fetch_optional(&mut **transaction)
         .await
         .map_err(thread_history_error)?;
 
         // Review turns can persist completed items before their turn lifecycle record. Fill the
         // summary IDs from those older item rows when the turn row finally arrives.
-        sqlx::query(
-            r#"
+        let needs_summary_backfill = match turn_summaries {
+            // Conflict ignored because the turn is already terminal.
+            None => false,
+            // Both summary IDs are populated and the tracked final answer is unambiguous.
+            Some((Some(_), Some(ref final_item_id)))
+                if fresh_turn_tracker
+                    .has_unique_final_answer(turn_id.as_str(), final_item_id.as_str()) =>
+            {
+                false
+            }
+            // Cold projection from byte 0 with no earlier items for this turn.
+            Some((None, None))
+                if matches!(turn.status, TurnStatus::InProgress)
+                    && fresh_turn_tracker.is_turn_known_item_free(turn_id.as_str()) =>
+            {
+                false
+            }
+            Some(_) => {
+                if matches!(turn.status, TurnStatus::InProgress) {
+                    fresh_turn_tracker.mark_turn_ambiguous(turn_id.as_str());
+                }
+                true
+            }
+        };
+        if needs_summary_backfill {
+            flush_pending_items(transaction, thread_id, pending_items).await?;
+            sqlx::query(
+                r#"
 UPDATE thread_turns
 SET
     first_user_item_id = COALESCE(
@@ -518,20 +594,21 @@ WHERE thread_id = ?
     rollout_end_ordinal = ?
     OR status = 'inProgress'
   )
-            "#,
-        )
-        .bind(thread_id)
-        .bind(turn_id.as_str())
-        .bind(thread_id)
-        .bind(turn_id.as_str())
-        .bind(thread_id)
-        .bind(turn_id.as_str())
-        .bind(thread_id)
-        .bind(turn_id.as_str())
-        .bind(rollout_ordinal)
-        .execute(&mut **transaction)
-        .await
-        .map_err(thread_history_error)?;
+                "#,
+            )
+            .bind(thread_id)
+            .bind(turn_id.as_str())
+            .bind(thread_id)
+            .bind(turn_id.as_str())
+            .bind(thread_id)
+            .bind(turn_id.as_str())
+            .bind(thread_id)
+            .bind(turn_id.as_str())
+            .bind(rollout_ordinal)
+            .execute(&mut **transaction)
+            .await
+            .map_err(thread_history_error)?;
+        }
     }
 
     for change in &changes.changed_items {
@@ -545,45 +622,24 @@ WHERE thread_id = ?
                     ),
                 })?;
         let item_id = item.id().to_string();
+        fresh_turn_tracker.record_item(change.turn_id.as_str(), item_id.as_str(), &item.payload);
         let item_json = serde_json::to_string(&item.payload).map_err(thread_history_error)?;
         // Completed items are immutable: local producers emit ItemCompleted exactly once per
         // item. Tolerate an unexpected duplicate defensively so it cannot poison materialization,
         // preserving the original creation ordinal and timestamp while updating its snapshot.
-        sqlx::query(
-            r#"
-INSERT INTO thread_items (
-    thread_id,
-    turn_id,
-    item_id,
-    rollout_ordinal,
-    updated_at_ordinal,
-    created_at_ms,
-    started_at_ms,
-    completed_at_ms,
-    item_type,
-    item_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, json_extract(?, '$.type'), ?)
-ON CONFLICT(thread_id, turn_id, item_id) DO UPDATE SET
-    updated_at_ordinal = excluded.updated_at_ordinal,
-    started_at_ms = COALESCE(thread_items.started_at_ms, excluded.started_at_ms),
-    completed_at_ms = COALESCE(thread_items.completed_at_ms, excluded.completed_at_ms),
-    item_type = excluded.item_type,
-    item_json = excluded.item_json
-            "#,
-        )
-        .bind(thread_id)
-        .bind(change.turn_id.as_str())
-        .bind(item_id.as_str())
-        .bind(rollout_ordinal)
-        .bind(rollout_ordinal)
-        .bind(created_at_ms)
-        .bind(item.started_at_ms)
-        .bind(item.completed_at_ms)
-        .bind(item_json.as_str())
-        .bind(item_json)
-        .execute(&mut **transaction)
-        .await
-        .map_err(thread_history_error)?;
+        pending_items.push(PendingItemInsert {
+            turn_id: change.turn_id.clone(),
+            item_id: item_id.clone(),
+            rollout_ordinal,
+            created_at_ms,
+            started_at_ms: item.started_at_ms,
+            completed_at_ms: item.completed_at_ms,
+            item_type: thread_item_type(&item.payload),
+            item_json,
+        });
+        if pending_items.len() >= ITEM_INSERT_BATCH_SIZE {
+            flush_pending_items(transaction, thread_id, pending_items).await?;
+        }
 
         // Keep summary item IDs on the turn row so reads do not need to scan every item in the
         // turn.
