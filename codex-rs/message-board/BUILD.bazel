@@ -5,7 +5,6 @@ exports_files(
     visibility = [
         "//codex-rs/app-server:__pkg__",
         "//codex-rs/core:__pkg__",
-        "//codex-rs/ext/guardian-v3:__pkg__",
     ],
 )
 

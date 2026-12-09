@@ -1429,7 +1429,6 @@ dependencies = [
  "codex-git-attribution",
  "codex-git-utils",
  "codex-goal-extension",
- "codex-guardian-v3",
  "codex-history-notes-extension",
  "codex-home",
  "codex-hooks",
@@ -2939,11 +2938,8 @@ dependencies = [
  "codex-context-fragments",
  "codex-history",
  "codex-protocol",
- "codex-protocol-test-support",
  "codex-thread-context-ids",
- "codex-thread-context-ids-test-support",
  "codex-utils-output-truncation",
- "pretty_assertions",
  "serde",
  "serde_json",
 ]
@@ -2952,58 +2948,22 @@ dependencies = [
 name = "codex-guardian-reviewer"
 version = "0.176.1-alpha.44"
 dependencies = [
- "anyhow",
- "codex-analytics",
  "codex-context-fragments",
  "codex-extension-api",
- "codex-features",
- "codex-feedback",
  "codex-file-system",
  "codex-guardian-context",
  "codex-history",
  "codex-mcp",
- "codex-models-manager",
- "codex-otel",
  "codex-prompts",
  "codex-protocol",
- "codex-protocol-test-support",
  "codex-rmcp-client",
- "codex-shell-command",
  "codex-thread-context-ids",
  "codex-utils-output-truncation",
  "codex-utils-path-uri",
- "codex-utils-string",
- "opentelemetry",
- "opentelemetry_sdk",
- "pretty_assertions",
- "rand 0.9.3",
  "rmcp",
  "serde",
  "serde_json",
- "test-case",
  "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "codex-guardian-v2"
-version = "0.176.1-alpha.44"
-dependencies = [
- "codex-core",
- "codex-extension-api",
- "codex-login",
-]
-
-[[package]]
-name = "codex-guardian-v3"
-version = "0.176.1-alpha.44"
-dependencies = [
- "codex-core",
- "codex-extension-api",
- "codex-message-board",
- "codex-protocol",
- "codex-state",
 ]
 
 [[package]]

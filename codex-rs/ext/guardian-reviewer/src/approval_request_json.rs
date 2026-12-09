@@ -237,16 +237,3 @@ pub fn guardian_approval_request_to_json(
     }
     Ok(value)
 }
-
-pub fn format_guardian_action_pretty(
-    action: &GuardianApprovalRequest,
-) -> serde_json::Result<String> {
-    let mut value =
-        codex_guardian_context::action_for_review(guardian_approval_request_to_json(action)?);
-    value.sort_all_objects();
-    serde_json::to_string_pretty(&value)
-}
-
-#[cfg(test)]
-#[path = "approval_request_json_tests.rs"]
-mod tests;

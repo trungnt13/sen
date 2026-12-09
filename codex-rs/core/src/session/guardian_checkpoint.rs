@@ -56,7 +56,3 @@ impl Session {
         items
     }
 }
-
-#[cfg(test)]
-#[path = "guardian_checkpoint_tests.rs"]
-mod tests;

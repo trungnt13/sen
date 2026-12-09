@@ -350,7 +350,6 @@ impl StepContext {
 
 #[path = "dynamic_tools_tests.rs"]
 mod dynamic_tools_tests;
-mod guardian_tests;
 
 fn user_message(text: &str) -> ResponseItem {
     ResponseItem::Message {

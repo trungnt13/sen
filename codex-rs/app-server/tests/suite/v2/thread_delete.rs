@@ -24,9 +24,14 @@ use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_core::find_thread_path_by_id_str;
 use codex_features::Feature;
-use codex_guardian_v3::local_board_options as guardian_board_options;
 use codex_message_board::LocalBoardOptions;
 use codex_message_board::configure_local_board;
+
+fn guardian_board_options() -> LocalBoardOptions {
+    LocalBoardOptions {
+        storage_namespace: "guardian".into(),
+    }
+}
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::HistoryPosition;
 use codex_state::DirectionalThreadSpawnEdgeStatus;

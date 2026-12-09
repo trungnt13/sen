@@ -28,7 +28,3 @@ pub fn prompt_cache_key_override_for_review_session(
     let parent_thread_id = parent_thread_id?;
     Some(format!("guardian:{parent_thread_id}"))
 }
-
-#[cfg(test)]
-#[path = "session_tests.rs"]
-mod tests;
