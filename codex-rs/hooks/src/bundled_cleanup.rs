@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
+use codex_config::HookFailurePolicy;
 use codex_config::HookHandlerConfig;
 use codex_plugin::ExecutorPluginHookSource;
 use codex_plugin::PluginHookSource;
@@ -62,6 +63,9 @@ impl AsyncCleanupTasks {
     {
         let permits = Arc::clone(&self.permits);
         let mut tasks = self.tasks.lock().await;
+        if self.permits.is_closed() {
+            return;
+        }
         while tasks.try_join_next().is_some() {}
         tasks.spawn(async move {
             let Ok(_permit) = permits.acquire_owned().await else {
@@ -73,6 +77,7 @@ impl AsyncCleanupTasks {
 
     pub(crate) async fn shutdown(&self) {
         let mut tasks = self.tasks.lock().await;
+        self.permits.close();
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
@@ -86,6 +91,7 @@ pub(crate) struct BundledCleanupHandler {
     pub(crate) tool: String,
     pub(crate) input: Map<String, Value>,
     pub(crate) timeout_sec: u64,
+    pub(crate) on_failure: HookFailurePolicy,
     pub(crate) status_message: Option<String>,
     pub(crate) source_path: LegacyAppPathString,
     pub(crate) display_order: i64,
@@ -123,6 +129,7 @@ pub(crate) fn collect_local_cleanup_handlers(
                         input,
                         timeout_sec,
                         status_message,
+                        on_failure,
                         ..
                     } = handler
                     else {
@@ -144,6 +151,7 @@ pub(crate) fn collect_local_cleanup_handlers(
                         tool,
                         input,
                         timeout_sec,
+                        on_failure: on_failure.unwrap_or_default(),
                         status_message,
                         source_path: LegacyAppPathString::from(source.source_path.clone()),
                         display_order,
@@ -228,6 +236,7 @@ pub(crate) fn replace_executor_cleanup_handlers(
                 tool,
                 input,
                 timeout_sec: timeout_sec.unwrap_or(5).max(1),
+                on_failure: HookFailurePolicy::Continue,
                 status_message,
                 source_path: LegacyAppPathString::from(source.manifest_path.clone()),
                 display_order,
@@ -284,7 +293,7 @@ pub(crate) async fn run_stop(
     }
 
     let hook_event = stop_event_json(&request);
-    let hook_events = dispatch_cleanup_handlers(
+    let (hook_events, block_reason) = dispatch_cleanup_handlers(
         matched,
         mcp_executor,
         async_tasks,
@@ -293,8 +302,11 @@ pub(crate) async fn run_stop(
         Some(request.turn_id),
     )
     .await;
+    let should_block = block_reason.is_some();
     StopOutcome {
         hook_events,
+        should_block,
+        block_reason,
         ..StopOutcome::default()
     }
 }
@@ -315,7 +327,7 @@ pub(crate) async fn run_interrupt(
     }
 
     let hook_event = interrupt_event_json(&request);
-    let hook_events = dispatch_cleanup_handlers(
+    let (hook_events, _block_reason) = dispatch_cleanup_handlers(
         matched,
         mcp_executor,
         async_tasks,
@@ -334,7 +346,7 @@ async fn dispatch_cleanup_handlers(
     hook_event: &Value,
     request_metadata: Option<&Map<String, Value>>,
     turn_id: Option<String>,
-) -> Vec<HookCompletedEvent> {
+) -> (Vec<HookCompletedEvent>, Option<String>) {
     let mut local_handlers = Vec::new();
     for handler in matched {
         if handler.executor_scoped {
@@ -387,7 +399,15 @@ async fn dispatch_cleanup_handlers(
                     }],
                 ),
             };
-            HookCompletedEvent {
+            let blocking_error = (status == HookRunStatus::Failed
+                && handler.on_failure == HookFailurePolicy::Block)
+                .then(|| {
+                    entries
+                        .first()
+                        .map(|entry| entry.text.clone())
+                        .unwrap_or_else(|| "bundled cleanup hook failed".to_string())
+                });
+            let event = HookCompletedEvent {
                 turn_id,
                 run: HookRunSummary {
                     builtin: true,
@@ -406,11 +426,21 @@ async fn dispatch_cleanup_handlers(
                     duration_ms: Some(duration_ms),
                     entries,
                 },
-            }
+            };
+            (event, blocking_error)
         }
     });
 
-    join_all(futures).await
+    let results = join_all(futures).await;
+    let mut hook_events = Vec::with_capacity(results.len());
+    let mut block_reason = None;
+    for (event, blocking_error) in results {
+        hook_events.push(event);
+        if block_reason.is_none() {
+            block_reason = blocking_error;
+        }
+    }
+    (hook_events, block_reason)
 }
 
 async fn execute_cleanup_call(

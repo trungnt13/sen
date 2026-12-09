@@ -186,14 +186,6 @@ mod host_turn_admission;
 #[path = "scenarios_partial_answers.rs"]
 mod partial_answers;
 
-
-
-
-
-
-
-
-
 #[path = "scenarios_indirect_namespace_prefixes.rs"]
 mod indirect_namespace_prefixes;
 
@@ -205,12 +197,6 @@ mod mcp_ema;
 
 #[path = "scenarios_mcp_sharing.rs"]
 mod mcp_sharing;
-
-
-#[cfg(not(target_os = "windows"))]
-
-#[cfg(not(target_os = "windows"))]
-
 
 #[path = "scenarios_preparation.rs"]
 mod preparation;
