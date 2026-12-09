@@ -1329,27 +1329,17 @@ version = "0.176.1-alpha.44"
 dependencies = [
  "codex-app-server-protocol",
  "codex-features",
- "codex-git-utils",
- "codex-http-client",
  "codex-login",
  "codex-model-provider",
- "codex-model-provider-info",
  "codex-plugin",
  "codex-plugin-archive-verification",
  "codex-protocol",
  "codex-runtime-agent-instance",
  "codex-state",
- "codex-utils-absolute-path",
  "codex-utils-path-uri",
  "http",
- "os_info",
- "pretty_assertions",
  "serde",
  "serde_json",
- "sha1 0.10.6",
- "tokio",
- "tracing",
- "wiremock",
 ]
 
 [[package]]
@@ -2294,7 +2284,6 @@ dependencies = [
  "codex-skills",
  "codex-skills-extension",
  "codex-state",
- "codex-statsig",
  "codex-terminal-detection",
  "codex-test-binary-support",
  "codex-thread-context-ids",
@@ -4198,16 +4187,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-statsig"
-version = "0.176.1-alpha.44"
-dependencies = [
- "codex-backend-client",
- "codex-http-client",
- "codex-model-provider",
- "serde_json",
-]
-
-[[package]]
 name = "codex-terminal-detection"
 version = "0.176.1-alpha.44"
 dependencies = [
@@ -4357,7 +4336,6 @@ dependencies = [
  "codex-shell-command",
  "codex-skills",
  "codex-state",
- "codex-statsig",
  "codex-terminal-detection",
  "codex-tools",
  "codex-uds",

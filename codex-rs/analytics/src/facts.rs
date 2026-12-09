@@ -1,15 +1,3 @@
-use crate::events::AppServerRpcTransport;
-use crate::events::CodexRuntimeMetadata;
-use crate::events::GuardianReviewEventParams;
-use crate::guardian_v2::GuardianV2Event;
-use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::ClientResponsePayload;
-use codex_app_server_protocol::InitializeParams;
-use codex_app_server_protocol::JSONRPCErrorError;
-use codex_app_server_protocol::RequestId;
-use codex_app_server_protocol::ServerNotification;
-use codex_app_server_protocol::ServerRequest;
-use codex_app_server_protocol::ServerResponse;
 use codex_plugin::PluginTelemetryMetadata;
 use codex_plugin_archive_verification::PluginInstallTelemetry;
 use codex_protocol::config_types::ApprovalsReviewer;
@@ -34,7 +22,6 @@ use codex_protocol::protocol::SkillScope;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TokenUsage;
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_utils_path_uri::PathUri;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -544,114 +531,6 @@ pub struct CodexGoalEvent {
     pub has_token_budget: bool,
     pub cumulative_tokens_accounted: Option<i64>,
     pub cumulative_time_accounted_seconds: Option<i64>,
-}
-
-#[allow(dead_code)]
-pub(crate) enum AnalyticsFact {
-    Initialize {
-        connection_id: u64,
-        params: InitializeParams,
-        product_client_id: String,
-        runtime: CodexRuntimeMetadata,
-        rpc_transport: AppServerRpcTransport,
-    },
-    ClientRequest {
-        connection_id: u64,
-        request_id: RequestId,
-        request: Box<ClientRequest>,
-    },
-    ExplicitClientInterruptRequest {
-        connection_id: u64,
-        request_id: RequestId,
-        turn_id: String,
-        requested_at_ms: u64,
-    },
-    ClientResponse {
-        connection_id: u64,
-        request_id: RequestId,
-        response: Box<ClientResponsePayload>,
-        thread_originator: Option<String>,
-    },
-    ErrorResponse {
-        connection_id: u64,
-        request_id: RequestId,
-        error: JSONRPCErrorError,
-        error_type: Option<AnalyticsJsonRpcError>,
-    },
-    ServerRequest {
-        connection_id: u64,
-        request: Box<ServerRequest>,
-    },
-    ServerResponse {
-        completed_at_ms: u64,
-        response: Box<ServerResponse>,
-    },
-    EffectivePermissionsApprovalResponse {
-        completed_at_ms: u64,
-        request_id: RequestId,
-        response: Box<RequestPermissionsResponse>,
-    },
-    ServerRequestAborted {
-        completed_at_ms: u64,
-        request_id: RequestId,
-    },
-    RealtimeHandoffRequested {
-        thread_id: String,
-    },
-    RealtimeSessionStarted {
-        thread_id: String,
-        realtime_session_id: Option<String>,
-        started_at: u64,
-    },
-    RealtimeSessionUpdated {
-        thread_id: String,
-        realtime_session_id: String,
-    },
-    RealtimeSessionClosed {
-        thread_id: String,
-        closed_at: u64,
-    },
-    Notification(Box<ServerNotification>),
-    // Facts that do not naturally exist on the app-server protocol surface, or
-    // would require non-trivial protocol reshaping on this branch.
-    Custom(CustomAnalyticsFact),
-}
-
-pub(crate) enum CustomAnalyticsFact {
-    ArtifactOperation(ArtifactOperationInput),
-    CodeModeToolCall(CodeModeToolCallFact),
-    ControlToolCall(ControlToolCallFact),
-    SubAgentThreadStarted(SubAgentThreadStartedInput),
-    Compaction(Box<CodexCompactionEvent>),
-    Goal(Box<CodexGoalEvent>),
-    ThreadHintStatus(Box<crate::thread_hint::ThreadHintStatusEvent>),
-    McpRuntimeRefresh(Box<crate::mcp_runtime_refresh::McpRuntimeRefreshEvent>),
-    GuardianReview(Box<GuardianReviewEventParams>),
-    GuardianV2(Box<GuardianV2Event>),
-    TurnResolvedConfig(Box<TurnResolvedConfigFact>),
-    TurnTokenUsage(Box<TurnTokenUsageFact>),
-    TurnProfile(Box<TurnProfileFact>),
-    TurnCodexError(Box<TurnCodexErrorFact>),
-    AcceptedUserInput {
-        turn_id: String,
-        used_dictation: Option<bool>,
-    },
-    ImagePreparation(Box<ImagePreparationFact>),
-    SkillInvoked(SkillInvokedInput),
-    AppMentioned(AppMentionedInput),
-    AppUsed(AppUsedInput),
-    McpToolCallElicitation(McpToolCallElicitation),
-    HookRun(HookRunInput),
-    PluginUsed(PluginUsedInput),
-    PluginInstallRequested(PluginInstallRequestedInput),
-    PluginStateChanged(PluginStateChangedInput),
-    PluginInstallFailed(PluginInstallFailedInput),
-    PluginMeasurements(PluginMeasurementsInput),
-}
-
-pub(crate) struct ArtifactOperationInput {
-    pub tracking: TrackEventsContext,
-    pub operation: ArtifactOperation,
 }
 
 #[derive(Clone, Debug, PartialEq)]

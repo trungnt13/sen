@@ -75,7 +75,6 @@ codex-sandboxing = { workspace = true }
 codex-skills = { workspace = true }
 codex-skills-extension = { workspace = true }
 codex-state = { workspace = true }
-codex-statsig = { workspace = true }
 codex-terminal-detection = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-tool-call-id = { workspace = true }
@@ -144,7 +143,6 @@ uuid = { workspace = true, features = ["serde", "v4", "v5", "v7"] }
 which = { workspace = true }
 
 [dev-dependencies]
-codex-analytics = { workspace = true, features = ["analytics-export"] }
 codex-app-server = { workspace = true }
 codex-thread-context-ids-test-support = { workspace = true }
 codex-backend-client = { workspace = true }

@@ -926,14 +926,11 @@ impl ChatWidget {
             }
             SlashCommand::Usage => {
                 if self.ensure_usage_command_available() {
-                    match crate::analytics::TokenActivityView::parse(trimmed) {
-                        Some(view) => self
-                            .app_event_tx
-                            .send(AppEvent::OpenAnalytics { view: Some(view) }),
-                        None => self.add_error_message(
-                            "Usage: /usage [daily|weekly|cumulative]".to_string(),
-                        ),
-                    }
+                    let _ = trimmed;
+                    self.add_info_message(
+                        "Usage analytics dashboard is not available in SEN. Run /usage to manage usage limit resets.".to_string(),
+                        /*hint*/ None,
+                    );
                 }
             }
             SlashCommand::Voice => match trimmed.to_ascii_lowercase().as_str() {

@@ -256,10 +256,6 @@ impl App {
                 self.history_line_wrap_policy(),
             );
         }
-        if let Some(Overlay::Analytics(mut view)) = self.overlay.take() {
-            view.cancel_loads();
-            self.retained_analytics = Some(view);
-        }
         self.backtrack.overlay_preview_active = false;
         tui.frame_requester().schedule_frame();
         if was_backtrack {
