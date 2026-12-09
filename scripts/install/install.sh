@@ -9,8 +9,9 @@ release_api="https://api.github.com/repositories/1311776648/releases"
 
 voice_root="codex-resources/voice"
 voice_dirs="$voice_root $voice_root/bin $voice_root/lib $voice_root/lib/gstreamer-1.0 $voice_root/licenses"
-voice_files="bin/codex-voice-host manifest.json runtime.json NOTICE.md sources.json
-licenses/LGPL-2.1.txt licenses/Opus.txt licenses/PCRE2.md licenses/libffi.txt
+# macOS awk rejects literal newlines in values passed with -v.
+voice_files="bin/codex-voice-host manifest.json runtime.json NOTICE.md sources.json \
+licenses/LGPL-2.1.txt licenses/Opus.txt licenses/PCRE2.md licenses/libffi.txt \
 licenses/proxy-libintl.txt licenses/sljit.txt licenses/zlib.txt"
 package_layout_receipt=".asm-package-layout"
 
