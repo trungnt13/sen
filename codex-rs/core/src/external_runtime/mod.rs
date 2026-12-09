@@ -452,6 +452,11 @@ async fn run_conversation(
             input::filter_page_context(input, page_context, history.raw_items());
         }
         let mut lease = RuntimeLease::take(&session.external_runtime)?;
+        if let Some(runtime) = lease.runtime.as_mut() {
+            cursor::finalize_before_prompt(session, turn, runtime, cancellation)
+                .await
+                .map_err(NativePromptRejected)?;
+        }
         if let Some(runtime) = lease.runtime.as_mut()
             && runtime.foreground_idle
             && !runtime.checkpoint.in_flight

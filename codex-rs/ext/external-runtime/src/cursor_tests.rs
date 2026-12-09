@@ -30,6 +30,7 @@ for line in sys.stdin:
             system_instructions: String::new(),
             bridge_directory: directory.path().to_owned(),
             store_directory: None,
+            restart_after_transport_error: false,
             resume: None,
         },
         /*api_key*/ "not-a-real-key",

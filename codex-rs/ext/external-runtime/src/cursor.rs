@@ -25,6 +25,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const SETUP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
+const FINALIZATION_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
 
 pub struct CursorOptions {
     pub model: String,
@@ -32,6 +33,7 @@ pub struct CursorOptions {
     pub system_instructions: String,
     pub bridge_directory: PathBuf,
     pub store_directory: Option<PathBuf>,
+    pub restart_after_transport_error: bool,
     pub resume: Option<CursorResume>,
 }
 
@@ -77,7 +79,15 @@ pub struct CursorRuntime {
     process: ExternalProcess,
     ready: Ready,
     durable: bool,
+    restart_after_transport_error: bool,
     usable: bool,
+    finalizing_run: Option<String>,
+}
+
+/// Disposition of the native run after its answer closed the SEN turn.
+pub enum CursorFinalization {
+    Finished { checkpoint: String },
+    RestartRequired,
 }
 
 struct Ready {
@@ -180,7 +190,9 @@ impl CursorRuntime {
                 process,
                 ready,
                 durable,
+                restart_after_transport_error: options.restart_after_transport_error,
                 usable: true,
+                finalizing_run: None,
             }),
             Err(error) => {
                 process.kill().await;
@@ -290,6 +302,10 @@ impl CursorRuntime {
         }
         .await;
         let outcome = match running {
+            Ok(Some(result)) if result["type"] == "turn_ended" => {
+                self.finalizing_run = run_id;
+                Ok(turn_outcome(result, /*interrupted*/ false))
+            }
             Ok(Some(result)) => {
                 self.usable = true;
                 Ok(turn_outcome(result, /*interrupted*/ false))
@@ -336,6 +352,56 @@ impl CursorRuntime {
         outcome
     }
 
+    pub fn is_finalizing(&self) -> bool {
+        self.finalizing_run.is_some()
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub async fn finalize_previous(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<CursorFinalization> {
+        ensure!(self.is_finalizing(), "there is no Cursor turn to finalize");
+        let mut run_id = self.finalizing_run.clone();
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("Cursor follow-up interrupted before submission"),
+            result = timeout(FINALIZATION_TIMEOUT, read_result(&mut self.process, /*events*/ None, self.durable, &mut run_id)) => result,
+        };
+        match result {
+            Ok(Ok(result)) if result["status"] == "finished" => {
+                let checkpoint = result["checkpoint"]
+                    .as_str()
+                    .context("Cursor SDK did not confirm the previous checkpoint")?
+                    .to_owned();
+                self.finalizing_run = None;
+                self.usable = true;
+                return Ok(CursorFinalization::Finished { checkpoint });
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "Cursor finalization failed"),
+            Err(_) => {
+                tracing::warn!("Cursor finalization timed out while a follow-up was waiting");
+                // Give the SDK a chance to persist cancellation before terminating its process.
+                let _ = timeout(STOP_TIMEOUT, async {
+                    self.process.write_frame(json!({"type": "cancel"})).await?;
+                    read_result(
+                        &mut self.process,
+                        /*events*/ None,
+                        self.durable,
+                        &mut run_id,
+                    )
+                    .await
+                })
+                .await;
+            }
+        }
+        self.shutdown()
+            .await
+            .context("Cursor finalization cleanup is uncertain; the new message was not sent")?;
+        Ok(CursorFinalization::RestartRequired)
+    }
+
     #[tracing::instrument(skip_all)]
     async fn stop_after_failure(
         &mut self,
@@ -354,7 +420,8 @@ impl CursorRuntime {
         } else {
             None
         };
-        let replay = self.durable && (closed_by_helper || cursor_transport_failed(&error));
+        let replay = self.restart_after_transport_error
+            && (closed_by_helper || cursor_transport_failed(&error));
         // A failed submission may leave an incomplete line; cancel is not reliable.
         match (status, self.process.terminate().await) {
             (_, Ok(())) if replay && !cancel.is_cancelled() => {
@@ -522,6 +589,18 @@ async fn read_result(
             }
             Some("assistant_end" | "thinking_end") => {}
             Some("assistant_delta" | "thinking_delta") if frame["text"].is_string() => {}
+            Some("turn_ended") => {
+                ensure!(
+                    run_id
+                        .as_deref()
+                        .is_some_and(|id| frame["uuid"].as_str() == Some(id)),
+                    "Cursor SDK did not confirm which turn ended"
+                );
+                if checkpoint_required && events.is_some() {
+                    return Ok(frame);
+                }
+                continue;
+            }
             Some("result") => match frame["status"].as_str() {
                 Some("finished") => {
                     ensure!(

@@ -20,6 +20,7 @@ pub use claude_owner::ClaudeContinuation;
 pub use claude_owner::ClaudeRuntime;
 pub use claude_steering::ClaudeSteering;
 pub use cursor::CursorEffortRejected;
+pub use cursor::CursorFinalization;
 pub use cursor::CursorOptions;
 pub use cursor::CursorReplay;
 pub use cursor::CursorResume;

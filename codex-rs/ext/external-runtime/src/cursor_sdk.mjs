@@ -118,7 +118,7 @@ async function toolDefinitions(activeTurn) {
       description,
       inputSchema,
       async execute(args) {
-        if (active !== activeTurn || activeTurn.cancelled) {
+        if (active !== activeTurn || activeTurn.cancelled || activeTurn.ended) {
           throw new Error("No active ASM tool turn.");
         }
         if (durableSession?.storeFailed) {
@@ -565,6 +565,7 @@ async function prompt(frame, turn) {
       model: selection,
       local: { customTools },
       onDelta({ update }) {
+        if (turn.ended) return;
         if (update.type === "text-delta" && update.text) {
           emit({ type: "assistant_delta", text: update.text });
           displayedText = true;
@@ -574,14 +575,18 @@ async function prompt(frame, turn) {
           emit({ type: "thinking_end" });
         } else if (update.type === "tool-call-started") {
           emit({ type: "assistant_end" });
+        } else if (update.type === "turn-ended") {
+          turn.ended = { type: "turn_ended", usage: update.usage, receivedMailBatches: turn.receivedMailBatches };
+          if (turn.run) emit({ ...turn.ended, uuid: turn.run.id });
         }
       },
     });
     emit({ type: "run_started", runId: run.id });
     turn.run = run;
+    if (turn.ended) emit({ ...turn.ended, uuid: run.id });
     if (turn.cancelled) await run.cancel();
     const result = await run.wait();
-    if (!displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
+    if (!turn.ended && !displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
       receivedMailBatches: turn.receivedMailBatches,
       code: result.status === "error" ? errorCode(result.error) : undefined };

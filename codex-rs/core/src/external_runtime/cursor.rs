@@ -1,6 +1,8 @@
 //! Projects Cursor SDK text and reasoning into the ASM transcript.
 
 use super::ExternalSession;
+use super::Linkage;
+use super::RuntimeProcess;
 use super::SessionStart;
 use super::events::MessageStream;
 use super::events::complete_message;
@@ -9,6 +11,7 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::ClaudeSessionKind;
+use codex_external_runtime::CursorFinalization;
 use codex_external_runtime::CursorReplay;
 use codex_protocol::ResponseItemId;
 use codex_protocol::items::ReasoningItem;
@@ -53,22 +56,62 @@ pub(super) async fn prepare_replay(
     match replay {
         CursorReplay::Warm => {}
         CursorReplay::RestartHelper => {
-            runtime.runtime = ExternalSession::spawn_runtime(
-                &runtime.bridge,
-                session.get_prompt_base_instructions().await.text,
-                ClaudeSessionKind::Chat,
-                Arc::clone(&session.external_runtime.queued_input_count),
-                &runtime.checkpoint,
-                SessionStart::Resume {
-                    id: runtime.checkpoint.session_id.clone(),
-                },
-                Some(&runtime.checkpoint_path),
-            )
-            .or_cancel(cancellation)
-            .await
-            .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))??;
+            restart_helper(session, runtime, cancellation).await?;
         }
     }
+    Ok(())
+}
+
+#[tracing::instrument(skip_all)]
+pub(super) async fn finalize_before_prompt(
+    session: &Session,
+    turn: &TurnContext,
+    runtime: &mut ExternalSession,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<()> {
+    let RuntimeProcess::Cursor(process) = &mut runtime.runtime else {
+        return Ok(());
+    };
+    if !process.is_finalizing() {
+        return Ok(());
+    }
+    match process.finalize_previous(cancellation).await? {
+        CursorFinalization::Finished { checkpoint } => {
+            runtime.checkpoint.cursor_checkpoint = Some(checkpoint);
+            super::save_reconciled_checkpoint(
+                runtime, /*generation*/ None, /*successful*/ true,
+            )?;
+        }
+        CursorFinalization::RestartRequired => {
+            session.send_event(turn, EventMsg::Warning(WarningEvent {
+                message: "Cursor did not confirm the previous turn was saved. Its answer remains in the chat. SEN stopped the old run and will recover the saved Cursor state without resending the previous prompt.".to_owned(),
+            })).await;
+            restart_helper(session, runtime, cancellation).await?;
+        }
+    }
+    Ok(())
+}
+
+#[tracing::instrument(skip_all)]
+async fn restart_helper(
+    session: &Session,
+    runtime: &mut ExternalSession,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<()> {
+    runtime.runtime = ExternalSession::spawn_runtime(
+        &runtime.bridge,
+        session.get_prompt_base_instructions().await.text,
+        ClaudeSessionKind::Chat,
+        Arc::clone(&session.external_runtime.queued_input_count),
+        &runtime.checkpoint,
+        SessionStart::Resume {
+            id: runtime.checkpoint.session_id.clone(),
+        },
+        matches!(runtime.linkage, Linkage::Saved).then_some(runtime.checkpoint_path.as_path()),
+    )
+    .or_cancel(cancellation)
+    .await
+    .map_err(|_| anyhow::anyhow!("Cursor recovery cancelled"))??;
     Ok(())
 }
 

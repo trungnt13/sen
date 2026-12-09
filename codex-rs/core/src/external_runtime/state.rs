@@ -249,19 +249,17 @@ impl ExternalSession {
             return AgyRuntime::spawn(options).await.map(RuntimeProcess::Agy);
         }
         if runtime == NativeRuntime::CursorAgent {
-            let store_directory = saved_checkpoint_path.map(cursor_resume::store_directory);
+            let store_directory = saved_checkpoint_path.map_or_else(
+                || bridge.directory().join("cursor-store"),
+                cursor_resume::store_directory,
+            );
             let resume = match session {
                 SessionStart::New { .. } => {
-                    if let Some(directory) = &store_directory {
-                        cursor_resume::create_directory(directory)?;
-                    }
+                    cursor_resume::create_directory(&store_directory)?;
                     None
                 }
                 SessionStart::Resume { .. } => {
-                    let directory = store_directory
-                        .as_deref()
-                        .context(cursor_resume::RESUME_STATE_UNAVAILABLE)?;
-                    cursor_resume::check_directory(directory)?;
+                    cursor_resume::check_directory(&store_directory)?;
                     Some(cursor_resume::reference(checkpoint)?)
                 }
             };
@@ -270,7 +268,8 @@ impl ExternalSession {
                 effort: checkpoint.effort.clone(),
                 system_instructions,
                 bridge_directory: bridge.directory().to_owned(),
-                store_directory,
+                store_directory: Some(store_directory),
+                restart_after_transport_error: saved_checkpoint_path.is_some(),
                 resume,
             })
             .await?;
