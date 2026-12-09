@@ -8777,7 +8777,7 @@
       "description": "Optional policy instructions for the guardian auto-reviewer."
     },
     "background_terminal_max_timeout": {
-      "description": "Maximum poll window for background terminal output (`write_stdin`), in milliseconds. Default: `300000` (5 minutes).",
+      "description": "Maximum poll window for background terminal output (`write_stdin`), in milliseconds. Default: `1800000` (30 minutes).",
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"
