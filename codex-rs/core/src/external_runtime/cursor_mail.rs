@@ -17,9 +17,9 @@ use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use tokio::sync::Mutex;
 
 pub(crate) struct NativeMailbox {
     runtime: NativeRuntime,
@@ -60,6 +60,7 @@ impl NativeMailbox {
         session: &Arc<Session>,
         turn: &Arc<TurnContext>,
         body: &mut Value,
+        steer: Option<u64>,
     ) -> anyhow::Result<()> {
         let state = session
             .input_queue
@@ -69,30 +70,30 @@ impl NativeMailbox {
         let content = body["content"]
             .as_array_mut()
             .context("Missing ASM tool result content")?;
-        let start = {
-            let progress = self
-                .progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            ensure!(
-                progress.batches == 0 || progress.input_prefix.is_some(),
-                "Native mailbox delivery is uncertain"
-            );
-            progress.input_count
+        let mut progress = self.progress.lock().await;
+        ensure!(
+            progress.batches == 0 || progress.input_prefix.is_some(),
+            "Native mailbox delivery is uncertain"
+        );
+        let start = progress.input_count;
+        let pending = if let Some(order) = steer {
+            vec![
+                state
+                    .lock()
+                    .await
+                    .pending_input
+                    .take_text_steer(order)
+                    .context("Cursor steer no longer owns the queue head")?,
+            ]
+        } else {
+            session.input_queue.take_current_turn_mail(&state).await
         };
-        let pending = session.input_queue.take_current_turn_mail(&state).await;
         if pending.is_empty() {
             content.push(json!({"type":"text","text":"No mail is available for this callback. End the current response to receive any deferred input; do not wait again for it."}));
             return Ok(());
         }
-        {
-            let mut progress = self
-                .progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            progress.batches += 1;
-            progress.input_prefix = None;
-        }
+        progress.batches += u64::from(steer.is_none());
+        progress.input_prefix = None;
         let mut pending = materialize_native_inputs(session, turn, pending);
         if input::prepare_input(&mut pending)? > 0 {
             session
@@ -128,10 +129,6 @@ impl NativeMailbox {
             content.push(json!({"type":"text","text":text}));
         }
         let prefix = input_prefix(&messages)?;
-        let mut progress = self
-            .progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         progress.input_count = messages.len();
         progress.input_prefix = Some(prefix);
         if self.runtime == NativeRuntime::CursorAgent {
@@ -140,15 +137,12 @@ impl NativeMailbox {
         Ok(())
     }
 
-    pub(super) fn confirm(
+    pub(super) async fn confirm(
         &self,
         result: &Value,
         checkpoint: &mut Checkpoint,
     ) -> anyhow::Result<()> {
-        let progress = self
-            .progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let progress = self.progress.lock().await;
         if self.runtime == NativeRuntime::CursorAgent {
             ensure!(
                 result["receivedMailBatches"].as_u64().unwrap_or_default() == progress.batches,

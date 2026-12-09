@@ -1120,6 +1120,27 @@ impl Session {
     ) -> Result<(String, String), NotSubmittedReason> {
         let mut active = loop {
             let active = self.active_turn.lock().await;
+            if expected_turn_id.is_none()
+                && let Some(turn) = active.as_ref().filter(|turn| turn.task.is_none())
+                && self
+                    .state
+                    .lock()
+                    .await
+                    .session_configuration
+                    .step_settings
+                    .collaboration_mode
+                    .model()
+                    .starts_with("cursor-agent/")
+                && (turn.finishing.is_some()
+                    || !turn.turn_state.lock().await.pending_input.is_empty())
+            {
+                let finished = self.external_runtime.turn_finished.notified();
+                drop(active);
+                tokio::select! {
+                    () = finished => continue,
+                    () = self.services.local_agent_runtime.shutdown.cancelled() => return Err(NotSubmittedReason::ServerDraining),
+                }
+            }
             let Some(interrupt) = active
                 .as_ref()
                 .and_then(|turn| turn.sampling_interrupt.as_ref())

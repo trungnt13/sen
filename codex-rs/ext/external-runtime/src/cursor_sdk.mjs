@@ -357,6 +357,7 @@ async function init(frame) {
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
   const resume = frame.resume;
+  frame.storeDirectory ??= frame.bridgeDirectory;
   if (resume != null && (frame.storeDirectory == null || !isLocalAgentId(resume.agentId) ||
       !(resume.kind === "retry" || (resume.kind === "clean" && isId(resume.checkpoint))))) {
     throw new Rejection("checkpoint");
@@ -576,7 +577,8 @@ async function prompt(frame, turn) {
         } else if (update.type === "tool-call-started") {
           emit({ type: "assistant_end" });
         } else if (update.type === "turn-ended") {
-          turn.ended = { type: "turn_ended", usage: update.usage, receivedMailBatches: turn.receivedMailBatches };
+          if (turn.steering) emit({ type: "steer_ack" });
+          turn.ended = { type: "result", status: "finished", finalizing: true, usage: update.usage, receivedMailBatches: turn.receivedMailBatches };
           if (turn.run) emit({ ...turn.ended, uuid: turn.run.id });
         }
       },
@@ -624,6 +626,15 @@ try {
     } else if (frame.type === "prompt" && agent && !active) {
       active = { stop: new AbortController(), receivedMailBatches: 0 };
       void prompt(frame, active);
+    } else if (frame.type === "steer") {
+      const turn = active;
+      if (turn?.run?.id === frame.runId && !turn.ended && !turn.cancelled) {
+        turn.steering = true;
+        void turn.run.steer(frame.text).catch(() => undefined).then(outcome => {
+          turn.steering = false;
+          if (!turn.ended) emit({ type: "steer_ack", outcome });
+        });
+      }
     } else if (frame.type === "cancel" && active) {
       active.cancelled = true;
       active.stop.abort();

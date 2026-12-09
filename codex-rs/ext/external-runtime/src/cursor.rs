@@ -33,7 +33,6 @@ pub struct CursorOptions {
     pub system_instructions: String,
     pub bridge_directory: PathBuf,
     pub store_directory: Option<PathBuf>,
-    pub restart_after_transport_error: bool,
     pub resume: Option<CursorResume>,
 }
 
@@ -79,15 +78,8 @@ pub struct CursorRuntime {
     process: ExternalProcess,
     ready: Ready,
     durable: bool,
-    restart_after_transport_error: bool,
     usable: bool,
     finalizing_run: Option<String>,
-}
-
-/// Disposition of the native run after its answer closed the SEN turn.
-pub enum CursorFinalization {
-    Finished { checkpoint: String },
-    RestartRequired,
 }
 
 struct Ready {
@@ -190,7 +182,6 @@ impl CursorRuntime {
                 process,
                 ready,
                 durable,
-                restart_after_transport_error: options.restart_after_transport_error,
                 usable: true,
                 finalizing_run: None,
             }),
@@ -276,6 +267,7 @@ impl CursorRuntime {
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
+        mut steering: mpsc::Receiver<Prompt>,
     ) -> Result<ExternalTurnOutcome> {
         ensure!(self.usable, "Cursor SDK session is no longer usable");
         ensure!(
@@ -297,12 +289,12 @@ impl CursorRuntime {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Ok(None),
-                result = read_result(&mut self.process, Some(&events), self.durable, &mut run_id) => result.map(Some),
+                result = read_result(&mut self.process, Some((&events, &mut steering)), self.durable, &mut run_id) => result.map(Some),
             }
         }
         .await;
         let outcome = match running {
-            Ok(Some(result)) if result["type"] == "turn_ended" => {
+            Ok(Some(result)) if result["finalizing"] == true => {
                 self.finalizing_run = run_id;
                 Ok(turn_outcome(result, /*interrupted*/ false))
             }
@@ -360,7 +352,7 @@ impl CursorRuntime {
     pub async fn finalize_previous(
         &mut self,
         cancel: &CancellationToken,
-    ) -> Result<CursorFinalization> {
+    ) -> Result<Option<String>> {
         ensure!(self.is_finalizing(), "there is no Cursor turn to finalize");
         let mut run_id = self.finalizing_run.clone();
         let result = tokio::select! {
@@ -368,38 +360,21 @@ impl CursorRuntime {
             _ = cancel.cancelled() => bail!("Cursor follow-up interrupted before submission"),
             result = timeout(FINALIZATION_TIMEOUT, read_result(&mut self.process, /*events*/ None, self.durable, &mut run_id)) => result,
         };
-        match result {
-            Ok(Ok(result)) if result["status"] == "finished" => {
-                let checkpoint = result["checkpoint"]
+        if let Ok(Ok(result)) = result
+            && result["status"] == "finished"
+        {
+            self.finalizing_run = None;
+            self.usable = true;
+            return Ok(Some(
+                result["checkpoint"]
                     .as_str()
-                    .context("Cursor SDK did not confirm the previous checkpoint")?
-                    .to_owned();
-                self.finalizing_run = None;
-                self.usable = true;
-                return Ok(CursorFinalization::Finished { checkpoint });
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "Cursor finalization failed"),
-            Err(_) => {
-                tracing::warn!("Cursor finalization timed out while a follow-up was waiting");
-                // Give the SDK a chance to persist cancellation before terminating its process.
-                let _ = timeout(STOP_TIMEOUT, async {
-                    self.process.write_frame(json!({"type": "cancel"})).await?;
-                    read_result(
-                        &mut self.process,
-                        /*events*/ None,
-                        self.durable,
-                        &mut run_id,
-                    )
-                    .await
-                })
-                .await;
-            }
+                    .context("missing Cursor checkpoint")?
+                    .to_owned(),
+            ));
         }
-        self.shutdown()
-            .await
-            .context("Cursor finalization cleanup is uncertain; the new message was not sent")?;
-        Ok(CursorFinalization::RestartRequired)
+        // Closing stdin asks the SDK helper to cancel before forced process cleanup.
+        self.process.shutdown().await?;
+        Ok(None)
     }
 
     #[tracing::instrument(skip_all)]
@@ -420,8 +395,7 @@ impl CursorRuntime {
         } else {
             None
         };
-        let replay = self.restart_after_transport_error
-            && (closed_by_helper || cursor_transport_failed(&error));
+        let replay = self.durable && (closed_by_helper || cursor_transport_failed(&error));
         // A failed submission may leave an incomplete line; cancel is not reliable.
         match (status, self.process.terminate().await) {
             (_, Ok(())) if replay && !cancel.is_cancelled() => {
@@ -564,16 +538,19 @@ async fn request(process: &mut ExternalProcess, request: Value) -> Result<Value>
 #[tracing::instrument(skip_all)]
 async fn read_result(
     process: &mut ExternalProcess,
-    events: Option<&mpsc::Sender<Value>>,
+    mut events: Option<(&mpsc::Sender<Value>, &mut mpsc::Receiver<Prompt>)>,
     checkpoint_required: bool,
     run_id: &mut Option<String>,
 ) -> Result<Value> {
     loop {
-        let frame = process
-            .frames
-            .recv()
-            .await
-            .context("Cursor SDK stream reader stopped")??;
+        let frame = tokio::select! {
+            biased;
+            frame = process.frames.recv() => frame.context("Cursor SDK stream reader stopped")??,
+            Some(Prompt::Text(text)) = async { events.as_mut().expect("steering enabled").1.recv().await }, if events.is_some() && run_id.is_some() => {
+                timeout(SETUP_TIMEOUT, process.write_frame(json!({"type":"steer", "runId":run_id,"text":text}))).await??;
+                continue;
+            }
+        };
         match frame["type"].as_str() {
             Some("run_started") => {
                 ensure!(
@@ -587,20 +564,8 @@ async fn read_result(
                 *run_id = Some(id.to_owned());
                 continue;
             }
-            Some("assistant_end" | "thinking_end") => {}
+            Some("assistant_end" | "thinking_end" | "steer_ack") => {}
             Some("assistant_delta" | "thinking_delta") if frame["text"].is_string() => {}
-            Some("turn_ended") => {
-                ensure!(
-                    run_id
-                        .as_deref()
-                        .is_some_and(|id| frame["uuid"].as_str() == Some(id)),
-                    "Cursor SDK did not confirm which turn ended"
-                );
-                if checkpoint_required && events.is_some() {
-                    return Ok(frame);
-                }
-                continue;
-            }
             Some("result") => match frame["status"].as_str() {
                 Some("finished") => {
                     ensure!(
@@ -609,6 +574,12 @@ async fn read_result(
                             .is_some_and(|id| run_id.as_deref() == Some(id)),
                         "Cursor SDK did not confirm the completed turn ID"
                     );
+                    if frame["finalizing"] == true {
+                        if events.is_some() {
+                            return Ok(frame);
+                        }
+                        continue;
+                    }
                     ensure!(
                         !checkpoint_required
                             || frame["checkpoint"]
@@ -629,7 +600,7 @@ async fn read_result(
             Some("error") => return Err(anyhow!(response_error_message(&frame))),
             _ => bail!("Cursor SDK returned an unexpected turn event"),
         }
-        if let Some(events) = events {
+        if let Some((events, _)) = &events {
             events
                 .send(frame)
                 .await

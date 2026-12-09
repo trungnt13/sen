@@ -30,7 +30,7 @@ pub(super) async fn complete_response(
     let has_result = outcome.result.is_some();
     let result = outcome.result.unwrap_or(Value::Null);
     let cursor = native_runtime == NativeRuntime::CursorAgent;
-    let cursor_finalizing = cursor && result["type"] == "turn_ended";
+    let cursor_finalizing = cursor && result["finalizing"] == true;
     let cumulative_usage = native_runtime == NativeRuntime::ClaudeCode;
     if has_result && cumulative_usage && stream.results.is_empty() {
         stream.results.push(result.clone());
@@ -99,7 +99,7 @@ pub(super) async fn complete_response(
         .await;
     session.flush_rollout().await?;
     if !interrupted && let Some(mailbox) = turn.extension_data.remove::<super::NativeMailbox>() {
-        mailbox.confirm(&result, &mut runtime.checkpoint)?;
+        mailbox.confirm(&result, &mut runtime.checkpoint).await?;
     }
     let successful = !interrupted && failure.is_none();
     if cursor && successful && !cursor_finalizing && matches!(runtime.linkage, Linkage::Saved) {

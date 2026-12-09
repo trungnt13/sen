@@ -800,7 +800,9 @@ async fn invoke_message_tool(
         && mailbox.take_wake()
         && !turn.cancel.is_cancelled()
     {
-        mailbox.append(&session, &step.turn, &mut body).await?;
+        mailbox
+            .append(&session, &step.turn, &mut body, /*steer*/ None)
+            .await?;
         return bounded_tool_response(&body);
     }
     Ok(response)

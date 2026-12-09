@@ -453,7 +453,7 @@ async fn run_conversation(
         }
         let mut lease = RuntimeLease::take(&session.external_runtime)?;
         if let Some(runtime) = lease.runtime.as_mut() {
-            cursor::finalize_before_prompt(session, turn, runtime, cancellation)
+            cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation)
                 .await
                 .map_err(NativePromptRejected)?;
         }
@@ -1084,7 +1084,6 @@ async fn run_conversation(
             let mut stream = events::MessageStream::default();
             stream.activity.messaging = true;
             stream.activity.server = native_runtime.id();
-            // Only Claude accepts queued input during inference.
             let (steering, mut mid_turn_delivery) = match &runtime.runtime {
                 RuntimeProcess::Claude(process) => (true, process.subscribe_mid_turn_delivery()),
                 RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
@@ -1109,23 +1108,35 @@ async fn run_conversation(
                         steering.then_some(steering_rx),
                     ))
                         as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>>,
-                    RuntimeProcess::Cursor(process) => {
-                        Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
-                    }
+                    RuntimeProcess::Cursor(process) => Box::pin(process.run_turn(
+                        &prompt,
+                        events_tx,
+                        cancellation.clone(),
+                        steering_rx,
+                    )),
                     RuntimeProcess::Agy(process) => {
                         Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
                     }
                 };
                 loop {
+                    let cursor_ready = native_runtime == NativeRuntime::CursorAgent
+                        && stream.pending_steer.is_none()
+                        && !stream.steer_declined;
                     tokio::select! {
                         biased;
                         result = &mut run => break result,
                         _ = async {
                             if pending_activity.is_some() { return; }
                             let _ = activity.changed().await;
-                        }, if steering && *mid_turn_delivery.borrow() && steering_tx.capacity() > 0 && !cancellation.is_cancelled() => {
+                        }, if (cursor_ready || steering && *mid_turn_delivery.borrow()) && steering_tx.capacity() > 0 && !cancellation.is_cancelled() => {
                             pending_activity = None;
-                            if continuation::submit_steering(session, turn, &mut runtime.checkpoint,
+                            if cursor_ready {
+                                if let Some(state) = &turn_state && let Some((order, text)) = state.lock().await.pending_input.front_text_steer() {
+                                    steering_tx.try_send(codex_external_runtime::Prompt::Text(text.to_owned())).context("Cursor steering channel stopped")?;
+                                    stream.pending_steer = Some(order);
+                                    stream.submitted_steering_count += 1;
+                                }
+                            } else if continuation::submit_steering(session, turn, &mut runtime.checkpoint,
                                 &runtime.linkage, &runtime.checkpoint_path, page_context, continuation::SteeringSubmission::Foreground(&steering_tx)).await? {
                                 stream.submitted_steering_count += 1;
                             }
@@ -1136,6 +1147,9 @@ async fn run_conversation(
                         Some(frame) = events_rx.recv() => {
                             if let Some(text) = record_frame(native_runtime, session, turn, &frame, &mut stream).await? {
                                 last_message = Some(text);
+                            }
+                            if frame["type"] == "steer_ack" {
+                                pending_activity = Some(crate::session::InputQueueActivity::Steer);
                             }
                         }
                     }
@@ -1168,7 +1182,10 @@ async fn run_conversation(
                     break (result, stream);
                 }
                 Err(error) => {
-                    let mut replay = error.downcast_ref::<CursorReplay>().copied();
+                    let mut replay = error
+                        .downcast_ref::<CursorReplay>()
+                        .copied()
+                        .filter(|_| stream.submitted_steering_count == 0);
                     if let Err(cleanup_error) = cleanup {
                         tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                         replay = None;
@@ -1197,12 +1214,11 @@ async fn run_conversation(
                     let Some(replay) = replay.filter(|_| !cancellation.is_cancelled()) else {
                         return Err(error);
                     };
-                    cursor::prepare_replay(
+                    cursor::prepare_prompt(
                         session,
                         turn,
                         runtime,
-                        replay,
-                        replay_delay,
+                        Some((replay, replay_delay)),
                         cancellation,
                     )
                     .await?;
@@ -1236,7 +1252,9 @@ async fn run_conversation(
                 }
             }
         };
-        if outcome.submitted_steering_count != stream.submitted_steering_count {
+        if native_runtime == NativeRuntime::ClaudeCode
+            && outcome.submitted_steering_count != stream.submitted_steering_count
+        {
             bail!(
                 "Claude did not submit all recorded steering messages; explicit recovery is required"
             );
@@ -1252,6 +1270,9 @@ async fn run_conversation(
         )
         .await?;
         last_message = final_answer.or(last_message);
+        if native_runtime == NativeRuntime::CursorAgent {
+            return Ok(last_message);
+        }
         drop(lease);
         let (pending, _) = session
             .input_queue
@@ -1283,8 +1304,8 @@ fn materialize_native_inputs(
 
 async fn record_frame(
     native_runtime: NativeRuntime,
-    session: &Session,
-    turn: &TurnContext,
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
     frame: &Value,
     stream: &mut events::MessageStream,
 ) -> anyhow::Result<Option<String>> {

@@ -2,6 +2,7 @@
 
 use super::ExternalSession;
 use super::Linkage;
+use super::NativeMailbox;
 use super::RuntimeProcess;
 use super::SessionStart;
 use super::events::MessageStream;
@@ -9,9 +10,9 @@ use super::events::complete_message;
 use super::events::emit_message_started;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use anyhow::Context;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::ClaudeSessionKind;
-use codex_external_runtime::CursorFinalization;
 use codex_external_runtime::CursorReplay;
 use codex_protocol::ResponseItemId;
 use codex_protocol::items::ReasoningItem;
@@ -33,71 +34,41 @@ pub(super) const RECOVERY_CONTEXT: &str = "SEN recovery context: The previous at
     original request from the current state and use your judgment about what still needs doing.";
 
 #[tracing::instrument(skip_all)]
-pub(super) async fn prepare_replay(
+pub(super) async fn prepare_prompt(
     session: &Session,
     turn: &TurnContext,
     runtime: &mut ExternalSession,
-    replay: CursorReplay,
-    delay: Duration,
+    replay: Option<(CursorReplay, Duration)>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<()> {
-    session
-        .send_event(
-            turn,
-            EventMsg::Warning(WarningEvent {
-                message: format!("Cursor transport failed. Replaying this turn in {}s; tool actions may run again.", delay.as_secs()),
-            }),
-        )
-        .await;
-    tokio::time::sleep(delay)
-        .or_cancel(cancellation)
-        .await
-        .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))?;
-    match replay {
-        CursorReplay::Warm => {}
-        CursorReplay::RestartHelper => {
-            restart_helper(session, runtime, cancellation).await?;
+    if let Some((replay, delay)) = replay {
+        session.send_event(turn, EventMsg::Warning(WarningEvent {
+            message: format!("Cursor transport failed. Replaying this turn in {}s; tool actions may run again.", delay.as_secs()),
+        })).await;
+        tokio::time::sleep(delay)
+            .or_cancel(cancellation)
+            .await
+            .map_err(|_| anyhow::anyhow!("Cursor replay cancelled"))?;
+        if matches!(replay, CursorReplay::Warm) {
+            return Ok(());
         }
-    }
-    Ok(())
-}
-
-#[tracing::instrument(skip_all)]
-pub(super) async fn finalize_before_prompt(
-    session: &Session,
-    turn: &TurnContext,
-    runtime: &mut ExternalSession,
-    cancellation: &CancellationToken,
-) -> anyhow::Result<()> {
-    let RuntimeProcess::Cursor(process) = &mut runtime.runtime else {
-        return Ok(());
-    };
-    if !process.is_finalizing() {
-        return Ok(());
-    }
-    match process.finalize_previous(cancellation).await? {
-        CursorFinalization::Finished { checkpoint } => {
+    } else {
+        let RuntimeProcess::Cursor(process) = &mut runtime.runtime else {
+            return Ok(());
+        };
+        if !process.is_finalizing() {
+            return Ok(());
+        }
+        if let Some(checkpoint) = process.finalize_previous(cancellation).await? {
             runtime.checkpoint.cursor_checkpoint = Some(checkpoint);
-            super::save_reconciled_checkpoint(
+            return super::save_reconciled_checkpoint(
                 runtime, /*generation*/ None, /*successful*/ true,
-            )?;
+            );
         }
-        CursorFinalization::RestartRequired => {
-            session.send_event(turn, EventMsg::Warning(WarningEvent {
-                message: "Cursor did not confirm the previous turn was saved. Its answer remains in the chat. SEN stopped the old run and will recover the saved Cursor state without resending the previous prompt.".to_owned(),
-            })).await;
-            restart_helper(session, runtime, cancellation).await?;
-        }
+        session.send_event(turn, EventMsg::Warning(WarningEvent {
+            message: "Cursor did not confirm the previous turn was saved. SEN stopped it and will recover without resending the previous prompt.".to_owned(),
+        })).await;
     }
-    Ok(())
-}
-
-#[tracing::instrument(skip_all)]
-async fn restart_helper(
-    session: &Session,
-    runtime: &mut ExternalSession,
-    cancellation: &CancellationToken,
-) -> anyhow::Result<()> {
     runtime.runtime = ExternalSession::spawn_runtime(
         &runtime.bridge,
         session.get_prompt_base_instructions().await.text,
@@ -122,13 +93,36 @@ pub(super) struct CursorThinking {
 
 #[tracing::instrument(skip_all)]
 pub(super) async fn record_cursor_frame(
-    session: &Session,
-    turn: &TurnContext,
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
     frame: &Value,
     stream: &mut MessageStream,
 ) -> anyhow::Result<Option<String>> {
     let kind = frame["type"].as_str();
     match kind {
+        Some("steer_ack") => {
+            let order = stream
+                .pending_steer
+                .take()
+                .context("Unexpected Cursor steer acknowledgement")?;
+            stream.steer_declined = frame["outcome"] == "revert_to_followup";
+            if !stream.steer_declined {
+                turn.extension_data
+                    .get::<NativeMailbox>()
+                    .context("Cursor input boundary missing")?
+                    .append(
+                        session,
+                        turn,
+                        &mut serde_json::json!({"content":[]}),
+                        Some(order),
+                    )
+                    .await?;
+                if frame["outcome"] != "complete_delivered" {
+                    session.send_event(turn, EventMsg::Warning(WarningEvent { message: "Cursor did not confirm delivery of your steer. SEN did not resend it.".to_owned() })).await;
+                }
+            }
+            return Ok(None);
+        }
         Some("assistant_end") => {
             return complete_cursor_message(session, turn, stream).await;
         }
