@@ -59,13 +59,16 @@ impl std::fmt::Display for ExternalTurnFailure {
 impl std::error::Error for ExternalTurnFailure {}
 
 pub struct NativeRunFailed {
-    message: &'static str,
+    message: String,
     result: Value,
 }
 
 impl NativeRunFailed {
-    fn new(message: &'static str, result: Value) -> Self {
-        Self { message, result }
+    fn new(message: impl Into<String>, result: Value) -> Self {
+        Self {
+            message: message.into(),
+            result,
+        }
     }
 
     pub fn result(&self) -> &Value {
@@ -75,7 +78,7 @@ impl NativeRunFailed {
 
 impl std::fmt::Display for NativeRunFailed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.message)
+        formatter.write_str(&self.message)
     }
 }
 

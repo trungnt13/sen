@@ -269,13 +269,12 @@ async fn confirm_init(
     );
     let init = &frame["init"];
     ensure!(
-        init["permission_mode"] == "always-proceed"
-            && init["model"] == model
+        init["model"] == model
             && init["agent"] == AGENT_NAME
             && init["cwd"]
                 .as_str()
                 .is_some_and(|cwd| Path::new(cwd) == workspace),
-        "Antigravity did not confirm the requested model, agent, permissions, and workspace"
+        "Antigravity did not confirm the requested model, agent, and workspace"
     );
     Ok(id.to_owned())
 }
@@ -340,7 +339,20 @@ async fn read_turn(
         "Wrong Antigravity print result conversation ID"
     );
     if result["status"] == "ERROR" {
-        return Err(NativeRunFailed::new("Antigravity reported a print turn error", result).into());
+        let message = result["error"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
+            .take(1024)
+            .collect::<String>();
+        let message = message.trim();
+        let message = if message.is_empty() {
+            "Antigravity reported a print turn error"
+        } else {
+            message
+        };
+        return Err(NativeRunFailed::new(message, result).into());
     }
     ensure!(
         result["status"] == "SUCCESS",
