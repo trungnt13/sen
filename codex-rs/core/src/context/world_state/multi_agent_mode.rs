@@ -83,7 +83,7 @@ impl WorldStateSection for MultiAgentModeState {
             (None, PreviousSectionState::Known(previous))
                 if previous.mode.as_ref().is_some_and(|mode| match mode {
                     MultiAgentMode::Proactive => true,
-                    MultiAgentMode::Custom(hint) => !hint.is_empty(),
+                    MultiAgentMode::Custom(hint) => !hint.trim().is_empty(),
                     MultiAgentMode::ExplicitRequestOnly => false,
                 }) =>
             {

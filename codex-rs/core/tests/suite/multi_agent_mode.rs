@@ -411,7 +411,7 @@ async fn model_switch_refreshes_catalog_role_and_mode(
 
 #[test_case(ReasoningEffort::High, false; "explicit mode")]
 #[test_case(ReasoningEffort::Ultra, false; "proactive mode")]
-#[test_case(ReasoningEffort::Ultra, true; "hosted skill guidance only")]
+#[test_case(ReasoningEffort::Ultra, true; "hosted mode is omitted")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_configured_mode_hint_suppresses_delegation_policy(
     effort: ReasoningEffort,
@@ -455,7 +455,7 @@ async fn empty_configured_mode_hint_suppresses_delegation_policy(
             count_containing(&texts, NO_SPAWN_TEXT),
             count_containing(&texts, PROACTIVE_TEXT),
         ),
-        (usize::from(hosted), usize::from(hosted), 0, 0)
+        (0, 0, 0, 0)
     );
 
     Ok(())
