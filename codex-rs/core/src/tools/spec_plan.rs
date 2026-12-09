@@ -63,6 +63,7 @@ use crate::tools::tool_namespaces_info::collect_tool_namespaces_info;
 use codex_config::types::ImageGenerationSettings;
 use codex_connectors::apps_config_from_layer_stack;
 use codex_extension_api::ExtensionData;
+use codex_extension_api::ToolRestriction;
 use codex_features::Feature;
 use codex_features::SleepToolMode;
 use codex_login::AuthManager;
@@ -163,8 +164,23 @@ pub(crate) fn build_tool_router(
         .services
         .thread_extension_data
         .get::<crate::WaitForEnvironmentToolConfig>();
+    let restriction = session
+        .services
+        .extensions
+        .host_tool_policy()
+        .and_then(|provider| {
+            provider(
+                &turn_context.config,
+                &turn_context.session_source,
+                &session.services.session_extension_data,
+            )
+        });
+    let tool_policy = match restriction {
+        Some(ToolRestriction::Remove(policy)) => Arc::new(session.tool_policy.intersect(&policy)),
+        None => Arc::clone(&session.tool_policy),
+    };
     let context = CoreToolPlanContext {
-        tool_policy: &session.tool_policy,
+        tool_policy: &tool_policy,
         turn_context,
         model_info,
         environments,
@@ -173,7 +189,7 @@ pub(crate) fn build_tool_router(
         wait_for_environment_tool_config: wait_for_environment_tool_config.as_ref(),
         default_agent_type_description: &default_agent_type_description,
     };
-    let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&session.tool_policy));
+    let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));
     add_core_tool_sources(&context, &mut registry);
 
     let registered_mcp_tools = session.services.mcp_handler_cache.append_mcp_tools(
@@ -193,9 +209,11 @@ pub(crate) fn build_tool_router(
         &registered_mcp_tools,
         &mut registry,
     );
+    let suppress_native = suppress_native_search(turn_context, apps_enabled);
     let standalone_web_search_tool = append_extension_tool_executors(
         turn_context,
         model_info,
+        suppress_native,
         extension_tool_executors(session, step_store),
         &mut registry,
     );
@@ -203,6 +221,7 @@ pub(crate) fn build_tool_router(
     let hosted_specs = hosted_model_tool_specs(
         turn_context,
         model_info,
+        suppress_native,
         standalone_web_search_tool.as_slice(),
     );
 
@@ -384,9 +403,11 @@ pub(crate) fn append_source_tools(
     for tool in mcp_tools {
         registry.register_external_with_exposure(tool.runtime, tool.exposure);
     }
+    let suppress_native = suppress_native_search(turn_context, turn_context.apps_enabled());
     let standalone_web_search_tool = append_extension_tool_executors(
         turn_context,
         model_info,
+        suppress_native,
         extension_tool_executors,
         registry,
     );
@@ -394,6 +415,7 @@ pub(crate) fn append_source_tools(
     hosted_model_tool_specs(
         turn_context,
         model_info,
+        suppress_native,
         standalone_web_search_tool.as_slice(),
     )
 }
@@ -797,6 +819,7 @@ fn spec_for_model_request(
 fn hosted_model_tool_specs(
     turn_context: &TurnContext,
     model_info: &ModelInfo,
+    suppress_native: bool,
     registered_extension_tool_names: &[ToolName],
 ) -> Vec<ToolSpec> {
     // Responses Lite accepts schemas for client-executed tools, not hosted Responses tools.
@@ -810,7 +833,7 @@ fn hosted_model_tool_specs(
             || registered_extension_tool_names.contains(&ToolName::plain("web_run")));
     // `Some(Cached/Live/Disabled)` are the options for mode when standalone search is unavailable
     // and the provider supports hosted search. `None` prevents emitting a hosted search tool.
-    let web_search_mode = (turn_context.config.use_search_mcp != Some(true)
+    let web_search_mode = (!suppress_native
         && !standalone_web_search_available
         && turn_context.provider.capabilities().web_search)
         .then_some(turn_context.config.web_search_mode.value());
@@ -1318,6 +1341,16 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
     add_collaboration_tools(context, registry);
 }
 
+fn suppress_native_search(turn: &TurnContext, apps_enabled: bool) -> bool {
+    turn.config.use_search_mcp == Some(true)
+        && apps_enabled
+        && turn
+            .config
+            .features
+            .required_value(Feature::StandaloneWebSearch)
+            != Some(true)
+}
+
 fn standalone_web_search_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
     turn_context.provider.capabilities().web_search
         && (model_info.use_responses_lite
@@ -1585,7 +1618,17 @@ fn add_core_utility_tools(
             .iter()
             .any(|tool| tool == "clock_on_demand")
     {
-        registry.add(CurrentTimeHandler);
+        let handler = CurrentTimeHandler;
+        let mode = effective_tool_mode(turn_context, context.model_info);
+        let exposure = if features.enabled(Feature::DeferCurrentTimeTool)
+            && exec_enabled(mode, registry)
+            && !is_excluded_from_code_mode(turn_context, &handler.tool_name())
+        {
+            ToolExposure::Deferred
+        } else {
+            ToolExposure::Direct
+        };
+        registry.add_with_exposure(handler, exposure);
     }
     if features.enabled(Feature::SleepTool)
         && match turn_context.config.sleep_tool_mode {
@@ -1957,11 +2000,12 @@ fn append_tool_search_executor(
 fn append_extension_tool_executors(
     turn_context: &TurnContext,
     model_info: &ModelInfo,
+    suppress_native: bool,
     executors: impl IntoIterator<Item = Arc<dyn ToolExecutor>>,
     registry: &mut ToolRegistry,
 ) -> Option<ToolName> {
-    let standalone_web_search_enabled = turn_context.config.use_search_mcp != Some(true)
-        && standalone_web_search_enabled(turn_context, model_info);
+    let standalone_web_search_enabled =
+        !suppress_native && standalone_web_search_enabled(turn_context, model_info);
     let web_search_mode_on = turn_context.config.web_search_mode.value() != WebSearchMode::Disabled;
     let mut standalone_web_search_tool = None;
 
