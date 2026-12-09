@@ -259,6 +259,7 @@ async fn complete_cursor_thinking(
 pub(super) fn reported_usage(result: &Value) -> Option<TokenUsage> {
     let usage = &result["usage"];
     let count = |field: &str| usage[field].as_i64().filter(|count| *count >= 0);
+    let input_tokens = count("inputTokens")?;
     let output_tokens = count("outputTokens")?;
     let reasoning_output_tokens = if usage.get("reasoningTokens").is_some() {
         count("reasoningTokens").filter(|count| *count <= output_tokens)?
@@ -267,12 +268,12 @@ pub(super) fn reported_usage(result: &Value) -> Option<TokenUsage> {
         0
     };
     Some(TokenUsage {
-        input_tokens: count("inputTokens")?,
+        input_tokens,
         cached_input_tokens: count("cacheReadTokens")?,
         cache_write_input_tokens: count("cacheWriteTokens")?,
         output_tokens,
         reasoning_output_tokens,
-        total_tokens: count("totalTokens")?,
+        total_tokens: input_tokens.checked_add(output_tokens)?,
         codex_rollout_budget_units: None,
     })
 }
