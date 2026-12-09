@@ -335,7 +335,10 @@ pub(super) async fn mcp_server_elicitation_scenario(
             .expect("MCP response must reach the model"),
     )?;
     let expected = if matches!(request_kind, RequestKind::StrictReview) {
-        json!({"action": "decline"})
+        json!({
+            "action": "decline",
+            "_meta": {"message": "Automated review of this operation failed. Do not proceed without asking the user for explicit approval."},
+        })
     } else if matches!(caller, Caller::FullAccessHost(Some(_))) {
         json!({"action": "decline"})
     } else {

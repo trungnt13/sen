@@ -1009,7 +1009,8 @@ async fn review_guardian_mcp_elicitation(
         Some(Value::Bool(true))
     );
     if strict_auto_review {
-        return Ok(Some(mcp_elicitation_decline_without_message()));
+        // No reviewer runs in SEN; the MCP router returns its unavailable-review denial.
+        return Ok(None);
     }
 
     let (turn_context, cancellation_token) = {
