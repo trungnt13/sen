@@ -44,6 +44,7 @@ pub struct AgyOptions {
     pub workspace: PathBuf,
     pub model: String,
     pub effort: Option<String>,
+    pub auto_compact_window: Option<i64>,
     pub conversation_id: Option<String>,
     pub system_instructions: String,
     pub mcp_server: Value,
@@ -129,6 +130,9 @@ impl AgyRuntime {
         let resume_id = options.conversation_id.as_deref();
         let mut command = isolated_command("agy", &workspace);
         pass_network_env(&mut command)?;
+        if let Some(window) = options.auto_compact_window {
+            command.env("AGY_CLI_AUTO_COMPACT_OVERRIDE", window.to_string());
+        }
         command
             .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
             .args([
