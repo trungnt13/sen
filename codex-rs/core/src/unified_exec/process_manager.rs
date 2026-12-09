@@ -1136,27 +1136,6 @@ impl UnifiedExecProcessManager {
         // A Code Mode callback can outlive its turn while approval is pending.
         // Cancel before a write can consume the final output of an exited remote process.
         let has_input = !request.input.is_empty();
-        let agy_poll = !has_input
-            && matches!(
-                codex_protocol::openai_models::NativeRuntime::for_model(
-                    &context.step_context.settings.model_info.slug
-                ),
-                Some((codex_protocol::openai_models::NativeRuntime::Agy, _))
-            );
-        if agy_poll && !process.has_exited() {
-            // Stop drops this active turn under the same lock before clearing its watches.
-            let active = context.session.active_turn.lock().await;
-            if !context.cancellation_token.is_cancelled()
-                && active.as_ref().and_then(|turn| turn.turn_id.as_deref())
-                    == Some(context.step_context.turn.sub_id.as_str())
-            {
-                context
-                    .session
-                    .external_runtime
-                    .agy_terminal_waits
-                    .watch(&call_id);
-            }
-        }
         if has_input
             && (context.cancellation_token.is_cancelled()
                 || context.step_context.turn_cancellation.is_cancelled())

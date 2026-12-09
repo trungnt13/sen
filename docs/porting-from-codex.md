@@ -572,7 +572,7 @@ On Linux, display `sen` as argv[0] for normal CLI and standalone app-server comm
 
 ### Background terminal waits
 
-Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/300000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep initial/nonempty waits and Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns. [Antigravity can resume an explicitly awaited terminal](model-providers.md#antigravity-thread-runtime).
+Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/300000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep initial/nonempty waits and Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
 
 ### Memory reasoning effort
 

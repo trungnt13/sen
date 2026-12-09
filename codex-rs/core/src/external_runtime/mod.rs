@@ -16,9 +16,7 @@ mod input;
 mod messages;
 mod portable;
 mod state;
-mod terminal_wake;
 use bridge::ExternalMessageBridge;
-pub(crate) use continuation::wake_agy_terminal;
 use cursor::record_cursor_frame;
 pub(crate) use cursor_resume::admit as admit_cursor_resume;
 pub(crate) use deletion::delete_thread_data;
@@ -72,6 +70,8 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTaskResult;
+
+pub(crate) const AGY_MCP_TIMEOUT_SECONDS: u64 = 1_800;
 
 /// Identifies a recognized native Side's parent for bounded lookups.
 pub(crate) struct NativeSideParent(pub(crate) ThreadId);
