@@ -54,7 +54,7 @@ const MAX_IMAGE_RESULT_BYTES: usize = 31 * 1024 * 1024;
 const ADMITTED_REQUESTS: u32 = 8;
 /// Allowance beyond queued canonical waits for dispatch and result conversion.
 const TOOL_TIMEOUT_MARGIN: Duration = Duration::from_secs(/*secs*/ 30);
-// Leave room under AGY's 180s MCP deadline for HTTP, admission, and dispatch.
+// Limit contention separately from the native tool deadline.
 const AGY_ADMISSION_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
 const AGY_ADMISSION_TIMEOUT_MESSAGE: &str = "No ASM tool was dispatched: the bridge is busy. Retry this call once the previous ASM tool has returned.";
 
@@ -194,6 +194,7 @@ impl ExternalMessageBridge {
         json!({"mcpServers": {"asm": {
             "serverUrl": format!("http://{}/mcp", self.state.authority),
             "headers": {"Authorization": format!("Bearer {}", self.state.token)},
+            "timeoutSeconds": super::AGY_MCP_TIMEOUT_SECONDS,
             "enabledTools": mcp::CODE_MODE_TOOLS,
             "tools": {"exec": {"eager": true}, "wait": {"eager": true}}
         }}})

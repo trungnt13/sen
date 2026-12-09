@@ -339,10 +339,10 @@ fn handle_runtime_response(
     )
 }
 
-// Leave time under AGY's 180s MCP deadline for bridge admission and delivery.
+// Leave 30 seconds for bridge admission and result delivery.
 fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, requested: u64) -> u64 {
     if is_agy(model) {
-        requested.min(150_000)
+        requested.min((crate::external_runtime::AGY_MCP_TIMEOUT_SECONDS - 30) * 1_000)
     } else {
         requested
     }

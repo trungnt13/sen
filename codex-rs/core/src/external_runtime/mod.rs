@@ -73,6 +73,8 @@ use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTaskResult;
 
+pub(crate) const AGY_MCP_TIMEOUT_SECONDS: u64 = 600;
+
 /// Identifies a recognized native Side's parent for bounded lookups.
 pub(crate) struct NativeSideParent(pub(crate) ThreadId);
 
