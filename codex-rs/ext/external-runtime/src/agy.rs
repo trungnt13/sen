@@ -339,7 +339,20 @@ async fn read_turn(
         "Wrong Antigravity print result conversation ID"
     );
     if result["status"] == "ERROR" {
-        return Err(NativeRunFailed::new("Antigravity reported a print turn error", result).into());
+        let message = result["error"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
+            .take(1024)
+            .collect::<String>();
+        let message = message.trim();
+        let message = if message.is_empty() {
+            "Antigravity reported a print turn error"
+        } else {
+            message
+        };
+        return Err(NativeRunFailed::new(message, result).into());
     }
     ensure!(
         result["status"] == "SUCCESS",
