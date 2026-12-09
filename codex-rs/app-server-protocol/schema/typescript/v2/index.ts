@@ -637,8 +637,10 @@ export type { ThreadSystem1StatsReadResponse } from "./ThreadSystem1StatsReadRes
 export type { ThreadTimelineEntry } from "./ThreadTimelineEntry";
 export type { ThreadTokenUsage } from "./ThreadTokenUsage";
 export type { ThreadTokenUsageUpdatedNotification } from "./ThreadTokenUsageUpdatedNotification";
+export type { ThreadTurnMetadataAttachment } from "./ThreadTurnMetadataAttachment";
 export type { ThreadTurnMetadataPage } from "./ThreadTurnMetadataPage";
 export type { ThreadTurnMetadataRecord } from "./ThreadTurnMetadataRecord";
+export type { ThreadTurnMetadataSteer } from "./ThreadTurnMetadataSteer";
 export type { ThreadTurnMetadataWebSearch } from "./ThreadTurnMetadataWebSearch";
 export type { ThreadTurnSearchLink } from "./ThreadTurnSearchLink";
 export type { ThreadTurnsListParams } from "./ThreadTurnsListParams";

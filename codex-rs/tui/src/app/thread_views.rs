@@ -173,9 +173,9 @@ impl ThreadViews {
             .map(Box::as_mut)
     }
 
-    pub(super) fn insert(&mut self, key: ThreadKey, view: ThreadView) {
+    pub(super) fn insert(&mut self, key: ThreadKey, mut view: ThreadView) {
         if self.current_key() != Some(key) {
-            view.chat_widget.view_id().set_parked_key(Some(key));
+            view.chat_widget.park_view(key);
         }
         self.views.insert(ViewAddress::Thread(key), Box::new(view));
     }

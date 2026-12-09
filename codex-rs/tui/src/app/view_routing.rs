@@ -109,7 +109,34 @@ impl ThreadView {
                         .request_pending_usage_output_insertion_after_stream_shutdown();
                 }
             }
-            _ => {}
+            AppEvent::FollowTranscript => self.transcript_view.jump_to_latest(),
+            AppEvent::StatusLineBranchUpdated { cwd, branch } => {
+                self.chat_widget.set_status_line_branch(cwd, branch);
+            }
+            AppEvent::StatusLineGitSummaryUpdated { task, summary } => {
+                self.chat_widget.set_status_line_git_summary(task, summary);
+            }
+            AppEvent::StatusLineWorkspaceHeadlineUpdated { request_id, result } => {
+                self.chat_widget
+                    .set_status_line_workspace_headline(request_id, result);
+            }
+            AppEvent::BackgroundTerminalsLoaded {
+                request_id,
+                terminals,
+            } => {
+                self.chat_widget
+                    .restore_background_terminals(request_id, terminals);
+            }
+            AppEvent::ThreadUsageLoaded {
+                thread_id,
+                request_id,
+                result,
+            } => {
+                self.chat_widget
+                    .finish_thread_usage_refresh(thread_id, request_id, result);
+            }
+            _ => return,
         }
+        self.chat_widget.request_redraw();
     }
 }

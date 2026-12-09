@@ -7,6 +7,11 @@ impl ChatWidget {
         self.app_event_tx.view_id()
     }
 
+    pub(crate) fn park_view(&mut self, key: crate::backend_id::ThreadKey) {
+        self.view_id().set_parked_key(Some(key));
+        self.statusline_read = None;
+    }
+
     pub(crate) fn event_sender(&self) -> &AppEventSender {
         &self.app_event_tx
     }

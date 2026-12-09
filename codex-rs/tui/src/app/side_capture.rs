@@ -57,9 +57,10 @@ impl ThreadViews {
 }
 
 impl App {
-    pub(super) fn queue_side_capture(&self, pair: ThreadId, id: ThreadId) {
+    pub(super) fn queue_side_capture(&mut self, pair: ThreadId, id: ThreadId) {
+        let key = self.thread_view_key(id);
+        self.chat_widget.park_view(key);
         let owner = self.chat_widget.view_id().clone();
-        owner.set_parked_key(Some(self.thread_view_key(id)));
         self.app_event_tx
             .send(AppEvent::ParkSideCompanion { pair, owner });
     }

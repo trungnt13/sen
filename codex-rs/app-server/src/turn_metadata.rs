@@ -15,8 +15,8 @@ mod reader;
 mod schema;
 mod worker;
 
-// Facts come from the SEN-specific thread history projection.
-const CACHE_FILE: &str = "asm_turn_metadata_1.sqlite";
+// Version 2 rebuilds steering and attachment facts from the same history projection.
+const CACHE_FILE: &str = "asm_turn_metadata_2.sqlite";
 
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,

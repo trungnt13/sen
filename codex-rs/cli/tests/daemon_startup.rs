@@ -179,6 +179,7 @@ async fn daemon_startup(command: &str) -> Result<()> {
             .success(),
         "failed to prepare CLI test executable"
     );
+    let mismatch = command.starts_with("mismatch-");
     let trust_restart = matches!(command, "agents-trust-restart" | "startup-trust-restart");
     if trust_restart {
         fs::create_dir(workspace_path.join(".codex"))?;
@@ -229,6 +230,8 @@ model_provider = "local"
 model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "responses" }}"#,
                     model.uri(),
                 )
+            } else if command == "start" || (mismatch && command != "mismatch-cancel") {
+                "tui.status_line = ['model', 'thread-id']".to_string()
             } else {
                 String::new()
             },
@@ -242,7 +245,6 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             },
         ),
     )?;
-    let mismatch = command.starts_with("mismatch-");
     let persisted = command == "mismatch-disable-persisted";
     let disabling = matches!(command, "mismatch-disable" | "mismatch-disable-persisted");
     let restart = command == "mismatch-restart" || disabling;
@@ -330,7 +332,6 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         };
         let expected = if command == "start" {
             args.extend(["--search".into(), "--approve-for-me".into()]);
-            // The draft header is visible before the session's command composer is ready.
             steps.push_back(("GPT-5.6-Terra", b"/status\r"));
             "Server:Localbackgroundserver"
         } else if command == "agents-no-daemon" {
@@ -515,17 +516,18 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                             continue;
                         }
                     }
+                    // The model is visible before the thread attaches. Attachment dismisses
+                    // an open status panel, so wait for the thread ID in the footer.
+                    if (*ready == "test-model" || *input == b"/status\r")
+                        && !screen.screen().contents().split_whitespace().any(|part| {
+                            codex_protocol::ThreadId::from_string(part).is_ok()
+                        })
+                    {
+                        continue;
+                    }
                     if command == "discovered" {
                         if *ready == "Restartbackgroundserver?" {
                             existing_daemon = Some(fs::read(&pid_file)?);
-                        } else if *ready == "test-model" {
-                            // The header renders before thread/start completes. Wait for the
-                            // live status line to confirm there is a session to reconnect.
-                            if !screen.screen().contents().split_whitespace().any(|part| {
-                                codex_protocol::ThreadId::from_string(part).is_ok()
-                            }) {
-                                continue;
-                            }
                         }
                         // A replacement PID can appear before the TUI observes the disconnect.
                         // Wait for reconnect to clear/rebuild the transcript, so the old
