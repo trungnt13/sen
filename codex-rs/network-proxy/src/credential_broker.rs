@@ -6,6 +6,8 @@ use anyhow::bail;
 use anyhow::ensure;
 use http::HeaderName;
 use regex::RegexBuilder;
+use regex_syntax::hir::Hir;
+use regex_syntax::hir::HirKind;
 use url::Url;
 
 use crate::NetworkProxy;
@@ -21,6 +23,7 @@ pub use codex_network_policy_types::CredentialProviderConfig;
 pub const CREDENTIAL_BROKER_ACTIVE_ENV_KEY: &str = "CODEX_NETWORK_PROXY_CREDENTIAL_BROKER_ACTIVE";
 pub(crate) const BROKERED_CREDENTIALS_ENV_KEY: &str = "CODEX_NETWORK_PROXY_BROKERED_CREDENTIALS";
 const MAX_REGEX_BYTES: usize = 2048;
+const MAX_REGEX_REPEAT: u32 = 64;
 const BUILTIN_CREDENTIAL_PROVIDER_ENV_KEYS: &[&str] = &[
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -169,7 +172,7 @@ pub fn validate_credential_provider(
             "invalid credential pattern for provider `{id}`: credential pattern must not match an empty value"
         );
         ensure!(
-            min_len.is_some_and(|length| length <= MAX_REGEX_BYTES),
+            credential_pattern_capacity(&parsed) <= MAX_REGEX_BYTES,
             "invalid credential pattern for provider `{id}`: credential pattern must match bounded UTF-8 values"
         );
         let compiled = RegexBuilder::new(pattern)
@@ -183,6 +186,32 @@ pub fn validate_credential_provider(
         );
     }
     Ok(())
+}
+
+fn credential_pattern_capacity(pattern: &Hir) -> usize {
+    if let Some(length) = pattern.properties().maximum_len() {
+        return length;
+    }
+    match pattern.kind() {
+        HirKind::Repetition(repetition) => {
+            // The former generator allowed this many repeats beyond the minimum.
+            let max = repetition
+                .max
+                .unwrap_or_else(|| repetition.min.saturating_add(MAX_REGEX_REPEAT));
+            credential_pattern_capacity(&repetition.sub).saturating_mul(max as usize)
+        }
+        HirKind::Capture(capture) => credential_pattern_capacity(&capture.sub),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .map(credential_pattern_capacity)
+            .fold(0, usize::saturating_add),
+        HirKind::Alternation(parts) => parts
+            .iter()
+            .map(credential_pattern_capacity)
+            .max()
+            .unwrap_or(0),
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Look(_) | HirKind::Class(_) => 0,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

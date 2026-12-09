@@ -10,7 +10,9 @@ use codex_config::HookHandlerConfig;
 use codex_plugin::ExecutorPluginHookSource;
 use codex_plugin::PluginHookSource;
 use codex_plugin::is_allowlisted_bundled_cleanup_hook;
+use codex_protocol::items::HookPromptFragment;
 use codex_protocol::mcp::is_node_repl_backed_server;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookExecutionMode;
@@ -37,6 +39,7 @@ use crate::StopRequest;
 use crate::declarations::plugin_hook_key_source;
 use crate::mcp::HookMcpCall;
 use crate::mcp::HookMcpExecutor;
+use crate::mcp::HookMcpOutput;
 
 const DEFAULT_CLEANUP_TIMEOUT_SEC: u64 = 600;
 const DEFAULT_INTERRUPT_TIMEOUT_SEC: u64 = 1;
@@ -281,34 +284,30 @@ pub(crate) async fn run_stop(
 ) -> StopOutcome {
     let event_name = stop_event_name(&request.target);
     let executor_only = matches!(request.target, StopHookTarget::MemoryConsolidation);
-    let matched: Vec<BundledCleanupHandler> = handlers
+    let (executor_handlers, local_handlers): (Vec<_>, Vec<_>) = handlers
         .iter()
         .filter(|handler| {
             handler.event_name == event_name && (!executor_only || handler.executor_scoped)
         })
-        .cloned()
-        .collect();
-    if matched.is_empty() {
+        .partition(|handler| handler.executor_scoped);
+    if executor_handlers.is_empty() && local_handlers.is_empty() {
         return StopOutcome::default();
     }
-
     let hook_event = stop_event_json(&request);
-    let (hook_events, block_reason) = dispatch_cleanup_handlers(
-        matched,
-        mcp_executor,
-        async_tasks,
-        &hook_event,
-        request.request_metadata.as_ref(),
-        Some(request.turn_id),
-    )
-    .await;
-    let should_block = block_reason.is_some();
-    StopOutcome {
-        hook_events,
-        should_block,
-        block_reason,
-        ..StopOutcome::default()
+    let outcome =
+        run_local_cleanup_handlers(local_handlers, mcp_executor, &hook_event, &request.turn_id)
+            .await;
+    if !outcome.should_block && !outcome.should_stop {
+        schedule_executor_cleanup(
+            executor_handlers,
+            mcp_executor,
+            async_tasks,
+            &hook_event,
+            request.request_metadata.as_ref(),
+        )
+        .await;
     }
+    outcome
 }
 
 pub(crate) async fn run_interrupt(
@@ -317,130 +316,195 @@ pub(crate) async fn run_interrupt(
     async_tasks: &AsyncCleanupTasks,
     request: InterruptRequest,
 ) -> InterruptOutcome {
-    let matched: Vec<BundledCleanupHandler> = handlers
+    let (executor_handlers, local_handlers): (Vec<_>, Vec<_>) = handlers
         .iter()
         .filter(|handler| handler.event_name == HookEventName::Interrupt)
-        .cloned()
-        .collect();
-    if matched.is_empty() {
+        .partition(|handler| handler.executor_scoped);
+    if executor_handlers.is_empty() && local_handlers.is_empty() {
         return InterruptOutcome::default();
     }
-
     let hook_event = interrupt_event_json(&request);
-    let (hook_events, _block_reason) = dispatch_cleanup_handlers(
-        matched,
+    schedule_executor_cleanup(
+        executor_handlers,
         mcp_executor,
         async_tasks,
         &hook_event,
         request.request_metadata.as_ref(),
-        Some(request.turn_id),
     )
     .await;
-    InterruptOutcome { hook_events }
+    let outcome =
+        run_local_cleanup_handlers(local_handlers, mcp_executor, &hook_event, &request.turn_id)
+            .await;
+    InterruptOutcome {
+        hook_events: outcome.hook_events,
+    }
 }
 
-async fn dispatch_cleanup_handlers(
-    matched: Vec<BundledCleanupHandler>,
+#[tracing::instrument(skip_all)]
+async fn schedule_executor_cleanup(
+    handlers: Vec<&BundledCleanupHandler>,
     mcp_executor: &Arc<dyn HookMcpExecutor>,
     async_tasks: &AsyncCleanupTasks,
     hook_event: &Value,
     request_metadata: Option<&Map<String, Value>>,
-    turn_id: Option<String>,
-) -> (Vec<HookCompletedEvent>, Option<String>) {
-    let mut local_handlers = Vec::new();
-    for handler in matched {
-        if handler.executor_scoped {
-            let executor = Arc::clone(mcp_executor);
-            let event = hook_event.clone();
-            let metadata = request_metadata.cloned();
-            async_tasks
-                .spawn(async move {
-                    if let Err(err) =
-                        execute_cleanup_call(executor.as_ref(), &handler, &event, metadata.as_ref())
-                            .await
-                    {
-                        tracing::debug!(
-                            hook_id = %handler.id,
-                            server = %handler.server,
-                            tool = %handler.tool,
-                            error = %err,
-                            "executor-scoped bundled cleanup hook failed"
-                        );
-                    }
-                })
-                .await;
-        } else {
-            local_handlers.push(handler);
-        }
-    }
-
-    let futures = local_handlers.into_iter().map(|handler| {
+) {
+    for handler in handlers {
+        let handler = handler.clone();
         let executor = Arc::clone(mcp_executor);
-        let turn_id = turn_id.clone();
-        async move {
-            let started_at = chrono::Utc::now().timestamp();
-            let started = Instant::now();
-            let outcome = execute_cleanup_call(
-                executor.as_ref(),
-                &handler,
-                hook_event,
-                /*request_metadata*/ None,
-            )
+        let event = hook_event.clone();
+        let metadata = request_metadata.cloned();
+        async_tasks
+            .spawn(async move {
+                if let Err(err) =
+                    execute_cleanup_call(executor.as_ref(), &handler, &event, metadata.as_ref())
+                        .await
+                {
+                    tracing::debug!(
+                        hook_id = %handler.id,
+                        server = %handler.server,
+                        tool = %handler.tool,
+                        error = %err,
+                        "executor-scoped bundled cleanup hook failed"
+                    );
+                }
+            })
             .await;
-            let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-            let completed_at = chrono::Utc::now().timestamp();
-            let (status, entries) = match outcome {
-                Ok(()) => (HookRunStatus::Completed, Vec::new()),
-                Err(error) => (
-                    HookRunStatus::Failed,
-                    vec![HookOutputEntry {
-                        kind: HookOutputEntryKind::Error,
-                        text: error.to_string(),
-                    }],
-                ),
-            };
-            let blocking_error = (status == HookRunStatus::Failed
-                && handler.on_failure == HookFailurePolicy::Block)
-                .then(|| {
-                    entries
-                        .first()
-                        .map(|entry| entry.text.clone())
-                        .unwrap_or_else(|| "bundled cleanup hook failed".to_string())
+    }
+}
+
+#[tracing::instrument(skip_all)]
+async fn run_local_cleanup_handlers(
+    handlers: Vec<&BundledCleanupHandler>,
+    executor: &Arc<dyn HookMcpExecutor>,
+    hook_event: &Value,
+    turn_id: &str,
+) -> StopOutcome {
+    let futures = handlers.into_iter().map(|handler| async move {
+        let mut run = running_summary(handler);
+        let started = Instant::now();
+        let result = execute_cleanup_call(
+            executor.as_ref(),
+            handler,
+            hook_event,
+            /*request_metadata*/ None,
+        )
+        .await;
+        run.duration_ms = Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
+        run.completed_at = Some(chrono::Utc::now().timestamp());
+        let is_stop = matches!(
+            handler.event_name,
+            HookEventName::Stop | HookEventName::SubagentStop
+        );
+        let mut fragment = None;
+        match result {
+            Ok(output) if is_stop => {
+                let (status, entry) = stop_control(&output.result.content);
+                run.status = status;
+                if let Some(entry) = entry {
+                    if status == HookRunStatus::Blocked {
+                        fragment = Some(HookPromptFragment {
+                            text: entry.text.clone(),
+                            hook_run_id: run.id.clone(),
+                            metadata: ContentItemMetadata::tool(
+                                output.source_tool_namespace.map(Into::into),
+                            ),
+                        });
+                    }
+                    run.entries.push(entry);
+                }
+            }
+            Ok(_) => run.status = HookRunStatus::Completed,
+            Err(error) => {
+                let text = error.to_string();
+                let text = if text.trim().is_empty() {
+                    "Bundled cleanup hook failed.".to_string()
+                } else {
+                    text
+                };
+                if is_stop && handler.on_failure == HookFailurePolicy::Block {
+                    run.status = HookRunStatus::Blocked;
+                    fragment = Some(HookPromptFragment {
+                        text: text.clone(),
+                        hook_run_id: run.id.clone(),
+                        metadata: ContentItemMetadata::harness(),
+                    });
+                } else {
+                    run.status = HookRunStatus::Failed;
+                }
+                run.entries.push(HookOutputEntry {
+                    kind: HookOutputEntryKind::Error,
+                    text,
                 });
-            let event = HookCompletedEvent {
-                turn_id,
-                run: HookRunSummary {
-                    builtin: true,
-                    id: handler.id,
-                    event_name: handler.event_name,
-                    handler_type: HookHandlerType::McpTool,
-                    execution_mode: HookExecutionMode::Sync,
-                    scope: HookScope::Turn,
-                    source_path: handler.source_path,
-                    source: HookSource::Plugin,
-                    display_order: handler.display_order,
-                    status,
-                    status_message: handler.status_message,
-                    started_at,
-                    completed_at: Some(completed_at),
-                    duration_ms: Some(duration_ms),
-                    entries,
-                },
-            };
-            (event, blocking_error)
+            }
         }
+        let event = HookCompletedEvent {
+            turn_id: Some(turn_id.to_string()),
+            run,
+        };
+        (event, fragment)
     });
 
-    let results = join_all(futures).await;
-    let mut hook_events = Vec::with_capacity(results.len());
+    let mut outcome = StopOutcome::default();
+    for (event, fragment) in join_all(futures).await {
+        if event.run.status == HookRunStatus::Stopped {
+            outcome.should_stop = true;
+            if outcome.stop_reason.is_none() {
+                outcome.stop_reason = event.run.entries.first().map(|entry| entry.text.clone());
+            }
+        }
+        outcome.hook_events.push(event);
+        outcome.continuation_fragments.extend(fragment);
+    }
+    if outcome.should_stop {
+        outcome.continuation_fragments.clear();
+    } else if let Some(fragment) = outcome.continuation_fragments.first() {
+        outcome.should_block = true;
+        outcome.block_reason = Some(fragment.text.clone());
+    }
+    outcome
+}
+
+fn stop_control(content: &[Value]) -> (HookRunStatus, Option<HookOutputEntry>) {
     let mut block_reason = None;
-    for (event, blocking_error) in results {
-        hook_events.push(event);
-        if block_reason.is_none() {
-            block_reason = blocking_error;
+    for control in content
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| {
+            serde_json::from_str::<Map<String, Value>>(block.get("text")?.as_str()?).ok()
+        })
+    {
+        if control.get("continue").and_then(Value::as_bool) == Some(false) {
+            let entry = control
+                .get("stopReason")
+                .and_then(Value::as_str)
+                .map(|text| HookOutputEntry {
+                    kind: HookOutputEntryKind::Stop,
+                    text: text.to_string(),
+                });
+            return (HookRunStatus::Stopped, entry);
+        }
+        if control.get("decision").and_then(Value::as_str) == Some("block") {
+            block_reason.get_or_insert_with(|| {
+                control
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or("Bundled cleanup hook blocked completion.")
+                    .to_string()
+            });
         }
     }
-    (hook_events, block_reason)
+    match block_reason {
+        Some(text) => (
+            HookRunStatus::Blocked,
+            Some(HookOutputEntry {
+                kind: HookOutputEntryKind::Feedback,
+                text,
+            }),
+        ),
+        None => (HookRunStatus::Completed, None),
+    }
 }
 
 async fn execute_cleanup_call(
@@ -448,7 +512,7 @@ async fn execute_cleanup_call(
     handler: &BundledCleanupHandler,
     hook_event: &Value,
     request_metadata: Option<&Map<String, Value>>,
-) -> Result<()> {
+) -> Result<HookMcpOutput> {
     let input = expand_argument_template(&handler.input, hook_event)?;
     let mut call_metadata = handler.mcp_metadata.clone();
     if let Some(metadata) = request_metadata {
@@ -476,7 +540,7 @@ async fn execute_cleanup_call(
             handler.tool
         );
     }
-    Ok(())
+    Ok(output)
 }
 
 fn running_summary(handler: &BundledCleanupHandler) -> HookRunSummary {

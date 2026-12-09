@@ -7,7 +7,6 @@ use codex_core::McpToolApprovalStore;
 use codex_protocol::ThreadId;
 use codex_protocol::mcp_approval_meta::CONVERSATION_GRANT_KEY;
 use core_test_support::AnswerPrompt;
-use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::wait_for_successful_turn;
 use futures::future::BoxFuture;
 use pretty_assertions::assert_eq;
@@ -343,38 +342,6 @@ approvals_reviewer = "auto_review"
         request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
             && request.body_contains_text("calendar_create_event")
     }));
-    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 1);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn permission_request_hook_can_deny_a_host_approved_tool_after_restart() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    core_test_support::skip_if_wine_exec!(Ok(()), "command hooks require a host-native executor");
-    let server = start_mock_server().await;
-    let mut replies = Vec::from(calendar_responses("original", Some("link_a")));
-    replies.extend(calendar_responses("blocked", Some("link_a")));
-    let responses = mount_sse_sequence(&server, replies).await;
-    let (initial, url, host) = approved_calendar_thread(&server).await?;
-    let resumed = calendar_approval_builder(&url)
-        .with_pre_build_hook(|home| {
-            let output = json!({"hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": {"behavior": "deny", "message": "Calendar writes blocked by hook"}
-            }});
-            let hooks = json!({"hooks": {"PermissionRequest": [{"hooks": [{
-                "type": "command", "command": format!("echo '{output}'")
-            }]}]}});
-            std::fs::write(home.join("hooks.json"), hooks.to_string()).unwrap();
-        })
-        .with_config(trust_discovered_hooks)
-        .restart_with_auto_env(&server, &initial)
-        .await?;
-    host.attach(&resumed);
-    create_calendar_event(&resumed, /*expected_prompt*/ false).await?;
-    let requests = responses.requests();
-    let output = requests[3].function_call_output("blocked").to_string();
-    assert!(output.contains("Calendar writes blocked by hook"));
     assert_eq!(recorded_apps_tool_calls(&server).await.len(), 1);
     Ok(())
 }

@@ -55,7 +55,6 @@ use codex_thread_store::LoadThreadHistoryParams;
 use core_test_support::ThreadIdle;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
-use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestCodex;
@@ -433,30 +432,21 @@ async fn controller_root_is_admitted_without_a_host_guard() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupt_before_admission_skips_submit_hook_and_uninspected_prompt() -> Result<()> {
+async fn interrupt_before_admission_skips_uninspected_prompt() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
-    let builder = test_codex()
-        .with_pre_build_hook(|home| {
-            let hooks = json!({"hooks": {"UserPromptSubmit": [{"hooks": [
-                {"type": "command", "command": "echo {}"}
-            ]}]}});
-            std::fs::write(home.join("hooks.json"), hooks.to_string()).unwrap();
-        })
-        .with_config(|config| {
-            trust_discovered_hooks(config);
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("enable multi-agent V2");
-        });
+    let builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::MultiAgentV2)
+            .expect("enable multi-agent V2");
+    });
     let (test, mut attempts) =
         root_with_admission(&server, builder, /*session_reader*/ None).await?;
     let interrupted = "Interrupted before inspection.";
     let (turn_id, _pending) = start(&test, &mut attempts, interrupted).await?;
     test.codex.submit(Op::Interrupt).await?;
     wait_for_event(&test.codex, |event| {
-        assert!(!matches!(event, EventMsg::HookStarted(_)), "{event:?}");
         matches!(event, EventMsg::TurnAborted(done) if done.turn_id.as_ref() == Some(&turn_id))
     })
     .await;
@@ -466,12 +456,8 @@ async fn interrupt_before_admission_skips_submit_hook_and_uninspected_prompt() -
         responses::sse(vec![responses::ev_completed("done")]),
     )
     .await;
-    let (turn_id, grant) = start(&test, &mut attempts, "Continue.").await?;
+    let (_, grant) = start(&test, &mut attempts, "Continue.").await?;
     assert!(grant.send(Ok(AgentExecutionGuard::new(()))).is_ok());
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::HookStarted(start) if start.turn_id.as_ref() == Some(&turn_id))
-    })
-    .await;
     wait_for_successful_turn(&test.codex).await;
     assert_eq!(
         test.codex.multi_agent_version(),

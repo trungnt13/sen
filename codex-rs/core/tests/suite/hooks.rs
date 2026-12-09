@@ -2,10 +2,8 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Context;
 use anyhow::Result;
 use codex_config::HookStateToml;
 use codex_config::types::McpServerConfig;
@@ -29,124 +27,6 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use tempfile::TempDir;
-
-pub(super) fn write_stop_hook(
-    home: &Path,
-    block_prompts: &[&str],
-    on_failure: Option<&str>,
-) -> Result<()> {
-    let script_path = home.join("stop_hook.py");
-    let log_path = home.join("stop_hook_log.jsonl");
-    let prompts_json =
-        serde_json::to_string(block_prompts).context("serialize stop hook prompts for test")?;
-    let fail = if on_failure == Some("block") {
-        "True"
-    } else {
-        "False"
-    };
-    let script = format!(
-        r#"import json
-from pathlib import Path
-import sys
-
-log_path = Path(r"{log_path}")
-block_prompts = {prompts_json}
-
-payload = json.load(sys.stdin)
-existing = []
-if log_path.exists():
-    existing = [line for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-with log_path.open("a", encoding="utf-8") as handle:
-    handle.write(json.dumps(payload) + "\n")
-
-invocation_index = len(existing)
-if invocation_index < len(block_prompts):
-    if {fail}:
-        sys.exit(1)
-    print(json.dumps({{"decision": "block", "reason": block_prompts[invocation_index]}}))
-else:
-    print(json.dumps({{"systemMessage": f"stop hook pass {{invocation_index + 1}} complete"}}))
-"#,
-        log_path = log_path.display(),
-        prompts_json = prompts_json,
-    );
-    let hooks = serde_json::json!({
-        "hooks": {
-            "Stop": [{
-                "hooks": [{
-                    "type": "command",
-                    "command": format!("python3 {}", script_path.display()),
-                    "statusMessage": "running stop hook",
-                    "onFailure": on_failure,
-                }]
-            }]
-        }
-    });
-
-    fs::write(&script_path, script).context("write stop hook script")?;
-    fs::write(home.join("hooks.json"), hooks.to_string()).context("write hooks.json")?;
-    Ok(())
-}
-
-pub(super) fn write_user_prompt_submit_hook(
-    home: &Path,
-    blocked_prompt: &str,
-    additional_context: &str,
-) -> Result<()> {
-    let script_path = home.join("user_prompt_submit_hook.py");
-    let log_path = home.join("user_prompt_submit_hook_log.jsonl");
-    let log_path = log_path.display();
-    let blocked_prompt_json =
-        serde_json::to_string(blocked_prompt).context("serialize blocked prompt for test")?;
-    let additional_context_json = serde_json::to_string(additional_context)
-        .context("serialize user prompt submit additional context for test")?;
-    let script = format!(
-        r#"import json
-from pathlib import Path
-import sys
-
-payload = json.load(sys.stdin)
-with Path(r"{log_path}").open("a", encoding="utf-8") as handle:
-    handle.write(json.dumps(payload) + "\n")
-
-if payload.get("prompt") == {blocked_prompt_json}:
-    print(json.dumps({{
-        "decision": "block",
-        "reason": "blocked by hook",
-        "hookSpecificOutput": {{
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": {additional_context_json}
-        }}
-    }}))
-elif payload.get("prompt") == "allowed with feedback":
-    print(json.dumps({{
-        "continue": True,
-        "reason": "display-only lighthouse reason",
-        "systemMessage": "lighthouse warning",
-        "hookSpecificOutput": {{
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": {additional_context_json}
-        }}
-    }}))
-"#,
-    );
-    let hooks = serde_json::json!({
-        "hooks": {
-            "UserPromptSubmit": [{
-                "hooks": [{
-                    "type": "command",
-                    "command": format!("python3 {}", script_path.display()),
-                    "statusMessage": "running user prompt submit hook",
-                }]
-            }]
-        }
-    });
-
-    fs::write(&script_path, script).context("write user prompt submit hook script")?;
-    fs::write(home.join("hooks.json"), hooks.to_string()).context("write hooks.json")?;
-    Ok(())
-}
 
 fn configure_hook_mcp(
     config: &mut codex_core::config::Config,

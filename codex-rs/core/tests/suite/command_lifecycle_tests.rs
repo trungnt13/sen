@@ -20,7 +20,6 @@ use codex_protocol::protocol::Op;
 use codex_protocol::user_input::UserInput;
 use codex_utils_path_uri::PathUri;
 use core_test_support::TestTargetOs;
-use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_wine_exec;
@@ -130,34 +129,23 @@ async fn start_command_turn(test: &TestCodex) -> Result<()> {
 #[test_case(CommandCallMode::Direct; "direct")]
 #[test_case(CommandCallMode::CodeMode; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn command_start_receives_rewritten_command_and_executor_workdir(
-    mode: CommandCallMode,
-) -> Result<()> {
+async fn command_start_receives_command_and_executor_workdir(mode: CommandCallMode) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "command hooks require a host-native executor");
+    skip_if_wine_exec!(
+        Ok(()),
+        "basic PowerShell execution through Wine is not passing yet"
+    );
 
-    let rewritten_command = match test_target_os() {
+    let command = match test_target_os() {
         TestTargetOs::Linux | TestTargetOs::MacOs => "cat prepared.txt",
         TestTargetOs::Windows => "Get-Content -Raw prepared.txt",
     };
-    let hook_output = json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "updatedInput": { "command": rewritten_command },
-        }
-    });
     let recorder = Arc::new(CommandRecorder::default());
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_lifecycle_contributor(recorder.clone());
     let builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(configure_command_test_permissions)
-        .with_pre_build_hook(move |home| {
-            super::write_pre_tool_hook(home, "^Bash$", &hook_output)
-                .expect("write command-rewriting hook");
-        })
-        .with_config(trust_discovered_hooks)
         .with_config(move |config| {
             if matches!(mode, CommandCallMode::CodeMode) {
                 let _ = config.features.enable(Feature::CodeMode);
@@ -174,7 +162,7 @@ async fn command_start_receives_rewritten_command_and_executor_workdir(
 
     let call_id = "command-lifecycle-call";
     let arguments = json!({
-        "cmd": "echo original-command-must-not-run",
+        "cmd": command,
         "workdir": "command-workdir",
         "yield_time_ms": 5_000,
     });
@@ -219,8 +207,8 @@ async fn command_start_receives_rewritten_command_and_executor_workdir(
         begin
             .command
             .last()
-            .is_some_and(|argument| argument.contains(rewritten_command)),
-        "the executor must receive the post-hook shell command"
+            .is_some_and(|argument| argument.contains(command)),
+        "the executor must receive the requested shell command"
     );
     assert_eq!(
         *recorder.commands.lock().expect("command records"),

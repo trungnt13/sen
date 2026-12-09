@@ -4236,31 +4236,12 @@ fn message_input_texts(body: &Value, role: &str) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn inbound_handoff_request_starts_turn_and_promotes_its_artifact() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    realtime_handoff_history_scenario(/*block_prompt*/ false).await?;
+    realtime_handoff_history_scenario().await?;
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn realtime_handoff_hook_rejection_has_no_acceptance_receipt() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    core_test_support::skip_if_wine_exec!(
-        Ok(()),
-        "the prompt hook requires host-native Python and filesystem paths"
-    );
-    realtime_handoff_history_scenario(/*block_prompt*/ true).await?;
-    Ok(())
-}
-
-pub(super) async fn realtime_handoff_history_scenario(
-    block_prompt: bool,
-) -> Result<Vec<responses::ResponsesRequest>> {
-    realtime_handoff_history_scenario_inner(block_prompt).await
-}
-
-async fn realtime_handoff_history_scenario_inner(
-    block_prompt: bool,
-) -> Result<Vec<responses::ResponsesRequest>> {
+pub(super) async fn realtime_handoff_history_scenario() -> Result<Vec<responses::ResponsesRequest>>
+{
     let api_server = start_mock_server().await;
     let response_mock = responses::mount_sse_once(
         &api_server,
@@ -4278,24 +4259,16 @@ async fn realtime_handoff_history_scenario_inner(
                 "type": "session.updated",
                 "session": { "id": "sess_inbound", "instructions": "backend prompt" }
             }),
-            if block_prompt {
-                json!({"type":"input_transcript.added", "item":{"text":"text from realtime"}})
-            } else {
-                json!({"type":"conversation.input_transcript.delta", "delta":"text from realtime"})
-            },
-            if block_prompt {
-                json!({"type":"delegation.created", "item":{"id":"handoff_inbound", "type":"delegation", "target":"client", "content":[{"type":"input_text", "text":"text from realtime"}]}})
-            } else {
-                json!({"type":"conversation.handoff.requested", "handoff_id":"handoff_inbound", "item_id":"item_inbound", "input_transcript":"text from realtime"})
-            },
+            json!({"type":"conversation.input_transcript.delta", "delta":"text from realtime"}),
+            json!({"type":"conversation.handoff.requested", "handoff_id":"handoff_inbound", "item_id":"item_inbound", "input_transcript":"text from realtime"}),
         ]],
         response_headers: Vec::new(),
         accept_delay: None,
-        close_after_requests: !block_prompt,
+        close_after_requests: true,
     }])
     .await;
 
-    let mut builder = test_codex()
+    let test = test_codex()
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_config({
             let realtime_base_url = realtime_server.uri().to_string();
@@ -4304,40 +4277,16 @@ async fn realtime_handoff_history_scenario_inner(
                     .features
                     .enable(Feature::RealtimeFramesLocal)
                     .expect("enable local realtime frames");
-                if block_prompt {
-                    core_test_support::hooks::trust_discovered_hooks(config);
-                }
                 config.experimental_realtime_ws_base_url = Some(realtime_base_url);
-                config.realtime.version = if block_prompt {
-                    RealtimeWsVersion::V3
-                } else {
-                    RealtimeWsVersion::V1
-                };
+                config.realtime.version = RealtimeWsVersion::V1;
             }
-        });
-    #[cfg(not(target_os = "windows"))]
-    {
-        builder = builder.with_pre_build_hook(move |home| {
-            if block_prompt {
-                super::hooks::write_user_prompt_submit_hook(home,
-                    "<realtime_delegation>\n  <input>text from realtime</input>\n  <transcript_delta>user: text from realtime</transcript_delta>\n</realtime_delegation>", "")
-                    .expect("write blocking realtime prompt hook");
-                let script = home.join("user_prompt_submit_hook.py");
-                let existing = fs::read_to_string(&script).expect("read prompt hook");
-                let gate = format!(
-                    "import time\nfrom pathlib import Path\nPath(r\"{}\").touch()\nwhile not Path(r\"{}\").exists():\n    time.sleep(0.01)\n",
-                    home.join("hook_started").display(),
-                    home.join("hook_release").display(),
-                );
-                fs::write(script, format!("{gate}{existing}")).expect("gate prompt hook");
-            }
-        });
-    }
-    let test = builder.build_with_auto_env(&api_server).await?;
+        })
+        .build_with_auto_env(&api_server)
+        .await?;
 
     test.codex
         .submit(Op::RealtimeConversationStart(ConversationStartParams {
-            flush_transcript_tail_on_session_end: block_prompt,
+            flush_transcript_tail_on_session_end: false,
             realtime_session_id: Some("sess_inbound".to_owned()),
             ..start_params()
         }))
@@ -4376,68 +4325,12 @@ async fn realtime_handoff_history_scenario_inner(
             }
             _ => {}
         }
-        // A blocked prompt must reach the stop-and-interrupt path below before it can finish.
-        saw_handoff && turn_id.is_some() && (block_prompt || turn_id == completed_turn_id)
+        saw_handoff && turn_id.is_some() && turn_id == completed_turn_id
     })
     .await;
     let turn_id = turn_id.expect("observed routed turn");
     Uuid::parse_str(&turn_id).context("realtime-routed turn ID should be a UUID")?;
 
-    if block_prompt {
-        let started = test.home.path().join("hook_started");
-        timeout(Duration::from_secs(10), async {
-            while !started.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .context("prompt hook did not start")?;
-        let (reply, mut stopped) = oneshot::channel();
-        test.codex
-            .submit(Op::RealtimeConversationEnd {
-                realtime_session_id: "sess_inbound".to_owned(),
-                reply,
-            })
-            .await?;
-        // Terminal stop disconnects immediately but waits for the reserved handoff to settle.
-        assert!(
-            timeout(Duration::from_millis(100), &mut stopped)
-                .await
-                .is_err()
-        );
-        // An interrupt must still reach the submission dispatcher while stop is pending.
-        test.codex.submit(Op::Interrupt).await?;
-        timeout(Duration::from_secs(10), stopped).await???;
-        wait_for_event(&test.codex, |event| {
-            matches!(event, EventMsg::RealtimeConversationClosed(_))
-        })
-        .await;
-        assert!(response_mock.requests().is_empty());
-        test.thread_store
-            .flush_thread(test.session_configured.thread_id)
-            .await?;
-        let (history, _, parse_errors) = codex_rollout::RolloutRecorder::load_rollout_items(
-            &test.codex.rollout_path().expect("local rollout path"),
-        )
-        .await?;
-        assert_eq!(parse_errors, 0);
-        assert!(
-            !history
-                .iter()
-                .filter_map(RolloutItem::realtime_item)
-                .any(|item| matches!(
-                    item.content,
-                    codex_protocol::realtime::RealtimeItemContent::TurnInputAccepted { .. }
-                )),
-            "a hook-blocked prompt must not become recoverable accepted input"
-        );
-        assert!(history.iter().any(|item| matches!(item,
-            RolloutItem::RealtimeItem(codex_protocol::realtime::RealtimeItem {
-                content: codex_protocol::realtime::RealtimeItemContent::SessionInputSaved { reason: codex_protocol::realtime::SessionInputReason::SessionEnd, input, .. }, ..
-            }) if input.contains("user: text from realtime")
-        )), "rejected handoff speech remains available for closure carryover");
-        return Ok(Vec::new());
-    }
     test.thread_store
         .flush_thread(test.session_configured.thread_id)
         .await?;

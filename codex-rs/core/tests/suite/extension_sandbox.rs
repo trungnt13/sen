@@ -92,16 +92,7 @@ async fn image_edits_read_each_reference_from_its_named_environment() -> Result<
     let test = test_codex()
         .with_extensions(image_generation_extensions(&auth, |_| None))
         .with_auth(auth)
-        .with_pre_build_hook(|home| {
-            core_test_support::hooks::write_updating_pre_tool_use_hook(
-                home,
-                "imagegen$",
-                &json!({"prompt": "rewritten"}),
-            )
-            .expect("install prompt rewrite hook");
-        })
         .with_config(|config| {
-            core_test_support::hooks::trust_discovered_hooks(config);
             config
                 .features
                 .enable(Feature::PerEnvironmentContext)
@@ -152,7 +143,7 @@ async fn image_edits_read_each_reference_from_its_named_environment() -> Result<
         Mock::given(method("POST"))
             .and(wiremock::matchers::path("/v1/images/edits"))
             .and(wiremock::matchers::body_partial_json(
-                json!({"prompt": "rewritten", "images": images}),
+                json!({"prompt": id, "images": images}),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "created": 1, "data": [{"b64_json": TINY_PNG_BASE64}],
