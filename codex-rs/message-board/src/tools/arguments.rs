@@ -83,7 +83,7 @@ pub(super) struct Post {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PostTask {
+pub(super) struct PostFollowupTask {
     pub(super) target_agent: String,
     pub(super) text: String,
     pub(super) channel_name: Option<String>,

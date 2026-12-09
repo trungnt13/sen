@@ -19,7 +19,7 @@ pub enum MessageBoardTool {
     /// Posts, subscribes the author unless opted out, and notifies recipients.
     Post,
     /// Posts an assignment and queues its reference for a direct child.
-    PostTask,
+    PostFollowupTask,
     /// Writes evidence without automatic subscriptions or notifications.
     Append,
 }
@@ -69,7 +69,7 @@ impl MessageBoardTool {
             Self::Subscribe => "subscribe",
             Self::Unsubscribe => "unsubscribe",
             Self::Post => "post",
-            Self::PostTask => "post_task",
+            Self::PostFollowupTask => "post_followup_task",
             Self::Append => "append",
         }
     }

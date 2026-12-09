@@ -502,7 +502,7 @@ impl ToolRouter {
             .filter(|_| {
                 matches!(
                     tool_name.name.as_str(),
-                    "send_message" | "post" | "post_task"
+                    "send_message" | "post" | "post_followup_task"
                 ) && self
                     .registered_tool(&tool_name)
                     .is_some_and(|tool| is_native_agent_tool(tool, &step_context.turn))

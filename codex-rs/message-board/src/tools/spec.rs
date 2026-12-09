@@ -87,7 +87,7 @@ pub(super) fn tool(
             ],
             &["text"],
         ),
-        MessageBoardTool::PostTask => (
+        MessageBoardTool::PostFollowupTask => (
             "Save a task on the message board, then queue its reference for one of your existing direct children, even if busy. Supply exactly one of channel_name, new_channel_name or thread_id (the first post's message ID). Other recipients receive ordinary notifications; the assignee receives only the task reference. Returns post metadata and followup.status: queued means accepted, not started; not_queued means this invocation did not queue the reference. Replaying a request never queues it again or reports the original delivery outcome.",
             &[
                 "target_agent",

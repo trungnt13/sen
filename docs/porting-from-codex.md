@@ -701,7 +701,7 @@ V2 uses plaintext between parents and children. Upstream marks `message` on `spa
 
 For retained V3 sessions, preserve automatic child completion results. Honor `disable_direct_message` in both versions, including when a message board is used through Code Mode. Do not require direct messaging to start or resume workers. Preserve V3 stop and durable explicit parent-message delivery where configured.
 
-On the tree-local SQLite message board, `post_task` saves an assignment and submits its reference to the existing follow-up queue for the caller's direct child (`target_agent`), idle or busy. Keep ordinary `post` notifications passive. A queue receipt does not prove a new turn started. Do not enqueue on replay or advertise `post_task` on other backends.
+On the tree-local SQLite message board, `post_followup_task` saves an assignment and submits its reference to the existing follow-up queue for the caller's direct child (`target_agent`), idle or busy. Keep ordinary `post` notifications passive. A queue receipt does not prove a new turn started. Do not enqueue on replay or advertise `post_followup_task` on other backends.
 
 ### Multiline-aware Enter
 

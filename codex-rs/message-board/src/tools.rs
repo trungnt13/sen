@@ -64,7 +64,7 @@ pub fn message_board_tools<'a>(
 ) -> Vec<Arc<dyn ToolExecutor>> {
     tools
         .into_iter()
-        .filter(|&&tool| tool != MessageBoardTool::PostTask || board.supports_followup())
+        .filter(|&&tool| tool != MessageBoardTool::PostFollowupTask || board.supports_followup())
         .map(|&tool| {
             let name = tool.name();
             let tool_message = tool_messages.and_then(|tools| tools.by_name(name));
@@ -363,7 +363,9 @@ impl BoardTool {
                         .await,
                 )
             }
-            MessageBoardTool::Post | MessageBoardTool::PostTask | MessageBoardTool::Append => {
+            MessageBoardTool::Post
+            | MessageBoardTool::PostFollowupTask
+            | MessageBoardTool::Append => {
                 let (args, assignee) = match self.tool {
                     MessageBoardTool::Append => {
                         let args: arguments::Append =
@@ -379,8 +381,8 @@ impl BoardTool {
                             None,
                         )
                     }
-                    MessageBoardTool::PostTask => {
-                        let args: arguments::PostTask =
+                    MessageBoardTool::PostFollowupTask => {
+                        let args: arguments::PostFollowupTask =
                             serde_json::from_str(raw).map_err(model_error)?;
                         (
                             arguments::Post {

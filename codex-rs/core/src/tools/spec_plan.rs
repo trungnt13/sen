@@ -864,7 +864,7 @@ pub(super) fn is_native_agent_tool(tool: &RegisteredTool, turn: &TurnContext) ->
     // Board writes are built-in extensions. Client and MCP tools can share their names.
     name.namespace == turn.config.multi_agent_v2.tool_namespace
         && (tool.is_trusted
-            || (matches!(name.name.as_str(), "post" | "post_task")
+            || (matches!(name.name.as_str(), "post" | "post_followup_task")
                 && !tool.runtime.is_third_party_tool()))
 }
 

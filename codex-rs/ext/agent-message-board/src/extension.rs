@@ -128,7 +128,7 @@ impl<C> BoardExtension<C> {
                 message_board_tools(
                     MessageBoardTool::DISCUSSION
                         .iter()
-                        .chain([&MessageBoardTool::PostTask]),
+                        .chain([&MessageBoardTool::PostFollowupTask]),
                     binding.board.clone(),
                     binding.caller,
                     binding.path.clone(),
