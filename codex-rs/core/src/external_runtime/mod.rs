@@ -549,7 +549,17 @@ async fn run_conversation(
                     let local = original_history.raw_items().skip(inherited.len());
                     if has_prior_native_input(local)? {
                         if native_runtime == NativeRuntime::CursorAgent {
-                            bail!(cursor_resume::MISSING_CHECKPOINT);
+                            let config = session.thread_config_snapshot().await;
+                            let next_step = if crate::thread_manager::is_side_source(
+                                config.thread_source.as_ref(),
+                            ) {
+                                "Open a new Side chat and resend your message. If the error repeats, try a standalone chat."
+                            } else {
+                                "Open a new chat and resend your message."
+                            };
+                            bail!(
+                                "Your message was not sent. SEN treated existing chat context as prior activity, but there is no saved Cursor session to resume. {next_step}"
+                            );
                         }
                         bail!(
                             "missing native session linkage for existing history; start a new chat"
