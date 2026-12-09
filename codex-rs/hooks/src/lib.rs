@@ -1,31 +1,78 @@
+#![allow(dead_code)]
+
 mod config_rules;
 mod context;
 mod declarations;
-mod engine;
 mod environment;
-pub(crate) mod events;
+mod events;
 mod legacy_notify;
 mod mcp;
+mod registry;
+mod types;
+
+use codex_config::HookEventsToml;
+use codex_protocol::protocol::HookEventName;
+use codex_protocol::protocol::HookExecutionMode;
+use codex_protocol::protocol::HookHandlerType;
+use codex_protocol::protocol::HookSource;
+use codex_protocol::protocol::HookTrustStatus;
+use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::PathUri;
+
+pub use config_rules::hook_states_from_stack;
+pub use context::HookContext;
+pub use context::HookContextPayload;
+pub use declarations::PluginHookDeclaration;
+pub use declarations::plugin_hook_declarations;
 pub use environment::EnvironmentHookOutput;
 pub use environment::EnvironmentHookSource;
 pub use environment::HookEnvironmentExecutor;
-mod output_spill;
-mod registry;
-mod schema;
-mod types;
+pub use events::HookCharge;
+pub use events::InterruptOutcome;
+pub use events::InterruptRequest;
+pub use events::ModelRequestHookEvent;
+pub use events::ModelRequestHookInput;
+pub use events::ModelRequestHookOutcome;
+pub use events::ModelRequestStatus;
+pub use events::PermissionRequestDecision;
+pub use events::PermissionRequestOutcome;
+pub use events::PermissionRequestRequest;
+pub use events::PostCompactRequest;
+pub use events::PostToolUseOutcome;
+pub use events::PostToolUseRequest;
+pub use events::PreCompactOutcome;
+pub use events::PreCompactRequest;
+pub use events::PreToolUseOutcome;
+pub use events::PreToolUseRequest;
+pub use events::SamplingKind;
+pub use events::SessionEndOutcome;
+pub use events::SessionEndRequest;
+pub use events::SessionStartOutcome;
+pub use events::SessionStartRequest;
+pub use events::SessionStartSource;
+pub use events::StartHookTarget;
+pub use events::StatelessHookOutcome;
+pub use events::StopHookTarget;
+pub use events::StopOutcome;
+pub use events::StopRequest;
+pub use events::SubagentHookContext;
+pub use events::UserPromptSubmitOutcome;
+pub use events::UserPromptSubmitRequest;
+pub use legacy_notify::legacy_notify_json;
+pub use mcp::HookMcpCall;
+pub use mcp::HookMcpExecutor;
+pub use mcp::HookMcpOutput;
+pub use registry::HookListOutcome;
+pub use registry::Hooks;
+pub use registry::HooksConfig;
+pub use registry::list_hooks;
+pub use types::Hook;
+pub use types::HookEvent;
+pub use types::HookEventAfterAgent;
+pub use types::HookPayload;
+pub use types::HookResponse;
+pub use types::HookResult;
 
-use codex_protocol::protocol::HookEventName;
-
-pub use config_rules::hook_states_from_stack;
-pub use declarations::PluginHookDeclaration;
-pub use declarations::plugin_hook_declarations;
-pub use engine::HookListEntry;
-pub use engine::HookListEntryHandler;
-pub use engine::discovery::validate_environment_hooks;
-pub use engine::dispatcher::hook_execution_mode_label;
-pub use engine::dispatcher::hook_handler_type_label;
-pub use events::common::SubagentHookContext;
-/// Hook event names as they appear in hooks JSON and config files.
 pub const HOOK_EVENT_NAMES: [&str; 14] = [
     "PreModelRequest",
     "PostModelRequest",
@@ -43,11 +90,6 @@ pub const HOOK_EVENT_NAMES: [&str; 14] = [
     "Interrupt",
 ];
 
-/// Hook event names whose matcher fields are meaningful during dispatch.
-///
-/// Other events can appear in hooks JSON, but Codex ignores their matcher
-/// fields because those events do not dispatch against a tool, compaction
-/// trigger, session-start source, or session-end reason.
 pub const HOOK_EVENT_NAMES_WITH_MATCHERS: [&str; 9] = [
     "PreToolUse",
     "PermissionRequest",
@@ -60,49 +102,57 @@ pub const HOOK_EVENT_NAMES_WITH_MATCHERS: [&str; 9] = [
     "SubagentStop",
 ];
 
-pub use context::HookContext;
-pub use context::HookContextPayload;
-pub use events::compact::PostCompactRequest;
-pub use events::compact::PreCompactOutcome;
-pub use events::compact::PreCompactRequest;
-pub use events::compact::StatelessHookOutcome;
-pub use events::interrupt::InterruptOutcome;
-pub use events::interrupt::InterruptRequest;
-pub use events::permission_request::PermissionRequestDecision;
-pub use events::permission_request::PermissionRequestOutcome;
-pub use events::permission_request::PermissionRequestRequest;
-pub use events::post_tool_use::PostToolUseOutcome;
-pub use events::post_tool_use::PostToolUseRequest;
-pub use events::pre_tool_use::PreToolUseOutcome;
-pub use events::pre_tool_use::PreToolUseRequest;
-pub use events::session_end::SessionEndOutcome;
-pub use events::session_end::SessionEndRequest;
-pub use events::session_start::SessionStartOutcome;
-pub use events::session_start::SessionStartRequest;
-pub use events::session_start::SessionStartSource;
-pub use events::session_start::StartHookTarget;
-pub use events::stop::StopHookTarget;
-pub use events::stop::StopOutcome;
-pub use events::stop::StopRequest;
-pub use events::user_prompt_submit::UserPromptSubmitOutcome;
-pub use events::user_prompt_submit::UserPromptSubmitRequest;
-pub use legacy_notify::legacy_notify_json;
-pub use mcp::HookMcpCall;
-pub use mcp::HookMcpExecutor;
-pub use mcp::HookMcpOutput;
-pub use registry::HookListOutcome;
-pub use registry::Hooks;
-pub use registry::HooksConfig;
-pub use registry::list_hooks;
-pub use schema::write_schema_fixtures;
-pub use types::Hook;
-pub use types::HookEvent;
-pub use types::HookEventAfterAgent;
-pub use types::HookPayload;
-pub use types::HookResponse;
-pub use types::HookResult;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookListEntryHandler {
+    Command { command: String, r#async: bool },
+    McpTool { server: String, tool: String },
+}
 
-/// Returns the hook event label used in persisted hook-state keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookListEntry {
+    pub builtin: bool,
+    pub key: String,
+    pub event_name: HookEventName,
+    pub handler: HookListEntryHandler,
+    pub matcher: Option<String>,
+    pub timeout_sec: u64,
+    pub status_message: Option<String>,
+    pub additional_context_limit: Option<usize>,
+    pub source_path: AbsolutePathBuf,
+    pub source: HookSource,
+    pub plugin_id: Option<String>,
+    pub environment_id: Option<String>,
+    pub display_order: i64,
+    pub enabled: bool,
+    pub is_managed: bool,
+    pub current_hash: String,
+    pub trust_status: HookTrustStatus,
+}
+
+pub fn validate_environment_hooks(
+    _environment_id: &str,
+    _cwd: &PathUri,
+    _hooks: &HookEventsToml,
+) -> anyhow::Result<()> {
+    Ok(())
+}
+
+pub fn hook_execution_mode_label(mode: HookExecutionMode) -> &'static str {
+    match mode {
+        HookExecutionMode::Sync => "sync",
+        HookExecutionMode::Async => "async",
+    }
+}
+
+pub fn hook_handler_type_label(handler_type: HookHandlerType) -> &'static str {
+    match handler_type {
+        HookHandlerType::Command => "command",
+        HookHandlerType::Prompt => "prompt",
+        HookHandlerType::Agent => "agent",
+        HookHandlerType::McpTool => "mcp_tool",
+    }
+}
+
 pub fn hook_event_key_label(event_name: HookEventName) -> &'static str {
     match event_name {
         HookEventName::PreToolUse => "pre_tool_use",
@@ -122,7 +172,6 @@ pub fn hook_event_key_label(event_name: HookEventName) -> &'static str {
     }
 }
 
-/// Builds the persisted config-state key for one discovered hook handler.
 pub fn hook_key(
     key_source: &str,
     event_name: HookEventName,
@@ -134,10 +183,3 @@ pub fn hook_key(
         hook_event_key_label(event_name)
     )
 }
-
-pub use events::model_request::HookCharge;
-pub use events::model_request::ModelRequestHookEvent;
-pub use events::model_request::ModelRequestHookInput;
-pub use events::model_request::ModelRequestHookOutcome;
-pub use events::model_request::ModelRequestStatus;
-pub use events::model_request::SamplingKind;

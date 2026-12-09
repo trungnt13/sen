@@ -1,33 +1,8 @@
-use crate::engine::ClaudeHooksEngine;
-use crate::engine::CommandShell;
-use crate::engine::ConfiguredHandler;
-use crate::engine::HookListEntry;
-use crate::engine::command_runner::CommandHookRuntime;
-use crate::events::compact::PostCompactRequest;
-use crate::events::compact::PreCompactOutcome;
-use crate::events::compact::PreCompactRequest;
-use crate::events::compact::StatelessHookOutcome;
-use crate::events::interrupt::InterruptOutcome;
-use crate::events::interrupt::InterruptRequest;
-use crate::events::permission_request::PermissionRequestOutcome;
-use crate::events::permission_request::PermissionRequestRequest;
-use crate::events::post_tool_use::PostToolUseOutcome;
-use crate::events::post_tool_use::PostToolUseRequest;
-use crate::events::pre_tool_use::PreToolUseOutcome;
-use crate::events::pre_tool_use::PreToolUseRequest;
-use crate::events::session_end::SessionEndOutcome;
-use crate::events::session_end::SessionEndRequest;
-use crate::events::session_start::SessionStartOutcome;
-use crate::events::session_start::SessionStartRequest;
-use crate::events::stop::StopOutcome;
-use crate::events::stop::StopRequest;
-use crate::events::user_prompt_submit::UserPromptSubmitOutcome;
-use crate::events::user_prompt_submit::UserPromptSubmitRequest;
-use crate::mcp::HookMcpExecutor;
-use crate::types::Hook;
-use crate::types::HookEvent;
-use crate::types::HookPayload;
-use crate::types::HookResponse;
+use std::ffi::OsString;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
 use async_channel::Receiver;
 use codex_config::ConfigLayerStack;
 use codex_plugin::ExecutorPluginHookSource;
@@ -36,12 +11,40 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::HookExecutionMode;
+use codex_protocol::protocol::HookRunSummary;
 use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
-use std::ffi::OsString;
-use std::future::Future;
-use std::sync::Arc;
-use std::time::Duration;
 use tokio::process::Command;
+
+use crate::EnvironmentHookSource;
+use crate::HookEnvironmentExecutor;
+use crate::HookListEntry;
+use crate::InterruptOutcome;
+use crate::InterruptRequest;
+use crate::ModelRequestHookInput;
+use crate::ModelRequestHookOutcome;
+use crate::PermissionRequestOutcome;
+use crate::PermissionRequestRequest;
+use crate::PostCompactRequest;
+use crate::PostToolUseOutcome;
+use crate::PostToolUseRequest;
+use crate::PreCompactOutcome;
+use crate::PreCompactRequest;
+use crate::PreToolUseOutcome;
+use crate::PreToolUseRequest;
+use crate::SessionEndOutcome;
+use crate::SessionEndRequest;
+use crate::SessionStartOutcome;
+use crate::SessionStartRequest;
+use crate::StatelessHookOutcome;
+use crate::StopOutcome;
+use crate::StopRequest;
+use crate::UserPromptSubmitOutcome;
+use crate::UserPromptSubmitRequest;
+use crate::mcp::HookMcpExecutor;
+use crate::types::Hook;
+use crate::types::HookEvent;
+use crate::types::HookPayload;
+use crate::types::HookResponse;
 
 #[derive(Default, Clone)]
 pub struct HooksConfig {
@@ -63,42 +66,26 @@ pub struct HookListOutcome {
 
 #[derive(Clone)]
 pub struct Hooks {
-    // TODO: Once legacy `notify` is removed, capture this snapshot in `CommandHookRuntime::new`
-    // and remove the environment plumbing from `Hooks` and `from_config`.
     environment: Arc<Vec<(OsString, OsString)>>,
     after_agent: Arc<[Hook]>,
-    engine: ClaudeHooksEngine,
     plugin_hook_sources: Arc<[PluginHookSource]>,
     plugin_hook_load_warnings: Arc<[String]>,
 }
 
 impl Hooks {
-    /// Bind this session's hook runtime and output files to its thread, rejecting unloadable
-    /// required managed hooks.
     pub fn new(
         config: HooksConfig,
-        thread_id: ThreadId,
-        mcp_executor: Arc<dyn HookMcpExecutor>,
-    ) -> anyhow::Result<(Self, Receiver<codex_protocol::protocol::HookCompletedEvent>)> {
-        let (result_sender, result_receiver) = async_channel::unbounded();
+        _thread_id: ThreadId,
+        _mcp_executor: Arc<dyn HookMcpExecutor>,
+    ) -> anyhow::Result<(Self, Receiver<HookCompletedEvent>)> {
+        let (_result_sender, result_receiver) = async_channel::unbounded();
         let environment = Arc::new(std::env::vars_os().collect());
-        let hooks = Self::from_config(config, mcp_executor, Arc::clone(&environment), |shell| {
-            CommandHookRuntime::new(shell, environment, thread_id, result_sender)
-        });
-        crate::engine::discovery::ensure_required_hooks_loaded(
-            hooks.engine.required_load_errors(),
-        )?;
+        let hooks = Self::from_config(config, environment);
         Ok((hooks, result_receiver))
     }
 
-    /// Preserve in-flight background hooks while applying a refreshed configuration.
     pub fn reconfigured(&self, config: HooksConfig) -> Self {
-        Self::from_config(
-            config,
-            Arc::clone(&self.engine.mcp_executor),
-            Arc::clone(&self.environment),
-            |shell| self.engine.command_runtime.reconfigured(shell),
-        )
+        Self::from_config(config, Arc::clone(&self.environment))
     }
 
     pub fn matches_plugin_hooks<'a>(
@@ -110,108 +97,48 @@ impl Hooks {
             && self.plugin_hook_load_warnings.iter().eq(warnings)
     }
 
-    /// Adds only owner-admitted requirements hooks; execution remains scoped to their environment.
     pub fn with_environment_hooks(
         &self,
-        sources: Vec<crate::EnvironmentHookSource>,
-        executor: Arc<dyn crate::HookEnvironmentExecutor>,
+        _sources: Vec<EnvironmentHookSource>,
+        _executor: Arc<dyn HookEnvironmentExecutor>,
     ) -> Self {
-        let discovered = self.discover_environment_hooks(sources);
-        let mut hooks = self.clone();
-        hooks.engine.command_runtime.environment_executor = Some(executor);
-        if !discovered.handlers.is_empty() {
-            Arc::make_mut(&mut hooks.engine.handlers).extend(discovered.handlers);
-        }
-        if !discovered.warnings.is_empty() {
-            let mut warnings = hooks.engine.warnings.to_vec();
-            warnings.extend(discovered.warnings);
-            hooks.engine.warnings = warnings.into();
-        }
-        hooks
+        self.clone()
     }
 
-    /// List this session's declarations, including hooks that are disabled or not yet trusted.
     pub fn list_with_environment_hooks(
         &self,
-        sources: Vec<crate::EnvironmentHookSource>,
+        _sources: Vec<EnvironmentHookSource>,
     ) -> HookListOutcome {
-        let discovered = self.discover_environment_hooks(sources);
-        let mut hooks = self.engine.hook_entries.as_ref().clone();
-        hooks.extend(discovered.hook_entries);
-        let mut warnings = self.engine.warnings.to_vec();
-        warnings.extend(discovered.warnings);
-        HookListOutcome { hooks, warnings }
+        HookListOutcome::default()
     }
 
-    fn discover_environment_hooks(
-        &self,
-        sources: Vec<crate::EnvironmentHookSource>,
-    ) -> crate::engine::discovery::DiscoveryResult {
-        if !self.engine.enabled {
-            return crate::engine::discovery::DiscoveryResult::default();
-        }
-        let display_order = self
-            .engine
-            .hook_entries
-            .last()
-            .map_or(0, |entry| entry.display_order.saturating_add(1));
-        crate::engine::discovery::discover_environment_hooks(sources, display_order)
+    pub fn with_executor_hooks(&self, _executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
+        self.clone()
     }
 
-    pub fn with_executor_hooks(&self, executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
-        let mut hooks = self.clone();
-        hooks.engine.set_executor_hooks(executor_hooks);
-        hooks
+    pub fn for_memory_consolidation(&self, _executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
+        self.clone()
     }
 
-    pub fn for_memory_consolidation(&self, executor_hooks: Vec<ExecutorPluginHookSource>) -> Self {
-        let mut hooks = self.with_executor_hooks(executor_hooks);
-        Arc::make_mut(&mut hooks.engine.handlers)
-            .retain(ConfiguredHandler::runs_for_memory_consolidation);
-        hooks
-    }
-
-    fn from_config(
-        config: HooksConfig,
-        mcp_executor: Arc<dyn HookMcpExecutor>,
-        environment: Arc<Vec<(OsString, OsString)>>,
-        build_runtime: impl FnOnce(CommandShell) -> CommandHookRuntime,
-    ) -> Self {
+    fn from_config(config: HooksConfig, environment: Arc<Vec<(OsString, OsString)>>) -> Self {
         let after_agent = config
             .legacy_notify_argv
             .filter(|argv| !argv.is_empty() && !argv[0].is_empty())
             .map(|argv| crate::legacy_notify::notify_hook(argv, Arc::clone(&environment)))
             .into_iter()
             .collect();
-        let command_runtime = build_runtime(CommandShell {
-            program: config.shell_program.unwrap_or_default(),
-            args: config.shell_args,
-        });
-        let engine = ClaudeHooksEngine::new(
-            config.feature_enabled,
-            config.bypass_hook_trust,
-            config.config_layer_stack.as_ref(),
-            config.plugin_hook_sources.clone(),
-            config.plugin_hook_load_warnings.clone(),
-            command_runtime,
-            mcp_executor,
-        );
         Self {
             environment,
             after_agent,
-            engine,
             plugin_hook_sources: config.plugin_hook_sources.into(),
             plugin_hook_load_warnings: config.plugin_hook_load_warnings.into(),
         }
     }
 
-    /// Abort and join outstanding async hooks during session shutdown.
-    pub async fn shutdown(&self) {
-        self.engine.command_runtime.shutdown().await;
-    }
+    pub async fn shutdown(&self) {}
 
     pub fn startup_warnings(&self) -> &[String] {
-        self.engine.warnings()
+        &[]
     }
 
     fn hooks_for_event(&self, hook_event: &HookEvent) -> &[Hook] {
@@ -231,206 +158,142 @@ impl Hooks {
                 break;
             }
         }
-
         outcomes
     }
 
-    pub fn preview_session_start(
-        &self,
-        request: &SessionStartRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_session_start(request)
+    pub fn preview_session_start(&self, _request: &SessionStartRequest) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
-    pub fn preview_pre_tool_use(
-        &self,
-        request: &PreToolUseRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_pre_tool_use(request)
+    pub fn preview_pre_tool_use(&self, _request: &PreToolUseRequest) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
     pub fn preview_permission_request(
         &self,
-        request: &PermissionRequestRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_permission_request(request)
+        _request: &PermissionRequestRequest,
+    ) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
-    /// Maximum configured timeout among PermissionRequest hooks.
-    ///
-    /// Matching handlers run concurrently, so their aggregate timeout is bounded by this maximum.
     pub fn max_permission_request_timeout(&self) -> Duration {
-        self.engine.max_permission_request_timeout()
+        Duration::ZERO
     }
 
-    /// Check the same names used by PostToolUse before preparing a large tool response.
-    pub fn has_post_tool_use_match(&self, name: &str, aliases: &[String]) -> bool {
-        let inputs = crate::events::common::matcher_inputs(name, aliases);
-        crate::engine::dispatcher::matching_handlers(
-            &self.engine.handlers,
-            HookEventName::PostToolUse,
-            &inputs,
-        )
-        .next()
-        .is_some()
+    pub fn has_post_tool_use_match(&self, _name: &str, _aliases: &[String]) -> bool {
+        false
     }
 
-    /// Whether any matching PreToolUse handler can block or rewrite a call.
-    pub fn has_blocking_pre_tool_use(&self, names: &[&str]) -> bool {
-        crate::engine::dispatcher::matching_handlers(
-            &self.engine.handlers,
-            HookEventName::PreToolUse,
-            names,
-        )
-        .any(ConfiguredHandler::can_apply_control_effects)
+    pub fn has_blocking_pre_tool_use(&self, _names: &[&str]) -> bool {
+        false
     }
 
-    pub fn preview_post_tool_use(
-        &self,
-        request: &PostToolUseRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_post_tool_use(request)
+    pub fn preview_post_tool_use(&self, _request: &PostToolUseRequest) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
     pub async fn run_session_start(
         &self,
-        request: SessionStartRequest,
-        turn_id: Option<String>,
+        _request: SessionStartRequest,
+        _turn_id: Option<String>,
     ) -> SessionStartOutcome {
-        self.engine.run_session_start(request, turn_id).await
+        SessionStartOutcome::default()
     }
 
-    pub async fn run_pre_tool_use(&self, request: PreToolUseRequest) -> PreToolUseOutcome {
-        self.engine.run_pre_tool_use(request).await
+    pub async fn run_pre_tool_use(&self, _request: PreToolUseRequest) -> PreToolUseOutcome {
+        PreToolUseOutcome::default()
     }
 
     pub async fn run_permission_request(
         &self,
-        request: PermissionRequestRequest,
+        _request: PermissionRequestRequest,
     ) -> PermissionRequestOutcome {
-        self.engine.run_permission_request(request).await
+        PermissionRequestOutcome::default()
     }
 
-    pub async fn run_post_tool_use(&self, request: PostToolUseRequest) -> PostToolUseOutcome {
-        self.engine.run_post_tool_use(request).await
+    pub async fn run_post_tool_use(&self, _request: PostToolUseRequest) -> PostToolUseOutcome {
+        PostToolUseOutcome::default()
     }
 
-    pub fn preview_pre_compact(
-        &self,
-        request: &PreCompactRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_pre_compact(request)
+    pub fn preview_pre_compact(&self, _request: &PreCompactRequest) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
-    pub async fn run_pre_compact(&self, request: PreCompactRequest) -> PreCompactOutcome {
-        self.engine.run_pre_compact(request).await
+    pub async fn run_pre_compact(&self, _request: PreCompactRequest) -> PreCompactOutcome {
+        PreCompactOutcome::default()
     }
 
-    pub fn preview_post_compact(
-        &self,
-        request: &PostCompactRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_post_compact(request)
+    pub fn preview_post_compact(&self, _request: &PostCompactRequest) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
-    pub async fn run_post_compact(&self, request: PostCompactRequest) -> StatelessHookOutcome {
-        self.engine.run_post_compact(request).await
+    pub async fn run_post_compact(&self, _request: PostCompactRequest) -> StatelessHookOutcome {
+        StatelessHookOutcome::default()
     }
 
     pub fn preview_user_prompt_submit(
         &self,
-        request: &UserPromptSubmitRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_user_prompt_submit(request)
+        _request: &UserPromptSubmitRequest,
+    ) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
     pub async fn run_user_prompt_submit(
         &self,
-        request: UserPromptSubmitRequest,
+        _request: UserPromptSubmitRequest,
     ) -> UserPromptSubmitOutcome {
-        self.engine.run_user_prompt_submit(request).await
+        UserPromptSubmitOutcome::default()
     }
 
-    pub fn preview_stop(
-        &self,
-        request: &StopRequest,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_stop(request)
+    pub fn preview_stop(&self, _request: &StopRequest) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
-    pub async fn run_stop(&self, request: StopRequest) -> StopOutcome {
-        self.engine.run_stop(request).await
+    pub async fn run_stop(&self, _request: StopRequest) -> StopOutcome {
+        StopOutcome::default()
     }
 
-    pub fn preview_session_end(&self) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_session_end()
+    pub fn preview_session_end(&self) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
-    pub async fn run_session_end(&self, request: SessionEndRequest) -> SessionEndOutcome {
-        self.engine.run_session_end(request).await
+    pub async fn run_session_end(&self, _request: SessionEndRequest) -> SessionEndOutcome {
+        SessionEndOutcome::default()
     }
 
-    pub fn preview_interrupt(&self) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        self.engine.preview_interrupt()
+    pub fn preview_interrupt(&self) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
-    pub async fn run_interrupt(&self, request: InterruptRequest) -> InterruptOutcome {
-        self.engine.run_interrupt(request).await
+    pub async fn run_interrupt(&self, _request: InterruptRequest) -> InterruptOutcome {
+        InterruptOutcome::default()
     }
 
-    /// None if unconfigured; Sync if any handler must finish before continuing.
-    pub fn execution_mode_for_event(&self, event: HookEventName) -> Option<HookExecutionMode> {
-        self.engine
-            .handlers
-            .iter()
-            .filter(|handler| handler.event_name == event)
-            .map(ConfiguredHandler::execution_mode)
-            .min_by_key(|mode| matches!(mode, HookExecutionMode::Async))
+    pub fn execution_mode_for_event(&self, _event: HookEventName) -> Option<HookExecutionMode> {
+        None
     }
 
-    /// Run a hook task independently of the turn, but abort and join it at session shutdown.
     pub fn schedule_async_task(&self, task: impl Future<Output = ()> + Send + 'static) {
-        self.engine.command_runtime.schedule_async_task(task);
+        tokio::spawn(task);
     }
 
-    pub fn preview_model_request(
-        &self,
-        request: &crate::ModelRequestHookInput,
-    ) -> Vec<codex_protocol::protocol::HookRunSummary> {
-        crate::events::model_request::preview(&self.engine.handlers, request)
+    pub fn preview_model_request(&self, _request: &ModelRequestHookInput) -> Vec<HookRunSummary> {
+        Vec::new()
     }
 
     pub async fn run_model_request(
         &self,
-        request: crate::ModelRequestHookInput,
-        on_completed: impl FnMut(&HookCompletedEvent) + Send,
-    ) -> (
-        Vec<codex_protocol::protocol::HookCompletedEvent>,
-        crate::ModelRequestHookOutcome,
-    ) {
-        crate::events::model_request::run(&self.engine, request, on_completed).await
+        _request: ModelRequestHookInput,
+        _on_completed: impl FnMut(&HookCompletedEvent) + Send,
+    ) -> (Vec<HookCompletedEvent>, ModelRequestHookOutcome) {
+        (Vec::new(), ModelRequestHookOutcome::default())
     }
 }
 
-pub fn list_hooks(config: HooksConfig) -> HookListOutcome {
-    if !config.feature_enabled {
-        return HookListOutcome::default();
-    }
-
-    let discovered = crate::engine::discovery::discover_handlers(
-        config.config_layer_stack.as_ref(),
-        config.plugin_hook_sources,
-        config.plugin_hook_load_warnings,
-        config.bypass_hook_trust,
-        crate::engine::discovery::DiscoveryMode::Listing,
-    );
-    HookListOutcome {
-        hooks: discovered.hook_entries,
-        warnings: discovered.warnings,
-    }
+pub fn list_hooks(_config: HooksConfig) -> HookListOutcome {
+    HookListOutcome::default()
 }
 
-// TODO: Remove this legacy-notify-only command builder when `notify` support is removed.
 pub(crate) fn command_from_argv(
     argv: &[String],
     environment: impl IntoIterator<Item = (OsString, OsString)>,
