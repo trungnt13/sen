@@ -138,7 +138,11 @@ pub(crate) fn deserialize_toml_value<T: DeserializeOwned>(
     let mut record_path = |path: serde_ignored::Path<'_>| {
         if let Some(paths) = &mut ignored_paths {
             let segments = ignored_path_segments(&path);
-            if !segments.is_empty() {
+            // Accept old memory configuration without reviving version selection.
+            if !segments.is_empty()
+                && !matches!(segments.as_slice(), [table, key]
+                    if table == "memories" && matches!(key.as_str(), "version" | "dual_write"))
+            {
                 paths.push(segments);
             }
         }

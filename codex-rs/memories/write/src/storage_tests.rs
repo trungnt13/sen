@@ -1,12 +1,9 @@
 use super::rollout_summary_file_stem;
+use super::sync_rollout_summaries_from_memories;
 use crate::ensure_layout;
-use crate::raw_memories_file;
-use crate::rebuild_raw_memories_file_from_memories;
 use crate::rollout_summaries_dir;
-use crate::sync_rollout_summaries_from_memories;
 use chrono::TimeZone;
 use chrono::Utc;
-use codex_config::types::DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION;
 use codex_protocol::ThreadId;
 use codex_state::Stage1Output;
 use pretty_assertions::assert_eq;
@@ -19,7 +16,6 @@ fn stage1_output_with_slug(thread_id: ThreadId, rollout_slug: Option<&str>) -> S
     Stage1Output {
         thread_id,
         source_updated_at: Utc.timestamp_opt(123, 0).single().expect("timestamp"),
-        raw_memory: "raw memory".to_string(),
         rollout_summary: "summary".to_string(),
         rollout_slug: rollout_slug.map(ToString::to_string),
         rollout_path: PathBuf::from("/tmp/rollout.jsonl"),
@@ -69,7 +65,7 @@ fn rollout_summary_file_stem_uses_uuid_timestamp_and_hash_when_slug_is_empty() {
 }
 
 #[tokio::test]
-async fn sync_rollout_summaries_and_raw_memories_file_keeps_latest_memories_only() {
+async fn sync_rollout_summaries_keeps_latest_memories_only() {
     let dir = tempdir().expect("tempdir");
     let root = dir.path().join("memory");
     ensure_layout(&root).await.expect("ensure layout");
@@ -88,7 +84,6 @@ async fn sync_rollout_summaries_and_raw_memories_file_keeps_latest_memories_only
     let memories = vec![Stage1Output {
         thread_id: ThreadId::try_from(keep_id.clone()).expect("thread id"),
         source_updated_at: Utc.timestamp_opt(100, 0).single().expect("timestamp"),
-        raw_memory: "raw memory".to_string(),
         rollout_summary: "short summary".to_string(),
         rollout_slug: None,
         rollout_path: PathBuf::from("/tmp/rollout-100.jsonl"),
@@ -97,20 +92,9 @@ async fn sync_rollout_summaries_and_raw_memories_file_keeps_latest_memories_only
         generated_at: Utc.timestamp_opt(101, 0).single().expect("timestamp"),
     }];
 
-    sync_rollout_summaries_from_memories(
-        &root,
-        &memories,
-        DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
-    )
-    .await
-    .expect("sync rollout summaries");
-    rebuild_raw_memories_file_from_memories(
-        &root,
-        &memories,
-        DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
-    )
-    .await
-    .expect("rebuild raw memories");
+    sync_rollout_summaries_from_memories(&root, &memories)
+        .await
+        .expect("sync rollout summaries");
 
     assert!(
         !tokio::fs::try_exists(&keep_path)
@@ -134,16 +118,11 @@ async fn sync_rollout_summaries_and_raw_memories_file_keeps_latest_memories_only
     }
     files.sort_unstable();
     assert_eq!(files.len(), 1);
-    let canonical_rollout_summary_file = &files[0];
-
-    let raw_memories = tokio::fs::read_to_string(raw_memories_file(&root))
+    let summary = tokio::fs::read_to_string(rollout_summaries_dir(&root).join(&files[0]))
         .await
-        .expect("read raw memories");
-    assert!(raw_memories.contains("raw memory"));
-    assert!(raw_memories.contains(&keep_id));
-    assert!(raw_memories.contains("cwd: /tmp/workspace"));
-    assert!(raw_memories.contains("rollout_path: /tmp/rollout-100.jsonl"));
-    assert!(raw_memories.contains(&format!(
-        "rollout_summary_file: {canonical_rollout_summary_file}"
-    )));
+        .expect("read rollout summary");
+    assert!(summary.contains("short summary"));
+    assert!(summary.contains(&keep_id));
+    assert!(summary.contains("cwd: /tmp/workspace"));
+    assert!(summary.contains("rollout_path: /tmp/rollout-100.jsonl"));
 }

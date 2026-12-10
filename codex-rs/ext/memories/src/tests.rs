@@ -1,18 +1,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use codex_extension_api::ContextContributor;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::NoopTurnItemEmitter;
-use codex_extension_api::PromptSlot;
 use codex_extension_api::ToolCall;
 use codex_extension_api::ToolCallSource;
 use codex_extension_api::ToolContributor;
 use codex_extension_api::ToolExecutor;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPayload;
-use codex_protocol::models::ContentItem;
 use codex_tools::ToolOutput;
 use codex_utils_absolute_path::test_support::PathBufExt;
 use codex_utils_absolute_path::test_support::PathExt;
@@ -61,7 +58,6 @@ fn tools_are_not_contributed_when_disabled() {
     let extension = MemoriesExtension::default();
     let thread_store = ExtensionData::new("thread");
     thread_store.insert(MemoriesExtensionConfig {
-        version: codex_protocol::MemoryVersion::V1,
         enabled: false,
         dedicated_tools: true,
         codex_home: test_path_buf("/tmp/codex-home").abs(),
@@ -79,7 +75,6 @@ fn tools_are_not_contributed_when_dedicated_tools_disabled() {
     let extension = MemoriesExtension::default();
     let thread_store = ExtensionData::new("thread");
     thread_store.insert(MemoriesExtensionConfig {
-        version: codex_protocol::MemoryVersion::V1,
         enabled: true,
         dedicated_tools: false,
         codex_home: test_path_buf("/tmp/codex-home").abs(),
@@ -97,7 +92,6 @@ fn tools_are_contributed_when_enabled_with_dedicated_tools() {
     let extension = MemoriesExtension::default();
     let thread_store = ExtensionData::new("thread");
     thread_store.insert(MemoriesExtensionConfig {
-        version: codex_protocol::MemoryVersion::V1,
         enabled: true,
         dedicated_tools: true,
         codex_home: test_path_buf("/tmp/codex-home").abs(),
@@ -112,7 +106,6 @@ fn tools_are_contributed_when_enabled_with_dedicated_tools() {
     assert_eq!(
         tool_names,
         vec![
-            memory_tool_name(crate::ADD_AD_HOC_NOTE_TOOL_NAME),
             memory_tool_name(crate::LIST_TOOL_NAME),
             memory_tool_name(crate::READ_TOOL_NAME),
             memory_tool_name(crate::SEARCH_TOOL_NAME),
@@ -127,7 +120,6 @@ fn install_registers_dedicated_tool_contributor() {
     let registry = builder.build();
     let thread_store = ExtensionData::new("thread");
     thread_store.insert(MemoriesExtensionConfig {
-        version: codex_protocol::MemoryVersion::V1,
         enabled: true,
         dedicated_tools: true,
         codex_home: test_path_buf("/tmp/codex-home").abs(),
@@ -143,155 +135,11 @@ fn install_registers_dedicated_tool_contributor() {
     assert_eq!(
         tool_names,
         vec![
-            memory_tool_name(crate::ADD_AD_HOC_NOTE_TOOL_NAME),
             memory_tool_name(crate::LIST_TOOL_NAME),
             memory_tool_name(crate::READ_TOOL_NAME),
             memory_tool_name(crate::SEARCH_TOOL_NAME),
         ]
     );
-}
-
-#[test]
-fn ad_hoc_tool_definition_includes_filename_contract() {
-    let tool = memory_tool(
-        Path::new("/tmp/codex-home/memories"),
-        crate::ADD_AD_HOC_NOTE_TOOL_NAME,
-    );
-    let spec = serde_json::to_value(tool.spec()).expect("serialize tool spec");
-
-    let filename = spec
-        .pointer("/tools/0/parameters/properties/filename")
-        .expect("filename parameter should be in tool schema");
-    assert_eq!(filename.pointer("/type"), Some(&json!("string")));
-    assert!(
-        filename
-            .pointer("/description")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|description| description.contains("YYYY-MM-DDTHH-MM-SS-<slug>.md"))
-    );
-}
-
-#[tokio::test]
-async fn prompt_contribution_uses_memory_summary_when_enabled() {
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let memories_dir = tempdir.path().join("memories");
-    tokio::fs::create_dir_all(&memories_dir)
-        .await
-        .expect("create memories dir");
-    tokio::fs::write(
-        memories_dir.join("memory_summary.md"),
-        "Remember repository-specific implementation preferences.",
-    )
-    .await
-    .expect("write memory summary");
-
-    let extension = MemoriesExtension::default();
-    let thread_store = ExtensionData::new("thread");
-    thread_store.insert(MemoriesExtensionConfig {
-        version: codex_protocol::MemoryVersion::V1,
-        enabled: true,
-        dedicated_tools: false,
-        codex_home: tempdir.path().abs(),
-    });
-
-    let fragments = extension
-        .contribute_thread_context(&ExtensionData::new("session"), &thread_store)
-        .await;
-
-    assert_eq!(fragments.len(), 1);
-    assert_eq!(fragments[0].slot(), PromptSlot::DeveloperPolicy);
-    assert!(matches!(
-        fragments[0].content(),
-        ContentItem::InputText { text }
-            if text.contains("Remember repository-specific implementation preferences.")
-    ));
-}
-
-#[tokio::test]
-async fn add_ad_hoc_note_tool_creates_note_file() {
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let memory_root = tempdir.path().join("memories");
-    let tool = memory_tool(&memory_root, crate::ADD_AD_HOC_NOTE_TOOL_NAME);
-    let payload = ToolPayload::Function {
-        arguments: json!({
-            "filename": "2026-05-26T13-42-08-remember-review-style.md",
-            "note": "Remember to keep PR review comments concise.",
-        })
-        .to_string(),
-    };
-
-    let output = tool
-        .handle(ToolCall {
-            turn_id: "turn-1".to_string(),
-            call_id: "call-1".to_string(),
-            tool_name: memory_tool_name(crate::ADD_AD_HOC_NOTE_TOOL_NAME),
-            model: "gpt-test".to_string(),
-            codex_turn_metadata: None,
-            truncation_policy: TruncationPolicy::Bytes(1024),
-            source: ToolCallSource::Direct,
-            conversation_history: codex_extension_api::ConversationHistory::default(),
-            turn_item_emitter: Arc::new(NoopTurnItemEmitter),
-            attachment_store: codex_core::passthrough_image_store(),
-            ephemeral: false,
-            environments: Vec::new(),
-            payload: payload.clone(),
-        })
-        .await
-        .expect("ad-hoc note should be written");
-
-    assert_eq!(
-        output.post_tool_use_response("call-1", &payload),
-        Some(json!({}))
-    );
-    assert_eq!(
-        tokio::fs::read_to_string(
-            memory_root
-                .join("extensions/ad_hoc/notes")
-                .join("2026-05-26T13-42-08-remember-review-style.md")
-        )
-        .await
-        .expect("read ad-hoc note"),
-        "Remember to keep PR review comments concise."
-    );
-}
-
-#[tokio::test]
-async fn add_ad_hoc_note_tool_rejects_paths_as_filenames() {
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let memory_root = tempdir.path().join("memories");
-    let tool = memory_tool(&memory_root, crate::ADD_AD_HOC_NOTE_TOOL_NAME);
-    let payload = ToolPayload::Function {
-        arguments: json!({
-            "filename": "../2026-05-26T13-42-08-remember-review-style.md",
-            "note": "Remember to keep PR review comments concise.",
-        })
-        .to_string(),
-    };
-
-    let result = tool
-        .handle(ToolCall {
-            turn_id: "turn-1".to_string(),
-            call_id: "call-1".to_string(),
-            tool_name: memory_tool_name(crate::ADD_AD_HOC_NOTE_TOOL_NAME),
-            model: "gpt-test".to_string(),
-            codex_turn_metadata: None,
-            truncation_policy: TruncationPolicy::Bytes(1024),
-            source: ToolCallSource::Direct,
-            conversation_history: codex_extension_api::ConversationHistory::default(),
-            turn_item_emitter: Arc::new(NoopTurnItemEmitter),
-            attachment_store: codex_core::passthrough_image_store(),
-            ephemeral: false,
-            environments: Vec::new(),
-            payload,
-        })
-        .await;
-    let err = match result {
-        Ok(_) => panic!("path-like filename should be rejected"),
-        Err(err) => err,
-    };
-
-    assert!(err.to_string().contains("filename"));
-    assert!(err.to_string().contains("YYYY-MM-DDTHH-MM-SS"));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 use crate::ensure_layout;
-use crate::extensions::seed_extension_instructions;
 use crate::guard;
+use crate::memory_root;
 use crate::metrics::MEMORY_STARTUP;
 use crate::phase1;
 use crate::phase2;
@@ -10,7 +10,6 @@ use codex_core::ThreadManager;
 use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider::ProviderAuthContext;
-use codex_protocol::MemoryVersion;
 use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::SessionSource;
@@ -44,59 +43,45 @@ pub fn start_memories_startup_task(
         .thread_extension_data()
         .get::<ProviderAuthContext>()
         .expect("session startup installs the provider auth context");
-    // Dual-write warms v2 while v1 is selected; it is no longer needed after cutover.
-    let versions = if config.memories.dual_write && config.memories.version == MemoryVersion::V1 {
-        vec![MemoryVersion::V1, MemoryVersion::V2]
-    } else {
-        vec![config.memories.version]
-    };
-    for version in versions {
-        let mut pipeline_config = config.as_ref().clone();
-        pipeline_config.memories.version = version;
-        let config = Arc::new(pipeline_config);
-        let auth = Arc::clone(&auth);
-        let parent_permission_profile = parent_permission_profile.clone();
-        let context = Arc::new(MemoryStartupContext::new(
-            Arc::clone(&thread_manager),
-            Arc::clone(&auth),
-            thread_id,
-            Arc::clone(&thread),
-            config.as_ref(),
-            source.clone(),
-        ));
-        tokio::spawn(async move {
-            if context.memory_store().await.is_none() {
-                warn!("state db unavailable for memories startup pipeline; skipping");
-                return;
-            }
-            let root = config
-                .codex_home
-                .join(config.memories.version.directory_name());
-            if let Err(err) = ensure_layout(&root).await {
-                warn!("failed preparing memories root: {err}");
-                return;
-            }
-            if let Err(err) = seed_extension_instructions(&root).await {
-                warn!("failed seeding memory extension instructions: {err}");
-            }
+    let context = Arc::new(MemoryStartupContext::new(
+        thread_manager,
+        Arc::clone(&auth),
+        thread_id,
+        thread,
+        config.as_ref(),
+        source.clone(),
+    ));
+    tokio::spawn(async move {
+        let Some(db) = context.memory_store() else {
+            warn!("state db unavailable for memories startup pipeline; skipping");
+            return;
+        };
+        if let Err(err) = db.ensure_open().await {
+            warn!("failed opening memory store: {err}");
+            return;
+        }
+        let root = memory_root(&config.codex_home);
+        if let Err(err) = ensure_layout(&root).await {
+            warn!("failed preparing memories root: {err}");
+            return;
+        }
 
-            // Clean memories to make preserve DB size. This does not consume tokens so can be
-            // done before the quota check.
-            phase1::prune(context.as_ref(), &config).await;
+        // Prune stale memories to limit database size. This does not consume tokens so can be
+        // done before the quota check.
+        phase1::prune(context.as_ref(), &config).await;
 
-            if !guard::rate_limits_ok(&auth, &config).await {
-                context.counter(
-                    MEMORY_STARTUP,
-                    /*inc*/ 1,
-                    &[("status", "skipped_rate_limit")],
-                );
-                return;
-            }
+        if !guard::rate_limits_ok(&auth, &config).await {
+            context.counter(
+                MEMORY_STARTUP,
+                /*inc*/ 1,
+                &[("status", "skipped_rate_limit")],
+            );
+            return;
+        }
 
-            // Run phase 1.
-            phase1::run(Arc::clone(&context), Arc::clone(&config)).await;
-            // Run phase 2.
-            phase2::run(context, config, parent_permission_profile).await;
-        });
-    }
+        // Run phase 1.
+        phase1::run(Arc::clone(&context), Arc::clone(&config)).await;
+        // Run phase 2.
+        phase2::run(context, config, parent_permission_profile).await;
+    });
 }

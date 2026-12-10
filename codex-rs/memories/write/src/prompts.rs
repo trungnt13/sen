@@ -1,8 +1,5 @@
 use crate::memory_extensions_root;
-use codex_protocol::MemoryVersion;
 use codex_protocol::openai_models::ModelInfo;
-use codex_utils_output_truncation::TruncationPolicy;
-use codex_utils_output_truncation::truncate_text;
 use codex_utils_template::Template;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -10,23 +7,11 @@ use tracing::warn;
 
 static CONSOLIDATION_PROMPT_TEMPLATE: LazyLock<Template> = LazyLock::new(|| {
     parse_embedded_template(
-        include_str!("../templates/memories/consolidation.md"),
-        "memories/consolidation.md",
-    )
-});
-static CONSOLIDATION_V2_TEMPLATE: LazyLock<Template> = LazyLock::new(|| {
-    parse_embedded_template(
         include_str!("../templates/memories/consolidation_v2.md"),
         "memories/consolidation_v2.md",
     )
 });
 static STAGE_ONE_INPUT_TEMPLATE: LazyLock<Template> = LazyLock::new(|| {
-    parse_embedded_template(
-        include_str!("../templates/memories/stage_one_input.md"),
-        "memories/stage_one_input.md",
-    )
-});
-static STAGE_ONE_INPUT_V2_TEMPLATE: LazyLock<Template> = LazyLock::new(|| {
     parse_embedded_template(
         include_str!("../templates/memories/stage_one_input_v2.md"),
         "memories/stage_one_input_v2.md",
@@ -53,14 +38,7 @@ fn parse_embedded_template(source: &'static str, template_name: &str) -> Templat
 }
 
 /// Builds the consolidation subagent prompt for a specific memory root.
-pub fn build_consolidation_prompt(memory_root: &Path) -> String {
-    build_consolidation_prompt_for_version(memory_root, MemoryVersion::V1)
-}
-
-pub(crate) fn build_consolidation_prompt_for_version(
-    memory_root: &Path,
-    version: MemoryVersion,
-) -> String {
+pub(crate) fn build_consolidation_prompt(memory_root: &Path) -> String {
     let memory_extensions_root = memory_extensions_root(memory_root);
     let memory_extensions_exist = memory_extensions_root.is_dir();
     let memory_root = memory_root.display().to_string();
@@ -82,11 +60,8 @@ pub(crate) fn build_consolidation_prompt_for_version(
     } else {
         String::new()
     };
-    let template = match version {
-        MemoryVersion::V1 => &CONSOLIDATION_PROMPT_TEMPLATE,
-        MemoryVersion::V2 => &CONSOLIDATION_V2_TEMPLATE,
-    };
-    template.render([
+    CONSOLIDATION_PROMPT_TEMPLATE
+        .render([
             ("memory_root", memory_root.as_str()),
             (
                 "memory_extensions_folder_structure",
@@ -111,7 +86,10 @@ pub(crate) fn build_consolidation_prompt_for_version(
 
 fn render_memory_extensions_block(template: &Template, memory_extensions_root: &str) -> String {
     template
-        .render([("memory_extensions_root", memory_extensions_root)])
+        .render([
+            ("memory_extensions_root", memory_extensions_root),
+            ("retired_memory_extension", crate::RETIRED_MEMORY_EXTENSION),
+        ])
         .unwrap_or_else(|err| {
             warn!("failed to render memories extension prompt block: {err}");
             String::new()
@@ -128,38 +106,13 @@ pub(crate) fn rollout_token_limit(model_info: &ModelInfo) -> usize {
         .unwrap_or(crate::stage_one::DEFAULT_ROLLOUT_TOKEN_LIMIT)
 }
 
-/// Builds the stage-1 user message containing rollout metadata and content.
-///
-/// Large rollout payloads are truncated to 70% of the active model's effective
-/// input window token budget while keeping both head and tail context.
-pub fn build_stage_one_input_message(
-    model_info: &ModelInfo,
-    rollout_path: &Path,
-    rollout_cwd: &Path,
-    rollout_contents: &str,
-) -> anyhow::Result<String> {
-    let rollout_token_limit = rollout_token_limit(model_info);
-    let truncated_rollout_contents = truncate_text(
-        rollout_contents,
-        TruncationPolicy::Tokens(rollout_token_limit),
-    );
-
-    let rollout_path = rollout_path.display().to_string();
-    let rollout_cwd = rollout_cwd.display().to_string();
-    Ok(STAGE_ONE_INPUT_TEMPLATE.render([
-        ("rollout_path", rollout_path.as_str()),
-        ("rollout_cwd", rollout_cwd.as_str()),
-        ("rollout_contents", truncated_rollout_contents.as_str()),
-    ])?)
-}
-
-pub(crate) fn build_stage_one_input_v2(
+pub(crate) fn build_stage_one_input_message(
     rollout_path: &Path,
     rollout_cwd: &Path,
     rollout_git_branch: Option<&str>,
     rollout_contents: &str,
 ) -> anyhow::Result<String> {
-    Ok(STAGE_ONE_INPUT_V2_TEMPLATE.render([
+    Ok(STAGE_ONE_INPUT_TEMPLATE.render([
         ("rollout_path", rollout_path.display().to_string().as_str()),
         ("rollout_cwd", rollout_cwd.display().to_string().as_str()),
         (

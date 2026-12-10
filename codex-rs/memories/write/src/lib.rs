@@ -19,19 +19,17 @@ mod storage;
 pub mod workspace;
 mod workspace_lock;
 
+use codex_protocol::MEMORIES_DIRECTORY;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::path::Path;
 use std::path::PathBuf;
 
+// Leave files from the retired extension on disk, but out of active memory inputs.
+const RETIRED_MEMORY_EXTENSION: &str = "extensions/ad_hoc";
+
 pub use control::clear_memory_roots_contents;
-pub use extensions::prune_old_extension_resources;
-pub use prompts::build_consolidation_prompt;
-pub use prompts::build_stage_one_input_message;
 pub use start::start_memories_startup_task;
-pub use storage::rebuild_raw_memories_file_from_memories;
-pub use storage::rollout_summary_file_stem;
-pub use storage::sync_rollout_summaries_from_memories;
-pub use workspace_lock::MemoryWorkspaceLock;
+use workspace_lock::MemoryWorkspaceLock;
 
 #[cfg(test)]
 mod startup_tests;
@@ -39,7 +37,6 @@ mod startup_tests;
 mod artifacts {
     pub(super) const EXTENSIONS_SUBDIR: &str = "extensions";
     pub(super) const ROLLOUT_SUMMARIES_SUBDIR: &str = "rollout_summaries";
-    pub(super) const RAW_MEMORIES_FILENAME: &str = "raw_memories.md";
 }
 
 mod extension_resources {
@@ -60,10 +57,11 @@ Memory extensions (under {{ memory_extensions_root }}/):
     extension folder exists, you must read its instructions.md to determine how to use this memory
     source.
 
-If the user has any memory extensions, you MUST read the instructions for each extension to
+Read the instructions for each supported extension to
 determine how to use the memory source. If the workspace diff shows deleted extension resource files,
 remove stale memories derived only from those resources. If it has no extension folders, continue
-with the standard memory inputs only.
+with the standard memory inputs only. Ignore the retired `{{ retired_memory_extension }}/`
+directory, including case variants.
 "#;
 
     pub(super) const EXTENSIONS_PRIMARY_INPUTS: &str = r#"
@@ -71,8 +69,8 @@ Optional source-specific inputs:
 Under `{{ memory_extensions_root }}/`:
 
 - `<extension_name>/instructions.md`
-  - If extension folders exist, read each instructions.md first and follow it when interpreting
-    that extension's memory source.
+  - Read instructions.md for supported extensions only, excluding
+    `{{ retired_memory_extension }}/` and its case variants.
 
 If the workspace diff shows deleted memory extension resources, use that extension-specific deletion
 signal to remove stale memories derived only from those resources.
@@ -89,7 +87,7 @@ mod stage_one {
     pub(super) const PRUNE_BATCH_SIZE: usize = 200;
 
     /// Prompt used for phase 1 extraction.
-    pub(super) const PROMPT: &str = include_str!("../templates/memories/stage_one_system.md");
+    pub(super) const PROMPT: &str = include_str!("../templates/memories/stage_one_system_v2.md");
 
     /// Fallback stage-1 rollout truncation limit (tokens) when model metadata
     /// does not include a valid context window.
@@ -117,23 +115,19 @@ mod workspace_diff {
     pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
 }
 
-pub fn memory_root(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
-    codex_home.join("memories")
+fn memory_root(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
+    codex_home.join(MEMORIES_DIRECTORY)
 }
 
-pub fn rollout_summaries_dir(root: &Path) -> PathBuf {
+fn rollout_summaries_dir(root: &Path) -> PathBuf {
     root.join(artifacts::ROLLOUT_SUMMARIES_SUBDIR)
 }
 
-pub fn memory_extensions_root(root: &Path) -> PathBuf {
+fn memory_extensions_root(root: &Path) -> PathBuf {
     root.join(artifacts::EXTENSIONS_SUBDIR)
 }
 
-pub fn raw_memories_file(root: &Path) -> PathBuf {
-    root.join(artifacts::RAW_MEMORIES_FILENAME)
-}
-
-pub async fn ensure_layout(root: &Path) -> std::io::Result<()> {
+async fn ensure_layout(root: &Path) -> std::io::Result<()> {
     tokio::fs::create_dir_all(root).await?;
     if tokio::fs::symlink_metadata(root)
         .await?

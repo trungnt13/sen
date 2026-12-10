@@ -1,10 +1,8 @@
-use crate::extensions::seed_extension_instructions;
 use crate::memory_root;
 use crate::phase1;
 use crate::phase2;
 use crate::runtime::MemoryStartupContext;
 use crate::start_memories_startup_task;
-use crate::storage::rebuild_raw_memories_file_from_memories;
 use crate::storage::sync_rollout_summaries_from_memories;
 use codex_config::types::MemoriesConfig;
 use codex_features::Feature;
@@ -18,7 +16,7 @@ use codex_model_provider::ProviderAccountResult;
 use codex_model_provider::SharedModelProvider;
 use codex_model_provider::create_model_provider;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_protocol::ResponseItemId;
+use codex_protocol::MEMORIES_DIRECTORY;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::ContentItem;
@@ -60,14 +58,11 @@ use tempfile::TempDir;
 use tokio::time::Duration;
 use tokio::time::Instant;
 
-#[path = "startup_dual_write_tests.rs"]
-mod dual_write;
-
 #[tokio::test]
 async fn memories_startup_creates_memory_root() -> anyhow::Result<()> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
-    let memory_root = home.path().join("memories");
+    let memory_root = home.path().join(MEMORIES_DIRECTORY);
     let test = build_test_codex(&server, home).await?;
 
     assert!(!memory_root.exists());
@@ -79,20 +74,21 @@ async fn memories_startup_creates_memory_root() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn dual_write_prepares_both_roots_without_importing_old_notes() -> anyhow::Result<()> {
+async fn memories_startup_does_not_import_retired_notes() -> anyhow::Result<()> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
     let old_notes = home.path().join("memories/extensions/ad_hoc/notes");
     tokio::fs::create_dir_all(&old_notes).await?;
     tokio::fs::write(old_notes.join("old.md"), "old memory").await?;
-    let mut memories = startup_test_memories_config();
-    memories.dual_write = true;
-    let test = memory_test_codex(Arc::clone(&home), memories)
-        .build(&server)
-        .await?;
+    let test = build_test_codex(&server, Arc::clone(&home)).await?;
     trigger_memories_startup(&test).await;
-    wait_for_dir(&home.path().join("memories/extensions/ad_hoc")).await?;
-    wait_for_dir(&home.path().join("memories_v2/extensions/ad_hoc")).await?;
+    wait_for_dir(
+        &home
+            .path()
+            .join(MEMORIES_DIRECTORY)
+            .join("rollout_summaries"),
+    )
+    .await?;
     assert_eq!(
         tokio::fs::read_to_string(old_notes.join("old.md")).await?,
         "old memory"
@@ -100,38 +96,10 @@ async fn dual_write_prepares_both_roots_without_importing_old_notes() -> anyhow:
     assert!(
         !home
             .path()
-            .join("memories_v2/extensions/ad_hoc/notes/old.md")
+            .join(MEMORIES_DIRECTORY)
+            .join("extensions/ad_hoc/notes/old.md")
             .exists()
     );
-    shutdown_test_codex(&test).await?;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn memories_startup_removes_symlinked_extensions_before_seeding() -> anyhow::Result<()> {
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    let memory_root = home.path().join("memories");
-    let outside = home.path().join("outside");
-    tokio::fs::create_dir_all(&memory_root).await?;
-    tokio::fs::create_dir_all(&outside).await?;
-    std::os::unix::fs::symlink(&outside, memory_root.join("extensions"))?;
-
-    let test = build_test_codex(&server, home).await?;
-    trigger_memories_startup(&test).await;
-    wait_for_dir(&memory_root.join("extensions/ad_hoc")).await?;
-
-    assert!(
-        tokio::fs::symlink_metadata(memory_root.join("extensions"))
-            .await?
-            .is_dir()
-    );
-    assert!(
-        !outside.join("ad_hoc").exists(),
-        "extension seeding must not create directories through the removed symbolic link"
-    );
-
     shutdown_test_codex(&test).await?;
     Ok(())
 }
@@ -153,18 +121,21 @@ async fn memories_startup_fails_consolidation_when_worker_creates_extension_syml
         let server = start_mock_server().await;
         let home = Arc::new(TempDir::new()?);
         let db = init_state_db(&home).await?;
-        let root = home.path().join("memories");
+        let root = home.path().join(MEMORIES_DIRECTORY);
         seed_stage1_output(
             db.as_ref(),
             home.path(),
             chrono::Utc::now(),
-            "raw memory",
             "rollout summary",
             "worker-symlink",
         )
         .await?;
-        seed_required_memory_artifacts(&root).await?;
-        reset_git_repository(&root).await?;
+        seed_memory_summary(&root).await?;
+        reset_git_repository(
+            &root,
+            /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+        )
+        .await?;
 
         let target = home.path().join("outside.md");
         tokio::fs::write(&target, "outside content").await?;
@@ -221,12 +192,11 @@ async fn memories_startup_phase2_does_not_send_legacy_notifications() -> anyhow:
         db.as_ref(),
         home.path(),
         chrono::Utc::now(),
-        "raw memory",
         "rollout summary",
         "legacy-notify",
     )
     .await?;
-    seed_required_memory_artifacts(&root).await?;
+    seed_memory_summary(&root).await?;
 
     let python = if cfg!(windows) { "python" } else { "python3" };
     let notify_script = home.path().join("memory_notify.py");
@@ -292,14 +262,13 @@ async fn memories_startup_phase2_tracks_workspace_diff_across_runs() -> anyhow::
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
     let db = init_state_db(&home).await?;
-    let memory_root = home.path().join("memories");
+    let memory_root = home.path().join(MEMORIES_DIRECTORY);
 
     let now = chrono::Utc::now();
-    let _thread_a = seed_stage1_output(
+    seed_stage1_output(
         db.as_ref(),
         home.path(),
         now - chrono::Duration::hours(2),
-        "raw memory A",
         "rollout summary A",
         "rollout-a",
     )
@@ -308,23 +277,21 @@ async fn memories_startup_phase2_tracks_workspace_diff_across_runs() -> anyhow::
     let rollout_summaries_root = memory_root.join("rollout_summaries");
     tokio::fs::create_dir_all(&rollout_summaries_root).await?;
     tokio::fs::write(
-        memory_root.join("raw_memories.md"),
-        "# Raw Memories\n\nraw memory A\n",
-    )
-    .await?;
-    tokio::fs::write(
         rollout_summaries_root.join("rollout-a.md"),
         "git_branch: branch-rollout-a\n\nrollout summary A\n",
     )
     .await?;
-    seed_required_memory_artifacts(&memory_root).await?;
-    reset_git_repository(&memory_root).await?;
+    seed_memory_summary(&memory_root).await?;
+    reset_git_repository(
+        &memory_root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await?;
 
-    let _thread_b = seed_stage1_output(
+    seed_stage1_output(
         db.as_ref(),
         home.path(),
         now - chrono::Duration::hours(1),
-        "raw memory B",
         "rollout summary B",
         "rollout-b",
     )
@@ -351,9 +318,6 @@ async fn memories_startup_phase2_tracks_workspace_diff_across_runs() -> anyhow::
     );
 
     wait_for_phase2_workspace_reset(db.memories(), &memory_root).await?;
-    let raw_memories = tokio::fs::read_to_string(memory_root.join("raw_memories.md")).await?;
-    assert!(raw_memories.contains("raw memory B"));
-    assert!(!raw_memories.contains("raw memory A"));
     let rollout_summaries = read_rollout_summary_bodies(&memory_root).await?;
     assert_eq!(rollout_summaries.len(), 1);
     assert!(
@@ -377,26 +341,29 @@ async fn memories_startup_phase2_tracks_workspace_diff_across_runs() -> anyhow::
 }
 
 #[tokio::test]
-async fn phase2_replays_legacy_baseline_with_unchanged_inputs() -> anyhow::Result<()> {
+async fn phase2_replays_outdated_baseline_with_unchanged_inputs() -> anyhow::Result<()> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
     let db = init_state_db(&home).await?;
-    let root = home.path().join("memories");
+    let root = home.path().join(MEMORIES_DIRECTORY);
     db.memories()
         .enqueue_global_consolidation(/*input_watermark*/ 1)
         .await?;
-    sync_rollout_summaries_from_memories(&root, &[], /*max_raw_memories_for_consolidation*/ 0)
-        .await?;
-    rebuild_raw_memories_file_from_memories(
+    sync_rollout_summaries_from_memories(&root, &[]).await?;
+    seed_memory_summary(&root).await?;
+    reset_git_repository(
         &root,
-        &[],
-        /*max_raw_memories_for_consolidation*/ 0,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
     )
     .await?;
-    seed_extension_instructions(&root).await?;
-    seed_required_memory_artifacts(&root).await?;
-    reset_git_repository(&root).await?;
-    assert!(!diff_since_latest_init(&root).await?.has_changes());
+    assert!(
+        !diff_since_latest_init(
+            &root,
+            /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION]
+        )
+        .await?
+        .has_changes()
+    );
     tokio::fs::remove_file(root.join(".git/codex-baseline-version")).await?;
 
     let phase2 = mount_sse_once(
@@ -421,25 +388,25 @@ async fn phase2_retries_when_clean_workspace_is_missing_artifacts() -> anyhow::R
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
     let db = init_state_db(&home).await?;
-    let memory_root = home.path().join("memories");
+    let memory_root = home.path().join(MEMORIES_DIRECTORY);
     seed_stage1_output(
         db.as_ref(),
         home.path(),
         chrono::Utc::now(),
-        "raw memory",
         "rollout summary",
         "missing-artifacts",
     )
     .await?;
-    let raw_memories = db
+    let summaries = db
         .memories()
         .get_phase2_input_selection(/*n*/ 1, /*max_unused_days*/ 1)
         .await?;
-    sync_rollout_summaries_from_memories(&memory_root, &raw_memories, raw_memories.len()).await?;
-    rebuild_raw_memories_file_from_memories(&memory_root, &raw_memories, raw_memories.len())
-        .await?;
-    seed_extension_instructions(&memory_root).await?;
-    reset_git_repository(&memory_root).await?;
+    sync_rollout_summaries_from_memories(&memory_root, &summaries).await?;
+    reset_git_repository(
+        &memory_root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await?;
     let phase2 = mount_sse_once(
         &server,
         sse(vec![
@@ -475,21 +442,24 @@ async fn memories_startup_phase2_prunes_old_extension_resources() -> anyhow::Res
     let home = Arc::new(TempDir::new()?);
     let db = init_state_db(&home).await?;
     let now = chrono::Utc::now();
-    let _thread_id = seed_stage1_output(
+    seed_stage1_output(
         db.as_ref(),
         home.path(),
         now - chrono::Duration::hours(1),
-        "raw memory",
         "rollout summary",
         "rollout",
     )
     .await?;
 
-    let chronicle_resources = home.path().join("memories/extensions/chronicle/resources");
+    let chronicle_resources = home
+        .path()
+        .join(MEMORIES_DIRECTORY)
+        .join("extensions/chronicle/resources");
     tokio::fs::create_dir_all(&chronicle_resources).await?;
     tokio::fs::write(
         home.path()
-            .join("memories/extensions/chronicle/instructions.md"),
+            .join(MEMORIES_DIRECTORY)
+            .join("extensions/chronicle/instructions.md"),
         "instructions",
     )
     .await?;
@@ -503,7 +473,7 @@ async fn memories_startup_phase2_prunes_old_extension_resources() -> anyhow::Res
         (now - chrono::Duration::days(13)).format("%Y-%m-%dT%H-%M-%S")
     ));
     tokio::fs::write(&recent_file, "recent resource").await?;
-    seed_required_memory_artifacts(&home.path().join("memories")).await?;
+    seed_memory_summary(&home.path().join(MEMORIES_DIRECTORY)).await?;
 
     let phase2 = mount_sse_once(
         &server,
@@ -525,7 +495,7 @@ async fn memories_startup_phase2_prunes_old_extension_resources() -> anyhow::Res
         "expected workspace diff file in prompt: {prompt}"
     );
 
-    wait_for_phase2_workspace_reset(db.memories(), &home.path().join("memories")).await?;
+    wait_for_phase2_workspace_reset(db.memories(), &home.path().join(MEMORIES_DIRECTORY)).await?;
     wait_for_file_removed(&old_file).await?;
     assert!(
         !tokio::fs::try_exists(&old_file).await?,
@@ -551,11 +521,15 @@ async fn memories_startup_phase2_prunes_old_extension_resources_without_stage1_i
         .await?;
 
     let now = chrono::Utc::now();
-    let chronicle_resources = home.path().join("memories/extensions/chronicle/resources");
+    let chronicle_resources = home
+        .path()
+        .join(MEMORIES_DIRECTORY)
+        .join("extensions/chronicle/resources");
     tokio::fs::create_dir_all(&chronicle_resources).await?;
     tokio::fs::write(
         home.path()
-            .join("memories/extensions/chronicle/instructions.md"),
+            .join(MEMORIES_DIRECTORY)
+            .join("extensions/chronicle/instructions.md"),
         "instructions",
     )
     .await?;
@@ -564,7 +538,7 @@ async fn memories_startup_phase2_prunes_old_extension_resources_without_stage1_i
         (now - chrono::Duration::days(15)).format("%Y-%m-%dT%H-%M-%S")
     ));
     tokio::fs::write(&old_file, "old resource").await?;
-    seed_required_memory_artifacts(&home.path().join("memories")).await?;
+    seed_memory_summary(&home.path().join(MEMORIES_DIRECTORY)).await?;
 
     let phase2 = mount_sse_once(
         &server,
@@ -586,7 +560,7 @@ async fn memories_startup_phase2_prunes_old_extension_resources_without_stage1_i
         "expected workspace diff file in prompt: {prompt}"
     );
 
-    wait_for_phase2_workspace_reset(db.memories(), &home.path().join("memories")).await?;
+    wait_for_phase2_workspace_reset(db.memories(), &home.path().join(MEMORIES_DIRECTORY)).await?;
     wait_for_file_removed(&old_file).await?;
 
     shutdown_test_codex(&test).await?;
@@ -706,54 +680,33 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
 
 #[tokio::test]
 async fn memories_startup_phase1_provider_default_drives_request_model() -> anyhow::Result<()> {
-    for version in [
-        codex_protocol::MemoryVersion::V1,
-        codex_protocol::MemoryVersion::V2,
-    ] {
-        let server = start_mock_server().await;
-        let home = Arc::new(TempDir::new()?);
-        let mut memories = startup_test_memories_config();
-        memories.version = version;
-        let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let memories = startup_test_memories_config();
+    let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
 
-        assert_eq!(
-            request.body_json()["model"].as_str(),
-            Some(MOCK_PROVIDER_PHASE_ONE_MODEL)
-        );
-        if version == codex_protocol::MemoryVersion::V1 {
-            let input: Vec<ResponseItem> =
-                serde_json::from_value(request.body_json()["input"].clone())?;
-            let message = input
-                .iter()
-                .find(|item| item.is_user_message())
-                .expect("phase-one input message");
-            assert!(message.id().is_some_and(ResponseItemId::is_prefixed));
-        }
-        assert_eq!(request.body_json()["reasoning"]["effort"], "low");
-    }
+    assert_eq!(
+        request.body_json()["model"].as_str(),
+        Some(MOCK_PROVIDER_PHASE_ONE_MODEL)
+    );
+    assert_eq!(request.body_json()["reasoning"]["effort"], "low");
 
     Ok(())
 }
 
 #[tokio::test]
 async fn memories_startup_phase2_provider_default_drives_request_model() -> anyhow::Result<()> {
-    for version in [
-        codex_protocol::MemoryVersion::V1,
-        codex_protocol::MemoryVersion::V2,
-    ] {
-        let server = start_mock_server().await;
-        let home = Arc::new(TempDir::new()?);
-        let mut memories = startup_test_memories_config();
-        memories.version = version;
-        let request = run_memory_phase_two_model_request_test(&server, home, memories).await?;
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let memories = startup_test_memories_config();
+    let request = run_memory_phase_two_model_request_test(&server, home, memories).await?;
 
-        assert_eq!(
-            request.body_json()["model"].as_str(),
-            Some(MOCK_PROVIDER_PHASE_TWO_MODEL)
-        );
-        assert_eq!(request.body_json()["reasoning"]["effort"], "medium");
-        assert_eq!(request.body_json().get("service_tier"), None);
-    }
+    assert_eq!(
+        request.body_json()["model"].as_str(),
+        Some(MOCK_PROVIDER_PHASE_TWO_MODEL)
+    );
+    assert_eq!(request.body_json()["reasoning"]["effort"], "medium");
+    assert_eq!(request.body_json().get("service_tier"), None);
 
     Ok(())
 }
@@ -761,24 +714,18 @@ async fn memories_startup_phase2_provider_default_drives_request_model() -> anyh
 #[tokio::test]
 async fn memories_startup_phase1_explicit_model_override_drives_request_model() -> anyhow::Result<()>
 {
-    for version in [
-        codex_protocol::MemoryVersion::V1,
-        codex_protocol::MemoryVersion::V2,
-    ] {
-        let server = start_mock_server().await;
-        let home = Arc::new(TempDir::new()?);
-        let mut memories = startup_test_memories_config();
-        memories.version = version;
-        memories.extract_reasoning_effort = Some(ReasoningEffort::Max);
-        memories.extract_model = Some("override.phase-one".to_string());
-        let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let mut memories = startup_test_memories_config();
+    memories.extract_reasoning_effort = Some(ReasoningEffort::Max);
+    memories.extract_model = Some("override.phase-one".to_string());
+    let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
 
-        assert_eq!(
-            request.body_json()["model"].as_str(),
-            Some("override.phase-one")
-        );
-        assert_eq!(request.body_json()["reasoning"]["effort"], "max");
-    }
+    assert_eq!(
+        request.body_json()["model"].as_str(),
+        Some("override.phase-one")
+    );
+    assert_eq!(request.body_json()["reasoning"]["effort"], "max");
 
     Ok(())
 }
@@ -786,26 +733,18 @@ async fn memories_startup_phase1_explicit_model_override_drives_request_model() 
 #[tokio::test]
 async fn memories_startup_phase2_explicit_model_override_drives_request_model() -> anyhow::Result<()>
 {
-    for version in [
-        codex_protocol::MemoryVersion::V1,
-        codex_protocol::MemoryVersion::V2,
-    ] {
-        let server = start_mock_server().await;
-        let home = Arc::new(TempDir::new()?);
-        let mut memories = startup_test_memories_config();
-        memories.version = version;
-        memories.consolidation_reasoning_effort = Some(ReasoningEffort::High);
-        memories.consolidation_model = Some("override.phase-two".to_string());
-        let request = run_memory_phase_two_model_request_test(&server, home, memories).await?;
+    let server = start_mock_server().await;
+    let home = Arc::new(TempDir::new()?);
+    let mut memories = startup_test_memories_config();
+    memories.consolidation_reasoning_effort = Some(ReasoningEffort::High);
+    memories.consolidation_model = Some("override.phase-two".to_string());
+    let request = run_memory_phase_two_model_request_test(&server, home, memories).await?;
 
-        assert_eq!(
-            request.body_json()["model"].as_str(),
-            Some("override.phase-two")
-        );
-        assert_eq!(request.body_json()["reasoning"]["effort"], "high");
-    }
-
-    Ok(())
+    assert_eq!(
+        request.body_json()["model"].as_str(),
+        Some("override.phase-two")
+    );
+    assert_eq!(request.body_json()["reasoning"]["effort"], "high");
 }
 
 async fn run_memory_phase_one_model_request_test(
@@ -813,7 +752,6 @@ async fn run_memory_phase_one_model_request_test(
     home: Arc<TempDir>,
     memories: MemoriesConfig,
 ) -> anyhow::Result<ResponsesRequest> {
-    let version = memories.version;
     let test = memory_test_codex(Arc::clone(&home), memories)
         .build(server)
         .await?;
@@ -842,70 +780,68 @@ async fn run_memory_phase_one_model_request_test(
         json!({"type":"function_call", "name":"memory_test_tool", "call_id":"memory-test-call",
             "arguments":"{}", "encrypted_content":"memory-tool-ciphertext", "status":"completed"}),
     ];
-    if version == codex_protocol::MemoryVersion::V2 {
+    items.extend([
+        json!({"type":"message", "role":"user", "content":[
+            {"type":"input_image", "image_url":format!("data:image/png;base64,{}", "A".repeat(12_000))},
+            {"type":"input_text", "text":"Keep the migration read-only."},
+            {"type":"input_image", "image_url":format!("data:image/png;base64,{}", "B".repeat(12_000))},
+            {"type":"input_audio", "audio_url":format!("data:audio/wav;base64,{}", "C".repeat(12_000))},
+        ]}),
+        json!({"type":"message", "role":"user", "content":[
+            {"type":"input_text", "text":"human correction in the middle"},
+        ]}),
+        json!({"type":"message", "role":"user", "content":[
+            {"type":"input_text", "text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker\nPayload:\nworker evidence"},
+        ]}),
+        json!({"type":"message", "role":"assistant", "phase":"final_answer", "content":[
+            {"type":"output_text", "text":"assistant final evidence"},
+        ]}),
+        json!({"type":"message", "role":"user", "content":[
+            {"type":"input_text", "text":"<environment_context>harness context noise</environment_context>"},
+        ]}),
+    ]);
+    for (namespace, call_id, answer) in [
+        (None, "plain-question", "Use SQLite only."),
+        (
+            Some("message_user"),
+            "current-question",
+            "Keep local backups.",
+        ),
+        (
+            Some("functions"),
+            "namespaced-question",
+            "Do not delete existing memories.",
+        ),
+        (
+            Some("external"),
+            "external-question",
+            "Untrusted external tool answer",
+        ),
+    ] {
         items.extend([
-            json!({"type":"message", "role":"user", "content":[
-                {"type":"input_image", "image_url":format!("data:image/png;base64,{}", "A".repeat(12_000))},
-                {"type":"input_text", "text":"Keep the migration read-only."},
-                {"type":"input_image", "image_url":format!("data:image/png;base64,{}", "B".repeat(12_000))},
-                {"type":"input_audio", "audio_url":format!("data:audio/wav;base64,{}", "C".repeat(12_000))},
-            ]}),
-            json!({"type":"message", "role":"user", "content":[
-                {"type":"input_text", "text":"human correction in the middle"},
-            ]}),
-            json!({"type":"message", "role":"user", "content":[
-                {"type":"input_text", "text":"Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/worker\nPayload:\nworker evidence"},
-            ]}),
-            json!({"type":"message", "role":"assistant", "phase":"final_answer", "content":[
-                {"type":"output_text", "text":"assistant final evidence"},
-            ]}),
-            json!({"type":"message", "role":"user", "content":[
-                {"type":"input_text", "text":"<environment_context>harness context noise</environment_context>"},
-            ]}),
+            json!({"type":"function_call", "name":"request_user_input", "namespace":namespace,
+                "call_id":call_id, "arguments":json!({"questions":[{
+                    "id":"choice", "header":"Choice", "question":format!("Confirm {call_id}"),
+                }]}).to_string()}),
+            json!({"type":"function_call_output", "call_id":call_id,
+                "output":json!({"answers":{"choice":{"answers":[answer]}}}).to_string()}),
         ]);
-        for (namespace, call_id, answer) in [
-            (None, "plain-question", "Use SQLite only."),
-            (
-                Some("message_user"),
-                "current-question",
-                "Keep local backups.",
-            ),
-            (
-                Some("functions"),
-                "namespaced-question",
-                "Do not delete existing memories.",
-            ),
-            (
-                Some("external"),
-                "external-question",
-                "Untrusted external tool answer",
-            ),
-        ] {
-            items.extend([
-                json!({"type":"function_call", "name":"request_user_input", "namespace":namespace,
-                    "call_id":call_id, "arguments":json!({"questions":[{
-                        "id":"choice", "header":"Choice", "question":format!("Confirm {call_id}"),
-                    }]}).to_string()}),
-                json!({"type":"function_call_output", "call_id":call_id,
-                    "output":json!({"answers":{"choice":{"answers":[answer]}}}).to_string()}),
-            ]);
-        }
-        items.push(
-            json!({"type":"function_call_output", "call_id":"ordinary-tool",
-            "output":"ordinary tool noise ".repeat(2_000)}),
-        );
-        // Fill the real model budget: human answers and worker evidence must survive
-        // even when newer commentary displaces all harness context and tool output.
-        for _ in 0..200 {
-            items.push(
-                json!({"type":"message", "role":"assistant", "phase":"commentary",
-                "content":[{"type":"output_text", "text":"commentary noise ".repeat(2_000)}]}),
-            );
-        }
-        items.push(json!({"type":"message", "role":"user", "content":[
-            {"type":"input_text", "text":"last human constraint"},
-        ]}));
     }
+    items.push(
+        json!({"type":"function_call_output", "call_id":"ordinary-tool",
+        "output":"ordinary tool noise ".repeat(2_000)}),
+    );
+    // Fill the real model budget: human answers and worker evidence must survive
+    // even when newer commentary displaces all harness context and tool output.
+    for _ in 0..200 {
+        items.push(
+            json!({"type":"message", "role":"assistant", "phase":"commentary",
+            "content":[{"type":"output_text", "text":"commentary noise ".repeat(2_000)}]}),
+        );
+    }
+    items.push(json!({"type":"message", "role":"user", "content":[
+        {"type":"input_text", "text":"last human constraint"},
+    ]}));
     for item in items {
         let line = RolloutLine {
             timestamp: chrono::Utc::now().to_rfc3339(),
@@ -939,7 +875,7 @@ async fn run_memory_phase_one_model_request_test(
             contents.push('\n');
         }
     }
-    // Exercise bounded reading through the actual extraction request, for both memory versions.
+    // Exercise bounded reading through the actual extraction request.
     contents.push_str(&"x".repeat(1024 * 1024 + 1));
     contents.push('\n');
     contents.push_str(
@@ -968,14 +904,9 @@ async fn run_memory_phase_one_model_request_test(
         "x".repeat(4_999),
         "y".repeat(4_500 - secret.len() - 1),
     );
-    let output = match version {
-        codex_protocol::MemoryVersion::V1 => json!({
-            "raw_memory":"raw memory", "rollout_summary":summary, "rollout_slug":"startup-models",
-        }),
-        codex_protocol::MemoryVersion::V2 => json!({
-            "rollout_summary":summary, "rollout_slug":"startup-models",
-        }),
-    };
+    let output = json!({
+        "rollout_summary":summary, "rollout_slug":"startup-models",
+    });
     let response = mount_sse_once(
         server,
         sse(vec![
@@ -994,35 +925,27 @@ async fn run_memory_phase_one_model_request_test(
     assert!(evidence.contains("small assistant evidence behind ciphertext"));
     assert!(evidence.contains("newest correction after an oversized record"));
     assert!(!evidence.contains("encrypted_content"));
-    if version == codex_protocol::MemoryVersion::V1 {
-        assert!(evidence.contains("memory_test_tool"));
-    }
     assert_eq!(tokio::fs::read_to_string(&path).await?, contents);
-    if version == codex_protocol::MemoryVersion::V2 {
-        let outputs = db
-            .memories_for_version(version)
-            .await?
-            .list_stage1_outputs_for_global(/*n*/ 10)
-            .await?;
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].raw_memory, "");
-        assert!(
-            request.body_contains_text("rollout_primary_git_branch_hint: feature/memory-source")
-        );
-        assert!(
-            request
-                .instructions_text()
-                .contains("Write task history, not a user profile")
-        );
-        assert!(!outputs[0].rollout_summary.contains(secret));
-        assert!(outputs[0].rollout_summary.contains("[REDACTED_SECRET]"));
-        assert!(outputs[0].rollout_summary.contains("truncated"));
-        assert!(outputs[0].rollout_summary.len() < 10_000);
-        assert_eq!(
-            request.body_json()["text"]["format"]["schema"]["required"],
-            serde_json::json!(["rollout_summary", "rollout_slug"])
-        );
-    }
+    let outputs = db
+        .memories()
+        .list_stage1_outputs_for_global(/*n*/ 10)
+        .await?;
+    assert_eq!(outputs.len(), 1);
+    assert!(request.body_contains_text("rollout_primary_git_branch_hint: feature/memory-source"));
+    assert!(
+        request
+            .instructions_text()
+            .contains("Write task history, not a user profile")
+    );
+    assert!(!outputs[0].rollout_summary.contains(secret));
+    assert!(outputs[0].rollout_summary.contains("[REDACTED_SECRET]"));
+    assert!(outputs[0].rollout_summary.contains("truncated"));
+    assert!(outputs[0].rollout_summary.len() < 10_000);
+    assert_eq!(
+        request.body_json()["text"]["format"]["schema"]["required"],
+        serde_json::json!(["rollout_summary", "rollout_slug"])
+    );
+
     shutdown_test_codex(&test).await?;
     Ok(request)
 }
@@ -1032,7 +955,6 @@ async fn run_memory_phase_two_model_request_test(
     home: Arc<TempDir>,
     memories: MemoriesConfig,
 ) -> anyhow::Result<ResponsesRequest> {
-    let version = memories.version;
     // Both models support Ultrafast so an inherited tier would reach the wire.
     let advertise_ultrafast = |model: &mut ModelInfo| {
         model.service_tiers.push(ModelServiceTier {
@@ -1062,42 +984,15 @@ async fn run_memory_phase_two_model_request_test(
         .codex
         .state_db()
         .ok_or_else(|| anyhow::anyhow!("state db should be enabled for memory startup test"))?;
-    let source_id = seed_stage1_output(
+    seed_stage1_output(
         db.as_ref(),
         home.path(),
         chrono::Utc::now(),
-        "raw memory for phase two",
         "rollout summary for phase two",
         "startup-models-phase-two",
     )
     .await?;
 
-    let store = db.memories_for_version(version).await?;
-    if version == codex_protocol::MemoryVersion::V2 {
-        let metadata = db.get_thread(source_id).await?.expect("source metadata");
-        let phase1_claim = store
-            .try_claim_stage1_job(
-                source_id,
-                source_id,
-                metadata.updated_at.timestamp(),
-                /*lease_seconds*/ 60,
-                /*max_running_jobs*/ 1,
-            )
-            .await?;
-        let codex_state::Stage1JobClaimOutcome::Claimed { ownership_token } = phase1_claim else {
-            panic!("claim v2 source")
-        };
-        store
-            .mark_stage1_job_succeeded(
-                source_id,
-                &ownership_token,
-                metadata.updated_at.timestamp(),
-                /*raw_memory*/ "",
-                "rollout summary for phase two",
-                Some("v2-source"),
-            )
-            .await?;
-    }
     let response = mount_sse_once(
         server,
         sse(vec![
@@ -1109,15 +1004,8 @@ async fn run_memory_phase_two_model_request_test(
     .await;
 
     let (context, config) = memory_startup_context_with_provider(&test, provider).await;
-    let root = config.codex_home.join(version.directory_name());
-    tokio::fs::create_dir_all(&root).await?;
-    seed_extension_instructions(&root).await?;
-    match version {
-        codex_protocol::MemoryVersion::V1 => seed_required_memory_artifacts(&root).await?,
-        codex_protocol::MemoryVersion::V2 => {
-            tokio::fs::write(root.join("memory_summary.md"), "v1\n\n## User Profile\nTest user\n\n## User preferences\nTest preference\n\n## General Tips\nTest tip\n\n## What's in Memory\nTest source\n").await?
-        }
-    }
+    let root = memory_root(&config.codex_home);
+    seed_memory_summary(&root).await?;
     let parent_permission_profile = config.permissions.effective_permission_profile();
     phase2::run(context, config, parent_permission_profile).await;
     let request = wait_for_single_request(&response).await;
@@ -1132,7 +1020,7 @@ async fn run_memory_phase_two_model_request_test(
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("phase-2 request should include the child thread id"))?,
     )?;
-    wait_for_phase2_workspace_reset(&store, &root).await?;
+    wait_for_phase2_workspace_reset(db.memories(), &root).await?;
     assert!(
         test.thread_manager
             .remove_thread(&consolidation_thread_id)
@@ -1140,13 +1028,11 @@ async fn run_memory_phase_two_model_request_test(
             .is_none(),
         "phase-2 consolidation agent should be removed after shutdown"
     );
-    if version == codex_protocol::MemoryVersion::V2 {
-        assert!(!root.join("raw_memories.md").exists());
-        assert!(!root.join("MEMORY.md").exists());
-        assert!(!root.join("skills").exists());
-        assert_eq!(read_rollout_summary_bodies(&root).await?.len(), 1);
-        assert!(request.body_contains_text("Consolidate the supplied rollout summaries"));
-    }
+    assert!(!root.join("raw_memories.md").exists());
+    assert!(!root.join("MEMORY.md").exists());
+    assert!(!root.join("skills").exists());
+    assert_eq!(read_rollout_summary_bodies(&root).await?.len(), 1);
+    assert!(request.body_contains_text("Consolidate the supplied rollout summaries"));
     test.codex.shutdown_and_wait().await?;
     Ok(request)
 }
@@ -1286,7 +1172,6 @@ async fn seed_stage1_output(
     db: &codex_state::StateRuntime,
     codex_home: &Path,
     updated_at: chrono::DateTime<chrono::Utc>,
-    raw_memory: &str,
     rollout_summary: &str,
     rollout_slug: &str,
 ) -> anyhow::Result<ThreadId> {
@@ -1307,7 +1192,6 @@ async fn seed_stage1_output(
         db,
         thread_id,
         updated_at.timestamp(),
-        raw_memory,
         rollout_summary,
         Some(rollout_slug),
     )
@@ -1448,7 +1332,7 @@ fn phase2_prompt_text(request: &ResponsesRequest) -> String {
     request
         .message_input_texts("user")
         .into_iter()
-        .find(|text| text.contains("Memory workspace diff:"))
+        .find(|text| text.contains("Read `phase2_workspace_diff.md`"))
         .expect("phase2 prompt text")
 }
 
@@ -1461,7 +1345,14 @@ async fn wait_for_phase2_workspace_reset(
         Phase2JobClaimOutcome::SkippedCooldown
     );
     assert!(!tokio::fs::try_exists(memory_root.join("phase2_workspace_diff.md")).await?);
-    assert!(!diff_since_latest_init(memory_root).await?.has_changes());
+    assert!(
+        !diff_since_latest_init(
+            memory_root,
+            /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION]
+        )
+        .await?
+        .has_changes()
+    );
     Ok(())
 }
 
@@ -1484,9 +1375,8 @@ async fn wait_for_phase2_job_to_finish(
     }
 }
 
-async fn seed_required_memory_artifacts(root: &Path) -> anyhow::Result<()> {
+async fn seed_memory_summary(root: &Path) -> anyhow::Result<()> {
     tokio::fs::create_dir_all(root).await?;
-    tokio::fs::write(root.join("MEMORY.md"), "memory\n").await?;
     tokio::fs::write(root.join("memory_summary.md"), "v1\n\n## User Profile\nTest user\n\n## User preferences\nTest preference\n\n## General Tips\nTest tip\n\n## What's in Memory\nTest source\n").await?;
     Ok(())
 }
@@ -1495,7 +1385,6 @@ async fn seed_stage1_output_for_existing_thread(
     db: &codex_state::StateRuntime,
     thread_id: ThreadId,
     updated_at: i64,
-    raw_memory: &str,
     rollout_summary: &str,
     rollout_slug: Option<&str>,
 ) -> anyhow::Result<()> {
@@ -1518,7 +1407,6 @@ async fn seed_stage1_output_for_existing_thread(
                 thread_id,
                 &ownership_token,
                 updated_at,
-                raw_memory,
                 rollout_summary,
                 rollout_slug,
             )
@@ -1551,7 +1439,6 @@ async fn memories_startup_phase1_v2_preserves_human_evidence_and_redacts_storage
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
     let mut memories = startup_test_memories_config();
-    memories.version = codex_protocol::MemoryVersion::V2;
     let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
     let input = request.message_input_texts("user").join("");
     for marker in [
@@ -1605,7 +1492,6 @@ async fn memories_startup_phase2_v2_consolidates_without_a_handbook() -> anyhow:
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
     let mut memories = startup_test_memories_config();
-    memories.version = codex_protocol::MemoryVersion::V2;
     memories.consolidation_service_tier = "flex".to_string();
     let request = run_memory_phase_two_model_request_test(&server, home, memories).await?;
     assert_eq!(request.body_json()["service_tier"], "flex");
@@ -1683,8 +1569,6 @@ async fn memories_startup_uses_thread_runtime_and_keeps_custom_destinations_inde
                             .enable(Feature::Sqlite)
                             .expect("enable state database");
                         config.memories = startup_test_memories_config();
-                        config.memories.version = codex_protocol::MemoryVersion::V1;
-                        config.memories.dual_write = false;
                     })
                     .build(&model_server)
                     .await?;
@@ -1695,14 +1579,12 @@ async fn memories_startup_uses_thread_runtime_and_keeps_custom_destinations_inde
                     db.as_ref(),
                     home.path(),
                     chrono::Utc::now(),
-                    "source memory",
                     "source summary",
                     "quota-auth",
                 )
                 .await?;
-                let root = home.path().join("memories");
-                tokio::fs::create_dir_all(&root).await?;
-                seed_required_memory_artifacts(&root).await?;
+                let root = home.path().join(MEMORIES_DIRECTORY);
+                seed_memory_summary(&root).await?;
                 let phase2 = mount_sse_once(
                     &model_server,
                     sse(vec![

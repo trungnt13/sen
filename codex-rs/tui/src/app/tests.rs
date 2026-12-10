@@ -5928,11 +5928,11 @@ async fn reset_memories_clears_local_memory_directories() -> Result<()> {
         app.config.codex_home = codex_home.path().to_path_buf().abs();
         app.config.sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
 
-        let memory_root = codex_home.path().join("memories");
+        let memory_root = codex_home.path().join(codex_protocol::MEMORIES_DIRECTORY);
         let extensions_root = memory_root.join("extensions");
         std::fs::create_dir_all(memory_root.join("rollout_summaries"))?;
         std::fs::create_dir_all(&extensions_root)?;
-        std::fs::write(memory_root.join("MEMORY.md"), "stale memory\n")?;
+        std::fs::write(memory_root.join("memory_summary.md"), "stale memory\n")?;
         std::fs::write(
             memory_root.join("rollout_summaries").join("stale.md"),
             "stale summary\n",

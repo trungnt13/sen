@@ -1,19 +1,10 @@
+use codex_protocol::MEMORIES_DIRECTORY;
 use std::path::Path;
 
+/// Clears the active memory workspace while keeping its directory.
 pub async fn clear_memory_roots_contents(codex_home: &Path) -> std::io::Result<()> {
-    for memory_root in [
-        codex_home.join("memories"),
-        codex_home.join("memories_v2"),
-        codex_home.join("memories_extensions"),
-    ] {
-        clear_memory_root_contents(memory_root.as_path()).await?;
-    }
-
-    Ok(())
-}
-
-pub(crate) async fn clear_memory_root_contents(memory_root: &Path) -> std::io::Result<()> {
-    match tokio::fs::symlink_metadata(memory_root).await {
+    let memory_root = codex_home.join(MEMORIES_DIRECTORY);
+    match tokio::fs::symlink_metadata(&memory_root).await {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -28,9 +19,9 @@ pub(crate) async fn clear_memory_root_contents(memory_root: &Path) -> std::io::R
         Err(err) => return Err(err),
     }
 
-    tokio::fs::create_dir_all(memory_root).await?;
+    tokio::fs::create_dir_all(&memory_root).await?;
 
-    let mut entries = tokio::fs::read_dir(memory_root).await?;
+    let mut entries = tokio::fs::read_dir(&memory_root).await?;
     while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
         let file_type = entry.file_type().await?;
@@ -52,19 +43,19 @@ mod tests {
     #[tokio::test]
     async fn clear_memory_root_contents_preserves_root_directory() {
         let dir = tempdir().expect("tempdir");
-        let root = dir.path().join("memories");
+        let root = dir.path().join(MEMORIES_DIRECTORY);
         let nested_dir = root.join("rollout_summaries");
         tokio::fs::create_dir_all(&nested_dir)
             .await
             .expect("create rollout summaries dir");
-        tokio::fs::write(root.join("MEMORY.md"), "stale memory index\n")
+        tokio::fs::write(root.join("memory_summary.md"), "stale memory summary\n")
             .await
-            .expect("write memory index");
+            .expect("write memory summary");
         tokio::fs::write(nested_dir.join("rollout.md"), "stale rollout\n")
             .await
             .expect("write rollout summary");
 
-        clear_memory_root_contents(&root)
+        clear_memory_roots_contents(dir.path())
             .await
             .expect("clear memory root contents");
 
@@ -100,10 +91,10 @@ mod tests {
             .await
             .expect("write target file");
 
-        let root = dir.path().join("memories");
+        let root = dir.path().join(MEMORIES_DIRECTORY);
         std::os::unix::fs::symlink(&target, &root).expect("create memory root symlink");
 
-        let err = clear_memory_root_contents(&root)
+        let err = clear_memory_roots_contents(dir.path())
             .await
             .expect_err("symlinked memory root should be rejected");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);

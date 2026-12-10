@@ -1,25 +1,18 @@
-use crate::build_stage_one_input_message;
 use crate::metrics::MEMORY_PHASE_ONE_E2E_MS;
 use crate::metrics::MEMORY_PHASE_ONE_JOBS;
 use crate::metrics::MEMORY_PHASE_ONE_OUTPUT;
 use crate::metrics::MEMORY_PHASE_ONE_TOKEN_USAGE;
 use crate::phase1_output::StageOneOutput;
 use crate::phase1_output::output_schema;
-use crate::rollout_input::sanitize_response_item_for_memories;
+use crate::prompts::build_stage_one_input_message;
 use crate::runtime::MemoryStartupContext;
 use crate::runtime::StageOneRequestContext;
 use codex_config::types::MemoriesConfig;
 use codex_core::Prompt;
 use codex_core::config::Config;
-use codex_protocol::MemoryVersion;
-use codex_protocol::error::CodexErr;
 use codex_protocol::models::BaseInstructions;
-use codex_protocol::models::ContentItem;
-use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage;
 use codex_rollout::INTERACTIVE_SESSION_SOURCES;
-use codex_rollout::RolloutItem;
-use codex_secrets::redact_secrets;
 use futures::StreamExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -91,9 +84,9 @@ pub async fn run(context: Arc<MemoryStartupContext>, config: Arc<Config>) {
     );
 }
 
-/// Prune old un-used "dead" raw memories.
+/// Prune unused rollout summaries.
 pub async fn prune(context: &MemoryStartupContext, config: &Config) {
-    if let Some(db) = context.memory_store().await {
+    if let Some(db) = context.memory_store() {
         let max_unused_days = config.memories.max_unused_days;
         match db
             .prune_stage1_outputs_for_retention(max_unused_days, crate::stage_one::PRUNE_BATCH_SIZE)
@@ -119,7 +112,7 @@ async fn claim_startup_jobs(
     context: &MemoryStartupContext,
     memories_config: &MemoriesConfig,
 ) -> Option<Vec<codex_state::Stage1JobClaim>> {
-    let Some(state_db) = context.memory_store().await else {
+    let Some(state_db) = context.memory_store() else {
         // This should not happen.
         warn!("state db unavailable while claiming phase-1 startup jobs; skipping");
         return None;
@@ -233,12 +226,7 @@ mod job {
             }
         };
 
-        if stage_one_output
-            .raw_memory
-            .as_ref()
-            .is_some_and(String::is_empty)
-            || stage_one_output.rollout_summary.is_empty()
-        {
+        if stage_one_output.rollout_summary.is_empty() {
             return JobResult {
                 outcome: result::no_output(context, claimed_thread.id, &claim.ownership_token)
                     .await,
@@ -252,9 +240,8 @@ mod job {
                 claimed_thread.id,
                 &claim.ownership_token,
                 claimed_thread.updated_at.timestamp(),
-                stage_one_output.raw_memory.as_deref().unwrap_or_default(),
                 &stage_one_output.rollout_summary,
-                stage_one_output.rollout_slug.as_deref(),
+                Some(&stage_one_output.rollout_slug),
             )
             .await,
             token_usage,
@@ -280,61 +267,34 @@ mod job {
             codex_git_utils::probe_worktree_changes(&cwd, &root).await
         });
         let rollout_items = crate::rollout_input::read_recent_rollout_items(rollout_path).await?;
-        let rollout_contents = match config.memories.version {
-            MemoryVersion::V1 => serialize_filtered_rollout_response_items(&rollout_items)?,
-            MemoryVersion::V2 => crate::rollout_input::serialize_tiered_input(
-                &rollout_items,
-                crate::prompts::rollout_token_limit(&stage_one_context.model_info),
-            )?,
-        };
-
-        let input_text = match config.memories.version {
-            MemoryVersion::V1 => build_stage_one_input_message(
-                &stage_one_context.model_info,
-                rollout_path,
-                rollout_cwd,
-                &rollout_contents,
-            )?,
-            MemoryVersion::V2 => crate::prompts::build_stage_one_input_v2(
-                rollout_path,
-                rollout_cwd,
-                rollout_git_branch,
-                &rollout_contents,
-            )?,
-        };
+        let rollout_contents = crate::rollout_input::serialize_tiered_input(
+            &rollout_items,
+            crate::prompts::rollout_token_limit(&stage_one_context.model_info),
+        )?;
+        let input_text = build_stage_one_input_message(
+            rollout_path,
+            rollout_cwd,
+            rollout_git_branch,
+            &rollout_contents,
+        )?;
 
         let mut prompt = Prompt::default();
-        prompt.input = match config.memories.version {
-            MemoryVersion::V1 => vec![ResponseItem::Message {
-                status: None,
-                encrypted_content: None,
-                id: Some(context.context_ids().next_item("msg")),
-                role: "user".to_string(),
-                content: vec![ContentItem::InputText { text: input_text }].into(),
-                phase: None,
-                internal_chat_message_metadata_passthrough: None,
-            }],
-            MemoryVersion::V2 => crate::rollout_input::extraction_messages(&input_text),
-        }
-        .into_iter()
-        .map(std::sync::Arc::new)
-        .collect();
+        prompt.input = crate::rollout_input::extraction_messages(&input_text)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
         prompt.base_instructions = BaseInstructions {
-            text: match config.memories.version {
-                MemoryVersion::V1 => crate::stage_one::PROMPT,
-                MemoryVersion::V2 => include_str!("../templates/memories/stage_one_system_v2.md"),
-            }
-            .to_string(),
+            text: crate::stage_one::PROMPT.to_string(),
             provenance: None,
         };
-        prompt.output_schema = Some(output_schema(config.memories.version));
+        prompt.output_schema = Some(output_schema());
         prompt.output_schema_strict = true;
 
         let (result, token_usage) = context
             .stream_stage_one_prompt(config, prompt, stage_one_context, git_probe)
             .await?;
 
-        let output = StageOneOutput::parse(&result, config.memories.version)?;
+        let output = StageOneOutput::parse(&result)?;
 
         Ok((output, token_usage))
     }
@@ -349,7 +309,7 @@ mod job {
             reason: &str,
         ) {
             tracing::warn!("Phase 1 job failed for thread {thread_id}: {reason}");
-            if let Some(state_db) = context.memory_store().await {
+            if let Some(state_db) = context.memory_store() {
                 let _ = state_db
                     .mark_stage1_job_failed(
                         thread_id,
@@ -366,7 +326,7 @@ mod job {
             thread_id: codex_protocol::ThreadId,
             ownership_token: &str,
         ) -> JobOutcome {
-            let Some(state_db) = context.memory_store().await else {
+            let Some(state_db) = context.memory_store() else {
                 return JobOutcome::Failed;
             };
 
@@ -386,11 +346,10 @@ mod job {
             thread_id: codex_protocol::ThreadId,
             ownership_token: &str,
             source_updated_at: i64,
-            raw_memory: &str,
             rollout_summary: &str,
             rollout_slug: Option<&str>,
         ) -> JobOutcome {
-            let Some(state_db) = context.memory_store().await else {
+            let Some(state_db) = context.memory_store() else {
                 return JobOutcome::Failed;
             };
 
@@ -399,7 +358,6 @@ mod job {
                     thread_id,
                     ownership_token,
                     source_updated_at,
-                    raw_memory,
                     rollout_summary,
                     rollout_slug,
                 )
@@ -410,84 +368,6 @@ mod job {
             } else {
                 JobOutcome::Failed
             }
-        }
-    }
-
-    /// Serializes filtered stage-1 memory items for prompt inclusion.
-    pub(super) fn serialize_filtered_rollout_response_items(
-        items: &[RolloutItem],
-    ) -> codex_protocol::error::Result<String> {
-        let filtered = items
-            .iter()
-            .filter_map(|item| match item {
-                RolloutItem::ResponseItem(item) => sanitize_response_item_for_memories(&item.item),
-                RolloutItem::InterAgentCommunication(communication) => {
-                    Some(communication.to_model_input_item())
-                }
-                RolloutItem::DynamicToolsUpdated { .. }
-                | RolloutItem::SessionMeta(_)
-                | RolloutItem::InterAgentCommunicationMetadata { .. }
-                | RolloutItem::Compacted(_)
-                | RolloutItem::TurnContext(_)
-                | RolloutItem::TokenUsageRecord(_)
-                | RolloutItem::RealtimeItem(_)
-                | RolloutItem::WorldState(_)
-                | RolloutItem::RetainedContext(_)
-                | RolloutItem::SecurityRiskScore(_)
-                | RolloutItem::EventMsg { .. } => None,
-            })
-            .collect::<Vec<_>>();
-        let serialized = serde_json::to_string(&filtered).map_err(|err| {
-            CodexErr::InvalidRequest(format!("failed to serialize rollout memory: {err}"))
-        })?;
-        Ok(redact_secrets(serialized))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use serde_json::Value;
-
-        #[test]
-        fn output_schema_requires_rollout_slug_and_keeps_it_nullable() {
-            let schema = output_schema(MemoryVersion::V1);
-            let properties = schema
-                .get("properties")
-                .and_then(Value::as_object)
-                .expect("properties object");
-            let required = schema
-                .get("required")
-                .and_then(Value::as_array)
-                .expect("required array");
-
-            let mut required_keys = required
-                .iter()
-                .map(|key| key.as_str().expect("required key string"))
-                .collect::<Vec<_>>();
-            required_keys.sort_unstable();
-
-            assert!(
-                properties.contains_key("rollout_slug"),
-                "schema should declare rollout_slug"
-            );
-
-            let rollout_slug_type = properties
-                .get("rollout_slug")
-                .and_then(Value::as_object)
-                .and_then(|entry| entry.get("type"))
-                .and_then(Value::as_array)
-                .expect("rollout_slug type array");
-            let mut rollout_slug_types = rollout_slug_type
-                .iter()
-                .map(|entry| entry.as_str().expect("type entry string"))
-                .collect::<Vec<_>>();
-            rollout_slug_types.sort_unstable();
-
-            assert_eq!(
-                required_keys,
-                vec!["raw_memory", "rollout_slug", "rollout_summary"]
-            );
-            assert_eq!(rollout_slug_types, vec!["null", "string"]);
         }
     }
 }
@@ -593,9 +473,13 @@ fn emit_metrics(context: &StageOneRequestContext, counts: &Stats) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rollout_input::serialize_tiered_input;
     use codex_protocol::AgentPath;
+    use codex_protocol::models::ContentItem;
+    use codex_protocol::models::ResponseItem;
     use codex_protocol::protocol::InterAgentCommunication;
     use codex_protocol::security_risk::SecurityRiskScore;
+    use codex_rollout::RolloutItem;
     use pretty_assertions::assert_eq;
     use std::collections::BTreeMap;
 
@@ -652,19 +536,22 @@ mod tests {
             internal_chat_message_metadata_passthrough: None,
         };
 
-        let serialized = job::serialize_filtered_rollout_response_items(&[
-            RolloutItem::ResponseItem(mixed_contextual_message.into()),
-            RolloutItem::ResponseItem(skill_message.into()),
-            RolloutItem::SecurityRiskScore(SecurityRiskScore {
-                scores: BTreeMap::from([("action_risk".to_string(), 0.92)]),
-                call_id: None,
-                action: None,
-                sampled_at: None,
-            }),
-            RolloutItem::ResponseItem(subagent_message.clone().into()),
-        ])
+        let serialized = serialize_tiered_input(
+            &[
+                RolloutItem::ResponseItem(mixed_contextual_message.into()),
+                RolloutItem::ResponseItem(skill_message.into()),
+                RolloutItem::SecurityRiskScore(SecurityRiskScore {
+                    scores: BTreeMap::from([("action_risk".to_string(), 0.92)]),
+                    call_id: None,
+                    action: None,
+                    sampled_at: None,
+                }),
+                RolloutItem::ResponseItem(subagent_message.clone().into()),
+            ],
+            /*token_limit*/ 5_000,
+        )
         .expect("serialize");
-        let parsed: Vec<ResponseItem> = serde_json::from_str(&serialized).expect("parse");
+        let parsed = parse_rendered_items(&serialized);
 
         assert_eq!(
             parsed,
@@ -689,8 +576,8 @@ mod tests {
 
     #[test]
     fn serializes_memory_rollout_redacts_secrets_before_prompt_upload() {
-        let serialized =
-            job::serialize_filtered_rollout_response_items(&[RolloutItem::ResponseItem(
+        let serialized = serialize_tiered_input(
+            &[RolloutItem::ResponseItem(
                 ResponseItem::FunctionCallOutput {
                     id: None,
                     call_id: Some("call_123".to_string()),
@@ -705,8 +592,10 @@ mod tests {
                     internal_chat_message_metadata_passthrough: None,
                 }
                 .into(),
-            )])
-            .expect("serialize");
+            )],
+            /*token_limit*/ 5_000,
+        )
+        .expect("serialize");
 
         assert!(!serialized.contains("sk-abcdefghijklmnopqrstuvwxyz123456"));
         assert!(serialized.contains("[REDACTED_SECRET]"));
@@ -733,12 +622,15 @@ mod tests {
             encrypted.to_model_input_item(),
         ];
 
-        let serialized = job::serialize_filtered_rollout_response_items(&[
-            RolloutItem::InterAgentCommunication(plaintext),
-            RolloutItem::InterAgentCommunication(encrypted),
-        ])
+        let serialized = serialize_tiered_input(
+            &[
+                RolloutItem::InterAgentCommunication(plaintext),
+                RolloutItem::InterAgentCommunication(encrypted),
+            ],
+            /*token_limit*/ 5_000,
+        )
         .expect("serialize");
-        let parsed: Vec<ResponseItem> = serde_json::from_str(&serialized).expect("parse");
+        let parsed = parse_rendered_items(&serialized);
 
         assert_eq!(parsed, expected);
     }
@@ -754,14 +646,26 @@ mod tests {
         );
         let response_item = communication.to_model_input_item();
 
-        let serialized = job::serialize_filtered_rollout_response_items(&[
-            RolloutItem::InterAgentCommunicationMetadata { trigger_turn: true },
-            RolloutItem::ResponseItem(response_item.clone().into()),
-        ])
+        let serialized = serialize_tiered_input(
+            &[
+                RolloutItem::InterAgentCommunicationMetadata { trigger_turn: true },
+                RolloutItem::ResponseItem(response_item.clone().into()),
+            ],
+            /*token_limit*/ 5_000,
+        )
         .expect("serialize");
-        let parsed: Vec<ResponseItem> = serde_json::from_str(&serialized).expect("parse");
+        let parsed = parse_rendered_items(&serialized);
 
         assert_eq!(parsed, vec![response_item]);
+    }
+
+    fn parse_rendered_items(rendered: &str) -> Vec<ResponseItem> {
+        rendered
+            .lines()
+            .skip(1)
+            .step_by(2)
+            .map(|line| serde_json::from_str(line).expect("parse rollout item"))
+            .collect()
     }
 
     #[test]

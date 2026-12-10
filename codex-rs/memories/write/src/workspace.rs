@@ -3,7 +3,6 @@ use codex_git_utils::GitBaselineDiff;
 use codex_git_utils::diff_since_latest_init;
 use codex_git_utils::ensure_git_baseline_repository;
 use codex_git_utils::reset_git_repository;
-use codex_protocol::MemoryVersion;
 #[cfg(windows)]
 use std::os::windows::fs::FileTypeExt;
 use std::path::Path;
@@ -28,7 +27,11 @@ pub async fn prepare_memory_workspace(root: &Path) -> anyhow::Result<()> {
 /// beyond the snapshot size limit since preparation.
 pub async fn memory_workspace_diff(root: &Path) -> anyhow::Result<GitBaselineDiff> {
     remove_workspace_diff(root).await?;
-    diff_since_latest_init(root).await
+    diff_since_latest_init(
+        root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await
 }
 
 /// Writes `phase2_workspace_diff.md` with a bounded git-style diff from the current baseline.
@@ -45,7 +48,11 @@ pub async fn write_workspace_diff(root: &Path, diff: &GitBaselineDiff) -> anyhow
 /// not retained in the prompt artifact or in unreachable git objects.
 pub async fn reset_memory_workspace_baseline(root: &Path) -> anyhow::Result<()> {
     remove_workspace_diff(root).await?;
-    reset_git_repository(root).await
+    reset_git_repository(
+        root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await
 }
 
 /// Sums regular-file contents without reading them, excluding git metadata and symbolic links.
@@ -70,33 +77,11 @@ pub(crate) async fn memory_storage_bytes(root: &Path) -> std::io::Result<u64> {
 
 /// Verifies that a completed consolidation run left the required memory artifacts in place.
 pub async fn validate_consolidation_artifacts(root: &Path) -> anyhow::Result<()> {
-    validate_consolidation_artifacts_for_version(root, MemoryVersion::V1).await
-}
-
-pub(crate) async fn validate_consolidation_artifacts_for_version(
-    root: &Path,
-    version: MemoryVersion,
-) -> anyhow::Result<()> {
     let removed_symlinks = remove_memory_symlinks(root).await?;
     anyhow::ensure!(
         removed_symlinks == 0,
         "removed {removed_symlinks} symbolic links from consolidated memory workspace"
     );
-
-    if version == MemoryVersion::V1 {
-        let memory_path = root.join("MEMORY.md");
-        let memory_metadata = tokio::fs::metadata(&memory_path).await.with_context(|| {
-            format!(
-                "read consolidated memory artifact {}",
-                memory_path.display()
-            )
-        })?;
-        anyhow::ensure!(
-            memory_metadata.is_file(),
-            "consolidated memory artifact is not a file: {}",
-            memory_path.display()
-        );
-    }
 
     let summary_path = root.join("memory_summary.md");
     let summary = tokio::fs::read_to_string(&summary_path)
@@ -108,9 +93,7 @@ pub(crate) async fn validate_consolidation_artifacts_for_version(
         summary_path.display()
     );
 
-    if version == MemoryVersion::V2 {
-        anyhow::ensure!(is_valid_v2_summary(&summary), "invalid v2 memory summary");
-    }
+    anyhow::ensure!(is_valid_v2_summary(&summary), "invalid v2 memory summary");
     Ok(())
 }
 

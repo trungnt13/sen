@@ -72,7 +72,7 @@ INSERT INTO stage1_outputs (
     last_usage,
     selected_for_phase2,
     selected_for_phase2_source_updated_at
-) VALUES (?, 1, 'raw', 'summary', 1, NULL, 0, NULL, 0, NULL)
+) VALUES (?, 1, '', 'summary', 1, NULL, 0, NULL, 0, NULL)
         "#,
     )
     .bind(thread_id)
@@ -104,7 +104,7 @@ INSERT INTO jobs (
     .execute(&memories_pool)
     .await?;
 
-    let memory_root = codex_home.path().join("memories");
+    let memory_root = codex_home.path().join(codex_protocol::MEMORIES_DIRECTORY);
     std::fs::create_dir_all(&memory_root)?;
     std::fs::write(memory_root.join("memory_summary.md"), "stale memory")?;
     pool.close().await;
@@ -160,7 +160,7 @@ INSERT INTO stage1_outputs (
     last_usage,
     selected_for_phase2,
     selected_for_phase2_source_updated_at
-) VALUES ('00000000-0000-0000-0000-000000000123', 1, 'raw', 'summary', 1, NULL, 0, NULL, 0, NULL)
+) VALUES ('00000000-0000-0000-0000-000000000123', 1, '', 'summary', 1, NULL, 0, NULL, 0, NULL)
         "#,
     )
     .execute(&memories_pool)

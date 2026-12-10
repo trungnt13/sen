@@ -46,7 +46,6 @@ mod guardian_feedback;
 mod logs;
 mod logs_maintenance;
 mod memories;
-mod memory_versions;
 pub(crate) mod model_ids;
 mod projects;
 mod queued_items;
@@ -103,7 +102,6 @@ pub struct StateRuntime {
     diagnostic_logs_error: Option<String>,
     thread_goals: GoalStore,
     memories: MemoryStore,
-    memories_v2: MemoryStore,
     thread_queue: SqliteQueueStore,
     thread_updated_at_millis: Arc<AtomicI64>,
     thread_recency_at_millis: Arc<AtomicI64>,
@@ -149,7 +147,6 @@ impl StateRuntime {
                 return Err(err);
             }
         };
-        let has_memories_v2 = tokio::fs::try_exists(sqlite.memories_v2_db_path()).await?;
         let (logs_pool, diagnostic_logs_error) =
             if sqlite.diagnostic_log_capture() == DiagnosticLogCapture::Enabled {
                 match sqlite
@@ -174,7 +171,6 @@ impl StateRuntime {
             };
         let goals = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::Goals));
         let memories = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::Memories));
-        let memories_v2 = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::MemoriesV2));
         let queue = Arc::new(AuxiliaryDb::new(&sqlite, AuxiliaryDbKind::Queue));
         let auxiliary = [&goals, &memories, &queue];
         let close_open_pools = || async {
@@ -239,7 +235,6 @@ impl StateRuntime {
                 .then(|| reclamation::SqliteReclamationWorker::spawn(sqlite.clone())),
             thread_goals: GoalStore::new(goals),
             memories: MemoryStore::new(memories, Arc::clone(&pool)),
-            memories_v2: MemoryStore::new(memories_v2, Arc::clone(&pool)),
             thread_queue: SqliteQueueStore::new(queue),
             pool,
             logs_pool,
@@ -249,16 +244,6 @@ impl StateRuntime {
             thread_updated_at_millis: Arc::new(AtomicI64::new(thread_updated_at_millis)),
             thread_recency_at_millis: Arc::new(AtomicI64::new(thread_recency_at_millis)),
         });
-        // Existing v2 state must participate in startup corruption recovery.
-        // Keep creation lazy for users who have never used v2.
-        if has_memories_v2
-            && let Err(err) = runtime
-                .memories_for_version(codex_protocol::MemoryVersion::V2)
-                .await
-        {
-            runtime.close().await;
-            return Err(err);
-        }
         if runtime.sqlite.diagnostic_log_capture() == DiagnosticLogCapture::Enabled {
             runtime.start_periodic_logs_maintenance(std::time::Duration::from_secs(
                 /*secs*/ 30 * 60,
@@ -307,34 +292,11 @@ impl StateRuntime {
         }
         self.thread_queue.close().await;
         self.memories.close().await;
-        self.memories_v2.close().await;
         self.thread_goals.close().await;
         if let Some(logs_pool) = &self.logs_pool {
             logs_pool.close().await;
         }
         self.pool.close().await;
-    }
-
-    pub async fn clear_memory_data_in_sqlite_home(sqlite: &SqliteConfig) -> anyhow::Result<bool> {
-        let mut cleared = false;
-        for (kind, path) in [
-            (AuxiliaryDbKind::Memories, sqlite.memories_db_path()),
-            (AuxiliaryDbKind::MemoriesV2, sqlite.memories_v2_db_path()),
-        ] {
-            // Cleanup must not create a database at a dangling symlink's target.
-            if !tokio::fs::try_exists(path).await? {
-                continue;
-            }
-            let db = AuxiliaryDb::new(sqlite, kind);
-            let Some(pool) = db.open_existing().await? else {
-                continue;
-            };
-            let result = memories::clear_memory_data_in_pool(pool).await;
-            db.close().await;
-            result?;
-            cleared = true;
-        }
-        Ok(cleared)
     }
 }
 

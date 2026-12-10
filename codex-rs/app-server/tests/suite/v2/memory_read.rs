@@ -1,4 +1,4 @@
-//! Exercises version selection through app-server and the model request boundary.
+//! Exercises on-demand memory reads through app-server without prompt injection.
 
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
@@ -22,32 +22,8 @@ use serde_json::json;
 use tempfile::TempDir;
 
 #[tokio::test]
-async fn memory_read_version_selects_only_its_own_context() -> Result<()> {
-    for (version, has_v1_workspace, expected, excluded, use_memories) in [
-        (
-            Some("v1"),
-            true,
-            "legacy-only-marker",
-            "v2-only-marker",
-            true,
-        ),
-        (
-            Some("v2"),
-            true,
-            "v2-only-marker",
-            "legacy-only-marker",
-            true,
-        ),
-        (None, true, "legacy-only-marker", "v2-only-marker", true),
-        (None, false, "v2-only-marker", "legacy-only-marker", true),
-        (
-            Some("v2"),
-            true,
-            "v2-only-marker",
-            "legacy-only-marker",
-            false,
-        ),
-    ] {
+async fn memory_read_returns_active_summary_without_injecting_it() -> Result<()> {
+    for use_memories in [true, false] {
         let server = start_mock_server().await;
         let home = TempDir::new()?;
         MockResponsesConfig::new(&server.uri())
@@ -57,9 +33,6 @@ async fn memory_read_version_selects_only_its_own_context() -> Result<()> {
             ("memories", "legacy-only-marker"),
             ("memories_v2", "v2-only-marker"),
         ] {
-            if directory == "memories" && !has_v1_workspace {
-                continue;
-            }
             tokio::fs::create_dir_all(home.path().join(directory)).await?;
             tokio::fs::write(
                 home.path().join(directory).join("memory_summary.md"),
@@ -80,13 +53,10 @@ async fn memory_read_version_selects_only_its_own_context() -> Result<()> {
             .with_codex_home(home.path())
             .build_initialized()
             .await?;
-        let mut config = std::collections::HashMap::from([
+        let config = std::collections::HashMap::from([
             ("memories.generate_memories".to_string(), json!(false)),
             ("memories.use_memories".to_string(), json!(use_memories)),
         ]);
-        if let Some(version) = version {
-            config.insert("memories.version".to_string(), json!(version));
-        }
         let start = app
             .send_thread_start_request_with_auto_env(ThreadStartParams {
                 // Skip background consolidation so it cannot consume the read test's response.
@@ -106,7 +76,7 @@ async fn memory_read_version_selects_only_its_own_context() -> Result<()> {
         assert_eq!(
             summary,
             ThreadMemoryReadResponse {
-                summary: use_memories.then(|| format!("v1\n{expected}\n")),
+                summary: use_memories.then(|| "v1\nv2-only-marker\n".to_string()),
             }
         );
         app.send_turn_start_request(TurnStartParams {
@@ -121,15 +91,10 @@ async fn memory_read_version_selects_only_its_own_context() -> Result<()> {
         let completed: TurnCompletedNotification = app.read_notification("turn/completed").await?;
         assert_eq!(completed.turn.status, TurnStatus::Completed);
         let request = mock.single_request();
-        assert_eq!(request.body_contains_text(expected), use_memories);
-        assert!(!request.body_contains_text(excluded));
+        assert!(!request.body_contains_text("v2-only-marker"));
+        assert!(!request.body_contains_text("legacy-only-marker"));
 
-        let directory = if version == Some("v1") || (version.is_none() && has_v1_workspace) {
-            "memories"
-        } else {
-            "memories_v2"
-        };
-        tokio::fs::remove_file(home.path().join(directory).join("memory_summary.md")).await?;
+        tokio::fs::remove_file(home.path().join("memories_v2/memory_summary.md")).await?;
         let summary_request = app
             .send_raw_request(
                 "thread/memory/read",

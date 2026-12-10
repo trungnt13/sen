@@ -1,8 +1,9 @@
-//! Reads memory context from the loaded thread's resolved version, without fallback.
+//! Reads the active memory summary for a loaded thread.
 
 use super::*;
 use codex_app_server_protocol::ThreadMemoryReadParams;
 use codex_app_server_protocol::ThreadMemoryReadResponse;
+use codex_protocol::MEMORIES_DIRECTORY;
 
 impl ThreadRequestProcessor {
     pub(crate) async fn thread_memory_read(
@@ -16,7 +17,7 @@ impl ThreadRequestProcessor {
                 tokio::fs::read_to_string(
                     config
                         .codex_home
-                        .join(config.memories.version.directory_name())
+                        .join(MEMORIES_DIRECTORY)
                         .join("memory_summary.md"),
                 )
                 .await

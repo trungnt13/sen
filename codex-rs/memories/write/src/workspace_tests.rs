@@ -10,14 +10,14 @@ fn render_workspace_diff_file_bounds_large_diff() {
     let diff = GitBaselineDiff {
         changes: vec![GitBaselineChange {
             status: GitBaselineChangeStatus::Modified,
-            path: "MEMORY.md".to_string(),
+            path: "memory_summary.md".to_string(),
         }],
         unified_diff: "a".repeat(crate::workspace_diff::MAX_BYTES + 128),
     };
 
     let rendered = render_workspace_diff_file(&diff);
 
-    assert!(rendered.contains("- M MEMORY.md"));
+    assert!(rendered.contains("- M memory_summary.md"));
     assert!(rendered.contains("[workspace diff truncated at 4194304 bytes]"));
     assert!(rendered.ends_with("```\n"));
 }
@@ -25,17 +25,17 @@ fn render_workspace_diff_file_bounds_large_diff() {
 #[tokio::test]
 async fn reset_memory_workspace_baseline_removes_generated_diff() {
     let home = TempDir::new().expect("tempdir");
-    let root = home.path().join("memories");
+    let root = home.path().join(codex_protocol::MEMORIES_DIRECTORY);
     prepare_memory_workspace(&root)
         .await
         .expect("prepare memory workspace");
-    fs::write(root.join("MEMORY.md"), "memory").expect("write memory");
+    fs::write(root.join("memory_summary.md"), "memory").expect("write memory");
     write_workspace_diff(
         &root,
         &GitBaselineDiff {
             changes: vec![GitBaselineChange {
                 status: GitBaselineChangeStatus::Added,
-                path: "MEMORY.md".to_string(),
+                path: "memory_summary.md".to_string(),
             }],
             unified_diff: "+memory\n".to_string(),
         },
@@ -58,47 +58,44 @@ async fn reset_memory_workspace_baseline_removes_generated_diff() {
 #[tokio::test]
 async fn memory_storage_size_counts_nested_files_but_not_git_or_symlinks() -> anyhow::Result<()> {
     let home = TempDir::new()?;
-    for version in [MemoryVersion::V1, MemoryVersion::V2] {
-        let root = home.path().join(version.directory_name());
-        fs::create_dir_all(root.join("rollout_summaries"))?;
-        fs::create_dir_all(root.join("extensions/notes"))?;
-        fs::create_dir_all(root.join(".git/objects"))?;
-        fs::write(
-            root.join(".git/objects/baseline"),
-            "git metadata is not memory",
-        )?;
-        let files = [
-            ("memory_summary.md", "summary"),
-            ("rollout_summaries/thread.md", "rollout"),
-            ("extensions/notes/note.md", "café"),
-        ];
-        for (path, content) in files {
-            fs::write(root.join(path), content)?;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            symlink(root.join("memory_summary.md"), root.join("file-link"))?;
-            symlink(&root, root.join("directory-loop"))?;
-            symlink(root.join("missing"), root.join("broken-link"))?;
-        }
-        assert_eq!(
-            memory_storage_bytes(&root).await?,
-            files
-                .iter()
-                .map(|(_, content)| content.len() as u64)
-                .sum::<u64>(),
-        );
+    let root = home.path().join(codex_protocol::MEMORIES_DIRECTORY);
+    fs::create_dir_all(root.join("rollout_summaries"))?;
+    fs::create_dir_all(root.join("extensions/notes"))?;
+    fs::create_dir_all(root.join(".git/objects"))?;
+    fs::write(
+        root.join(".git/objects/baseline"),
+        "git metadata is not memory",
+    )?;
+    let files = [
+        ("memory_summary.md", "summary"),
+        ("rollout_summaries/thread.md", "rollout"),
+        ("extensions/notes/note.md", "café"),
+    ];
+    for (path, content) in files {
+        fs::write(root.join(path), content)?;
     }
-    Ok(())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(root.join("memory_summary.md"), root.join("file-link"))?;
+        symlink(&root, root.join("directory-loop"))?;
+        symlink(root.join("missing"), root.join("broken-link"))?;
+    }
+    assert_eq!(
+        memory_storage_bytes(&root).await?,
+        files
+            .iter()
+            .map(|(_, content)| content.len() as u64)
+            .sum::<u64>(),
+    );
 }
 
 #[tokio::test]
 async fn prepare_memory_workspace_recovers_unusable_git_dir() {
     let home = TempDir::new().expect("tempdir");
-    let root = home.path().join("memories");
+    let root = home.path().join(codex_protocol::MEMORIES_DIRECTORY);
     fs::create_dir_all(root.join(".git")).expect("create unusable git dir");
-    fs::write(root.join("MEMORY.md"), "memory").expect("write memory");
+    fs::write(root.join("memory_summary.md"), "memory").expect("write memory");
 
     prepare_memory_workspace(&root)
         .await
@@ -111,7 +108,7 @@ async fn prepare_memory_workspace_recovers_unusable_git_dir() {
         diff.changes,
         vec![GitBaselineChange {
             status: GitBaselineChangeStatus::Added,
-            path: "MEMORY.md".to_string(),
+            path: "memory_summary.md".to_string(),
         }]
     );
 }
@@ -125,9 +122,8 @@ fn previous_char_boundary_handles_multibyte_text() {
 #[tokio::test]
 async fn validate_consolidation_artifacts_rejects_invalid_summary() {
     let home = TempDir::new().expect("tempdir");
-    let root = home.path().join("memories");
+    let root = home.path().join(codex_protocol::MEMORIES_DIRECTORY);
     fs::create_dir_all(&root).expect("create memory root");
-    fs::write(root.join("MEMORY.md"), "memory").expect("write memory");
     fs::write(root.join("memory_summary.md"), "outdated\n").expect("write summary");
 
     let err = validate_consolidation_artifacts(&root)
@@ -145,22 +141,16 @@ async fn v2_accepts_summary_only_and_checks_its_format_and_size() -> anyhow::Res
         root.join("memory_summary.md"),
         "v1\n\n## User Profile\nProfile\n## User preferences\nPreferences\n## General Tips\nTips\n## What's in Memory\nIndex\n",
     )?;
-    validate_consolidation_artifacts_for_version(root, MemoryVersion::V2).await?;
-    assert!(validate_consolidation_artifacts(root).await.is_err());
+    validate_consolidation_artifacts(root).await?;
     fs::write(root.join("memory_summary.md"), "v2\nsummary")?;
-    assert!(
-        validate_consolidation_artifacts_for_version(root, MemoryVersion::V2)
-            .await
-            .is_err()
-    );
+    assert!(validate_consolidation_artifacts(root).await.is_err());
     fs::write(
         root.join("memory_summary.md"),
-        format!("v1\n{}", "x".repeat(10_000)),
+        format!(
+            "v1\n\n## User Profile\n{}\n## User preferences\nPreferences\n## General Tips\nTips\n## What's in Memory\nIndex\n",
+            "x".repeat(10_000)
+        ),
     )?;
-    assert!(
-        validate_consolidation_artifacts_for_version(root, MemoryVersion::V2)
-            .await
-            .is_err()
-    );
+    assert!(validate_consolidation_artifacts(root).await.is_err());
     Ok(())
 }
