@@ -72,12 +72,16 @@ struct GitBaselineFileEntry {
 }
 
 /// Replaces any existing `.git` metadata in `root` with a fresh one-commit baseline.
+/// Ignored paths are relative to `root` and are not snapshotted.
 ///
 /// This is intentionally destructive for `root/.git`. It is meant for internal directories where
 /// git is used only as a baseline/diff implementation detail, not for user repositories.
-pub async fn reset_git_repository(root: &Path) -> anyhow::Result<()> {
-    with_baseline_lock(root, |root| {
-        reset_git_repository_sync(root, BaselineContents::Current)
+pub async fn reset_git_repository(
+    root: &Path,
+    ignored_paths: &'static [&'static str],
+) -> anyhow::Result<()> {
+    with_baseline_lock(root, move |root| {
+        reset_git_repository_sync(root, BaselineContents::Current(ignored_paths))
     })
     .await
 }
@@ -180,7 +184,7 @@ fn discard_baseline_path(path: &Path) -> anyhow::Result<()> {
 
 enum BaselineContents {
     Empty,
-    Current,
+    Current(&'static [&'static str]),
 }
 
 fn reset_git_repository_sync(root: &Path, contents: BaselineContents) -> anyhow::Result<()> {
@@ -197,7 +201,13 @@ fn reset_git_repository_sync(root: &Path, contents: BaselineContents) -> anyhow:
     .to_thread_local();
     let tree_id = match contents {
         BaselineContents::Empty => repo.write_object(Tree::default())?.detach(),
-        BaselineContents::Current => write_tree(&repo, root)?,
+        BaselineContents::Current(ignored_paths) => {
+            let ignored_paths = ignored_paths
+                .iter()
+                .map(|path| root.join(path))
+                .collect::<Vec<_>>();
+            write_tree(&repo, root, &ignored_paths)?
+        }
     };
     let signature = codex_signature();
     let mut time = gix::date::parse::TimeBuf::default();
@@ -232,15 +242,35 @@ fn write_index_from_head(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Returns the diff between the latest baseline and the current directory's bounded files.
-pub async fn diff_since_latest_init(root: &Path) -> anyhow::Result<GitBaselineDiff> {
-    with_baseline_lock(root, |root| {
+/// Diffs the latest baseline against the current directory's bounded files, skipping ignored
+/// relative paths on both sides.
+pub async fn diff_since_latest_init(
+    root: &Path,
+    ignored_paths: &'static [&'static str],
+) -> anyhow::Result<GitBaselineDiff> {
+    with_baseline_lock(root, move |root| {
         ensure_git_baseline_repository_sync(root)?;
         let mut repo = baseline_open_options().open(root)?.to_thread_local();
         let mut head_entries = head_file_entries(&repo)?;
+        head_entries.retain(|path, _| {
+            !ignored_paths
+                .iter()
+                .any(|ignored| Path::new(path).starts_with(ignored))
+        });
+        let ignored_paths = ignored_paths
+            .iter()
+            .map(|path| root.join(path))
+            .collect::<Vec<_>>();
         let mut current_entries = BTreeMap::new();
         let mut excluded = BTreeSet::new();
-        collect_current_entries(&repo, root, root, &mut current_entries, &mut excluded)?;
+        collect_current_entries(
+            &repo,
+            root,
+            root,
+            &ignored_paths,
+            &mut current_entries,
+            &mut excluded,
+        )?;
         // Inputs may grow during synchronization, after the initial baseline was prepared.
         if excluded.iter().any(|path| head_entries.contains_key(path)) {
             drop(repo);
@@ -270,19 +300,23 @@ fn codex_signature() -> gix::actor::Signature {
     }
 }
 
-fn write_tree(repo: &gix::Repository, dir: &Path) -> anyhow::Result<ObjectId> {
+fn write_tree(
+    repo: &gix::Repository,
+    dir: &Path,
+    ignored_paths: &[PathBuf],
+) -> anyhow::Result<ObjectId> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
         let file_name = entry.file_name();
-        if file_name == OsStr::new(".git") {
+        if file_name == OsStr::new(".git") || ignored_paths.contains(&path) {
             continue;
         }
 
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            let oid = write_tree(repo, &path)?;
+            let oid = write_tree(repo, &path, ignored_paths)?;
             let tree = repo
                 .find_tree(oid)
                 .with_context(|| format!("load tree {}", path.display()))?;
@@ -370,19 +404,20 @@ fn collect_current_entries(
     repo: &gix::Repository,
     root: &Path,
     dir: &Path,
+    ignored_paths: &[PathBuf],
     entries: &mut BTreeMap<String, GitBaselineFileEntry>,
     excluded: &mut BTreeSet<String>,
 ) -> anyhow::Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
-        if path.file_name() == Some(OsStr::new(".git")) {
+        if path.file_name() == Some(OsStr::new(".git")) || ignored_paths.contains(&path) {
             continue;
         }
 
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            collect_current_entries(repo, root, &path, entries, excluded)?;
+            collect_current_entries(repo, root, &path, ignored_paths, entries, excluded)?;
         } else if file_type.is_file() {
             let Some((bytes, mode)) = read_baseline_file(&path)? else {
                 excluded.insert(relative_slash_path(root, &path)?);
@@ -682,11 +717,15 @@ mod tests {
             .set_len(MAX_BASELINE_FILE_BYTES + 1)
             .expect("size large file");
 
-        reset_git_repository(&root).await.expect("reset repo");
+        reset_git_repository(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("reset repo");
 
         assert!(root.join(".git").is_dir());
         assert!(root.join(".git/index").is_file());
-        let diff = diff_since_latest_init(&root).await.expect("diff");
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("diff");
         assert!(!diff.has_changes());
         assert_eq!(diff.unified_diff, "");
         assert_eq!(
@@ -721,7 +760,7 @@ mod tests {
             ""
         );
         assert_eq!(git_stdout(&root, &["ls-files"]), "");
-        let diff = diff_since_latest_init(&root)
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
             .await
             .expect("diff after migration");
         assert_eq!(
@@ -739,7 +778,7 @@ mod tests {
 
         // Phase 2 may grow a tracked input after preparation and before computing its diff.
         fs::write(root.join("memory_summary.md"), "summary").expect("write summary");
-        reset_git_repository(&root)
+        reset_git_repository(&root, /*ignored_paths*/ &[])
             .await
             .expect("reset bounded baseline");
         fs::File::options()
@@ -748,7 +787,7 @@ mod tests {
             .expect("open tracked")
             .set_len(MAX_BASELINE_FILE_BYTES + 1)
             .expect("grow tracked");
-        let diff = diff_since_latest_init(&root)
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
             .await
             .expect("diff after input synchronization");
         assert_eq!(
@@ -774,7 +813,9 @@ mod tests {
             .await
             .expect("ensure repo");
 
-        let diff = diff_since_latest_init(&root).await.expect("diff");
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("diff");
         assert_eq!(
             diff.changes,
             vec![GitBaselineChange {
@@ -800,7 +841,9 @@ mod tests {
 
         fs::create_dir_all(&root).expect("create root");
         fs::write(root.join("MEMORY.md"), "baseline").expect("write memory");
-        reset_git_repository(&root).await.expect("reset repo");
+        reset_git_repository(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("reset repo");
         fs::create_dir_all(&hooks_dir).expect("create hook dir");
         codex_utils_cargo_bin::write_executable(
             &hook_path,
@@ -838,13 +881,17 @@ mod tests {
             "thread_id: 00000000-0000-4000-8000-000000000001\nimportant stale evidence\n",
         )
         .expect("write rollout summary");
-        reset_git_repository(&root).await.expect("reset repo");
+        reset_git_repository(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("reset repo");
 
         fs::write(root.join("MEMORY.md"), "new").expect("update memory");
         fs::write(root.join("memory_summary.md"), "summary").expect("write summary");
         fs::remove_file(root.join("rollout_summaries/deleted.md")).expect("delete summary");
 
-        let diff = diff_since_latest_init(&root).await.expect("diff");
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("diff");
         assert_eq!(
             diff.changes,
             vec![
@@ -892,16 +939,22 @@ mod tests {
         let root = home.path().join("repo");
         fs::create_dir_all(&root).expect("create root");
         fs::write(root.join("MEMORY.md"), "old").expect("write memory");
-        reset_git_repository(&root).await.expect("reset repo");
+        reset_git_repository(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("reset repo");
 
         fs::write(root.join("MEMORY.md"), "new").expect("update memory");
-        reset_git_repository(&root).await.expect("reset repo again");
+        reset_git_repository(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("reset repo again");
 
         let repo = gix::open(&root).expect("open repo");
         let head = repo.head_id().expect("head").detach();
         let commit = repo.find_commit(head).expect("find head commit");
         assert_eq!(commit.parent_ids().count(), 0);
-        let diff = diff_since_latest_init(&root).await.expect("diff");
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("diff");
         assert!(!diff.has_changes());
     }
 
@@ -910,11 +963,15 @@ mod tests {
         let home = TempDir::new().expect("tempdir");
         let root = home.path().join("repo");
         fs::create_dir_all(&root).expect("create root");
-        reset_git_repository(&root).await.expect("reset repo");
+        reset_git_repository(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("reset repo");
         let added_content = b"new uncommitted memory";
         fs::write(root.join("MEMORY.md"), added_content).expect("write memory");
 
-        let diff = diff_since_latest_init(&root).await.expect("diff");
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("diff");
         assert!(diff.has_changes());
 
         let repo = gix::open(&root).expect("open repo");
@@ -935,12 +992,16 @@ mod tests {
         fs::create_dir_all(&root).expect("create root");
         let path = root.join("MEMORY.md");
         fs::write(&path, "same content").expect("write memory");
-        reset_git_repository(&root).await.expect("reset repo");
+        reset_git_repository(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("reset repo");
         let mut permissions = fs::metadata(&path).expect("stat memory").permissions();
         permissions.set_mode(permissions.mode() | 0o111);
         fs::set_permissions(&path, permissions).expect("chmod memory");
 
-        let diff = diff_since_latest_init(&root).await.expect("diff");
+        let diff = diff_since_latest_init(&root, /*ignored_paths*/ &[])
+            .await
+            .expect("diff");
         assert_eq!(
             diff.changes,
             vec![GitBaselineChange {

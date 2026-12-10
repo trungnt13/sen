@@ -565,7 +565,9 @@ On Linux, display `sen` as argv[0] for normal CLI and standalone app-server comm
 
 Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep initial/nonempty waits and Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
 
-### Memory reasoning effort
+### Automatic memory
+
+- Keep automatic extraction, consolidation, and read tools. Do not expose ad-hoc note writing or inject instructions to save notes. Leave legacy note files on disk and exclude their directory from consolidation inputs. Do not rewrite saved chats or existing summaries to migrate this change.
 
 Optional `[memories] extract_reasoning_effort`/`consolidation_reasoning_effort` use the existing effort type for V1/V2. Defaults: `low`/`medium`, independent of parent. Keep models and other memory behavior.
 

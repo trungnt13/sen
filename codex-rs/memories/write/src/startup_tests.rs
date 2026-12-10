@@ -1,4 +1,3 @@
-use crate::extensions::seed_extension_instructions;
 use crate::memory_root;
 use crate::phase1;
 use crate::phase2;
@@ -91,8 +90,8 @@ async fn dual_write_prepares_both_roots_without_importing_old_notes() -> anyhow:
         .build(&server)
         .await?;
     trigger_memories_startup(&test).await;
-    wait_for_dir(&home.path().join("memories/extensions/ad_hoc")).await?;
-    wait_for_dir(&home.path().join("memories_v2/extensions/ad_hoc")).await?;
+    wait_for_dir(&home.path().join("memories/rollout_summaries")).await?;
+    wait_for_dir(&home.path().join("memories_v2/rollout_summaries")).await?;
     assert_eq!(
         tokio::fs::read_to_string(old_notes.join("old.md")).await?,
         "old memory"
@@ -103,35 +102,6 @@ async fn dual_write_prepares_both_roots_without_importing_old_notes() -> anyhow:
             .join("memories_v2/extensions/ad_hoc/notes/old.md")
             .exists()
     );
-    shutdown_test_codex(&test).await?;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn memories_startup_removes_symlinked_extensions_before_seeding() -> anyhow::Result<()> {
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    let memory_root = home.path().join("memories");
-    let outside = home.path().join("outside");
-    tokio::fs::create_dir_all(&memory_root).await?;
-    tokio::fs::create_dir_all(&outside).await?;
-    std::os::unix::fs::symlink(&outside, memory_root.join("extensions"))?;
-
-    let test = build_test_codex(&server, home).await?;
-    trigger_memories_startup(&test).await;
-    wait_for_dir(&memory_root.join("extensions/ad_hoc")).await?;
-
-    assert!(
-        tokio::fs::symlink_metadata(memory_root.join("extensions"))
-            .await?
-            .is_dir()
-    );
-    assert!(
-        !outside.join("ad_hoc").exists(),
-        "extension seeding must not create directories through the removed symbolic link"
-    );
-
     shutdown_test_codex(&test).await?;
     Ok(())
 }
@@ -164,7 +134,11 @@ async fn memories_startup_fails_consolidation_when_worker_creates_extension_syml
         )
         .await?;
         seed_required_memory_artifacts(&root).await?;
-        reset_git_repository(&root).await?;
+        reset_git_repository(
+            &root,
+            /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+        )
+        .await?;
 
         let target = home.path().join("outside.md");
         tokio::fs::write(&target, "outside content").await?;
@@ -318,7 +292,11 @@ async fn memories_startup_phase2_tracks_workspace_diff_across_runs() -> anyhow::
     )
     .await?;
     seed_required_memory_artifacts(&memory_root).await?;
-    reset_git_repository(&memory_root).await?;
+    reset_git_repository(
+        &memory_root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await?;
 
     let _thread_b = seed_stage1_output(
         db.as_ref(),
@@ -393,10 +371,20 @@ async fn phase2_replays_legacy_baseline_with_unchanged_inputs() -> anyhow::Resul
         /*max_raw_memories_for_consolidation*/ 0,
     )
     .await?;
-    seed_extension_instructions(&root).await?;
     seed_required_memory_artifacts(&root).await?;
-    reset_git_repository(&root).await?;
-    assert!(!diff_since_latest_init(&root).await?.has_changes());
+    reset_git_repository(
+        &root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await?;
+    assert!(
+        !diff_since_latest_init(
+            &root,
+            /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION]
+        )
+        .await?
+        .has_changes()
+    );
     tokio::fs::remove_file(root.join(".git/codex-baseline-version")).await?;
 
     let phase2 = mount_sse_once(
@@ -438,8 +426,11 @@ async fn phase2_retries_when_clean_workspace_is_missing_artifacts() -> anyhow::R
     sync_rollout_summaries_from_memories(&memory_root, &raw_memories, raw_memories.len()).await?;
     rebuild_raw_memories_file_from_memories(&memory_root, &raw_memories, raw_memories.len())
         .await?;
-    seed_extension_instructions(&memory_root).await?;
-    reset_git_repository(&memory_root).await?;
+    reset_git_repository(
+        &memory_root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await?;
     let phase2 = mount_sse_once(
         &server,
         sse(vec![
@@ -1111,7 +1102,6 @@ async fn run_memory_phase_two_model_request_test(
     let (context, config) = memory_startup_context_with_provider(&test, provider).await;
     let root = config.codex_home.join(version.directory_name());
     tokio::fs::create_dir_all(&root).await?;
-    seed_extension_instructions(&root).await?;
     match version {
         codex_protocol::MemoryVersion::V1 => seed_required_memory_artifacts(&root).await?,
         codex_protocol::MemoryVersion::V2 => {
@@ -1461,7 +1451,14 @@ async fn wait_for_phase2_workspace_reset(
         Phase2JobClaimOutcome::SkippedCooldown
     );
     assert!(!tokio::fs::try_exists(memory_root.join("phase2_workspace_diff.md")).await?);
-    assert!(!diff_since_latest_init(memory_root).await?.has_changes());
+    assert!(
+        !diff_since_latest_init(
+            memory_root,
+            /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION]
+        )
+        .await?
+        .has_changes()
+    );
     Ok(())
 }
 

@@ -28,7 +28,11 @@ pub async fn prepare_memory_workspace(root: &Path) -> anyhow::Result<()> {
 /// beyond the snapshot size limit since preparation.
 pub async fn memory_workspace_diff(root: &Path) -> anyhow::Result<GitBaselineDiff> {
     remove_workspace_diff(root).await?;
-    diff_since_latest_init(root).await
+    diff_since_latest_init(
+        root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await
 }
 
 /// Writes `phase2_workspace_diff.md` with a bounded git-style diff from the current baseline.
@@ -45,7 +49,11 @@ pub async fn write_workspace_diff(root: &Path, diff: &GitBaselineDiff) -> anyhow
 /// not retained in the prompt artifact or in unreachable git objects.
 pub async fn reset_memory_workspace_baseline(root: &Path) -> anyhow::Result<()> {
     remove_workspace_diff(root).await?;
-    reset_git_repository(root).await
+    reset_git_repository(
+        root,
+        /*ignored_paths*/ &[crate::RETIRED_MEMORY_EXTENSION],
+    )
+    .await
 }
 
 /// Sums regular-file contents without reading them, excluding git metadata and symbolic links.

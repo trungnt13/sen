@@ -34,7 +34,7 @@ async fn concurrent_operations_share_the_workspace_lock() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::write(root.join("MEMORY.md"), "original\n")?;
-    reset_git_repository(root).await?;
+    reset_git_repository(root, /*ignored_paths*/ &[]).await?;
     fs::write(root.join("MEMORY.md"), "updated\n")?;
 
     let mut child = codex_utils_process::background_command(std::env::current_exe()?)
@@ -61,9 +61,9 @@ async fn concurrent_operations_share_the_workspace_lock() -> Result<()> {
     let contended = matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock));
     drop(lock);
 
-    let reset = reset_git_repository(root);
+    let reset = reset_git_repository(root, /*ignored_paths*/ &[]);
     let ensure = ensure_git_baseline_repository(root);
-    let diff = diff_since_latest_init(root);
+    let diff = diff_since_latest_init(root, /*ignored_paths*/ &[]);
     tokio::pin!(reset, ensure, diff);
     // Any one operation completing before the holder releases the lock is a regression.
     let completed_while_locked = tokio::select! {
@@ -91,11 +91,11 @@ async fn baseline_ignores_replacement_refs() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::write(root.join("MEMORY.md"), "original\n")?;
-    reset_git_repository(root).await?;
+    reset_git_repository(root, /*ignored_paths*/ &[]).await?;
 
     // Replacing the tree with a blob makes following the ref fail without creating a cycle.
     git_stdout(root, &["replace", "-f", "HEAD^{tree}", "HEAD:MEMORY.md"]);
-    let diff = diff_since_latest_init(root).await?;
+    let diff = diff_since_latest_init(root, /*ignored_paths*/ &[]).await?;
     assert_eq!(diff.changes, Vec::new());
     Ok(())
 }
@@ -106,7 +106,7 @@ async fn interrupted_reset_replays_working_files() -> Result<()> {
     let root = workspace.path();
     let memory = root.join("MEMORY.md");
     fs::write(&memory, "original\n")?;
-    reset_git_repository(root).await?;
+    reset_git_repository(root, /*ignored_paths*/ &[]).await?;
     fs::write(&memory, "pending edit\n")?;
 
     // Simulate exiting after committing the tree but before writing the index and version.
@@ -120,7 +120,7 @@ async fn interrupted_reset_replays_working_files() -> Result<()> {
     );
     assert_eq!(git_stdout(root, &["ls-files"]), "");
     assert_eq!(fs::read_to_string(&memory)?, "pending edit\n");
-    let diff = diff_since_latest_init(root).await?;
+    let diff = diff_since_latest_init(root, /*ignored_paths*/ &[]).await?;
     assert_eq!(
         diff.changes,
         vec![super::GitBaselineChange {

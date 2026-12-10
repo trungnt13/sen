@@ -13,11 +13,8 @@ Memory is not proof of current behavior. For consequential or changeable
 claims, use judgment about drift, verification cost, and harm; inspect the
 actual owning source when warranted and acknowledge material uncertainty.
 Batch independent useful lookups. Follow current instructions, cite only
-memory actually used, never in pull requests, and update memory only when the
-user explicitly asks. For an explicit remember, forget, or correction request,
-append a small Markdown note under `{{ base_path }}/extensions/ad_hoc/notes/`
-with the requested addition, deletion, or correction. Do not edit generated
-memory files directly; consolidation applies these notes.
+memory actually used, never in pull requests, and do not edit generated memory
+files directly.
 
 Memory citations:
 

@@ -23,6 +23,9 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use std::path::Path;
 use std::path::PathBuf;
 
+// Leave files from the retired extension on disk, but out of active memory inputs.
+const RETIRED_MEMORY_EXTENSION: &str = "extensions/ad_hoc";
+
 pub use control::clear_memory_roots_contents;
 pub use extensions::prune_old_extension_resources;
 pub use prompts::build_consolidation_prompt;
@@ -60,10 +63,11 @@ Memory extensions (under {{ memory_extensions_root }}/):
     extension folder exists, you must read its instructions.md to determine how to use this memory
     source.
 
-If the user has any memory extensions, you MUST read the instructions for each extension to
+Read the instructions for each supported extension to
 determine how to use the memory source. If the workspace diff shows deleted extension resource files,
 remove stale memories derived only from those resources. If it has no extension folders, continue
-with the standard memory inputs only.
+with the standard memory inputs only. Ignore the retired `{{ retired_memory_extension }}/`
+directory.
 "#;
 
     pub(super) const EXTENSIONS_PRIMARY_INPUTS: &str = r#"
@@ -71,8 +75,8 @@ Optional source-specific inputs:
 Under `{{ memory_extensions_root }}/`:
 
 - `<extension_name>/instructions.md`
-  - If extension folders exist, read each instructions.md first and follow it when interpreting
-    that extension's memory source.
+  - Read instructions.md for supported extensions only, excluding
+    `{{ retired_memory_extension }}/`.
 
 If the workspace diff shows deleted memory extension resources, use that extension-specific deletion
 signal to remove stale memories derived only from those resources.

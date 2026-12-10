@@ -45,8 +45,6 @@ pub(crate) fn scope_from_path(path: &str) -> &'static str {
         "rollout_summaries"
     } else if path == "skills" || path.starts_with("skills/") {
         "skills"
-    } else if path == "extensions/ad_hoc/notes" || path.starts_with("extensions/ad_hoc/notes/") {
-        "ad_hoc_notes"
     } else {
         "other"
     }

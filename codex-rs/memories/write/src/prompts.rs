@@ -111,7 +111,10 @@ pub(crate) fn build_consolidation_prompt_for_version(
 
 fn render_memory_extensions_block(template: &Template, memory_extensions_root: &str) -> String {
     template
-        .render([("memory_extensions_root", memory_extensions_root)])
+        .render([
+            ("memory_extensions_root", memory_extensions_root),
+            ("retired_memory_extension", crate::RETIRED_MEMORY_EXTENSION),
+        ])
         .unwrap_or_else(|err| {
             warn!("failed to render memories extension prompt block: {err}");
             String::new()

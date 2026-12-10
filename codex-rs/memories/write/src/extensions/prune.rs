@@ -1,3 +1,4 @@
+use crate::RETIRED_MEMORY_EXTENSION;
 use crate::memory_extensions_root;
 use chrono::DateTime;
 use chrono::Duration;
@@ -30,7 +31,8 @@ async fn prune_old_extension_resources_with_now(memory_root: &Path, now: DateTim
         let Ok(file_type) = extension_entry.file_type().await else {
             continue;
         };
-        if !file_type.is_dir()
+        if extension_path == memory_root.join(RETIRED_MEMORY_EXTENSION)
+            || !file_type.is_dir()
             || !tokio::fs::try_exists(extension_path.join("instructions.md"))
                 .await
                 .unwrap_or(false)
