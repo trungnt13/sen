@@ -26,13 +26,18 @@ async fn prune_old_extension_resources_with_now(memory_root: &Path, now: DateTim
         }
     };
 
+    let retired_extension = Path::new(RETIRED_MEMORY_EXTENSION).file_name();
     while let Ok(Some(extension_entry)) = extensions.next_entry().await {
         let extension_path = extension_entry.path();
         let Ok(file_type) = extension_entry.file_type().await else {
             continue;
         };
-        if extension_path == memory_root.join(RETIRED_MEMORY_EXTENSION)
-            || !file_type.is_dir()
+        if retired_extension.is_some_and(|name| {
+            extension_entry
+                .file_name()
+                .as_encoded_bytes()
+                .eq_ignore_ascii_case(name.as_encoded_bytes())
+        }) || !file_type.is_dir()
             || !tokio::fs::try_exists(extension_path.join("instructions.md"))
                 .await
                 .unwrap_or(false)

@@ -67,7 +67,7 @@ Read the instructions for each supported extension to
 determine how to use the memory source. If the workspace diff shows deleted extension resource files,
 remove stale memories derived only from those resources. If it has no extension folders, continue
 with the standard memory inputs only. Ignore the retired `{{ retired_memory_extension }}/`
-directory.
+directory, including case variants.
 "#;
 
     pub(super) const EXTENSIONS_PRIMARY_INPUTS: &str = r#"
@@ -76,7 +76,7 @@ Under `{{ memory_extensions_root }}/`:
 
 - `<extension_name>/instructions.md`
   - Read instructions.md for supported extensions only, excluding
-    `{{ retired_memory_extension }}/`.
+    `{{ retired_memory_extension }}/` and its case variants.
 
 If the workspace diff shows deleted memory extension resources, use that extension-specific deletion
 signal to remove stale memories derived only from those resources.

@@ -72,7 +72,7 @@ struct GitBaselineFileEntry {
 }
 
 /// Replaces any existing `.git` metadata in `root` with a fresh one-commit baseline.
-/// Ignored paths are relative to `root` and are not snapshotted.
+/// Ignored paths are relative to `root`, ASCII-case-insensitive, and not snapshotted.
 ///
 /// This is intentionally destructive for `root/.git`. It is meant for internal directories where
 /// git is used only as a baseline/diff implementation detail, not for user repositories.
@@ -243,7 +243,7 @@ fn write_index_from_head(root: &Path) -> anyhow::Result<()> {
 }
 
 /// Diffs the latest baseline against the current directory's bounded files, skipping ignored
-/// relative paths on both sides.
+/// relative paths on both sides with ASCII-case-insensitive matching.
 pub async fn diff_since_latest_init(
     root: &Path,
     ignored_paths: &'static [&'static str],
@@ -255,7 +255,7 @@ pub async fn diff_since_latest_init(
         head_entries.retain(|path, _| {
             !ignored_paths
                 .iter()
-                .any(|ignored| Path::new(path).starts_with(ignored))
+                .any(|ignored| path_has_ignored_prefix(Path::new(path), Path::new(ignored)))
         });
         let ignored_paths = ignored_paths
             .iter()
@@ -289,6 +289,20 @@ pub async fn diff_since_latest_init(
     .await
 }
 
+// Reserve all ASCII-case spellings of an ignored path, including on volumes
+// where directory entries can retain a different spelling from the writer.
+fn path_has_ignored_prefix(path: &Path, ignored: &Path) -> bool {
+    let mut path = path.components();
+    ignored.components().all(|expected| {
+        path.next().is_some_and(|actual| {
+            actual
+                .as_os_str()
+                .as_encoded_bytes()
+                .eq_ignore_ascii_case(expected.as_os_str().as_encoded_bytes())
+        })
+    })
+}
+
 fn codex_signature() -> gix::actor::Signature {
     gix::actor::Signature {
         name: "Codex".into(),
@@ -310,7 +324,11 @@ fn write_tree(
         let entry = entry?;
         let path = entry.path();
         let file_name = entry.file_name();
-        if file_name == OsStr::new(".git") || ignored_paths.contains(&path) {
+        if file_name == OsStr::new(".git")
+            || ignored_paths
+                .iter()
+                .any(|ignored| path_has_ignored_prefix(&path, ignored))
+        {
             continue;
         }
 
@@ -411,7 +429,11 @@ fn collect_current_entries(
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
-        if path.file_name() == Some(OsStr::new(".git")) || ignored_paths.contains(&path) {
+        if path.file_name() == Some(OsStr::new(".git"))
+            || ignored_paths
+                .iter()
+                .any(|ignored| path_has_ignored_prefix(&path, ignored))
+        {
             continue;
         }
 
