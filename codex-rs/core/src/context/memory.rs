@@ -9,30 +9,15 @@ use codex_utils_output_truncation::truncate_text;
 
 /// Memory-owned model context, capped below 10k tokens even for byte-heavy text.
 pub enum MemoryContextFragment {
-    ReadInstructions(String),
     ExtractionEvidence(String),
-}
-
-impl MemoryContextFragment {
-    /// Content classification for memory read-path instructions.
-    pub const READ_INSTRUCTIONS_KIND: &str = "memories.instructions";
 }
 
 impl ContextualUserFragment for MemoryContextFragment {
     fn role(&self) -> &'static str {
-        match self {
-            Self::ReadInstructions(_) => "developer",
-            Self::ExtractionEvidence(_) => "user",
-        }
+        "user"
     }
     fn content_kind(&self) -> ContentItemKind {
-        ContentItemKind(
-            match self {
-                Self::ReadInstructions(_) => Self::READ_INSTRUCTIONS_KIND,
-                Self::ExtractionEvidence(_) => "memories.extraction_evidence",
-            }
-            .to_string(),
-        )
+        ContentItemKind("memories.extraction_evidence".to_string())
     }
     fn markers(&self) -> (&'static str, &'static str) {
         Self::type_markers()
@@ -41,7 +26,7 @@ impl ContextualUserFragment for MemoryContextFragment {
         ("", "")
     }
     fn body(&self) -> ContentItem {
-        let (Self::ReadInstructions(text) | Self::ExtractionEvidence(text)) = self;
+        let Self::ExtractionEvidence(text) = self;
         input_text(truncate_text(text, TruncationPolicy::Bytes(8_900)))
     }
 }

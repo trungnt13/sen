@@ -170,8 +170,6 @@ consolidation_service_tier = "fast"
         toml::from_str::<ConfigToml>(memories).expect("TOML deserialization should succeed");
     assert_eq!(
         Some(MemoriesToml {
-            dual_write: None,
-            version: None,
             disable_on_external_context: Some(true),
             generate_memories: Some(false),
             use_memories: Some(false),
@@ -197,8 +195,6 @@ consolidation_service_tier = "fast"
     assert_eq!(
         config.memories,
         MemoriesConfig {
-            dual_write: false,
-            version: codex_protocol::MemoryVersion::V1,
             disable_on_external_context: true,
             generate_memories: false,
             use_memories: false,
@@ -326,29 +322,6 @@ api_key_env = "CUSTOM_DECISION_KEY"
         )
         .disable_on_external_context
     );
-}
-
-#[tokio::test]
-async fn fresh_memory_profiles_preserve_explicit_version_and_transition_opt_out() {
-    for (settings, expected) in [
-        ("", codex_protocol::MemoryVersion::V2),
-        ("version = 'v1'", codex_protocol::MemoryVersion::V1),
-        ("dual_write = false", codex_protocol::MemoryVersion::V1),
-        (
-            "version = 'v2'\ndual_write = false",
-            codex_protocol::MemoryVersion::V2,
-        ),
-    ] {
-        let home = tempdir().expect("tempdir");
-        let config = load_base_toml(
-            home.abs(),
-            &format!("[features]\nmemories = true\n[memories]\n{settings}"),
-        )
-        .await
-        .expect("load config");
-        assert_eq!(config.memories.version, expected, "{settings}");
-        assert!(!home.path().join("memories").exists());
-    }
 }
 
 #[tokio::test]

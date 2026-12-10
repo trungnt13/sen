@@ -3436,15 +3436,11 @@
           "type": "string"
         },
         "dedicated_tools": {
-          "description": "When `true`, expose dedicated memory tools through the extension tool surface.",
+          "description": "Expose dedicated read-only memory tools when memory access is enabled. Defaults to true.",
           "type": "boolean"
         },
         "disable_on_external_context": {
           "description": "When `true`, external context sources mark the thread `memory_mode` as `\"polluted\"`.",
-          "type": "boolean"
-        },
-        "dual_write": {
-          "description": "Generate both versions while v1 is selected; v2 runs alone after cutover.",
           "type": "boolean"
         },
         "extract_model": {
@@ -3500,26 +3496,11 @@
           "type": "integer"
         },
         "use_memories": {
-          "description": "When `false`, skip injecting memory usage instructions into developer prompts.",
+          "description": "When `false`, disable access to generated memory for this thread.",
           "type": "boolean"
-        },
-        "version": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/MemoryVersion"
-            }
-          ],
-          "description": "Selects the memory pipeline. Fresh profiles default to v2 when memories are enabled, unless dual-write is explicitly disabled; existing v1 profiles default to v1."
         }
       },
       "type": "object"
-    },
-    "MemoryVersion": {
-      "enum": [
-        "v1",
-        "v2"
-      ],
-      "type": "string"
     },
     "MicrophoneChannels": {
       "anyOf": [

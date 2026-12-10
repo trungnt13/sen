@@ -57,10 +57,13 @@ Clients may fall back when the host explicitly rejects the method as unknown.
 # Thread memory summary (experimental)
 
 `thread/memory/read` takes `{threadId}` for a loaded thread and returns
-`{summary}`. Start or resume the thread first. The summary uses that thread's
-resolved memory version, including thread-specific configuration overrides.
-It is `null` when memory use is disabled or the selected summary is missing,
-unreadable, or blank. It never falls back to the other memory version.
+`{summary}`. Start or resume the thread first. The summary comes from the active memory store. It is `null` when memory use
+is disabled or the summary is missing, unreadable, or blank. Reading it does
+not add it to the agent's prompt.
+
+`memory/status` retains its existing wire fields. `v2Ready` is always true:
+V2 is the only pipeline, so no migration threshold applies.
+`v2ConsolidatedThreads` still reports consolidation progress.
 
 # Thread metadata pages (experimental)
 

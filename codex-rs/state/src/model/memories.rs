@@ -11,7 +11,6 @@ pub struct Stage1Output {
     pub thread_id: ThreadId,
     pub rollout_path: PathBuf,
     pub source_updated_at: DateTime<Utc>,
-    pub raw_memory: String,
     pub rollout_summary: String,
     pub rollout_slug: Option<String>,
     pub cwd: PathBuf,

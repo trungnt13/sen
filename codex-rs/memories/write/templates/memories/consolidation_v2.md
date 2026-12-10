@@ -1,9 +1,9 @@
 Consolidate the supplied rollout summaries into `memory_summary.md` so another
 agent understands the user, finds relevant prior work, and continues correctly.
 
-`memory_summary.md` will be injected at the beginning of every new session for
-the same user. Overly broad or rigid rules inferred from past tasks can
-therefore mislead future agents and unnecessarily constrain new work.
+Future agents can read `memory_summary.md` on demand. Overly broad or rigid
+rules inferred from past tasks can mislead them and unnecessarily constrain
+new work.
 
 The user is likely to continue related, but not identical, tasks in a changing
 codebase. Recent pointers will usually matter more than older ones. Use

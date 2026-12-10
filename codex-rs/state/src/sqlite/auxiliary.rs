@@ -1,6 +1,5 @@
 use super::GOALS_DB;
 use super::MEMORIES_DB;
-use super::MEMORIES_V2_DB;
 use super::QUEUE_DB;
 use super::RuntimeDbSpec;
 use super::SqliteConfig;
@@ -19,7 +18,6 @@ use tokio::sync::OnceCell;
 pub(crate) enum AuxiliaryDbKind {
     Goals,
     Memories,
-    MemoriesV2,
     Queue,
 }
 
@@ -36,7 +34,6 @@ impl AuxiliaryDb {
         let (spec, migrator): (RuntimeDbSpec, fn() -> Migrator) = match kind {
             AuxiliaryDbKind::Goals => (GOALS_DB, runtime_goals_migrator),
             AuxiliaryDbKind::Memories => (MEMORIES_DB, runtime_memories_migrator),
-            AuxiliaryDbKind::MemoriesV2 => (MEMORIES_V2_DB, runtime_memories_migrator),
             AuxiliaryDbKind::Queue => (QUEUE_DB, runtime_queue_migrator),
         };
         Self {

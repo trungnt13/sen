@@ -46,8 +46,8 @@ pub mod mcp;
 pub mod mcp_approval_meta;
 pub mod mcp_policy;
 pub mod memory_citation;
-mod memory_version;
-pub use memory_version::MemoryVersion;
+/// On-disk directory for generated memory artifacts, relative to CODEX_HOME.
+pub const MEMORIES_DIRECTORY: &str = "memories_v2";
 pub mod models;
 pub mod network_policy;
 pub mod num_format;

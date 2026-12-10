@@ -143,20 +143,13 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
             .await;
     }
     mark_thread_memory_mode_polluted_if_external_context(sess, turn_context, item).await;
-    let memory_usage_db = match sess.services.state_db.as_ref() {
-        Some(db) => db
-            .memories_for_version(turn_context.config.memories.version)
-            .await
-            .ok(),
-        None => None,
-    };
+    let memory_usage_db = sess.services.state_db.as_ref().map(|db| db.memories());
     let has_memory_citation = if let Some(memory_citation) =
         finalized_facts.and_then(|facts| facts.memory_citation.as_ref())
     {
-        record_stage1_output_usage_for_memory_citation(memory_usage_db.as_ref(), memory_citation)
-            .await
+        record_stage1_output_usage_for_memory_citation(memory_usage_db, memory_citation).await
     } else {
-        record_stage1_output_usage_and_detect_memory_citation(memory_usage_db.as_ref(), item).await
+        record_stage1_output_usage_and_detect_memory_citation(memory_usage_db, item).await
     };
     if has_memory_citation {
         sess.record_memory_citation_for_turn(&turn_context.sub_id)

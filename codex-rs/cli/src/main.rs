@@ -2330,7 +2330,7 @@ async fn run_debug_clear_memories_command(
         format!("No memories db found at {}.", memories_path.display())
     };
     message.push_str(&format!(
-        " Cleared memory directories under {}.",
+        " Cleared active memory files under {}. Legacy memory and saved chats were not changed.",
         config.codex_home.display()
     ));
 

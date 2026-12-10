@@ -3331,7 +3331,6 @@ dependencies = [
  "codex-tools",
  "codex-utils-absolute-path",
  "codex-utils-output-truncation",
- "codex-utils-template",
  "pretty_assertions",
  "schemars 0.8.22",
  "serde",
