@@ -4,7 +4,6 @@ use app_test_support::TestAppServer;
 use app_test_support::create_fake_paginated_rollout;
 use app_test_support::create_fake_rollout;
 use app_test_support::create_mock_responses_server_repeating_assistant;
-use codex_app_server_protocol::ClientInfo;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::RequestId;
@@ -14,11 +13,8 @@ use codex_app_server_protocol::ThreadArchivedNotification;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadLoadedListParams;
 use codex_app_server_protocol::ThreadLoadedListResponse;
-use codex_app_server_protocol::ThreadReadParams;
-use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
-use codex_app_server_protocol::ThreadSource;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadStatus;
@@ -29,7 +25,6 @@ use codex_app_server_protocol::TurnCompletedNotification;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput;
-use codex_core::ARCHIVED_SESSIONS_SUBDIR;
 use codex_core::find_archived_thread_path_by_id_str;
 use codex_core::find_thread_path_by_id_str;
 use codex_features::Feature;
@@ -41,12 +36,8 @@ use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
-use std::path::Path;
 use tempfile::TempDir;
 use tokio::time::timeout;
-
-use super::analytics::mount_analytics_capture;
-use super::analytics::wait_for_matching_analytics_event;
 
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -285,141 +276,6 @@ async fn thread_archive_shuts_down_resumed_archived_descendant() -> Result<()> {
     Ok(())
 }
 
-#[test_case::test_case(ThreadHistoryMode::Legacy; "legacy")]
-#[test_case::test_case(ThreadHistoryMode::Paginated; "paginated")]
-#[tokio::test]
-async fn thread_archive_without_turns(history_mode: ThreadHistoryMode) -> Result<()> {
-    let server = create_mock_responses_server_repeating_assistant("Done").await;
-    let codex_home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri())
-        .with_root_config(&format!(r#"chatgpt_base_url = "{}""#, server.uri()))
-        .write(codex_home.path())?;
-    mount_analytics_capture(&server, codex_home.path()).await?;
-
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build()
-        .await?;
-    mcp.initialize_with_client_info(ClientInfo {
-        name: "codex_work_desktop".to_string(),
-        title: None,
-        version: "0.1.0".to_string(),
-    })
-    .await?;
-
-    // Start a thread.
-    let ThreadStartResponse { thread, .. } = mcp
-        .start_thread(ThreadStartParams {
-            model: Some("mock-model".to_string()),
-            history_mode: Some(history_mode),
-            thread_source: Some(ThreadSource::User),
-            service_name: Some("codex_work_desktop".to_string()),
-            ..Default::default()
-        })
-        .await?;
-    assert!(!thread.id.is_empty());
-
-    let rollout_path = thread.path.clone().expect("thread path");
-    assert!(
-        !rollout_path.exists(),
-        "fresh thread rollout should not exist yet at {}",
-        rollout_path.display()
-    );
-    assert!(
-        find_thread_path_by_id_str(codex_home.path(), &thread.id, /*state_db_ctx*/ None)
-            .await?
-            .is_none(),
-        "thread id should not be discoverable before rollout materialization"
-    );
-
-    // Archiving materializes the empty rollout without creating a user turn.
-    let _: ThreadArchiveResponse = mcp
-        .request(|request_id| ClientRequest::ThreadArchive {
-            request_id,
-            params: ThreadArchiveParams {
-                thread_id: thread.id.clone(),
-            },
-        })
-        .await?;
-    let archived_notification: ThreadArchivedNotification = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_notification("thread/archived"),
-    )
-    .await??;
-    assert_eq!(archived_notification.thread_id, thread.id);
-
-    let ThreadReadResponse {
-        thread: archived, ..
-    } = mcp
-        .request(|request_id| ClientRequest::ThreadRead {
-            request_id,
-            params: ThreadReadParams {
-                thread_id: thread.id.clone(),
-                include_turns: true,
-            },
-        })
-        .await?;
-    assert_eq!(archived.turns, Vec::new());
-    assert_eq!(archived.status, ThreadStatus::NotLoaded);
-
-    let event = wait_for_matching_analytics_event(&server, DEFAULT_READ_TIMEOUT, |event| {
-        event["event_type"] == "codex_thread_archive_event"
-            && event["event_params"]["thread_id"] == thread.id
-    })
-    .await?;
-    let occurred_at_ms = event["event_params"]["occurred_at_ms"]
-        .as_u64()
-        .expect("thread archive analytics must include its producer timestamp");
-    assert_eq!(
-        event,
-        json!({
-            "event_type": "codex_thread_archive_event",
-            "event_params": {
-                "thread_id": thread.id,
-                "action": "archived",
-                "occurred_at_ms": occurred_at_ms,
-                "app_server_client": {
-                    "product_client_id": "codex_work_desktop",
-                    "client_name": "codex_work_desktop",
-                    "client_version": "0.1.0",
-                    "rpc_transport": "stdio",
-                    "experimental_api_enabled": true,
-                },
-                "runtime": {
-                    "codex_rs_version": env!("CARGO_PKG_VERSION"),
-                    "runtime_os": std::env::consts::OS,
-                    "runtime_os_version": event["event_params"]["runtime"]["runtime_os_version"],
-                    "runtime_arch": std::env::consts::ARCH,
-                },
-                "thread_source": "user",
-            },
-        })
-    );
-
-    // Verify file moved.
-    let archived_directory = codex_home.path().join(ARCHIVED_SESSIONS_SUBDIR);
-    // The archived file keeps the original filename (rollout-...-<id>.jsonl).
-    let archived_rollout_path =
-        archived_directory.join(rollout_path.file_name().expect("rollout file name"));
-    assert!(
-        !rollout_path.exists(),
-        "expected rollout path {} to be moved",
-        rollout_path.display()
-    );
-    assert!(
-        archived_rollout_path.exists(),
-        "expected archived rollout path {} to exist",
-        archived_rollout_path.display()
-    );
-
-    assert_paths_match_on_disk(
-        archived.path.as_deref().expect("archived thread path"),
-        &archived_rollout_path,
-    )?;
-
-    Ok(())
-}
-
 #[test_case::test_case(false; "restore the whole subtree")]
 #[test_case::test_case(true; "continue past a child restore failure")]
 #[tokio::test]
@@ -557,215 +413,6 @@ async fn thread_archive_and_unarchive_spawned_descendants(fail_child_restore: bo
         .is_some(),
         fail_child_restore
     );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn thread_archive_succeeds_when_descendant_archive_fails() -> Result<()> {
-    let server = create_mock_responses_server_repeating_assistant("Done").await;
-    let codex_home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri())
-        .with_root_config(&format!(r#"chatgpt_base_url = "{}""#, server.uri()))
-        .write(codex_home.path())?;
-    mount_analytics_capture(&server, codex_home.path()).await?;
-
-    let parent_id = create_fake_rollout(
-        codex_home.path(),
-        "2025-01-01T00-00-00",
-        "2025-01-01T00:00:00Z",
-        "parent",
-        Some("mock_provider"),
-        /*git_info*/ None,
-    )?;
-    let child_id = create_fake_rollout(
-        codex_home.path(),
-        "2025-01-01T00-01-00",
-        "2025-01-01T00:01:00Z",
-        "child",
-        Some("mock_provider"),
-        /*git_info*/ None,
-    )?;
-    let grandchild_id = create_fake_rollout(
-        codex_home.path(),
-        "2025-01-01T00-02-00",
-        "2025-01-01T00:02:00Z",
-        "grandchild",
-        Some("mock_provider"),
-        /*git_info*/ None,
-    )?;
-
-    let parent_thread_id = ThreadId::from_string(&parent_id)?;
-    let child_thread_id = ThreadId::from_string(&child_id)?;
-    let grandchild_thread_id = ThreadId::from_string(&grandchild_id)?;
-    let state_db = StateRuntime::init(
-        codex_state::SqliteConfig::new_for_testing(codex_home.path().abs()),
-        "mock_provider".into(),
-    )
-    .await?;
-    state_db
-        .mark_backfill_complete(/*last_watermark*/ None)
-        .await?;
-    state_db
-        .upsert_thread_spawn_edge(
-            parent_thread_id,
-            child_thread_id,
-            DirectionalThreadSpawnEdgeStatus::Closed,
-        )
-        .await?;
-    state_db
-        .upsert_thread_spawn_edge(
-            child_thread_id,
-            grandchild_thread_id,
-            DirectionalThreadSpawnEdgeStatus::Open,
-        )
-        .await?;
-
-    let child_rollout_path =
-        find_thread_path_by_id_str(codex_home.path(), &child_id, /*state_db_ctx*/ None)
-            .await?
-            .expect("child rollout path");
-    let archived_child_path = codex_home
-        .path()
-        .join(ARCHIVED_SESSIONS_SUBDIR)
-        .join(child_rollout_path.file_name().expect("rollout file name"));
-    std::fs::create_dir_all(&archived_child_path)?;
-
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .without_auto_env()
-        .build_initialized()
-        .await?;
-
-    let _: ThreadArchiveResponse = mcp
-        .request(|request_id| ClientRequest::ThreadArchive {
-            request_id,
-            params: ThreadArchiveParams {
-                thread_id: parent_id.clone(),
-            },
-        })
-        .await?;
-
-    let mut archived_ids = Vec::new();
-    for _ in 0..2 {
-        let archived_notification: ThreadArchivedNotification = timeout(
-            DEFAULT_READ_TIMEOUT,
-            mcp.read_notification("thread/archived"),
-        )
-        .await??;
-        archived_ids.push(archived_notification.thread_id);
-    }
-    assert_eq!(archived_ids, vec![parent_id.clone(), grandchild_id.clone()]);
-
-    mcp.assert_no_notification("thread/archived", std::time::Duration::from_millis(250))
-        .await?;
-
-    assert!(
-        child_rollout_path.exists(),
-        "child should stay active after descendant archive failure"
-    );
-    assert!(
-        archived_child_path.is_dir(),
-        "test conflict should remain in archived sessions"
-    );
-    for thread_id in [parent_thread_id, grandchild_thread_id] {
-        assert!(
-            find_thread_path_by_id_str(
-                codex_home.path(),
-                &thread_id.to_string(),
-                /*state_db_ctx*/ None,
-            )
-            .await?
-            .is_none(),
-            "expected active rollout for {thread_id} to be archived"
-        );
-        assert!(
-            find_archived_thread_path_by_id_str(
-                codex_home.path(),
-                &thread_id.to_string(),
-                /*state_db_ctx*/ None,
-            )
-            .await?
-            .is_some(),
-            "expected archived rollout for {thread_id} to exist"
-        );
-    }
-
-    let repeated_archive_id = mcp
-        .send_thread_archive_request(ThreadArchiveParams {
-            thread_id: parent_id.clone(),
-        })
-        .await?;
-    let _: JSONRPCError = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(repeated_archive_id)),
-    )
-    .await??;
-
-    unarchive(&mut mcp, &parent_id).await?;
-    wait_for_matching_analytics_event(&server, DEFAULT_READ_TIMEOUT, |event| {
-        event["event_type"] == "codex_thread_archive_event"
-            && event["event_params"]["thread_id"] == grandchild_id
-            && event["event_params"]["action"] == "unarchived"
-    })
-    .await?;
-
-    let requests = server
-        .received_requests()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("wiremock did not record requests"))?;
-    let mut archive_events = Vec::new();
-    for request in requests {
-        if request.url.path() != "/codex/analytics-events/events" {
-            continue;
-        }
-        let payload: Value = serde_json::from_slice(&request.body)?;
-        let events = payload["events"]
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("analytics payload missing events array"))?;
-        for event in events
-            .iter()
-            .filter(|event| event["event_type"] == "codex_thread_archive_event")
-        {
-            for (header, expected) in [
-                ("authorization", "Bearer chatgpt-token"),
-                ("chatgpt-account-id", "account-123"),
-            ] {
-                assert_eq!(
-                    request
-                        .headers
-                        .get(header)
-                        .and_then(|value| value.to_str().ok()),
-                    Some(expected)
-                );
-            }
-            archive_events.push(event.clone());
-        }
-    }
-
-    let expected = [
-        (parent_id.as_str(), "archived"),
-        (grandchild_id.as_str(), "archived"),
-        (parent_id.as_str(), "unarchived"),
-        (grandchild_id.as_str(), "unarchived"),
-    ];
-    assert_eq!(archive_events.len(), expected.len());
-    for (event, (thread_id, action)) in archive_events.iter().zip(expected) {
-        let occurred_at_ms = event["event_params"]["occurred_at_ms"]
-            .as_u64()
-            .expect("thread archive analytics must include its producer timestamp");
-        assert_eq!(
-            event,
-            &json!({
-                "event_type": "codex_thread_archive_event",
-                "event_params": {
-                    "thread_id": thread_id,
-                    "action": action,
-                    "occurred_at_ms": occurred_at_ms,
-                },
-            })
-        );
-    }
 
     Ok(())
 }
@@ -966,13 +613,6 @@ async fn thread_archive_clears_stale_subscriptions_before_resume() -> Result<()>
     )
     .await??;
 
-    Ok(())
-}
-
-fn assert_paths_match_on_disk(actual: &Path, expected: &Path) -> std::io::Result<()> {
-    let actual = actual.canonicalize()?;
-    let expected = expected.canonicalize()?;
-    assert_eq!(actual, expected);
     Ok(())
 }
 

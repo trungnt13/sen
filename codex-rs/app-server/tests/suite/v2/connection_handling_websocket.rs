@@ -599,8 +599,7 @@ pub(super) async fn spawn_websocket_server_with_env(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .env("CODEX_HOME", codex_home)
-        .env("RUST_LOG", "warn")
-        .env("OTEL_METRIC_EXPORT_INTERVAL", "200");
+        .env("RUST_LOG", "warn");
     for (key, value) in env_overrides {
         cmd.env(key, value);
     }

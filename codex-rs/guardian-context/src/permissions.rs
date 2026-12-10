@@ -1,11 +1,6 @@
 //! Shared permission evidence formatting. The host resolves the reviewed environment
 //! and its filesystem policy; this section neither resolves nor relaxes restrictions.
 
-use crate::ContextSection;
-use crate::SectionContributor;
-use crate::SectionError;
-use crate::SectionInput;
-use crate::SectionScope;
 use codex_context_fragments::ContextualUserFragment;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
@@ -79,43 +74,3 @@ impl ContextualUserFragment for PermissionContext {
 
 // Keep async permission evidence below one thousand estimated tokens.
 const MAX_ASYNC_PERMISSION_BYTES: usize = 3_000;
-
-pub(crate) struct PermissionContextSection;
-
-impl SectionContributor for PermissionContextSection {
-    fn scope(&self) -> SectionScope {
-        SectionScope::Shared
-    }
-
-    fn contribute(&self, input: &SectionInput<'_>) -> Result<Option<ContextSection>, SectionError> {
-        let Some(permissions) = input.permissions else {
-            return Ok(None);
-        };
-        permissions.section(input.target)
-    }
-}
-
-impl PermissionContext {
-    pub(crate) fn section(
-        &self,
-        target: crate::ContextTarget,
-    ) -> Result<Option<ContextSection>, SectionError> {
-        if self.environment_id.is_none()
-            && self.denied_paths.is_empty()
-            && self.denied_globs.is_empty()
-        {
-            return Ok(None);
-        }
-        let body = self.body().into_text().unwrap_or_default();
-        // Async scoring falls back to synchronous review instead of dropping restrictions.
-        if target == crate::ContextTarget::Async && body.len() > MAX_ASYNC_PERMISSION_BYTES {
-            return Err(SectionError::EvidenceLimitExceeded {
-                section: "permissions",
-            });
-        }
-        let (start, end) = self.markers();
-        Ok(Some(ContextSection::PermissionContext {
-            items: vec![start.into(), body, end.into()],
-        }))
-    }
-}

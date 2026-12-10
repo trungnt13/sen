@@ -528,7 +528,6 @@ struct HistoryGate {
     decline: tokio_util::sync::CancellationToken,
     release: tokio_util::sync::CancellationToken,
     finished: Notify,
-    stdin_finished: tokio::sync::watch::Sender<Option<(ToolCallOutcome, ToolCallSource)>>,
 }
 
 impl ToolLifecycleContributor for HistoryGate {
@@ -536,9 +535,6 @@ impl ToolLifecycleContributor for HistoryGate {
         Box::pin(async move {
             if input.call_id == "interrupted-startup" {
                 self.finished.notify_one();
-            } else if input.tool_name.name == "write_stdin" {
-                self.stdin_finished
-                    .send_replace(Some((input.outcome, input.source)));
             }
         })
     }
@@ -569,6 +565,7 @@ impl TurnLifecycleContributor for HistoryGate {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_during_stdin_review_preserves_the_terminal(code_mode: bool) -> Result<()> {
     use codex_features::Feature;
+    use codex_protocol::approvals::ExecApprovalKind;
     use core_test_support::fs_wait::wait_for_path_exists;
     use core_test_support::responses::ev_custom_tool_call;
     use core_test_support::responses::mount_sse_sequence;
@@ -576,33 +573,26 @@ async fn cancel_during_stdin_review_preserves_the_terminal(code_mode: bool) -> R
     core_test_support::skip_if_host_windows!(Ok(()));
     core_test_support::skip_if_no_network!(Ok(()));
     core_test_support::skip_if_sandbox!(Ok(()));
-    let gate = Arc::new(HistoryGate::default());
-    let mut stdin_finished = gate.stdin_finished.subscribe();
+    struct StdinOutcome(tokio::sync::watch::Sender<Option<(ToolCallOutcome, ToolCallSource)>>);
+
+    impl ToolLifecycleContributor for StdinOutcome {
+        fn on_tool_finish<'a>(&'a self, input: ToolFinishInput<'a>) -> ToolLifecycleFuture<'a> {
+            Box::pin(async move {
+                if input.tool_name.name == "write_stdin" {
+                    self.0.send_replace(Some((input.outcome, input.source)));
+                }
+            })
+        }
+    }
+
+    let (outcome, mut stdin_finished) = tokio::sync::watch::channel(None);
     let mut extensions = ExtensionRegistryBuilder::new();
-    extensions.turn_lifecycle_contributor(gate.clone());
-    extensions.tool_lifecycle_contributor(gate.clone());
+    extensions.tool_lifecycle_contributor(Arc::new(StdinOutcome(outcome)));
     let server = start_mock_server().await;
-    let hook = TcpListener::bind("127.0.0.1:0").await?;
-    let port = hook.local_addr()?.port();
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_history_mode(ThreadHistoryMode::Paginated)
-        .with_pre_build_hook(move |home| {
-            let command = format!(
-                r#"python3 -c 'import socket, sys
-sys.stdin.read()
-with socket.create_connection(("127.0.0.1", {port})) as gate:
-    print(gate.makefile().read())'"#
-            );
-            let hooks = json!({"PermissionRequest": [{
-                "matcher": "^write_stdin$",
-                "hooks": [{"type": "command", "command": command}],
-            }]});
-            fs::write(home.join("hooks.json"), json!({"hooks": hooks}).to_string())
-                .expect("install stdin permission hook");
-        })
         .with_config(move |config| {
-            core_test_support::hooks::trust_discovered_hooks(config);
             config.approvals_reviewer = ApprovalsReviewer::User;
             if code_mode {
                 config
@@ -616,11 +606,10 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
                     .expect("disable cell interruption");
             }
         })
-        // The permission hook connects to the test's loopback listener.
         .build(&server)
         .await?;
 
-    // Publish the first line atomically, even if history is still blocked.
+    // Capture only the first line so a fresh write cannot mask a stale write.
     let terminal = ev_exec_command_call_with_args(
         "shell",
         &json!({
@@ -659,7 +648,6 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
             "justification": "Run outside the sandbox?",
         }),
     ));
-    batch.push(ev_assistant_message("third", "Commands submitted."));
     batch.push(ev_completed("batch"));
     responses.push(sse(batch));
     mount_sse_sequence(&server, responses).await;
@@ -679,16 +667,23 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
             }),
         )
         .await?;
-    let prompt = wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::ExecApprovalRequest(prompt) if prompt.starts_command() => Some(prompt.clone()),
-        _ => None,
-    })
-    .await;
-    let (mut hook, _) = timeout(STARTUP_TIMEOUT, hook.accept())
-        .await
-        .context("stdin permission hook did not start")??;
-    // Hold the collector so it cannot drop the pending write before the hook returns.
-    timeout(STARTUP_TIMEOUT, gate.recording.notified()).await?;
+    // A sibling command prompt keeps the originating turn live even after Code Mode yields.
+    let mut stdin_prompt = None;
+    for _ in 0..2 {
+        let prompt = wait_for_event_match(&test.codex, |event| match event {
+            EventMsg::ExecApprovalRequest(prompt) => Some(prompt.clone()),
+            _ => None,
+        })
+        .await;
+        if prompt.kind == ExecApprovalKind::WriteStdin {
+            assert_eq!(prompt.call_id, "shell");
+            assert!(stdin_prompt.replace(prompt).is_none());
+        } else {
+            assert_eq!(prompt.call_id, "prompt");
+        }
+    }
+    let prompt = stdin_prompt.context("missing stdin review")?;
+    let turn_id = prompt.turn_id.clone();
     test.codex
         .submit(Op::ExecApproval {
             id: prompt.effective_approval_id(),
@@ -696,46 +691,48 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
             decision: ReviewDecision::Abort,
         })
         .await?;
-    timeout(STARTUP_TIMEOUT, gate.decline.cancelled()).await?;
-    let allow = json!({"hookSpecificOutput": {
-        "hookEventName": "PermissionRequest",
-        "decision": {"behavior": "allow"},
-    }});
-    hook.write_all(allow.to_string().as_bytes()).await?;
-    hook.shutdown().await?;
-    let first_line = wait_for_path_exists(test.workspace_path("first-line"), STARTUP_TIMEOUT);
-    tokio::pin!(first_line);
-    tokio::select! {
-        result = stdin_finished.changed() => result?,
-        path = &mut first_line => anyhow::bail!("terminal received cancelled input: {}", fs::read_to_string(path?)?),
-    }
-    gate.release.cancel();
     wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnAborted(_))
+        matches!(event, EventMsg::TurnAborted(event) if event.turn_id.as_deref() == Some(turn_id.as_str()))
     })
     .await;
+    timeout(STARTUP_TIMEOUT, stdin_finished.changed()).await??;
     let (outcome, source) = stdin_finished
         .borrow()
         .clone()
         .context("missing stdin outcome")?;
-    assert_eq!(outcome, ToolCallOutcome::Aborted);
+    let first_line = test.workspace_path("first-line");
+    assert!(!first_line.exists(), "cancelled input reached the terminal");
 
     let mut retry = Vec::new();
     if code_mode {
+        // A surviving cell receives a rejected approval rather than a cancelled tool task.
+        assert_eq!(
+            outcome,
+            ToolCallOutcome::Failed {
+                handler_executed: true
+            }
+        );
         let ToolCallSource::CodeMode { cell_id, .. } = source else {
             anyhow::bail!("expected a nested stdin call");
         };
         retry.push(ev_function_call(
             "observe",
             "wait",
-            &json!({"cell_id": cell_id}).to_string(),
+            &json!({"cell_id": cell_id, "reason": "observe the cancelled stdin review"})
+                .to_string(),
         ));
+    } else {
+        assert_eq!(
+            (outcome, source),
+            (ToolCallOutcome::Aborted, ToolCallSource::Direct)
+        );
     }
     retry.push(ev_function_call("retry", "write_stdin", &stdin("fresh\n")));
     retry.push(ev_completed("retry"));
     let mock = mount_sse_sequence(&server, vec![sse(retry), sse(vec![ev_completed("done")])]).await;
     test.submit_turn("use the same terminal").await?;
-    assert_eq!(fs::read_to_string(first_line.await?)?, "fresh\n");
+    let first_line = wait_for_path_exists(first_line, STARTUP_TIMEOUT).await?;
+    assert_eq!(fs::read_to_string(first_line)?, "fresh\n");
     if code_mode {
         let output = mock
             .last_request()
@@ -744,7 +741,8 @@ with socket.create_connection(("127.0.0.1", {port})) as gate:
         assert!(
             output["output"][1]["text"]
                 .as_str()
-                .is_some_and(|text| text.starts_with("Script error:\naborted by user")),
+                .is_some_and(|text| text
+                    .starts_with("Script error:\nwrite_stdin approval failed: turn aborted")),
             "{output}"
         );
     }

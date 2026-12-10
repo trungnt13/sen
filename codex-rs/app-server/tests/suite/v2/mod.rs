@@ -12,8 +12,6 @@ mod application_network;
 #[path = "attached_thread_tests.rs"]
 mod attached_thread;
 mod attestation;
-#[path = "auth_storage_originator_tests.rs"]
-mod auth_storage_originator;
 mod auto_env;
 #[path = "bedrock_gov_cloud_tests.rs"]
 mod bedrock_gov_cloud;
@@ -42,8 +40,6 @@ mod connection_handling_websocket;
 mod connection_handling_websocket_compression;
 #[cfg(unix)]
 mod connection_handling_websocket_unix;
-#[path = "critical_path_analytics_tests.rs"]
-mod critical_path_analytics;
 #[cfg(unix)]
 mod curated_mcp_sync;
 mod current_time;
@@ -108,7 +104,6 @@ mod model_provider_config_tests;
 mod model_provider_enforcement;
 mod model_provider_list_tests;
 mod multi_agent_v2_developer_instructions;
-mod otel;
 mod output_schema;
 mod permission_profile_list;
 mod plan_item;
@@ -116,7 +111,6 @@ mod plugin_install;
 mod plugin_list;
 mod plugin_manifest_cache;
 mod plugin_read;
-mod plugin_reconcile;
 mod plugin_search;
 mod plugin_share;
 mod plugin_test_support;
@@ -148,7 +142,6 @@ mod server_diagnostics;
 #[cfg(not(target_os = "windows"))]
 mod session_end;
 mod skills_list;
-mod sleep;
 mod sqlite_recovery;
 mod thread_archive;
 mod thread_attachments;
@@ -184,7 +177,6 @@ mod thread_turn_metadata;
 mod thread_unarchive;
 mod thread_unload;
 mod thread_unsubscribe;
-mod turn_cost_otel;
 mod turn_interrupt;
 mod turn_settings_update;
 mod turn_start;

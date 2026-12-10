@@ -2,9 +2,5 @@ load("//:defs.bzl", "codex_rust_crate")
 
 codex_rust_crate(
     name = "analytics",
-    crate_features = select({
-        "//:telemetry_exporters": ["analytics-export"],
-        "//conditions:default": [],
-    }),
     crate_name = "codex_analytics",
 )

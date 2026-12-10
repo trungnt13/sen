@@ -236,7 +236,6 @@ deny = [
     # https://github.com/openai/codex/pull/27304
     { crate = "async-trait", wrappers = [
         "hickory-proto",
-        "opentelemetry-http",
         "pagable",
         "rmcp",
         "tonic",
@@ -250,18 +249,12 @@ deny = [
         "codex-http-client",
         # Intentional exception: gRPC uses reqwest directly as tonic's HTTP/2 transport.
         "codex-code-mode",
-        # Intentional exception: this standalone, privileged Responses API proxy owns its blocking
-        # upstream HTTP transport independently of Codex.
-        "codex-responses-api-proxy",
         # Temporary migration exceptions.
         "codex-otel",
         # Third-party crates that own their reqwest integration. These are not part of the
         # first-party migration count above.
         "oauth2",
-        "opentelemetry-http",
-        "opentelemetry-otlp",
         "rmcp",
-        "sentry",
         "webrtc-sys-build",
     ], reason = "new direct reqwest dependencies must use codex-http-client; temporary wrappers track migration debt" },
 ]

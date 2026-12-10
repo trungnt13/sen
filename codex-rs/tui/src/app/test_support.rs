@@ -161,7 +161,6 @@ pub(crate) async fn make_test_app() -> Box<App> {
         file_search,
         conversation_frame: Default::default(),
         overlay: None,
-        retained_analytics: None,
         pending_thread_switch_resets: 0,
         pending_input_drain: None,
         enhanced_keys_supported: false,

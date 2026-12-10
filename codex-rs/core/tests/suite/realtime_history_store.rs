@@ -48,6 +48,9 @@ pub(in crate::suite) struct HostedClockStore {
     block_first_frame: AtomicBool,
     frame_started: Notify,
     frame_release: Notify,
+    block_first_input_seal: AtomicBool,
+    input_seal_started: Notify,
+    input_seal_release: Notify,
 }
 
 impl HostedClockStore {
@@ -64,6 +67,21 @@ impl HostedClockStore {
 
     pub(in crate::suite) fn release_frame(&self) {
         self.frame_release.notify_one();
+    }
+
+    pub(in crate::suite) fn blocking_input_seal() -> Self {
+        Self {
+            block_first_input_seal: AtomicBool::new(true),
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::suite) async fn wait_for_blocked_input_seal(&self) {
+        self.input_seal_started.notified().await;
+    }
+
+    pub(in crate::suite) fn release_input_seal(&self) {
+        self.input_seal_release.notify_one();
     }
 
     pub(in crate::suite) fn failing_close() -> Self {
@@ -232,6 +250,10 @@ impl ThreadStore for HostedClockStore {
     ) -> ThreadStoreFuture<'_, ()> {
         self.input_attempts.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
+            if self.block_first_input_seal.swap(false, Ordering::Relaxed) {
+                self.input_seal_started.notify_one();
+                self.input_seal_release.notified().await;
+            }
             let id = input.item.id().expect("accepted input ID").to_string();
             // This fixture retries seals serially; do not hold its bookkeeping lock across storage I/O.
             if self.sealed_inputs.lock().await.contains(&id) {

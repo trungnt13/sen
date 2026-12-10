@@ -1156,7 +1156,6 @@ See the Codex keymap documentation for supported actions and examples."
             routed_key_activation: None,
             conversation_frame: Default::default(),
             overlay: None,
-            retained_analytics: None,
             pending_thread_switch_resets: 0,
             pending_input_drain: None,
             status_line_invalid_items_warned: status_line_invalid_items_warned.clone(),

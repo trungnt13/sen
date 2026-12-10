@@ -32,7 +32,6 @@ use crate::config::ManagedFeatures;
 use crate::context::AudioTranscriptProvider;
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
-use crate::context::GuardianPolicy;
 use crate::context::ManagedDeveloperInstructions;
 use crate::context::ModelSwitchInstructions;
 use crate::context::MultiAgentRoleInstructions;
@@ -280,7 +279,6 @@ mod executor_discovery;
 pub(crate) use executor_discovery::ExecutorDiscovery;
 mod extension_interruption;
 pub(crate) mod extension_metrics;
-mod guardian_checkpoint;
 mod handlers;
 pub(crate) mod inject;
 mod reasoning_effort;
@@ -343,8 +341,6 @@ pub(crate) use self::input_queue::SubmittedAdditionalContext;
 pub(crate) use self::input_queue::TurnInput;
 pub(crate) use self::input_queue::TurnInputQueue;
 pub(crate) use self::input_queue::UserInputMetadata;
-use self::retained_context::AcceptedUserInputResponse;
-use self::retained_context::PendingUserInput;
 use self::review::spawn_review_thread;
 use self::session::AppServerClientMetadata;
 use self::session::Session;
@@ -1455,27 +1451,12 @@ impl Session {
         let enable_full_access_form_input = !root_capabilities_restricted
             && matches!(thread_source.as_ref(), Some(ThreadSource::User))
             && client_mcp_extensions.contains(OPENAI_STANDARD_FORM_INPUT_EXTENSION_ID);
-        let provider_auth = thread_extension_init
-            .get::<crate::guardian::GuardianReviewerInference>()
-            .map_or_else(
-                || codex_model_provider::ProviderAuthContext {
-                    credentials: Arc::clone(&auth_manager),
-                    runtime_auth: configured_runtime
-                        .map(|runtime| (runtime, config.runtime_auth_mode)),
-                },
-                |inference| inference.0.auth.clone(),
-            );
+        let provider_auth = codex_model_provider::ProviderAuthContext {
+            credentials: Arc::clone(&auth_manager),
+            runtime_auth: configured_runtime.map(|runtime| (runtime, config.runtime_auth_mode)),
+        };
         // Replace any inherited context before startup hooks see this thread's effective auth.
         thread_extension_init.insert(provider_auth.clone());
-        if config.guardian_model_provider.is_some()
-            && thread_extension_init
-                .get::<crate::guardian::GuardianInferenceContext>()
-                .is_none()
-        {
-            return Err(CodexErr::InvalidRequest(
-                "host-selected Guardian inference context is not initialized".to_string(),
-            ));
-        }
         let session_configuration = SessionConfiguration {
             turn_extension_init,
             provider: provider_auth.model_provider(config.model_provider.clone()),
@@ -1505,7 +1486,6 @@ impl Session {
             codex_home: config.codex_home.clone(),
             thread_name: None,
             disabled_plugin_ids,
-            guardian_retention: config.guardian_retention_policy(),
             original_config_do_not_use: Arc::clone(&config),
             metrics_service_name,
             app_server_client_name: None,
@@ -2558,20 +2538,6 @@ impl Session {
             prepare_shared_audio_response_item(&mut envelope.item);
         }
         file_audio::resolve(self, file_audio::file_ids(&history).cloned().collect()).await;
-        // Ordinary replay needs no reviewer refresh. Only an opaque
-        // checkpoint can make reconstruction depend on reviewer compatibility.
-        let reviewer_compaction_hash = if codex_history::CompactionCheckpoint::latest(&history)
-            .is_some_and(codex_history::CompactionCheckpoint::is_usable)
-            && turn_context.config.guardian_reuses_parent_compaction()
-        {
-            let context = crate::guardian::GuardianReviewContext::from(turn_context);
-            crate::guardian::resolve_review_model(self, &context)
-                .await
-                .ok()
-                .and_then(|(_, reviewer)| reviewer.comp_hash.clone())
-        } else {
-            None
-        };
         {
             let mut state = self.state.lock().await;
             state.replace_annotated_history(
@@ -2586,7 +2552,7 @@ impl Session {
             state.history.restore_review_context(
                 Some(&retained_context),
                 guardian_history.as_ref(),
-                reviewer_compaction_hash.as_deref(),
+                /*reviewer_compaction_hash*/ None,
             );
             state.last_started_turn_id = last_started_turn_id;
             state.turn_attribution = turn_attribution;
@@ -4405,19 +4371,8 @@ impl Session {
         call_id: String,
         args: RequestUserInputArgs,
     ) -> Option<RequestUserInputResponse> {
-        self.prompt_user(turn_context, call_id, args, /*verify*/ false)
-            .await
-    }
-
-    pub(crate) async fn prompt_user(
-        &self,
-        turn_context: &TurnContext,
-        call_id: String,
-        args: RequestUserInputArgs,
-        verify: bool,
-    ) -> Option<RequestUserInputResponse> {
         let user_wait_owner = self.user_wait_timing_owner(turn_context, Some(&call_id));
-        let elicitation = self.services.elicitations.register();
+        let _elicitation = self.services.elicitations.register();
         let mut prompt = RequestUserInputEvent {
             reply_id: None,
             call_id,
@@ -4426,9 +4381,6 @@ impl Session {
             is_blocking: args.is_blocking,
             auto_resolution_ms: args.auto_resolution_ms,
         };
-        // Roots that preserve review evidence verify the answer before the tool resumes.
-        let mut verify_on_return = verify.then(|| prompt.clone());
-        let verify_on_accept = verify_on_return.take_if(|_| self.preserve_review_writes);
         let registration = self
             .active_turn
             .lock()
@@ -4436,54 +4388,28 @@ impl Session {
             .as_ref()?
             .prompts
             .questions
-            .register(|tx_response| PendingUserInput {
-                tx_response,
-                verify_on_accept,
-            });
+            .register(|tx_response| tx_response);
 
         turn_context
             .turn_metadata_state
             .mark_user_input_requested_during_turn();
-        let user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
+        let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());
         prompt.reply_id = Some(registration.id);
         self.send_event(turn_context, EventMsg::RequestUserInput(prompt))
             .await;
-        let mut accepted = registration.recv(self, |p| &p.questions).await?;
-        drop(user_wait);
-        drop(elicitation);
-        if let Some(recording) = accepted.recording.take() {
-            let _ = recording.await;
-        } else if let Some(event) = accepted.verified_answer(verify_on_return) {
-            self.record_retained_context(event).await;
-        }
-        Some(accepted.response)
+        registration.recv(self, |p| &p.questions).await
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "reserve answer order before releasing admission"
-    )]
     pub(crate) async fn answer_question(&self, id: Uuid, response: RequestUserInputResponse) {
-        let (pending, acceptance_order) = {
-            let active = self.active_turn.lock().await;
-            let Some(pending) = active
-                .as_ref()
-                .and_then(|turn| turn.prompts.questions.take(id))
-            else {
-                return;
-            };
-            (pending, self.reserve_user_input_order().await)
-        };
-        let mut accepted = AcceptedUserInputResponse {
-            response,
-            acceptance_order,
-            recording: None,
-        };
-        // Publish the answer before waking the cancellable tool waiter.
-        if let Some(event) = accepted.verified_answer(pending.verify_on_accept) {
-            accepted.recording = self.start_retained_context(event).await;
+        let pending = self
+            .active_turn
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|turn| turn.prompts.questions.take(id));
+        if let Some(pending) = pending {
+            let _ = pending.send(response);
         }
-        let _ = pending.tx_response.send(accepted);
     }
 
     async fn answer_permissions(&self, id: Uuid, response: RequestPermissionsResponse) {
@@ -4849,10 +4775,9 @@ impl Session {
         let has_user_turn_boundary = items
             .iter()
             .any(|envelope| crate::context_manager::is_user_turn_boundary(&envelope.item));
-        // Prepare settings before publishing review evidence so there is no await
-        // between recording the revision and handing the append to the session.
-        let prepare_before_recording = realtime.is_some() || self.preserve_review_writes;
-        let mut early_guard = if prepare_before_recording
+        // Persist initial settings alongside the realtime input before accepting it.
+        let prepare_before_recording = realtime.is_some();
+        let early_guard = if prepare_before_recording
             && has_user_turn_boundary
             && self.reference_context_item().await.is_none()
         {
@@ -4872,7 +4797,6 @@ impl Session {
             .iter()
             .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
-        let mut review_write = None;
         {
             let mut state = self.state.lock().await;
             let pending_orders = turn_context
@@ -4961,10 +4885,7 @@ impl Session {
                 state
                     .pending_audio_duration_ids
                     .extend(file_audio::file_ids(&items).cloned());
-                let ((), token) = self.record_review_evidence(&mut state.history, |history| {
-                    history.record_annotated_items(&mut items, policy);
-                });
-                review_write = token;
+                state.history.record_annotated_items(&mut items, policy);
             }
             if let Some(origin) = origin {
                 origin.record(turn_context);
@@ -5013,15 +4934,7 @@ impl Session {
                 .map(RolloutItem::EventMsg)
                 .chain(items.into_iter().map(RolloutItem::ResponseItem))
                 .collect::<Vec<_>>();
-            if let Some(write) = review_write {
-                if let Some(recording) =
-                    self.start_review_write(rollout_items, write, early_guard.take())
-                {
-                    let _ = recording.await;
-                }
-            } else {
-                self.persist_rollout_items(&rollout_items).await;
-            }
+            self.persist_rollout_items(&rollout_items).await;
             drop(settings_guard);
         }
         drop(early_guard);
@@ -5591,29 +5504,16 @@ impl Session {
             .await;
         let mut response_item = prepared.remove(0);
         let items = [response_item.item.clone()];
-        // A send confirmed after the pending snapshot must not reach the rollout
-        // before this boundary; older readers assign deliveries by physical order.
         let boundary = self
             .code_mode_message_tasks
             .communication_boundary
             .acquire()
             .await
             .unwrap_or_else(|_| unreachable!("communication boundary remains open"));
-        // Older readers assign delivered assistant messages to the next physical
-        // communication boundary, so persist earlier confirmed sends first.
-        let (order, pending) = {
-            let mut state = self.state.lock().await;
-            (
-                state.history.reserve_input_order(),
-                self.pending_code_mode_message_recordings(),
-            )
-        };
+        let order = self.state.lock().await.history.reserve_input_order();
         let metadata = response_item.metadata.get_or_insert_default();
         metadata.user_input_order = Some(order);
         metadata.spawn_arguments = communication.spawn_arguments.clone();
-        for mut recording in pending {
-            let _ = recording.changed().await;
-        }
         let mut delivery = communication.delivery.as_ref();
         let mut result_write = None;
         {
@@ -5906,13 +5806,7 @@ impl Session {
             let compacted_item = CompactedItem {
                 message: metadata.message,
                 replacement_history: Some(replacement_history),
-                // A private reviewer has no reviewer of its own. Its model window
-                // is already saved in replacement_history.
-                guardian_history: if state.session_configuration.trusted_guardian_reviewer {
-                    None
-                } else {
-                    state.history.guardian_history_checkpoint()
-                },
+                guardian_history: None,
                 retained_context: Some(state.history.retained_context().clone()),
                 mcp_resource_origins: self.services.mcp_runtime.resource_origin_checkpoint(),
                 window_number: Some(window_number),
@@ -6086,12 +5980,7 @@ impl Session {
                 window_ids.unwrap_or_else(|| state.auto_compact_window_ids().clone()),
             )
         };
-        let separate_guardian_developer_message =
-            crate::guardian::is_basic_session_source(&session_source);
-        // Keep the guardian policy prompt out of the aggregated developer bundle so it
-        // stays isolated as its own top-level developer message for guardian subagents.
-        if !separate_guardian_developer_message
-            && let Some(developer_instructions) = turn_context.developer_instructions.as_deref()
+        if let Some(developer_instructions) = turn_context.developer_instructions.as_deref()
             && !developer_instructions.is_empty()
         {
             developer_sections
@@ -6319,19 +6208,6 @@ impl Session {
                 ))
             {
                 items.push(contextual_user_message);
-            }
-            // Emit the guardian policy prompt as a separate developer item so the guardian
-            // subagent sees a distinct, easy-to-audit instruction block.
-            if next_item.is_none()
-                && separate_guardian_developer_message
-                && let Some(developer_instructions) = turn_context.developer_instructions.as_deref()
-                && !developer_instructions.is_empty()
-                && let Some(guardian_developer_message) =
-                    crate::context_manager::updates::build_rendered_message(vec![
-                        GuardianPolicy::new(developer_instructions).render_fragment(),
-                    ])
-            {
-                items.push(guardian_developer_message);
             }
             if let Some(managed_developer_instructions) = managed_developer_instructions
                 && let Some(message) =
@@ -6762,7 +6638,6 @@ impl Session {
                 sampling_settings,
                 response_id,
                 incomplete.token_usage.as_ref(),
-                /*incomplete_error*/ true,
             )
             .await;
         }
@@ -6820,14 +6695,8 @@ impl Session {
             }),
         )
         .await;
-        self.record_response_token_usage(
-            turn_context,
-            sampling_settings,
-            response_id,
-            usage,
-            /*incomplete_error*/ false,
-        )
-        .await;
+        self.record_response_token_usage(turn_context, sampling_settings, response_id, usage)
+            .await;
     }
 
     pub(crate) async fn record_response_token_usage(
@@ -6836,7 +6705,6 @@ impl Session {
         sampling_settings: Option<&ResolvedStepSettings>,
         response_id: &str,
         usage: Option<&TokenUsage>,
-        incomplete_error: bool,
     ) {
         let Some(usage) = usage else {
             return;
@@ -6849,46 +6717,8 @@ impl Session {
             sampling_settings.map(|settings| settings.model_info.slug.as_str()),
             usage,
         );
-        if let Some(model) = &record.model {
-            self.forward_guardian_usage(turn_context, model, response_id, usage, incomplete_error)
-                .await;
-        }
         self.persist_rollout_items(&[RolloutItem::TokenUsageRecord(record)])
             .await;
-    }
-
-    pub(crate) async fn forward_guardian_usage(
-        &self,
-        turn_context: &TurnContext,
-        model: &str,
-        response_id: &str,
-        usage: &TokenUsage,
-        incomplete_error: bool,
-    ) {
-        if let Some(parent) = self
-            .services
-            .thread_extension_data
-            .get::<crate::guardian_review::GuardianParent>()
-            && let Some(parent_turn_id) = turn_context.turn_metadata_state.parent_turn_id()
-            && let Some(session) = parent.0.upgrade()
-        {
-            let attribution = codex_protocol::protocol::GuardianResponseAttribution {
-                parent_turn_id,
-                model: model.to_owned(),
-                incomplete_error,
-            };
-            let item = crate::guardian_review::guardian_usage_item(
-                attribution,
-                response_id.to_owned(),
-                usage.clone(),
-            );
-            // Let the parent finish the write without delaying the review verdict.
-            if let Some(write) = session.track_code_mode_message() {
-                session.start_review_write(vec![item], write, /*settings*/ None);
-            } else {
-                session.persist_rollout_items(&[item]).await;
-            }
-        }
     }
 
     pub(crate) async fn record_token_usage_info(

@@ -205,7 +205,3 @@ fn mcp_elicitation_auto_meta() -> serde_json::Value {
         MCP_ELICITATION_APPROVALS_REVIEWER_KEY: ApprovalsReviewer::AutoReview,
     })
 }
-
-#[cfg(test)]
-#[path = "elicitation_tests.rs"]
-mod tests;

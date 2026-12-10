@@ -72,26 +72,11 @@ async fn recorded_questions_share_queued_input_order_across_resume() {
                     }))
                     .unwrap()
                     .into(),
-                    metadata: Some(codex_history::CodexHarnessMetadata {
-                        delivered_assistant_message: Some("Continue?".to_owned()),
-                        ..Default::default()
-                    }),
+                    metadata: None,
                 },
             ],
         )
         .await;
-    let sources = |items: &[ResponseItemEnvelope]| {
-        items
-            .iter()
-            .map(|item| {
-                item.metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.retained_source.clone())
-            })
-            .collect::<Vec<_>>()
-    };
-    let original_sources = sources(session.clone_history().await.annotated_items());
-    assert!(original_sources.iter().any(Option::is_some));
     let saved = session
         .clone_history()
         .await
@@ -109,7 +94,6 @@ async fn recorded_questions_share_queued_input_order_across_resume() {
         }))
         .await;
     let history = session.clone_history().await;
-    assert_eq!(sources(history.annotated_items()), original_sources);
     assert_eq!(
         history
             .annotated_items()
@@ -170,10 +154,14 @@ async fn sender_context_follows_its_delivery_through_checkpoint_and_rollback() {
                 }),
             },
         ];
-        live.record_annotated_items(
-            &mut input,
-            turn_context.model_info().truncation_policy.into(),
-        );
+        // Encode delivery metadata from an old rollout, not a new live capture.
+        for envelope in &mut input {
+            live.prepare_item_sampling(envelope);
+            live.replay_annotated_item(
+                envelope,
+                turn_context.model_info().truncation_policy.into(),
+            );
+        }
         items.extend(input.into_iter().map(RolloutItem::ResponseItem));
         snapshots.push(snapshot);
     }

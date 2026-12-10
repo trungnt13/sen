@@ -55,7 +55,7 @@ codex-features = { workspace = true }
 codex-multi-env-copy-file = { workspace = true }
 codex-goal-extension = { workspace = true }
 codex-git-attribution = { workspace = true }
-codex-guardian-v3 = { workspace = true }
+codex-message-board = { workspace = true }
 codex-git-utils = { workspace = true }
 codex-file-watcher = { workspace = true }
 codex-hooks = { workspace = true }
@@ -131,14 +131,7 @@ tikv-jemallocator = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
-codex-windows-sandbox = { workspace = true }
-
 [dev-dependencies]
-codex-analytics = { workspace = true, features = ["analytics-export"] }
-codex-feedback = { workspace = true, features = ["sentry-upload"] }
-codex-otel = { workspace = true, features = ["otlp"] }
-codex-message-board = { workspace = true }
 codex-message-board-mcp = { workspace = true }
 zip = { workspace = true }
 codex-uds = { workspace = true }

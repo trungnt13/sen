@@ -365,13 +365,16 @@ impl MessageProcessor {
                     crate::delete_agent_message_boards(&sqlite, &thread_ids).await?;
                     if guardian_v3_enabled {
                         let boards = thread_ids.into_iter().map(Into::into).collect::<Vec<_>>();
-                        codex_guardian_v3::delete_local_boards(&sqlite, &boards)
-                            .await
-                            .map_err(|err| ThreadStoreError::Internal {
-                                message: format!(
-                                    "failed to delete Guardian evidence boards: {err}"
-                                ),
-                            })?;
+                        let options = codex_message_board::LocalBoardOptions {
+                            storage_namespace: "guardian".into(),
+                        };
+                        codex_message_board::LocalAgentMessageBoard::delete_boards(
+                            &sqlite, &options, &boards,
+                        )
+                        .await
+                        .map_err(|err| ThreadStoreError::Internal {
+                            message: format!("failed to delete Guardian evidence boards: {err}"),
+                        })?;
                     }
                     Ok(())
                 })

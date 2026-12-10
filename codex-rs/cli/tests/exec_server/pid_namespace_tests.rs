@@ -11,6 +11,7 @@ use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
+use tokio::io::AsyncReadExt;
 
 #[tokio::test]
 async fn pid_inheritance_is_startup_only_for_process_and_filesystem_helpers() -> Result<()> {

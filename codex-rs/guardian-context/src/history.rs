@@ -295,7 +295,3 @@ impl Write for BoundedSize {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "history_tests.rs"]
-mod tests;

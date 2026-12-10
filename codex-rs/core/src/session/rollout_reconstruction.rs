@@ -193,16 +193,6 @@ impl Session {
         turn_context: &TurnContext,
         rollout_items: &[RolloutItem],
     ) -> RolloutReconstruction {
-        let policy = self
-            .state
-            .lock()
-            .await
-            .session_configuration
-            .guardian_retention;
-        let retention = policy.map(|policy| codex_history::MessageRetention {
-            thread_id: self.thread_id(),
-            policy,
-        });
         ContextManager::reconstruct_rollout(
             rollout_items,
             turn_context.history_mode,
@@ -210,10 +200,10 @@ impl Session {
                 ContextManager::for_session(
                     turn_context.root_capabilities_restricted,
                     &turn_context.config.features,
-                    turn_context.config.guardian_reuses_parent_compaction(),
-                    turn_context.config.guardian_context_budgeting(),
+                    /*reuse_parent_compaction*/ true,
+                    codex_guardian_context::ContextBudgeting::Fixed,
                     ids,
-                    retention,
+                    /*retention*/ None,
                 )
             },
             turn_context.model_info().truncation_policy.into(),

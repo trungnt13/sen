@@ -888,10 +888,9 @@ async fn thread_stop_recovers_and_finishes_the_latest_persisted_session() -> Res
     Ok(())
 }
 
-/// A timeout fences an allowing steer hook and lets ordinary turn abort own cleanup.
-#[cfg(not(target_os = "windows"))]
+/// A hangup timeout aborts the turn that owns an unconfirmed steer.
 #[tokio::test(flavor = "current_thread")]
-async fn hangup_timeout_aborts_a_turn_with_an_allowing_steer_hook() -> Result<()> {
+async fn hangup_timeout_aborts_the_turn_with_a_pending_steer() -> Result<()> {
     use super::realtime_conversation::realtime_history_store::HostedClockStore;
     use codex_core::TurnInputRequest;
     use codex_history::RolloutItem;
@@ -903,7 +902,6 @@ async fn hangup_timeout_aborts_a_turn_with_an_allowing_steer_hook() -> Result<()
     use core_test_support::streaming_sse::StreamingSseChunk;
     use core_test_support::streaming_sse::start_streaming_sse_server;
 
-    core_test_support::skip_if_wine_exec!(Ok(()), "the hook requires host-native Python");
     let (release_response, response_gate) = oneshot::channel();
     let (server, _completions) = start_streaming_sse_server(vec![vec![
         StreamingSseChunk {
@@ -916,24 +914,10 @@ async fn hangup_timeout_aborts_a_turn_with_an_allowing_steer_hook() -> Result<()
         },
     ]])
     .await;
-    let store = Arc::new(HostedClockStore::default());
+    let store = Arc::new(HostedClockStore::blocking_input_seal());
     let test = test_codex()
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_thread_store(store.clone())
-        .with_config(core_test_support::hooks::trust_discovered_hooks)
-        .with_pre_build_hook(|home| {
-            super::hooks::write_user_prompt_submit_hook(home, "never-block", "")
-                .expect("write allowing prompt hook");
-            let script = home.join("user_prompt_submit_hook.py");
-            let original = std::fs::read_to_string(&script).expect("read hook");
-            let gate = format!(
-                "payload = json.load(sys.stdin)\nif 'steer-timeout' in payload.get('prompt', ''):\n    import time\n    Path(r\"{}\").touch()\n    while not Path(r\"{}\").exists():\n        time.sleep(0.01)",
-                home.join("hook_started").display(),
-                home.join("hook_release").display(),
-            );
-            std::fs::write(script, original.replace("payload = json.load(sys.stdin)", &gate))
-                .expect("gate allowing steer hook");
-        })
         .build_with_streaming_server(&server)
         .await?;
     let started = test
@@ -957,7 +941,7 @@ async fn hangup_timeout_aborts_a_turn_with_an_allowing_steer_hook() -> Result<()
     let (reply, ready) = oneshot::channel();
     test.codex
         .submit(Op::RealtimeConversationAttachStream {
-            params: params("hook-timeout", "ws://unused.invalid"),
+            params: params("hangup-timeout", "ws://unused.invalid"),
             transport: RealtimeSidebandTransport { incoming, outgoing },
             reply,
         })
@@ -969,17 +953,11 @@ async fn hangup_timeout_aborts_a_turn_with_an_allowing_steer_hook() -> Result<()
             if matches!(&event.payload, RealtimeEvent::HandoffRequested(handoff) if handoff.handoff_id == "steer-timeout")
     )).await;
     release_response.send(()).expect("first response gate");
-    let started = test.home.path().join("hook_started");
-    timeout(Duration::from_secs(10), async {
-        while !started.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
+    timeout(Duration::from_secs(10), store.wait_for_blocked_input_seal()).await?;
     let (reply, mut stopped) = oneshot::channel();
     test.codex
         .submit(Op::RealtimeConversationEnd {
-            realtime_session_id: "hook-timeout".to_owned(),
+            realtime_session_id: "hangup-timeout".to_owned(),
             reply,
         })
         .await?;
@@ -993,8 +971,8 @@ async fn hangup_timeout_aborts_a_turn_with_an_allowing_steer_hook() -> Result<()
     let result = timeout(Duration::from_secs(10), stopped).await;
     tokio::time::resume();
     assert!(result??.is_err(), "timeout must require recovery");
-    std::fs::write(test.home.path().join("hook_release"), "")?;
     wait_for_event(&test.codex, |event| matches!(event, EventMsg::TurnAborted(aborted) if aborted.turn_id.as_deref() == Some(turn_id.as_str()))).await;
+    store.release_input_seal();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         server.requests().await.len(),
@@ -1013,7 +991,10 @@ async fn hangup_timeout_aborts_a_turn_with_an_allowing_steer_hook() -> Result<()
         RolloutItem::EventMsg { event: EventMsg::TurnComplete(completed), .. } if completed.turn_id == turn_id
     )).count(), 1);
     let session = store
-        .load_realtime_session(test.session_configured.thread_id, "hook-timeout".to_owned())
+        .load_realtime_session(
+            test.session_configured.thread_id,
+            "hangup-timeout".to_owned(),
+        )
         .await?
         .expect("started session");
     assert!(!session.iter().any(|item| matches!(&item.content,

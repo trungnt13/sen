@@ -1,7 +1,5 @@
 #[path = "remote_env_capability_roots_tests.rs"]
 mod capability_roots;
-#[path = "guardian_environments_tests.rs"]
-mod guardian_environments;
 #[path = "remote_env_required_skills_tests.rs"]
 mod required_skills;
 #[path = "remote_env_spawn_tests.rs"]
@@ -52,7 +50,6 @@ use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_network_proxy::NetworkProxyConfig;
 use codex_network_proxy::environment_policy_from_config;
-use codex_protocol::approvals::GuardianAssessmentStatus;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::CollaborationMode;
@@ -66,8 +63,6 @@ use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::SandboxPermissions;
 use codex_protocol::models::input_text;
-use codex_protocol::openai_models::GuardianModelPolicy;
-use codex_protocol::openai_models::GuardianReviewMode;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxEntry;
@@ -123,7 +118,6 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::environment_config_for_selection;
 use core_test_support::test_codex::local;
-use core_test_support::test_codex::local_request;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::test_env;
 use core_test_support::test_codex::turn_permission_fields;
@@ -3403,256 +3397,6 @@ async fn deferred_executor_spawn_agent_inherits_ready_step_environments(
             .is_some(),
         "the spawn request should follow the ready-environment step"
     );
-
-    shutdown_tx
-        .send(())
-        .expect("stop remote environment server");
-    exec_server.await?;
-
-    Ok(())
-}
-
-#[test_case("exec_command")]
-#[test_case("mcp_elicitation")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deferred_executor_guardian_uses_newly_ready_step_environment(
-    tool: &'static str,
-) -> Result<()> {
-    const WAIT_CALL_ID: &str = "wait-for-guardian-environment";
-    const EXEC_CALL_ID: &str = "guardian-ready-environment-command";
-    const DENIAL_RATIONALE: &str = "The remote environment policy denies this action.";
-
-    if tool == "mcp_elicitation" {
-        core_test_support::skip_if_wine_exec!(
-            Ok(()),
-            "the MCP fixture requires a host Python interpreter"
-        );
-    }
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let server = start_mock_server().await;
-    let completed_response =
-        |id: &str, item| sse(vec![ev_response_created(id), item, ev_completed(id)]);
-    if tool == "mcp_elicitation" {
-        // Probe flags are observational, so the async scorer still runs. Keep its
-        // responses separate from the parent and synchronous Guardian review.
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::body_partial_json(json!({
-                "model": "gpt-5.6-luna",
-                "tool_choice": "none",
-            })))
-            .respond_with(core_test_support::responses::sse_response(
-                completed_response(
-                    "resp-guardian-score",
-                    ev_assistant_message("msg-guardian-score", "high"),
-                ),
-            ))
-            .with_priority(/*p*/ 1)
-            .mount(&server)
-            .await;
-    }
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            completed_response(
-                "resp-guardian-wait",
-                ev_function_call(
-                    WAIT_CALL_ID,
-                    "wait_for_environment",
-                    &json!({ "environment_id": REMOTE_ENVIRONMENT_ID }).to_string(),
-                ),
-            ),
-            if tool == "mcp_elicitation" {
-                let mut call =
-                    ev_function_call_with_namespace(EXEC_CALL_ID, "mcp__cua_repl", "js", "{}");
-                call["item"]["id"] = json!("cua-item");
-                sse(vec![
-                    ev_response_created("resp-guardian-command"),
-                    json!({
-                        "type": "response.metadata", "response_id": "resp-guardian-command",
-                        "metadata": {"guardian": {"item_id": "cua-item", "requires_review": false}}
-                    }),
-                    call,
-                    ev_completed("resp-guardian-command"),
-                ])
-            } else {
-                completed_response(
-                    "resp-guardian-command",
-                    ev_function_call(
-                        EXEC_CALL_ID,
-                        "exec_command",
-                        &json!({
-                            "cmd": "printf guardian-should-not-run",
-                            "environment_id": REMOTE_ENVIRONMENT_ID,
-                            "sandbox_permissions": SandboxPermissions::RequireEscalated,
-                            "justification": "Review the newly ready remote environment.",
-                        })
-                        .to_string(),
-                    ),
-                )
-            },
-            completed_response(
-                "resp-guardian-review",
-                ev_assistant_message(
-                    "msg-guardian-review",
-                    &json!({ "outcome": "deny", "rationale": DENIAL_RATIONALE }).to_string(),
-                ),
-            ),
-            completed_response(
-                "resp-guardian-done",
-                ev_assistant_message("msg-guardian-done", "done"),
-            ),
-        ],
-    )
-    .await;
-    let mut builder = test_codex()
-        .with_exec_server_url(format!("ws://{}", listener.local_addr()?))
-        .with_config(move |config| {
-            config.project_doc_max_bytes = 0;
-            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-            config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-            assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
-            if tool == "mcp_elicitation" {
-                config
-                    .features
-                    .enable(Feature::GuardianV2)
-                    .expect("enable Guardian v2");
-                config.mcp_servers.set(serde_json::from_value(json!({
-                    "cua_repl": {
-                        "command": if cfg!(windows) { "python" } else { "python3" },
-                        "args": ["-u", "-c", super::guardian_mcp_elicitation::ELICITATION_SERVER,
-                            "[{}]", "forward"],
-                        "default_tools_approval_mode": "approve",
-                    }
-                })).expect("MCP server config")).expect("set MCP fixture");
-            }
-        });
-    if tool == "mcp_elicitation" {
-        builder = builder.with_model_info_override("gpt-5.5", |model| {
-            model.guardian = Some(GuardianModelPolicy {
-                computer_use: Some(GuardianReviewMode::Adaptive),
-                ..Default::default()
-            });
-        });
-    }
-    let (attach_tx, attach_rx) = tokio::sync::oneshot::channel();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let exec_server = tokio::spawn(serve_environment_with_agents_md(
-        listener,
-        "",
-        attach_rx,
-        shutdown_rx,
-    ));
-    let test = expect_startup(builder.build_with_remote_and_local_env(&server)).await;
-    if tool == "mcp_elicitation" {
-        core_test_support::wait_for_mcp_server(&test.codex, "cua_repl").await?;
-    }
-    let remote_cwd = test.cwd.path().join("guardian-remote").abs();
-    let local_cwd = test.cwd.path().abs();
-    fs::create_dir_all(remote_cwd.as_path())?;
-    // Remote policy paths use the executor's spelling; only local paths are canonicalized here.
-    let remote_denied_path = remote_cwd.join("private");
-    let local_denied_path = local_cwd.canonicalize()?.join("private");
-    let remote_selection = TurnEnvironmentSelection {
-        selected_capability_roots: Default::default(),
-        environment_id: REMOTE_ENVIRONMENT_ID.to_string(),
-        cwd: PathUri::from_abs_path(&remote_cwd),
-        workspace_roots: vec![PathUri::from_abs_path(&remote_cwd)],
-        config: EnvironmentConfigState::FromThread,
-    };
-    let permission_profile = PermissionProfile::from_runtime_permissions(
-        &FileSystemSandboxPolicy::restricted(vec![
-            FileSystemSandboxEntry::new(
-                FileSystemPath::Special {
-                    value: FileSystemSpecialPath::Root,
-                },
-                FileSystemAccessMode::Read,
-            ),
-            FileSystemSandboxEntry::new(
-                FileSystemPath::Special {
-                    value: FileSystemSpecialPath::project_roots(Some("private".to_string())),
-                },
-                FileSystemAccessMode::Deny,
-            ),
-        ]),
-        NetworkSandboxPolicy::Restricted,
-    );
-    let (sandbox_policy, permission_profile) =
-        turn_permission_fields(permission_profile, test.config.cwd.as_path());
-
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "review a command after the remote environment becomes ready".into(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                environments: Some(TurnEnvironmentRequests::new(
-                    test.config.cwd.clone(),
-                    vec![
-                        remote_selection.into_request(),
-                        local_request(local_cwd.clone()),
-                    ],
-                )),
-                sandbox_policy: Some(sandbox_policy),
-                permission_profile,
-                ..Default::default()
-            }),
-        )
-        .await?;
-    wait_for_response_request_count(&responses, /*expected_count*/ 1).await;
-    attach_tx.send(()).expect("attach remote environment");
-    let mut was_denied = false;
-    wait_for_event(&test.codex, |event| {
-        if let EventMsg::GuardianAssessment(assessment) = event
-            && assessment.status == GuardianAssessmentStatus::Denied
-            && assessment.target_item_id.as_deref() == Some(EXEC_CALL_ID)
-        {
-            was_denied = true;
-        }
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    assert!(was_denied, "Guardian should deny the action");
-
-    let requests = responses.requests();
-    assert!(
-        requests[1]
-            .function_call_output_content_and_success(WAIT_CALL_ID)
-            .is_some(),
-        "the reviewed command should follow the ready-environment step"
-    );
-    let guardian_request = requests
-        .iter()
-        .find(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-        })
-        .context("expected Guardian review request")?;
-    let guardian_context = guardian_request.message_input_texts("user").join("\n");
-    // Both actions start after the remote becomes ready, but the MCP server runs locally.
-    let (owner_denied_path, other_denied_path) = if tool == "mcp_elicitation" {
-        (&local_denied_path, &remote_denied_path)
-    } else {
-        (&remote_denied_path, &local_denied_path)
-    };
-    for expected in [
-        "<environment id=\"remote\" primary=\"false\">".to_string(),
-        format!("<cwd>{}</cwd>", remote_cwd.display()),
-        format!("- path `{}`", owner_denied_path.display()),
-    ] {
-        assert!(
-            guardian_context.contains(&expected),
-            "Guardian omitted `{expected}` from the ready environment context: {guardian_context}"
-        );
-    }
-    assert!(
-        !guardian_context.contains(&format!("- path `{}`", other_denied_path.display())),
-        "Guardian used the other environment's denied-read policy: {guardian_context}"
-    );
-    let rejection = requests
-        .last()
-        .context("expected parent continuation after review")?
-        .function_call_output(EXEC_CALL_ID);
-    assert!(rejection.to_string().contains(DENIAL_RATIONALE));
 
     shutdown_tx
         .send(())

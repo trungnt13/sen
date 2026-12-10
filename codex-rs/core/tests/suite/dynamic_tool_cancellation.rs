@@ -17,11 +17,9 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::items::DynamicToolCallStatus;
 use codex_protocol::items::TurnItem;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::user_input::UserInput;
-use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_custom_tool_call;
@@ -51,43 +49,17 @@ impl ToolLifecycleContributor for ToolOutcomes {
     }
 }
 
-#[test_case::test_case(None; "handler")]
-#[test_case::test_case(Some(HookEventName::PreToolUse); "pre_hook")]
-#[test_case::test_case(Some(HookEventName::PostToolUse); "post_hook")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupt_completes_cancelled_dynamic_call(hook: Option<HookEventName>) -> Result<()> {
+async fn interrupt_completes_cancelled_dynamic_call() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
     let outcomes = Arc::new(ToolOutcomes::default());
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.tool_lifecycle_contributor(outcomes.clone());
-    let mut builder = test_codex()
+    let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_pre_build_hook(move |home| {
-            if let Some(hook) = hook {
-                let name = match hook {
-                    HookEventName::PreToolUse => "PreToolUse",
-                    HookEventName::PostToolUse => "PostToolUse",
-                    _ => unreachable!(),
-                };
-                std::fs::write(home.join("hooks.json"), json!({"hooks": {
-                    name: [{"matcher": "^gate$", "hooks": [{"type": "command",
-                        "command": r#"python3 -c "import threading; threading.Event().wait()""#}]}]
-                }}).to_string()).expect("write blocking hook fixture");
-            }
-        })
-        .with_config(move |config| {
-            if hook.is_some() {
-                trust_discovered_hooks(config);
-            }
-        });
-    // Command hooks execute on the host. Keep their blocking fixture in a local
-    // environment so a remote Windows shell is not launched on a Linux host.
-    let test = if hook.is_some() {
-        builder.build(&server).await?
-    } else {
-        builder.build_with_auto_env(&server).await?
-    };
+        .build_with_auto_env(&server)
+        .await?;
     let thread = test
         .thread_manager
         .start_thread(StartThreadOptions {
@@ -117,54 +89,32 @@ async fn interrupt_completes_cancelled_dynamic_call(hook: Option<HookEventName>)
             text_elements: Vec::new(),
         }]))
         .await?;
-    if hook != Some(HookEventName::PreToolUse) {
-        wait_for_event(&thread, |event| {
-            matches!(event, EventMsg::DynamicToolCallRequest(_))
-        })
-        .await;
-    }
-    if hook == Some(HookEventName::PostToolUse) {
-        thread
-            .submit(Op::DynamicToolResponse {
-                id: "gate-call".to_string(),
-                response: DynamicToolResponse {
-                    content_items: Vec::new(),
-                    success: true,
-                },
-            })
-            .await?;
-    }
-    if let Some(hook) = hook {
-        wait_for_event(
-            &thread,
-            |event| matches!(event, EventMsg::HookStarted(event) if event.run.event_name == hook),
-        )
-        .await;
-    }
+    wait_for_event(&thread, |event| {
+        matches!(event, EventMsg::DynamicToolCallRequest(_))
+    })
+    .await;
     thread.submit(Op::Interrupt).await?;
-    if hook.is_none() {
-        let item = wait_for_event_match(&thread, |event| match event {
-            EventMsg::ItemCompleted(event) => match &event.item {
-                TurnItem::DynamicToolCall(item) => Some(item.clone()),
-                _ => None,
-            },
-            EventMsg::TurnAborted(_) => panic!("turn aborted before the dynamic call completed"),
+    let item = wait_for_event_match(&thread, |event| match event {
+        EventMsg::ItemCompleted(event) => match &event.item {
+            TurnItem::DynamicToolCall(item) => Some(item.clone()),
             _ => None,
-        })
-        .await;
-        assert_eq!(
-            (item.id.as_str(), item.status, item.success, item.error),
-            (
-                "gate-call",
-                DynamicToolCallStatus::Failed,
-                Some(false),
-                Some("dynamic tool call was cancelled before receiving a response".to_string())
-            )
-        );
-    }
+        },
+        EventMsg::TurnAborted(_) => panic!("turn aborted before the dynamic call completed"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        (item.id.as_str(), item.status, item.success, item.error),
+        (
+            "gate-call",
+            DynamicToolCallStatus::Failed,
+            Some(false),
+            Some("dynamic tool call was cancelled before receiving a response".to_string())
+        )
+    );
     wait_for_event(&thread, |event| matches!(event, EventMsg::TurnAborted(_))).await;
     // Forced turn abort would drop dispatch without its tool callback. Cancellation
-    // must finish before that fallback even while the hook stays blocked.
+    // must finish before that fallback.
     assert_eq!(
         *outcomes.0.lock().expect("tool outcomes lock poisoned"),
         vec![ToolCallOutcome::Aborted]

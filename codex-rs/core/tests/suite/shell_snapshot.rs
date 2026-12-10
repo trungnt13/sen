@@ -40,8 +40,6 @@ use codex_protocol::protocol::ExecCommandEndEvent;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-#[cfg(unix)]
-use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -445,26 +443,18 @@ async fn shell_snapshot_v2_returns_before_inherited_output_closes() -> Result<()
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shell_snapshot_v2_warms_after_hooks_without_blocking_the_model() -> Result<()> {
+async fn shell_snapshot_v2_warms_without_blocking_the_model() -> Result<()> {
     skip_if_remote!(Ok(()), "profile fixture uses a host-local HOME directory");
     let profile_home = tempfile::tempdir()?;
     fs::write(
         profile_home.path().join(".bashrc"),
-        ". \"$HOME/prepared\"\nprintf x >> \"$HOME/captures\"\nwhile [ ! -f \"$HOME/ready\" ]; do /bin/sleep 0.01; done\nexport PROFILE_SECRET=secret\n",
+        "profile_helper() { printf helper; }\nprintf x >> \"$HOME/captures\"\nwhile [ ! -f \"$HOME/ready\" ]; do /bin/sleep 0.01; done\nexport PROFILE_SECRET=secret\n",
     )
     .await?;
-    let prepared = profile_home.path().join("prepared");
-    let builder = shell_snapshot_v2_prewarm_builder(profile_home.path())
-        .with_pre_build_hook(move |home| {
-            std::fs::write(home.join("hooks.json"), json!({
-                "hooks": { "SessionStart": [{ "hooks": [{
-                    "type": "command",
-                    "command": format!("printf 'profile_helper() {{ printf helper; }}\\n' > {}", shlex::try_quote(prepared.to_str().unwrap()).unwrap()),
-                }] }] }
-            }).to_string()).expect("write startup hook");
-        })
-        .with_config(trust_discovered_hooks);
-    let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
+    let harness = TestCodexHarness::with_auto_env_builder(shell_snapshot_v2_prewarm_builder(
+        profile_home.path(),
+    ))
+    .await?;
 
     // The model can finish a text-only turn while the profile is still blocked.
     run_no_shell_turn(&harness).await?;
@@ -658,38 +648,6 @@ async fn shell_snapshot_v2_prewarm_skips_ineligible_sessions(
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     run_no_shell_turn(&harness).await?;
     harness.test().codex.shutdown_and_wait().await?;
-    assert!(!profile_home.path().join("captures").exists());
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test_case::test_case("SessionStart")]
-#[test_case::test_case("UserPromptSubmit")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn shell_snapshot_v2_does_not_warm_a_hook_stopped_turn(hook_event: &str) -> Result<()> {
-    skip_if_remote!(Ok(()), "profile fixture uses a host-local HOME directory");
-    let profile_home = tempfile::tempdir()?;
-    fs::write(
-        profile_home.path().join(".bashrc"),
-        "printf x > \"$HOME/captures\"\n",
-    )
-    .await?;
-    let hook_event = hook_event.to_string();
-    let builder =
-        shell_snapshot_v2_prewarm_builder(profile_home.path())
-            .with_pre_build_hook(move |home| {
-                std::fs::write(home.join("hooks.json"), json!({
-                "hooks": { (hook_event): [{ "hooks": [{
-                    "type": "command",
-                    "command": "printf '%s' '{\"continue\":false,\"stopReason\":\"blocked\"}'",
-                }] }] }
-            }).to_string()).expect("write stopping hook");
-            })
-            .with_config(trust_discovered_hooks);
-    let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
-    harness.submit("do not start the model or shell").await?;
-    harness.test().codex.shutdown_and_wait().await?;
-    assert!(harness.request_bodies().await.is_empty());
     assert!(!profile_home.path().join("captures").exists());
     Ok(())
 }

@@ -10,10 +10,6 @@ mod session_registry;
 mod stdio_mux;
 mod transport;
 
-#[cfg(all(test, unix))]
-#[path = "server/process_otel_tests.rs"]
-mod process_otel_tests;
-
 pub(crate) use handler::ExecServerHandler;
 pub(crate) use processor::ConnectionProcessor;
 pub use request_dispatcher::ConcurrentRequestLimit;

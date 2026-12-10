@@ -1,11 +1,7 @@
 mod exporters;
-#[cfg(feature = "otlp")]
-mod otlp;
 
 use crate::config::OtelExporter;
 use crate::config::OtelSettings;
-#[cfg(feature = "otlp")]
-use crate::headers_helper::HeadersHelper;
 use crate::metrics::MetricsClient;
 use crate::metrics::MetricsConfig;
 use crate::targets::is_log_export_target;
@@ -21,10 +17,6 @@ use opentelemetry::global;
 use opentelemetry::trace::SpanBuilder;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry::trace::noop::NoopTracerProvider;
-#[cfg(feature = "otlp")]
-use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-#[cfg(feature = "otlp")]
-use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use opentelemetry_sdk::trace::Tracer;
@@ -32,8 +24,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
 use std::mem::ManuallyDrop;
-#[cfg(feature = "otlp")]
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -43,13 +33,9 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
 pub struct OtelProvider {
-    #[cfg(feature = "otlp")]
-    pub logger: Option<SdkLoggerProvider>,
     pub tracer_provider: Option<SdkTracerProvider>,
     pub tracer: Option<Tracer>,
     pub metrics: Option<MetricsClient>,
-    #[cfg(feature = "otlp")]
-    headers_helper: Option<Arc<HeadersHelper>>,
     shutdown_started: AtomicBool,
     shutdown_worker: Option<mpsc::SyncSender<ShutdownWorker>>,
 }
@@ -89,14 +75,6 @@ impl OtelProvider {
         }
         if let Some(metrics) = &self.metrics {
             let _ = metrics.shutdown();
-        }
-        #[cfg(feature = "otlp")]
-        if let Some(logger) = &self.logger {
-            let _ = logger.shutdown();
-        }
-        #[cfg(feature = "otlp")]
-        if let Some(helper) = &self.headers_helper {
-            helper.shutdown();
         }
     }
 
@@ -262,9 +240,7 @@ impl OtelProvider {
         }
         crate::trace_context::validate_tracestate_entries(&settings.tracestate)?;
 
-        #[cfg(feature = "otlp")]
-        let collector_headers = otlp::CollectorHeaders::start::<E>(settings)?;
-
+        let _ = log_enabled;
         let metrics = if metrics_enabled {
             let mut config = MetricsConfig::otlp(
                 settings.environment.clone(),
@@ -273,10 +249,6 @@ impl OtelProvider {
                 metric_exporter,
             )
             .with_http_client_factory(settings.http_client_factory.clone());
-            #[cfg(feature = "otlp")]
-            {
-                config.headers_helper = collector_headers.metrics;
-            }
             if settings.runtime_metrics {
                 config = config.with_runtime_reader();
             }
@@ -285,35 +257,6 @@ impl OtelProvider {
             None
         };
 
-        #[cfg(feature = "otlp")]
-        let (logger, tracer_provider) = {
-            let log_resource = otlp::make_resource(settings, otlp::ResourceKind::Logs);
-            let trace_resource = otlp::make_resource(settings, otlp::ResourceKind::Traces);
-            let logger = log_enabled
-                .then(|| {
-                    otlp::build_logger(
-                        &log_resource,
-                        &settings.exporter,
-                        &settings.http_client_factory,
-                        collector_headers.logs,
-                    )
-                })
-                .transpose()?;
-
-            let tracer_provider = trace_enabled
-                .then(|| {
-                    otlp::build_tracer_provider::<E>(
-                        &trace_resource,
-                        &settings.trace_exporter,
-                        settings.span_attributes.clone(),
-                        &settings.http_client_factory,
-                        collector_headers.traces,
-                    )
-                })
-                .transpose()?;
-            (logger, tracer_provider)
-        };
-        #[cfg(not(feature = "otlp"))]
         let tracer_provider: Option<SdkTracerProvider> = None;
 
         let tracer = tracer_provider
@@ -321,13 +264,9 @@ impl OtelProvider {
             .map(|provider| provider.tracer(settings.service_name.clone()));
 
         let mut provider = Self {
-            #[cfg(feature = "otlp")]
-            logger,
             tracer_provider,
             tracer,
             metrics,
-            #[cfg(feature = "otlp")]
-            headers_helper: collector_headers.helper,
             shutdown_started: AtomicBool::default(),
             shutdown_worker: None,
         };
@@ -357,14 +296,7 @@ impl OtelProvider {
     where
         S: tracing::Subscriber + for<'span> LookupSpan<'span> + Send + Sync,
     {
-        #[cfg(feature = "otlp")]
-        {
-            self.logger.as_ref().map(OpenTelemetryTracingBridge::new)
-        }
-        #[cfg(not(feature = "otlp"))]
-        {
-            None::<tracing_subscriber::layer::Identity>
-        }
+        None::<tracing_subscriber::layer::Identity>
     }
 
     pub fn tracing_layer<S>(&self) -> Option<impl Layer<S> + Send + Sync>
@@ -645,23 +577,6 @@ mod tests {
 
         settings = test_otel_settings();
         settings.trace_exporter = OtelExporter::Statsig;
-        assert!(OtelProvider::try_new_http_metrics(&settings).is_err());
-    }
-
-    #[cfg(feature = "otlp")]
-    #[test]
-    fn http_providers_reject_grpc_for_their_supported_signal() {
-        let grpc = OtelExporter::OtlpGrpc {
-            endpoint: "http://127.0.0.1:4317".to_string(),
-            headers: HashMap::new(),
-            tls: None,
-        };
-        let mut settings = test_otel_settings();
-        settings.trace_exporter = grpc.clone();
-        assert!(OtelProvider::try_new_http_traces(&settings).is_err());
-
-        settings = test_otel_settings();
-        settings.metrics_exporter = grpc;
         assert!(OtelProvider::try_new_http_metrics(&settings).is_err());
     }
 

@@ -11,7 +11,6 @@
 //! Parent-delegated input and native child results finish admitted work during drain.
 //! Other automatic starts remain gated.
 //! Realtime drain refusals are returned to the fanout for ordered session teardown.
-//! Sender evidence is read without the active-turn lock and bound to the accepted turn.
 
 use super::TurnInput;
 use super::UserInputMetadata;
@@ -28,7 +27,6 @@ use crate::WithTurnExtensionData;
 use crate::agent::helper_daybreak::goal::GoalDaybreakAdmission;
 use crate::agent::helper_daybreak::turn::HelperTurnAdmission;
 use crate::context::ContextualUserFragment;
-use crate::context::GuardianSenderMessages;
 use crate::context::world_state::AdditionalContextState;
 use crate::state::ActiveTurn;
 use crate::state::TurnState;
@@ -37,7 +35,6 @@ use codex_extension_api::NativeRealtimeOrigin;
 use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
-use codex_history::SenderUserMessages;
 use codex_history::UserInputOrigin;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::error::CodexErr;
@@ -564,12 +561,10 @@ async fn start_or_steer(
         start,
     )
     .await?;
-    let sender_messages = capture_sender_user_messages(session, &mut input).await;
     match session
         .steer_input(
             dispatch_span,
             &mut input,
-            sender_messages.as_ref(),
             &mut additional_context,
             /*expected_turn_id*/ None,
             settings.required_active_final_output_json_schema(),
@@ -627,16 +622,7 @@ async fn start_or_steer(
             }
             let mut task_input = Vec::new();
             if has_explicit_input {
-                task_input.push(
-                    pending_turn_input(
-                        session,
-                        input,
-                        sender_messages.as_ref(),
-                        &turn_context.sub_id,
-                        input_metadata,
-                    )
-                    .await,
-                );
+                task_input.push(pending_turn_input(session, input, input_metadata).await);
             }
             Ok(session
                 .spawn_task(turn_context, task_input, RegularTask::new())
@@ -665,7 +651,7 @@ async fn start_if_idle(
     } = request;
     let input_metadata = user_input_metadata(&mut request, realtime_admission);
     let TurnInputRequest {
-        mut input,
+        input,
         thread_settings,
         start,
         additional_context,
@@ -788,20 +774,10 @@ async fn start_if_idle(
 
     let mut additional_context = additional_context.map(SubmittedAdditionalContext);
     let mut task_input = Vec::new();
-    let sender_messages = capture_sender_user_messages(session, &mut input).await;
     match kind {
         TurnStartKind::User => {
             session.clear_connector_selection().await;
-            task_input.push(
-                pending_turn_input(
-                    session,
-                    input,
-                    sender_messages.as_ref(),
-                    &turn_context.sub_id,
-                    input_metadata,
-                )
-                .await,
-            );
+            task_input.push(pending_turn_input(session, input, input_metadata).await);
         }
         TurnStartKind::Automatic | TurnStartKind::Recovery => {
             // Empty automatic user input resumes sampling without a new message.
@@ -813,14 +789,7 @@ async fn start_if_idle(
                     .extend_pending_input_for_turn_state(
                         turn_state.as_ref(),
                         vec![InputQueueEntry {
-                            input: pending_turn_input(
-                                session,
-                                input,
-                                sender_messages.as_ref(),
-                                &turn_context.sub_id,
-                                input_metadata,
-                            )
-                            .await,
+                            input: pending_turn_input(session, input, input_metadata).await,
                             additional_context: additional_context.take(),
                         }],
                     )
@@ -875,7 +844,6 @@ async fn steer(
         .steer_input(
             dispatch_span,
             &mut input,
-            /*sender_messages*/ None,
             &mut additional_context,
             Some(expected_turn_id.as_str()),
             settings.required_active_final_output_json_schema(),
@@ -1106,13 +1074,12 @@ impl Session {
     )]
     #[expect(
         clippy::too_many_arguments,
-        reason = "sender evidence is prepared separately before acquiring the admission lock"
+        reason = "input, context, and turn constraints must be checked and queued together"
     )]
     async fn steer_input(
         &self,
         dispatch_span: &tracing::Span,
         input: &mut SubmittedTurnInput,
-        sender_messages: Option<&GuardianSenderMessages>,
         additional_context: &mut Option<BTreeMap<String, AdditionalContextEntry>>,
         expected_turn_id: Option<&str>,
         required_final_output_json_schema: Option<&Value>,
@@ -1217,16 +1184,7 @@ impl Session {
                     ..input_metadata
                 },
             },
-            input => {
-                pending_turn_input(
-                    self,
-                    input.clone(),
-                    sender_messages,
-                    active_turn_id,
-                    input_metadata,
-                )
-                .await
-            }
+            input => pending_turn_input(self, input.clone(), input_metadata).await,
         };
         self.bind_realtime_handoffs_to_turn(std::slice::from_ref(&input), active_turn_id)
             .await;
@@ -1249,31 +1207,9 @@ impl Session {
     }
 }
 
-async fn capture_sender_user_messages(
-    session: &Session,
-    input: &mut SubmittedTurnInput,
-) -> Option<GuardianSenderMessages> {
-    let (SubmittedTurnInput::ResponseItem(item)
-    | SubmittedTurnInput::AnnotatedResponseItem(AnnotatedResponseItem { item, .. })) = input
-    else {
-        return None;
-    };
-    if !matches!(item, ResponseItem::FunctionCallOutput { call_id: None, .. }) {
-        return None;
-    }
-    session.assign_missing_response_item_id(item);
-    session
-        .services
-        .local_agent_runtime
-        .capture_sender_user_messages(item, session.thread_id)
-        .await
-}
-
 async fn pending_turn_input(
     session: &Session,
     input: SubmittedTurnInput,
-    sender_messages: Option<&GuardianSenderMessages>,
-    turn_id: &str,
     input_metadata: UserInputMetadata,
 ) -> TurnInput {
     let retain = match &input {
@@ -1289,46 +1225,22 @@ async fn pending_turn_input(
                 ..input_metadata
             },
         },
-        SubmittedTurnInput::ResponseItem(item)
-        | SubmittedTurnInput::AnnotatedResponseItem(AnnotatedResponseItem { item, .. })
+        SubmittedTurnInput::ResponseItem(mut item)
+        | SubmittedTurnInput::AnnotatedResponseItem(AnnotatedResponseItem { mut item, .. })
             if matches!(
                 &item,
                 ResponseItem::FunctionCallOutput { call_id: None, .. }
             ) =>
         {
-            let mut metadata = if let Some(fragment) = sender_messages {
-                let config = session.get_config().await;
-                let text = if let Some(budget) = &config.guardian_sync_elastic_budget {
-                    fragment.render_elastic(budget)
-                } else {
-                    const FIXED_SENDER_CONTEXT_BYTES: usize = 3_600;
-                    let text = fragment.render().into_text().unwrap_or_default();
-                    if text.len() <= FIXED_SENDER_CONTEXT_BYTES {
-                        text
-                    } else {
-                        "Host: Sender context exceeds the evidence budget. Do not infer permission from missing evidence.\n".to_owned()
-                    }
-                };
-                let mut messages = SenderUserMessages {
-                    receiver_turn_id: turn_id.to_owned(),
-                    receiver_message_id: fragment.delivery.clone(),
-                    text,
-                };
-                messages.bound();
-                Some(CodexHarnessMetadata {
-                    user_input_order: Some(session.reserve_user_input_order().await),
-                    sender_user_messages: Some(Box::new(messages)),
-                    ..Default::default()
-                })
-            } else {
-                None
-            };
-            if retain
+            // Item lifecycle events use the same ID as the saved response item.
+            session.assign_missing_response_item_id(&mut item);
+            let metadata = (retain
                 && session.enabled(Feature::RetainClientToolOutputs)
-                && matches!(item, ResponseItem::FunctionCallOutput { name: Some(_), .. })
-            {
-                metadata.get_or_insert_default().retain_across_windows = Some(true);
-            }
+                && matches!(item, ResponseItem::FunctionCallOutput { name: Some(_), .. }))
+            .then(|| CodexHarnessMetadata {
+                retain_across_windows: Some(true),
+                ..Default::default()
+            });
             TurnInput::FunctionCallOutput(ResponseItemEnvelope {
                 item: item.into(),
                 metadata,

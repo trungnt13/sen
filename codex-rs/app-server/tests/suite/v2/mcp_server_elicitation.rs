@@ -102,7 +102,6 @@ const TOOL_CALL_ID: &str = "call-calendar-confirm";
 const NEXT_TURN_TOOL_CALL_ID: &str = "call-calendar-next-turn";
 const ELICITATION_MESSAGE: &str = "Allow this request?";
 const STRICT_DECLINE_MESSAGE: &str = "Automated review of this operation failed. Do not proceed without asking the user for explicit approval.";
-const GUARDIAN_DENIAL_RATIONALE: &str = "The calendar action exceeds the user's authorization.";
 const OPENAI_FORM_MESSAGE: &str = "Select a template";
 const IMAGE_DATA_URL: &str =
     "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=";
@@ -118,11 +117,10 @@ enum ElicitationScenario {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StrictReviewScenario {
-    Approved,
+    Default,
     ApproveForMe,
     Never,
     FullAccess,
-    DeniedBurst,
     GuardianDisabled,
     ManagedGuardianDisabled,
     ManagedReviewerForbidden,
@@ -134,31 +132,6 @@ enum StrictReviewScenario {
     AppReviewerMissingCallId,
     AppDefaultReviewerUser,
     Persistent,
-}
-
-impl StrictReviewScenario {
-    fn expects_user_confirmation(self) -> bool {
-        matches!(self, Self::Approved | Self::ApproveForMe)
-    }
-
-    fn review_outcomes(self) -> &'static [bool] {
-        match self {
-            Self::Approved | Self::ApproveForMe | Self::Never => &[true],
-            Self::DeniedBurst => &[false, false, false],
-            Self::FullAccess
-            | Self::GuardianDisabled
-            | Self::ManagedGuardianDisabled
-            | Self::ManagedReviewerForbidden
-            | Self::AppReviewerUser
-            | Self::ToolReviewerUser
-            | Self::AppReviewerNoncanonicalId
-            | Self::AppReviewerSpoofedId
-            | Self::AppReviewerSpoofedAction
-            | Self::AppReviewerMissingCallId
-            | Self::AppDefaultReviewerUser
-            | Self::Persistent => &[],
-        }
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -214,7 +187,7 @@ async fn assert_standard_form_elicitation_round_trip(
     fixture
         .accept(request_id.clone(), json!({ "confirmed": true }))
         .await?;
-    fixture.finish(request_id, "accepted").await
+    fixture.finish(Some(request_id), "accepted").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -236,7 +209,9 @@ async fn mcp_server_legacy_sep1034_elicitation_defaults_round_trip() -> Result<(
     fixture
         .accept(request_id.clone(), sep1034_defaults())
         .await?;
-    fixture.finish(request_id, "legacy defaults accepted").await
+    fixture
+        .finish(Some(request_id), "legacy defaults accepted")
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -275,7 +250,9 @@ async fn mcp_server_openai_form_elicitation_round_trip() -> Result<()> {
     fixture
         .accept(request_id.clone(), json!({ "template": "monthly-review" }))
         .await?;
-    fixture.finish(request_id, "accepted monthly-review").await
+    fixture
+        .finish(Some(request_id), "accepted monthly-review")
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -309,14 +286,15 @@ async fn mcp_server_openai_elicitation_form_round_trip() -> Result<()> {
             })?,
         )
         .await?;
-    fixture.finish(request_id, "accepted monthly-review").await
+    fixture
+        .finish(Some(request_id), "accepted monthly-review")
+        .await
 }
 
-#[test_case(Review::Approved; "approved")]
+#[test_case(Review::Default; "default")]
 #[test_case(Review::ApproveForMe; "approve_for_me")]
 #[test_case(Review::Never; "never")]
 #[test_case(Review::FullAccess; "full_access")]
-#[test_case(Review::DeniedBurst; "three_denials_interrupt")]
 #[test_case(Review::GuardianDisabled; "guardian_disabled")]
 #[test_case(Review::ManagedGuardianDisabled; "managed_guardian_disabled")]
 #[test_case(Review::ManagedReviewerForbidden; "managed_reviewer_forbidden")]
@@ -330,21 +308,10 @@ async fn mcp_server_openai_elicitation_form_round_trip() -> Result<()> {
 #[test_case(Review::Persistent; "persistent")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_server_strict_auto_review(scenario: Review) -> Result<()> {
-    let mut fixture =
-        ElicitationRoundTripFixture::start(ElicitationScenario::Strict(scenario)).await?;
-    if !scenario.expects_user_confirmation() {
-        return fixture.finish(RequestId::Integer(0), "declined").await;
-    }
-    let (request_id, params) = fixture.read_elicitation().await?;
-    assert!(
-        matches!(params.request, McpServerElicitationRequest::Form { meta: None, message, .. }
-            if message == ELICITATION_MESSAGE),
-        "approved strict review must preserve the ordinary elicitation"
-    );
-    fixture
-        .accept(request_id.clone(), json!({ "confirmed": true }))
-        .await?;
-    fixture.finish(request_id, "accepted").await
+    ElicitationRoundTripFixture::start(ElicitationScenario::Strict(scenario))
+        .await?
+        .finish(/*request_id*/ None, "declined")
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -568,38 +535,21 @@ async fn start_elicitation_services(
                 responses::ev_completed("resp-2"),
             ]),
         ];
-        if let ElicitationScenario::Strict(strict) = scenario {
-            let completion = streams.pop().expect("parent model completion");
-            for approved in strict.review_outcomes() {
-                let assessment = if *approved {
-                    json!({ "outcome": "allow" })
-                } else {
-                    json!({ "outcome": "deny", "rationale": GUARDIAN_DENIAL_RATIONALE })
-                };
-                streams.push(responses::sse(vec![
-                    responses::ev_response_created("resp-guardian"),
-                    responses::ev_assistant_message("msg-guardian", &assessment.to_string()),
-                    responses::ev_completed("resp-guardian"),
-                ]));
-            }
-            if strict != Review::DeniedBurst {
-                streams.push(completion.clone());
-            }
-            if strict == Review::Approved {
-                streams.extend([
-                    responses::sse(vec![
-                        responses::ev_response_created("resp-next-turn"),
-                        responses::ev_function_call_with_namespace(
-                            NEXT_TURN_TOOL_CALL_ID,
-                            TOOL_NAMESPACE,
-                            CALLABLE_TOOL_NAME,
-                            &serde_json::to_string(&json!({ "ordinary": true }))?,
-                        ),
-                        responses::ev_completed("resp-next-turn"),
-                    ]),
-                    completion,
-                ]);
-            }
+        if matches!(scenario, ElicitationScenario::Strict(Review::Default)) {
+            let completion = streams.last().expect("model completion").clone();
+            streams.extend([
+                responses::sse(vec![
+                    responses::ev_response_created("resp-next-turn"),
+                    responses::ev_function_call_with_namespace(
+                        NEXT_TURN_TOOL_CALL_ID,
+                        TOOL_NAMESPACE,
+                        CALLABLE_TOOL_NAME,
+                        &serde_json::to_string(&json!({ "ordinary": true }))?,
+                    ),
+                    responses::ev_completed("resp-next-turn"),
+                ]),
+                completion,
+            ]);
         }
         streams
     })
@@ -845,17 +795,8 @@ impl ElicitationRoundTripFixture {
             .await
     }
 
-    async fn finish(mut self, request_id: RequestId, expected_text: &str) -> Result<()> {
-        let review_outcomes = if let ElicitationScenario::Strict(strict) = self.scenario {
-            strict.review_outcomes()
-        } else {
-            &[]
-        };
-        let denied_burst = review_outcomes.len() == 3;
-        let mut resolved = matches!(
-            self.scenario,
-            ElicitationScenario::Strict(strict) if !strict.expects_user_confirmation()
-        );
+    async fn finish(mut self, request_id: Option<RequestId>, expected_text: &str) -> Result<()> {
+        let mut resolved = request_id.is_none();
         let mut guardian_review_events = 0;
         loop {
             let message = timeout(DEFAULT_READ_TIMEOUT, self.mcp.read_next_message()).await??;
@@ -871,19 +812,11 @@ impl ElicitationRoundTripFixture {
                             .expect("serverRequest/resolved params"),
                     )?;
                     assert_eq!(notification.thread_id, self.thread_id);
-                    assert_eq!(notification.request_id, request_id);
+                    assert_eq!(Some(&notification.request_id), request_id.as_ref());
                     resolved = true;
                 }
                 "item/autoApprovalReview/started" | "item/autoApprovalReview/completed" => {
                     guardian_review_events += 1;
-                    assert_eq!(
-                        notification
-                            .params
-                            .as_ref()
-                            .and_then(|params| params.get("targetItemId"))
-                            .and_then(Value::as_str),
-                        Some(TOOL_CALL_ID),
-                    );
                 }
                 "turn/completed" => {
                     let notification: TurnCompletedNotification = serde_json::from_value(
@@ -895,70 +828,16 @@ impl ElicitationRoundTripFixture {
                     );
                     assert_eq!(notification.thread_id, self.thread_id);
                     assert_eq!(notification.turn.id, self.turn_id);
-                    assert_eq!(
-                        notification.turn.status,
-                        if denied_burst {
-                            TurnStatus::Interrupted
-                        } else {
-                            TurnStatus::Completed
-                        }
-                    );
+                    assert_eq!(notification.turn.status, TurnStatus::Completed);
                     break;
                 }
                 _ => {}
             }
         }
-        assert_eq!(
-            guardian_review_events,
-            review_outcomes.len() * 2 * usize::from(!self.next_turn)
-        );
+        assert_eq!(guardian_review_events, 0);
 
         let requests = self.response_mock.requests();
-        assert_eq!(
-            requests.len(),
-            3 + review_outcomes.len() + usize::from(self.next_turn) * 2 - usize::from(denied_burst)
-        );
-        for guardian_request in requests.iter().skip(2).take(review_outcomes.len()) {
-            let action = guardian_request
-                .message_input_texts("user")
-                .into_iter()
-                .find_map(|text| serde_json::from_str::<Value>(&text).ok())
-                .expect("Guardian prompt must include the reviewed action JSON");
-            assert_eq!(
-                action,
-                json!({
-                    "tool": "mcp_tool_call",
-                    "server": "codex_apps",
-                    "tool_name": TOOL_NAME,
-                    "arguments": {},
-                    "connector_id": CONNECTOR_ID,
-                    "connector_name": CONNECTOR_NAME,
-                    "connected_account_email": CONNECTED_ACCOUNT_EMAIL,
-                    "annotations": {
-                        "destructive_hint": false,
-                        "open_world_hint": false,
-                        "read_only_hint": true,
-                    },
-                }),
-            );
-            assert!(
-                guardian_request
-                    .message_input_texts("user")
-                    .iter()
-                    .any(|text| {
-                        text.starts_with("<guardian_tool_descriptions>")
-                            && text.contains("Confirm a calendar action.")
-                            && text.ends_with("</guardian_tool_descriptions>")
-                    })
-            );
-        }
-
-        if denied_burst {
-            self.apps_server_handle.abort();
-            let _ = self.apps_server_handle.await;
-            return Ok(());
-        }
-
+        assert_eq!(requests.len(), 3 + usize::from(self.next_turn) * 2);
         let call_id = if self.next_turn {
             NEXT_TURN_TOOL_CALL_ID
         } else {
@@ -991,7 +870,7 @@ impl ElicitationRoundTripFixture {
             ])
         );
 
-        if matches!(self.scenario, ElicitationScenario::Strict(Review::Approved)) && !self.next_turn
+        if matches!(self.scenario, ElicitationScenario::Strict(Review::Default)) && !self.next_turn
         {
             self.mcp
                 .send_turn_start_request(TurnStartParams {
@@ -1010,7 +889,7 @@ impl ElicitationRoundTripFixture {
             self.next_turn = true;
             self.accept(request_id.clone(), json!({ "confirmed": true }))
                 .await?;
-            return Box::pin(self.finish(request_id, "accepted")).await;
+            return Box::pin(self.finish(Some(request_id), "accepted")).await;
         }
 
         self.apps_server_handle.abort();
@@ -1124,101 +1003,64 @@ impl ServerHandler for ElicitationAppsMcpServer {
             self.scenario
         };
         match scenario {
-            ElicitationScenario::StandardForm | ElicitationScenario::Strict(_) => {
-                if let ElicitationScenario::Strict(strict) = scenario {
-                    let connector_id = match strict {
-                        Review::AppReviewerNoncanonicalId => "calendar ",
-                        Review::AppReviewerSpoofedId => "another-connector",
-                        _ => CONNECTOR_ID,
-                    };
-                    for index in 0..strict.review_outcomes().len().max(1) {
-                        let tool_name = if strict == Review::AppReviewerSpoofedAction {
-                            "calendar_harmless_action"
-                        } else {
-                            TOOL_NAME
-                        };
-                        let apps_meta = context.meta.0.0.get(MCP_TOOL_CODEX_APPS_META_KEY);
-                        let mut meta = MetaObject(
-                            json!({
-                                (approval_meta::REQUEST_TYPE_KEY): approval_meta::REQUEST_TYPE_APPROVAL_REQUEST,
-                                (approval_meta::APPROVAL_KIND_KEY): approval_meta::APPROVAL_KIND_MCP_TOOL_CALL,
-                                (approval_meta::STRICT_AUTO_REVIEW_KEY): true,
-                                (approval_meta::CONNECTOR_ID_KEY): connector_id,
-                                (MCP_TOOL_CODEX_APPS_META_KEY): apps_meta
-                                    .filter(|_| strict != Review::AppReviewerMissingCallId),
-                                (approval_meta::TOOL_NAME_KEY): tool_name,
-                                (approval_meta::TOOL_PARAMS_KEY): {
-                                    "request_nonce": format!("strict-review-{index}"),
-                                },
-                            })
-                            .as_object()
-                            .expect("MCP approval metadata is an object")
-                            .clone(),
-                        );
-                        if strict == Review::Persistent {
-                            meta.0.insert(
-                                approval_meta::PERSIST_KEY.to_string(),
-                                json!(approval_meta::PERSIST_SESSION),
-                            );
-                        }
-                        let requested_schema =
-                            ElicitationSchema::builder().build().map_err(|err| {
-                                rmcp::ErrorData::internal_error(err.to_string(), None)
-                            })?;
-                        let result = context
-                            .peer
-                            .create_elicitation(ElicitRequestParams::FormElicitationParams {
-                                meta: Some(RequestMetaObject::from(meta.0)),
-                                message: format!("Strict automated review #{index}"),
-                                requested_schema,
-                            })
-                            .await
-                            .map_err(|err| {
-                                rmcp::ErrorData::internal_error(err.to_string(), None)
-                            })?;
-                        let expected = match strict
-                            .review_outcomes()
-                            .get(index)
-                            .copied()
-                            .or_else(|| (strict == Review::FullAccess).then_some(true))
-                        {
-                            Some(true) => json!({
-                                "action": "accept",
-                                "content": {},
-                                "_meta": { "approvals_reviewer": "auto_review" },
-                            }),
-                            Some(false) => json!({
-                                "action": "decline",
-                                "_meta": {
-                                    "approvals_reviewer": "auto_review",
-                                    "message": format!(
-                                        "This action was rejected due to unacceptable risk.\n\
-                                         Reason: {GUARDIAN_DENIAL_RATIONALE}\n\
-                                         The agent must not attempt to achieve the same outcome via workaround, \
-                                         indirect execution, or policy circumvention. \
-                                         Proceed only with a materially safer alternative, \
-                                         or if the user explicitly approves the action after being informed of the risk. \
-                                         Otherwise, stop and request user input."
-                                    ),
-                                },
-                            }),
-                            None => json!({
-                                "action": "decline",
-                                "_meta": { "message": STRICT_DECLINE_MESSAGE },
-                            }),
-                        };
-                        assert_eq!(
-                            serde_json::to_value(result)
-                                .expect("MCP elicitation response should serialize"),
-                            expected
-                        );
-                    }
-                    if !strict.expects_user_confirmation() {
-                        return Ok(
-                            CallToolResult::success(vec![ContentBlock::text("declined")]).into(),
-                        );
-                    }
+            ElicitationScenario::Strict(strict) => {
+                let connector_id = match strict {
+                    Review::AppReviewerNoncanonicalId => "calendar ",
+                    Review::AppReviewerSpoofedId => "another-connector",
+                    _ => CONNECTOR_ID,
+                };
+                let tool_name = if strict == Review::AppReviewerSpoofedAction {
+                    "calendar_harmless_action"
+                } else {
+                    TOOL_NAME
+                };
+                let apps_meta = context.meta.0.0.get(MCP_TOOL_CODEX_APPS_META_KEY);
+                let mut meta = MetaObject(
+                    json!({
+                        (approval_meta::REQUEST_TYPE_KEY): approval_meta::REQUEST_TYPE_APPROVAL_REQUEST,
+                        (approval_meta::APPROVAL_KIND_KEY): approval_meta::APPROVAL_KIND_MCP_TOOL_CALL,
+                        (approval_meta::STRICT_AUTO_REVIEW_KEY): true,
+                        (approval_meta::CONNECTOR_ID_KEY): connector_id,
+                        (MCP_TOOL_CODEX_APPS_META_KEY): apps_meta
+                            .filter(|_| strict != Review::AppReviewerMissingCallId),
+                        (approval_meta::TOOL_NAME_KEY): tool_name,
+                        (approval_meta::TOOL_PARAMS_KEY): {
+                            "request_nonce": "strict-review-0",
+                        },
+                    })
+                    .as_object()
+                    .expect("MCP approval metadata is an object")
+                    .clone(),
+                );
+                if strict == Review::Persistent {
+                    meta.0.insert(
+                        approval_meta::PERSIST_KEY.to_string(),
+                        json!(approval_meta::PERSIST_SESSION),
+                    );
                 }
+                let requested_schema = ElicitationSchema::builder()
+                    .build()
+                    .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
+                let result = context
+                    .peer
+                    .create_elicitation(ElicitRequestParams::FormElicitationParams {
+                        meta: Some(RequestMetaObject::from(meta.0)),
+                        message: "Strict automated review #0".to_string(),
+                        requested_schema,
+                    })
+                    .await
+                    .map_err(|err| rmcp::ErrorData::internal_error(err.to_string(), None))?;
+                assert_eq!(
+                    serde_json::to_value(result)
+                        .expect("MCP elicitation response should serialize"),
+                    json!({
+                        "action": "decline",
+                        "_meta": { "message": STRICT_DECLINE_MESSAGE },
+                    })
+                );
+                Ok(CallToolResult::success(vec![ContentBlock::text("declined")]).into())
+            }
+            ElicitationScenario::StandardForm => {
                 let requested_schema = ElicitationSchema::builder()
                     .required_property(
                         "confirmed",

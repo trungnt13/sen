@@ -51,7 +51,6 @@ codex-file-search = { workspace = true }
 codex-git-utils = { workspace = true }
 codex-http-client = { workspace = true }
 codex-login = { workspace = true }
-codex-statsig = { workspace = true }
 codex-message-history = { workspace = true }
 codex-model-provider = { workspace = true }
 codex-model-provider-info = { workspace = true }
@@ -156,7 +155,6 @@ nix = { version = "0.31.3", features = ["socket"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4.3"
-codex-windows-sandbox = { workspace = true }
 image = { workspace = true, features = ["bmp"] }
 which = { workspace = true }
 windows-sys = { workspace = true, features = [

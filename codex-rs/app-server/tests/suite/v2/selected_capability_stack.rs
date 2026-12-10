@@ -5,7 +5,6 @@ use anyhow::Context;
 use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::TestAppServer;
-use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::to_response;
 use app_test_support::write_chatgpt_auth;
 use app_test_support::write_mock_responses_config_toml_with_chatgpt_base_url;
@@ -21,7 +20,6 @@ use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::TurnEnvironmentParams;
 use codex_app_server_protocol::TurnStartParams;
-use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
@@ -43,8 +41,6 @@ use tokio::process::Child;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::analytics::mount_analytics_capture;
-use super::analytics::wait_for_matching_analytics_event;
 use super::app_list::connector_tool;
 use super::app_list::start_apps_server_with_delays;
 
@@ -65,136 +61,6 @@ const RESTORED_SELECTED_SKILLS_MESSAGE: &str =
 const MCP_SERVER_NAME: &str = "executor_probe";
 const MCP_CALL_ID: &str = "selected-executor-mcp-call";
 const CONNECTOR_ID: &str = "calendar";
-
-#[derive(Clone, Copy)]
-enum PluginMention {
-    Unmentioned,
-    Link,
-    Structured,
-}
-
-#[test_case(PluginMention::Unmentioned, false; "optional direct")]
-#[test_case(PluginMention::Unmentioned, true; "optional batched")]
-#[test_case(PluginMention::Link, false; "plugin link direct")]
-#[test_case(PluginMention::Link, true; "plugin link batched")]
-#[test_case(PluginMention::Structured, false; "structured mention direct")]
-#[test_case(PluginMention::Structured, true; "structured mention batched")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn selected_plugin_mcp_startup_respects_explicit_mentions(
-    mention: PluginMention,
-    executor_capability_discovery: bool,
-) -> Result<()> {
-    let explicitly_mentioned = !matches!(mention, PluginMention::Unmentioned);
-    let responses_server = responses::start_mock_server().await;
-    let fixture = selected_capability_fixture(&responses_server.uri(), &responses_server.uri())?;
-    mount_analytics_capture(&responses_server, fixture.codex_home.path()).await?;
-    let config_path = fixture.codex_home.path().join("config.toml");
-    let config = std::fs::read_to_string(&config_path)?.replace(
-        "executor_capability_discovery = true",
-        &format!("executor_capability_discovery = {executor_capability_discovery}"),
-    );
-    std::fs::write(config_path, config)?;
-    let initialize_barrier = fixture.block_mcp_startup()?;
-    let response_mock = responses::mount_sse_once(
-        &responses_server,
-        create_final_assistant_message_sse_response("Done")?,
-    )
-    .await;
-    let mut app_server = TestAppServer::builder()
-        .with_codex_home(fixture.codex_home.path())
-        // This fixture owns environments.toml and selects its environments explicitly.
-        .without_auto_env()
-        .build()
-        .await?;
-    timeout(READ_TIMEOUT, app_server.initialize()).await??;
-    let thread_id = start_thread(
-        &mut app_server,
-        fixture.selected_root,
-        fixture.environment_cwd.clone(),
-    )
-    .await?;
-    let (mut exec_server, exec_server_url) = spawn_exec_server(fixture.codex_home.path()).await?;
-    add_environment(&mut app_server, &exec_server_url).await?;
-
-    let text_input = |text| UserInput::Text {
-        text,
-        text_elements: Vec::new(),
-    };
-    let input = match mention {
-        PluginMention::Unmentioned => text_input("Answer without using tools".to_string()),
-        PluginMention::Link => {
-            text_input(format!("Use [@executor-demo](plugin://{PLUGIN_ID}) now"))
-        }
-        PluginMention::Structured => UserInput::Mention {
-            name: PLUGIN_DISPLAY_NAME.to_string(),
-            path: format!("plugin://{PLUGIN_ID}?app=com.example.editor"),
-        },
-    };
-    let request_id = app_server
-        .send_turn_start_request(TurnStartParams {
-            thread_id: thread_id.clone(),
-            input: vec![input],
-            environments: Some(vec![
-                TurnEnvironmentParams {
-                    environment_id: LOCAL_ENVIRONMENT_ID.to_string(),
-                    cwd: fixture.environment_cwd.clone().into(),
-                    runtime_workspace_roots: None,
-                },
-                TurnEnvironmentParams {
-                    environment_id: EXECUTOR_ID.to_string(),
-                    cwd: fixture.environment_cwd.into(),
-                    runtime_workspace_roots: None,
-                },
-            ]),
-            ..Default::default()
-        })
-        .await?;
-    let response = timeout(
-        READ_TIMEOUT,
-        app_server.read_stream_until_response_message(RequestId::Integer(request_id)),
-    )
-    .await??;
-    let TurnStartResponse { turn } = to_response(response)?;
-    wait_for_pid_file(&fixture.pid_file).await?;
-    if explicitly_mentioned {
-        // An explicit mention must outwait the optional one-second grace.
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        assert!(response_mock.requests().is_empty());
-        std::fs::write(&initialize_barrier, "ready")?;
-    }
-    let turn_timeout = if explicitly_mentioned {
-        READ_TIMEOUT
-    } else {
-        Duration::from_secs(5)
-    };
-    timeout(
-        turn_timeout,
-        app_server.read_stream_until_notification_message("turn/completed"),
-    )
-    .await??;
-    let request = response_mock.single_request();
-    assert_selected_skill_catalog_available(&request);
-    assert_eq!(
-        request
-            .tool_by_name(&format!("mcp__{MCP_SERVER_NAME}"), "echo")
-            .is_some(),
-        explicitly_mentioned,
-    );
-
-    let event = wait_for_matching_analytics_event(&responses_server, READ_TIMEOUT, |event| {
-        event["event_type"] == "codex_turn_event"
-            && event["event_params"]["thread_id"] == thread_id
-            && event["event_params"]["turn_id"] == turn.id
-    })
-    .await?;
-    assert_eq!(
-        event["event_params"]["active_plugin_ids_at_turn_start"],
-        json!([PLUGIN_ID])
-    );
-
-    exec_server.kill().await?;
-    Ok(())
-}
 
 #[test_case(false; "direct selected root discovery")]
 #[test_case(true; "batched executor capability discovery")]

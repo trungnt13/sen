@@ -69,8 +69,6 @@ members = [
     "ext/goal",
     "ext/git-attribution",
     "ext/guardian-reviewer",
-    "ext/guardian-v2",
-    "ext/guardian-v3",
     "ext/history-notes",
     "ext/image-generation",
     "ext/items",
@@ -87,24 +85,19 @@ members = [
     "codex-mcp",
     "memories/read",
     "memories/write",
-    "mermaid",
     "message-board",
     "message-board-mcp",
     "model-provider-info",
-    "mxc-sandbox",
     "models-manager",
     "network-policy-types",
     "network-proxy",
     "process-hardening",
-    "realtime-webrtc",
-    "voice-host",
     "protocol",
     "protocol/tests/support",
     "prompts",
     "rollout",
     "rollout-trace",
     "rmcp-client",
-    "responses-api-proxy",
     "runtime-agent-instance",
     "response-debug-context",
     "sandboxing",
@@ -119,8 +112,6 @@ members = [
     "v8-poc",
     "websocket-auth",
     "websocket-client",
-    "windows-sandbox-rs/tests/support",
-    "windows-sandbox-service",
     "worktree",
     "utils/absolute-path",
     "utils/audio",
@@ -155,7 +146,6 @@ members = [
     "codex-client",
     "codex-api",
     "state",
-    "statsig",
     "terminal-detection",
     "test-binary-support",
     "thread-context-ids",
@@ -180,7 +170,6 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 # Internal
-codex-realtime-webrtc = { path = "realtime-webrtc" }
 app_test_support = { path = "app-server/tests/common" }
 codex-analytics = { path = "analytics" }
 codex-agent-graph-store = { path = "agent-graph-store" }
@@ -245,8 +234,6 @@ codex-multi-env-copy-file = { path = "ext/multi-env-copy-file" }
 codex-goal-extension = { path = "ext/goal" }
 codex-git-attribution = { path = "ext/git-attribution" }
 codex-guardian-reviewer = { path = "ext/guardian-reviewer" }
-codex-guardian-v2 = { path = "ext/guardian-v2" }
-codex-guardian-v3 = { path = "ext/guardian-v3" }
 codex-history-notes-extension = { path = "ext/history-notes" }
 codex-image-generation-extension = { path = "ext/image-generation" }
 codex-experimental-api-macros = { path = "codex-experimental-api-macros" }
@@ -262,7 +249,6 @@ codex-history = { path = "history" }
 codex-keyring-store = { path = "keyring-store" }
 codex-linux-sandbox = { path = "linux-sandbox" }
 codex-login = { path = "login" }
-codex-mermaid = { path = "mermaid" }
 codex-message-history = { path = "message-history" }
 codex-memories-extension = { path = "ext/memories" }
 codex-web-search-extension = { path = "ext/web-search" }
@@ -272,7 +258,6 @@ codex-mcp = { path = "codex-mcp" }
 codex-mcp-extension = { path = "ext/mcp" }
 codex-model-provider-info = { path = "model-provider-info" }
 codex-models-manager = { path = "models-manager" }
-codex-mxc-sandbox = { path = "mxc-sandbox" }
 codex-network-policy-types = { path = "network-policy-types" }
 codex-network-proxy = { path = "network-proxy" }
 codex-otel = { path = "otel" }
@@ -285,7 +270,6 @@ codex-protocol = { path = "protocol" }
 codex-protocol-test-support = { path = "protocol/tests/support" }
 codex-prompts = { path = "prompts" }
 codex-queue-extension = { path = "ext/queue" }
-codex-responses-api-proxy = { path = "responses-api-proxy" }
 codex-response-debug-context = { path = "response-debug-context" }
 codex-rmcp-client = { path = "rmcp-client" }
 codex-rollout = { path = "rollout" }
@@ -297,7 +281,6 @@ codex-shell-command = { path = "shell-command" }
 codex-skills-extension = { path = "ext/skills" }
 codex-skills = { path = "skills" }
 codex-state = { path = "state" }
-codex-statsig = { path = "statsig" }
 codex-terminal-detection = { path = "terminal-detection" }
 codex-test-binary-support = { path = "test-binary-support" }
 codex-thread-context-ids = { path = "thread-context-ids" }
@@ -340,8 +323,6 @@ codex-utils-string = { path = "utils/string" }
 codex-utils-template = { path = "utils/template" }
 codex-user-input = { path = "user-input" }
 codex-user-verification = { path = "user-verification" }
-codex-windows-sandbox = { path = "windows-sandbox-rs" }
-codex-windows-sandbox-test-support = { path = "windows-sandbox-rs/tests/support" }
 core_test_support = { path = "core/tests/common" }
 
 # External
@@ -436,13 +417,11 @@ maplit = "1.0.2"
 memchr = "2.7.6"
 mime_guess = "2.0.5"
 multimap = "0.10.0"
-mxc-sdk = { git = "https://github.com/microsoft/mxc", rev = "c66201839d63cae2239db5e92f1f1d6076cf5181" }
 notify = "8.2.0"
 nucleo = { git = "https://github.com/helix-editor/nucleo.git", rev = "4253de9faabb4e5c6d81d946a5e35a90f87347ee" }
 once_cell = "1.20.2"
 opentelemetry = "0.31.0"
 opentelemetry-appender-tracing = "0.31.0"
-opentelemetry-otlp = "0.31.0"
 opentelemetry_sdk = { version = "0.31.0", default-features = false }
 os_info = "3.12.0"
 owo-colors = "4.3.0"
@@ -453,7 +432,6 @@ pretty_assertions = "1.4.1"
 pulldown-cmark = { version = "0.10", default-features = false }
 quick-xml = "0.41.0"
 rand = "0.9"
-rand_regex = "0.18.1"
 ratatui = { version = "0.30.2", default-features = false, features = [
     "crossterm",
     "layout-cache",

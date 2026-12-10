@@ -1,6 +1,5 @@
 use codex_protocol::models::AudioReference;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -46,7 +45,6 @@ use codex_thread_store::LocalQueueStore;
 use codex_thread_store::QueueStore;
 use codex_thread_store::ThreadStoreError;
 use codex_utils_absolute_path::test_support::PathExt;
-use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses;
 use core_test_support::responses::start_mock_server;
 use core_test_support::streaming_sse::StreamingSseChunk;
@@ -151,60 +149,6 @@ fn install_registered_queue(
     ));
     assert!(installed.service.set(Arc::clone(&service)).is_ok());
     Ok(service)
-}
-
-fn write_rejecting_prompt_hook(home: &Path) {
-    let script_path = home.join("queue_prompt_hook.py");
-    let log_path = home.join("queue_prompt_hook.log");
-    let script = format!(
-        r#"import json
-from pathlib import Path
-import sys
-
-payload = json.load(sys.stdin)
-with Path(r"{log_path}").open("a", encoding="utf-8") as log:
-    log.write(payload["prompt"] + "\n")
-if payload["prompt"] == "blocked":
-    print(json.dumps({{"decision": "block", "reason": "blocked by queue hook"}}))
-"#,
-        log_path = log_path.display(),
-    );
-    std::fs::write(&script_path, script)
-        .unwrap_or_else(|error| panic!("write queue hook script: {error}"));
-    let python = if cfg!(windows) {
-        "python.exe"
-    } else {
-        "python3"
-    };
-    let hooks = serde_json::json!({
-        "hooks": {
-            "UserPromptSubmit": [{
-                "hooks": [{
-                    "type": "command",
-                    "command": format!(r#"{python} "{}""#, script_path.display()),
-                }]
-            }]
-        }
-    });
-    std::fs::write(home.join("hooks.json"), hooks.to_string())
-        .unwrap_or_else(|error| panic!("write queue hooks: {error}"));
-}
-
-async fn wait_for_hooked_turn(test: &TestCodex) {
-    core_test_support::wait_for_event(test.codex.as_ref(), |event| {
-        match event {
-            EventMsg::HookCompleted(hook) => {
-                eprintln!(
-                    "queue hook finished: {:?} {:?}",
-                    hook.run.status, hook.run.entries
-                );
-            }
-            EventMsg::Error(error) => panic!("queue turn failed: {}", error.message),
-            _ => eprintln!("queue turn event: {event}"),
-        }
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
 }
 
 async fn test_queue() -> anyhow::Result<(Arc<dyn QueueStore>, TempDir)> {
@@ -849,105 +793,6 @@ async fn externally_changed_queues_dispatch_independently_and_retry_failed_wakes
         ],
         prompts
     );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rejected_queue_messages_are_consumed_without_retrying_or_blocking_followups()
--> anyhow::Result<()> {
-    let server = start_mock_server().await;
-    let responses = responses::mount_sse_sequence(
-        &server,
-        ["initial-turn", "following-turn"]
-            .into_iter()
-            .map(responses::sse_completed)
-            .collect(),
-    )
-    .await;
-    let (installed, extensions) = registered_queue_extensions();
-    let test = test_codex()
-        .with_extensions(extensions)
-        .with_pre_build_hook(write_rejecting_prompt_hook)
-        .with_windows_cmd_shell()
-        .with_config(trust_discovered_hooks)
-        .with_config(|config| config.include_environment_context = false)
-        .build_with_auto_env(&server)
-        .await?;
-    let thread_id = test.session_configured.thread_id;
-    let staging = QueuedItemService::new(
-        loaded_thread_queue(&test)?,
-        Weak::new(),
-        Arc::new(NoopExtensionEventSink),
-    );
-    for prompt in ["blocked", "C"] {
-        staging
-            .enqueue_item(EnqueueRequest::new(thread_id, user_input(prompt)))
-            .await?;
-    }
-    let queue = install_registered_queue(&test, installed.as_ref())?;
-
-    // Each turn runs an external hook. Use the event waits' progress deadlines
-    // instead of sharing one wall-clock deadline across all three turns.
-    test.submit_text_turn("A").await?;
-    for _ in 0..2 {
-        wait_for_hooked_turn(&test).await;
-    }
-    wait_for_queue_empty(&queue, thread_id).await?;
-
-    let prompts = responses
-        .requests()
-        .into_iter()
-        .map(|request| {
-            request
-                .message_input_texts("user")
-                .pop()
-                .context("model request has no user input")
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    assert_eq!(vec!["A", "C"], prompts);
-    let hook_log = std::fs::read_to_string(test.codex_home_path().join("queue_prompt_hook.log"))?;
-    assert_eq!(
-        vec!["A", "blocked", "C"],
-        hook_log.lines().collect::<Vec<_>>()
-    );
-    assert_eq!(2, responses.requests().len());
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn explicitly_started_rejected_queue_messages_are_consumed() -> anyhow::Result<()> {
-    let server = start_mock_server().await;
-    let responses =
-        responses::mount_sse_once(&server, responses::sse_completed("unexpected-turn")).await;
-    let test = test_codex()
-        .with_pre_build_hook(write_rejecting_prompt_hook)
-        .with_windows_cmd_shell()
-        .with_config(trust_discovered_hooks)
-        .with_config(|config| config.include_environment_context = false)
-        .build_with_auto_env(&server)
-        .await?;
-    let thread_id = test.session_configured.thread_id;
-    let queue = QueuedItemService::new(
-        loaded_thread_queue(&test)?,
-        Weak::new(),
-        Arc::new(NoopExtensionEventSink),
-    );
-
-    let rejected = queue
-        .enqueue_item(EnqueueRequest::new(thread_id, user_input("blocked")))
-        .await?;
-    let submission = tokio::time::timeout(
-        Duration::from_secs(10),
-        queue.start(test.codex.as_ref(), Some(rejected.id), /*trace*/ None),
-    )
-    .await?
-    .expect("explicitly started input should be submitted");
-    assert!(matches!(submission, StartIfIdleSubmission::Started { .. }));
-    wait_for_hooked_turn(&test).await;
-    assert!(queue.list(thread_id).await?.is_empty());
-    let hook_log = std::fs::read_to_string(test.codex_home_path().join("queue_prompt_hook.log"))?;
-    assert_eq!(vec!["blocked"], hook_log.lines().collect::<Vec<_>>());
-    assert!(responses.requests().is_empty());
     Ok(())
 }
 

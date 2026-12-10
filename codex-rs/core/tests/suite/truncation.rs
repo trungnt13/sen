@@ -857,38 +857,6 @@ async fn mcp_tool_output_limit_truncates_oversized_output() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_tool_output_limit_applies_to_hook_feedback() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
-
-    let server = start_mock_server().await;
-    let builder = test_codex()
-        .with_pre_build_hook(|home| {
-            super::hooks_mcp::write_mcp_tool_hook(
-                home,
-                "PostToolUse",
-                Some("^mcp__rmcp__echo$"),
-                "rmcp",
-                &json!({ "continue": false, "stopReason": "hook feedback ".repeat(100) })
-                    .to_string(),
-            )
-            .expect("write MCP post-tool hook");
-        })
-        .with_config(|config| {
-            core_test_support::hooks::trust_discovered_hooks(config);
-            config.tool_output_token_limit = Some(50);
-        });
-    let (_fixture, output) =
-        call_mcp_echo(&server, builder, Some(100), /*message_bytes*/ 0).await?;
-
-    assert!(output.starts_with("hook feedback "));
-    assert!(output.contains("truncated"));
-    // The tool's 120-token budget applies, not the 60-token global budget.
-    assert!((400..600).contains(&output.len()));
-    Ok(())
-}
-
 #[test_case(None; "model default")]
 #[test_case(Some(30_000); "tool override")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

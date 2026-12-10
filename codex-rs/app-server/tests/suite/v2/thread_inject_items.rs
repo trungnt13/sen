@@ -772,7 +772,7 @@ fn response_item_text_position(items: &[Value], needle: &str) -> Option<usize> {
 }
 
 #[tokio::test]
-async fn turn_tool_output_retention_preserves_sender_metadata() -> Result<()> {
+async fn turn_tool_output_retention_does_not_record_sender_history() -> Result<()> {
     let server = responses::start_mock_server().await;
     let response_mock = responses::mount_sse_once(
         &server,
@@ -849,13 +849,7 @@ async fn turn_tool_output_retention_preserves_sender_metadata() -> Result<()> {
         .context("delegation output should be saved")?;
     let metadata = envelope.metadata.as_ref().context("output metadata")?;
     assert!(envelope.is_always_retained());
-    let sender_messages = metadata
-        .sender_user_messages
-        .as_ref()
-        .context("sender context must be preserved")?;
-    assert_eq!(
-        sender_messages.receiver_message_id,
-        envelope.item.id().unwrap().to_string()
-    );
+    assert!(envelope.item.id().is_some(), "delegation output ID missing");
+    assert!(metadata.sender_user_messages.is_none());
     Ok(())
 }

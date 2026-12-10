@@ -44,7 +44,7 @@ The local Cargo wrapper must:
 
 Local profiles:
 
-- Keep `dev-small` settings unchanged for ordinary `just` Cargo recipes, schema generators, source runners, package assembly, and VS Code Rust checks. Use the same recipe for the npm hooks generator.
+- Keep `dev-small` settings unchanged for ordinary `just` Cargo recipes, schema generators, source runners, package assembly, and VS Code Rust checks.
 - Preserve supported `--profile`, nextest `--cargo-profile`, and `--release` overrides. Nextest `--profile` selects runner settings, not the Cargo profile.
 - Keep existing profiles for CI, benchmarks, source-built Dylint, VS Code run and test buttons, inherited Windows setup, and sandbox smoke utilities.
 - Plain Cargo has no local default. For direct build, run, check, or clippy, pass `--profile dev-small`. For tests, use `just test`.
@@ -273,7 +273,7 @@ SEN does not support AWS signing for exec-server or the Direct remote transport 
 ### Slim local runtime
 
 - Keep Desktop RPC and config shapes, cloud-config startup policy, canonical rollouts, and SEN's separate SQLite caches. Build the same four executables. The standalone exec-server no longer links app-server or Core.
-- Managed network proxy startup returns unsupported; its policy still round-trips through config. This does not disable sandboxing or authorize network access. Remove Guardian v2/v3 review runtime (including shadow review), not Guardian config, protocol, or context decoding. Keep Desktop user verification, the live legacy notify and cleanup hooks, and configured hook enforcement. Drop the unused hook-schema loader.
+- Managed network proxy runtime, standalone binary, and credential broker are removed; its policy config still round-trips cleanly. This does not disable sandboxing or authorize network access. Remove Guardian review runtime (`codex-core` guardian engine, `guardian-v2`/`v3`, and reviewer runtime pooling), keeping old Guardian configs, protocol shapes, and rollout readers. Do not start a reviewer or capture new Guardian context. Reject actions that require Guardian review; keep the normal user approval flow for other actions. Remove the disabled Claude-style `codex-hooks` execution engine and schema loader while keeping Desktop user verification, live top-level legacy `notify` (`legacy_notify.rs`), cleanup hooks, and hook config schemas. Remove `codex doctor` diagnostic checks (leaving a stub subcommand that fails cleanly), `codex-statsig`, `codex-analytics` delivery/reduction and TUI analytics dashboard, and unreachable/Windows-only crates (`codex-mermaid`, `codex-responses-api-proxy`, `codex-voice-host`, `codex-realtime-webrtc`, `codex-windows-sandbox-*`, `codex-mxc-sandbox`). Preserve `codex-web-search-extension`, `codex-bwrap`, and `codex-v8-poc`.
 - Execpolicy accepts declarative `prefix_rule(...)`, `network_rule(...)`, and `host_executable(...)` entries, not arbitrary Starlark programs. Keep PowerShell rule extraction on every platform for cross-platform approvals. Local OSS selection (`--oss`), workload identity, and the standalone TCP tunnel are unsupported.
 - TUI voice, Work Pets, and inline Mermaid rendering are removed; Mermaid remains readable as source. App-server realtime voice RPCs (`thread/realtime/*`) remain supported for Desktop voice chat. Audio inputs that remain supported use estimated durations. Theme switching retains the existing themes; syntax highlighting uses a smaller grammar set, with plain text for unsupported languages. Keep workspace delegation, `codex exec`, and `codex review`.
 - On Linux, TUI text copy uses OSC 52 with terminal clipboard support and available `wl-copy`, `xclip`, or `xsel` helpers. macOS retains native clipboard access. Linux uses file-backed login (`auth.json`), not the OS keyring. For privileged grants, select explicit file storage rather than relying on automatic fallback from a previous keyring identity.
@@ -297,16 +297,7 @@ If app behavior could change, verify the affected flow in the Codex app with the
 - Explicit history inspection and feedback export can read old logs without capture. Thread deletion removes historical diagnostics through existing-only, on-demand access. Never create missing files. Preserve local feedback ZIPs and consent boundaries. Builds without Sentry upload reject `feedback/upload` before collecting report data. Do not invent evidence.
 - Preserve direct errors/warnings, exit status, protocol events, saved conversation/tool history, subagent relationships, memory, and operational state. Keep detached-daemon startup/fatal stderr and Windows sandbox security-audit logs separate and active. Do not weaken security or change account usage.
 - Disable rollout-trace recording and replay; `debug trace-reduce` returns unsupported. Disable the built-in Statsig metrics exporter, including in optimized releases and on account reload. Keep its config spelling. Default `otel.metrics_exporter` to `none`. Preserve OTLP config spelling, but error on explicitly selected collectors in builds without OTLP. Without a configured exporter, opt-in `runtime_metrics` uses a manual reader with no timer or network exporter. Keep trace-context propagation. Do not scan session-storage sizes for unsolicited telemetry.
-- Standard releases omit Sentry upload, OTLP, and product analytics delivery and reduction. Debug builds retain opt-in local analytics capture without enabling delivery. Source builds can opt into the leaf Cargo features `codex-feedback/sentry-upload`, `codex-otel/otlp`, and `codex-analytics/analytics-export`; existing runtime permissions and config still apply. Verify disabled paths with focused real-binary scenarios, not broad upstream retesting.
-
-To build the CLI and code-mode helper with all three exporters:
-
-```sh
-just build-dev -p codex-feedback -p codex-otel -p codex-analytics \
-  --features codex-feedback/sentry-upload,codex-otel/otlp,codex-analytics/analytics-export
-```
-
-For inherited Bazel tests that exercise exporters, opt in with `--define=asm_telemetry_exporters=true`.
+- Sentry upload (`codex-feedback`), OTLP exporters (`codex-otel`), and product analytics delivery/reduction (`codex-analytics`, `codex-statsig`, TUI analytics dashboard) are removed from the codebase while preserving local feedback ZIP saving, in-process manual runtime metrics, and config/protocol schema compatibility. Verify disabled paths with focused real-binary scenarios, not broad upstream retesting.
 
 ### System1
 

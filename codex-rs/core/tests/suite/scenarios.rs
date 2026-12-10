@@ -129,9 +129,6 @@ mod restored_history_prewarm;
 #[path = "scenarios_retained_tool_outputs.rs"]
 mod retained_tool_outputs;
 
-#[path = "scenarios_encrypted_hooks.rs"]
-mod encrypted_hooks;
-
 #[path = "scenarios_exec_tools.rs"]
 mod exec_tools;
 #[path = "scenarios_incremental_tools.rs"]
@@ -150,9 +147,6 @@ mod catalog_approval_instructions;
 
 #[path = "scenarios_catalog_apps_instructions_tests.rs"]
 mod catalog_apps_instructions;
-
-#[path = "scenarios_managed_human_approval_tests.rs"]
-mod managed_human_approval;
 
 #[path = "scenarios_code_mode_all_tools_tests.rs"]
 mod code_mode_all_tools;
@@ -189,30 +183,6 @@ mod host_turn_admission;
 #[path = "scenarios_partial_answers.rs"]
 mod partial_answers;
 
-#[path = "scenarios_guardian_async_elastic.rs"]
-mod guardian_async_elastic;
-
-#[path = "scenarios_guardian_sender_context.rs"]
-mod guardian_sender_context;
-
-#[path = "scenarios_guardian_direct_review.rs"]
-pub(super) mod guardian_direct_review;
-
-#[path = "scenarios_guardian_direct_mcp.rs"]
-pub(super) mod guardian_direct_mcp;
-
-#[path = "scenarios_guardian_extra_policy.rs"]
-mod guardian_extra_policy;
-
-#[path = "scenarios_guardian_reconsideration.rs"]
-mod guardian_reconsideration;
-
-#[path = "scenarios_guardian_orchestrator_connector.rs"]
-mod guardian_orchestrator_connector;
-
-#[path = "scenarios_guardian_conversation_history_tests.rs"]
-mod guardian_conversation_history;
-
 #[path = "scenarios_indirect_namespace_prefixes.rs"]
 mod indirect_namespace_prefixes;
 
@@ -224,20 +194,6 @@ mod mcp_ema;
 
 #[path = "scenarios_mcp_sharing.rs"]
 mod mcp_sharing;
-
-#[path = "scenarios_guardian_agent_messages_tests.rs"]
-mod guardian_agent_messages;
-
-#[cfg(not(target_os = "windows"))]
-#[path = "scenarios_guardian_handoff.rs"]
-mod guardian_handoff;
-
-#[cfg(not(target_os = "windows"))]
-#[path = "scenarios_guardian_hosted.rs"]
-mod guardian_hosted;
-
-#[path = "scenarios_guardian_heartbeat.rs"]
-mod guardian_heartbeat;
 
 #[path = "scenarios_preparation.rs"]
 mod preparation;
@@ -672,95 +628,6 @@ async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
         &requests,
         &ContextSnapshotOptions::default().rewrite_known_segments(),
     ));
-    Ok(())
-}
-
-// The shared MCP scenario is compiled only on non-Windows hosts.
-#[cfg(not(target_os = "windows"))]
-#[test_case::test_case("PreToolUse"; "pre_tool_use")]
-#[test_case::test_case("PostToolUse"; "post_tool_use")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hook_failure_blocks_tool_execution(event: &'static str) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "requires a Windows test_stdio_server in the Wine-exec environment"
-    );
-    let requests =
-        super::hooks_mcp::failed_mcp_hook_scenario(event, "block", "unavailable-scanner").await?;
-    let (name, description) = if event == "PreToolUse" {
-        (
-            "hook_failure_blocks_tool_execution",
-            "A required PreToolUse check fails; onFailure:block rejects the tool call and reports the failure to the model.",
-        )
-    } else {
-        (
-            "hook_failure_blocks_tool_result",
-            "A required PostToolUse check fails; onFailure:block withholds the completed tool's result and reports the failure to the model.",
-        )
-    };
-    insta::assert_snapshot!(
-        name,
-        context_snapshot::format_request_history_snapshot(
-            description,
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-#[tokio::test]
-async fn hook_failure_blocks_completion_until_recovery() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = start_mock_server().await;
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_assistant_message("draft", "initial draft"),
-                ev_completed("resp-1"),
-            ]),
-            sse(vec![
-                ev_assistant_message("final", "reviewed draft"),
-                ev_completed("resp-2"),
-            ]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_pre_build_hook(|home| {
-            super::hooks::write_stop_hook(home, &["failed check"], Some("block"))
-                .expect("write failing stop hook");
-        })
-        .with_config(core_test_support::hooks::trust_discovered_hooks)
-        // Command hooks execute on the host and need a host-native working directory.
-        .build(&server)
-        .await?;
-    test.submit_turn("write a draft").await?;
-    let requests = responses.requests();
-    assert_eq!(requests.len(), 2);
-    let mut bodies = requests
-        .iter()
-        .map(core_test_support::responses::ResponsesRequest::body_json)
-        .collect::<Vec<_>>();
-    for body in &mut bodies {
-        // Normalize the hook run's temporary path before snapshot truncation and hashing.
-        body["input"] = serde_json::from_str(&body["input"].to_string().replace(
-            test.codex_home_path().to_string_lossy().as_ref(),
-            "<CODEX_HOME>",
-        ))?;
-    }
-    let entries = bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(
-        "hook_failure_blocks_completion_until_recovery",
-        context_snapshot::format_context_snapshot(
-            "A Stop hook fails once with onFailure:block; completion resumes only after a subsequent hook run succeeds.",
-            &entries,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 
@@ -2187,59 +2054,7 @@ async fn async_compaction_reuses_pending_work(
     let accounting =
         (outcome == PendingCompactionOutcome::Success).then(|| Arc::new(HostAccounting::default()));
     let mut builder = test_codex();
-    let observe_attempts = outcome == PendingCompactionOutcome::Success && !manual;
     let timeout = Duration::from_secs(/*secs*/ 20);
-    let post_started = Arc::new(tokio::sync::Notify::new());
-    let (release_post, wait_for_release) = std::sync::mpsc::channel();
-    let (record, recorded) = std::sync::mpsc::channel();
-    // The harness owns the loopback MCP server. Hook inputs and waits do not
-    // depend on a shell or filesystem shared with the tool environment.
-    let _hook_server = if observe_attempts {
-        let server = start_mock_server().await;
-        core_test_support::hooks::mount_hook_mcp(
-            &server,
-            "compaction-observer",
-            &["pre", "post"],
-            {
-                let started = Arc::clone(&post_started);
-                let release = std::sync::Mutex::new(wait_for_release);
-                move |params| {
-                    record.send(params.clone()).expect("record hook call");
-                    if observe_attempts
-                        && params["name"] == "post"
-                        && params["arguments"]["kind"] == "background_compaction"
-                    {
-                        started.notify_one();
-                        release
-                            .lock()
-                            .expect("post-hook gate")
-                            .recv_timeout(timeout)
-                            .expect("release background post-hook");
-                    }
-                    json!({"content": []})
-                }
-            },
-        )
-        .await;
-        let url = format!("{}/repl", server.uri());
-        builder = builder.with_pre_build_hook(move |home| {
-            let hook = |tool, input| json!([{"hooks": [{
-                "type": "mcp_tool", "server": "compaction-observer", "tool": tool, "input": input
-            }]}]);
-            let hooks = json!({
-                "PreModelRequest": hook("pre", json!({"kind": "${kind}", "request_id": "${request_id}"})),
-                "PostModelRequest": hook("post", json!({"kind": "${kind}", "request_id": "${request_id}", "response_id": "${response_id}", "token_usage": "${token_usage}"})),
-            });
-            let config = json!({"hooks": hooks, "mcp_servers": {"compaction-observer": {
-                "url": url, "environment_id": super::rmcp_client::remote_aware_environment_id()
-            }}});
-            std::fs::write(home.join("config.toml"), toml::to_string(&config).expect("serialize hook config"))
-                .expect("install compaction hooks");
-        });
-        Some(server)
-    } else {
-        None
-    };
     if let Some(accounting) = &accounting {
         let mut extensions = ExtensionRegistryBuilder::new();
         extensions.thread_lifecycle_contributor(accounting.clone());
@@ -2256,11 +2071,6 @@ async fn async_compaction_reuses_pending_work(
         },
         env,
         move |config| {
-            if observe_attempts {
-                config.response_process_mode =
-                    codex_config::config_toml::ResponseProcessMode::AfterCompleteResponse;
-                core_test_support::hooks::trust_discovered_hooks(config);
-            }
             if over_budget {
                 config.async_compaction_threshold_percent = 1;
                 config.model_auto_compact_token_limit = Some(5_000);
@@ -2341,29 +2151,6 @@ async fn async_compaction_reuses_pending_work(
     if has_background && let Some(release_background) = release_background {
         release_background.send(()).expect("release pending result");
     }
-    if observe_attempts {
-        tokio::time::timeout(timeout, post_started.notified()).await?;
-        // The collector bills a background terminal event before returning its
-        // candidate. A blocked post-hook must still hold that event.
-        let billed_while_held = accounting
-            .as_ref()
-            .expect("successful background attempt")
-            .reports
-            .lock()
-            .expect("usage reports")
-            .iter()
-            .any(|report| {
-                report
-                    .usage
-                    .as_ref()
-                    .is_some_and(|usage| usage.total_tokens == BACKGROUND_TOKENS)
-            });
-        release_post.send(()).expect("release the compaction hook");
-        assert!(
-            !billed_while_held,
-            "background usage reached the collector before its post-hook finished"
-        );
-    }
     let EventMsg::ItemStarted(started) = started else {
         unreachable!();
     };
@@ -2424,39 +2211,6 @@ async fn async_compaction_reuses_pending_work(
         assert_eq!(charged_turns, [&usage("seed").turn_id]);
     }
     let continuation = usage("continuation");
-    if observe_attempts {
-        let calls: Vec<_> = recorded.try_iter().collect();
-        let compactions = |tool: &str| {
-            calls
-                .iter()
-                .filter(|call| call["name"] == tool)
-                .map(|call| &call["arguments"])
-                .filter(|input| input["kind"] != "sampling")
-                .collect::<Vec<_>>()
-        };
-        let pre = compactions("pre");
-        let post = compactions("post");
-        assert_eq!(
-            (pre.len(), post.len()),
-            (1, 1),
-            "adopting the candidate must not run a second attempt"
-        );
-        let background_id = post[0]["request_id"]
-            .as_str()
-            .expect("background request ID");
-        assert_eq!(pre[0]["request_id"], background_id);
-        assert_eq!(pre[0]["kind"], "background_compaction");
-        assert_eq!(post[0]["kind"], pre[0]["kind"]);
-        assert_eq!(post[0]["response_id"], "background");
-        assert_eq!(post[0]["token_usage"]["total_tokens"], BACKGROUND_TOKENS);
-        let seed_id = calls
-            .iter()
-            .map(|call| &call["arguments"])
-            .find(|input| input["response_id"] == "seed")
-            .and_then(|input| input["request_id"].as_str())
-            .expect("ordinary seed request ID");
-        assert_ne!(seed_id, background_id);
-    }
     assert_eq!(
         (
             continuation.turn_token_usage.total_tokens,
@@ -2535,10 +2289,7 @@ async fn unshared_apps_catalog_across_turns() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn realtime_handoff_preserves_accepted_context() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let requests = super::realtime_conversation::realtime_handoff_history_scenario(
-        /*block_prompt*/ false,
-    )
-    .await?;
+    let requests = super::realtime_conversation::realtime_handoff_history_scenario().await?;
     insta::assert_snapshot!(
         "realtime_turn_input_accepted_context",
         context_snapshot::format_request_history_snapshot(

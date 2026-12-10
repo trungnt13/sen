@@ -75,7 +75,6 @@ codex-sandboxing = { workspace = true }
 codex-skills = { workspace = true }
 codex-skills-extension = { workspace = true }
 codex-state = { workspace = true }
-codex-statsig = { workspace = true }
 codex-terminal-detection = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-tool-call-id = { workspace = true }
@@ -143,11 +142,7 @@ url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4", "v5", "v7"] }
 which = { workspace = true }
 
-[target.'cfg(windows)'.dependencies]
-codex-windows-sandbox = { workspace = true }
-
 [dev-dependencies]
-codex-analytics = { workspace = true, features = ["analytics-export"] }
 codex-app-server = { workspace = true }
 codex-thread-context-ids-test-support = { workspace = true }
 codex-backend-client = { workspace = true }
@@ -160,14 +155,13 @@ codex-image-generation-extension = { workspace = true }
 codex-home = { workspace = true }
 codex-mcp-extension = { workspace = true }
 codex-message-board-mcp = { workspace = true }
-codex-otel = { workspace = true, features = ["otlp"] }
+codex-otel = { workspace = true }
 codex-protocol-test-support = { workspace = true }
 codex-test-binary-support = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
 codex-utils-redacted-string = { workspace = true }
 codex-utils-rustls-provider = { workspace = true }
 codex-web-search-extension = { workspace = true }
-codex-windows-sandbox-test-support = { workspace = true }
 core_test_support = { workspace = true }
 ctor = { workspace = true }
 insta = { workspace = true }

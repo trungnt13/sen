@@ -12,8 +12,6 @@ use codex_protocol::protocol::CONTEXT_WINDOW_CLOSE_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_OPEN_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_OPEN_TAG;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::HookEventName;
-use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ItemStartedEvent;
 use codex_protocol::protocol::Op;
@@ -24,7 +22,6 @@ use core_test_support::PathBufExt;
 use core_test_support::assert_regex_match;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
-use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -40,11 +37,9 @@ use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::local;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
-use core_test_support::wait_for_event_match;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
-use std::path::Path;
 use std::sync::Arc;
 use test_case::test_case;
 
@@ -117,38 +112,6 @@ fn tool_names(request: &ResponsesRequest) -> Vec<String> {
         .flatten()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_string))
         .collect()
-}
-
-fn python_hook_command(script_path: &Path) -> String {
-    format!("python3 \"{}\"", script_path.display())
-}
-
-fn write_token_budget_compact_hooks(home: &Path) {
-    let script_path = home.join("token_budget_compact_hook.py");
-    std::fs::write(
-        &script_path,
-        "import json\nimport sys\njson.load(sys.stdin)\n",
-    )
-    .expect("write compact hook script");
-    let hooks = json!({
-        "hooks": {
-            "PreCompact": [{
-                "matcher": "manual",
-                "hooks": [{
-                    "type": "command",
-                    "command": python_hook_command(&script_path),
-                }]
-            }],
-            "PostCompact": [{
-                "matcher": "manual",
-                "hooks": [{
-                    "type": "command",
-                    "command": python_hook_command(&script_path),
-                }]
-            }]
-        }
-    });
-    std::fs::write(home.join("hooks.json"), hooks.to_string()).expect("write hooks.json");
 }
 
 async fn assert_context_compaction_item_lifecycle(codex: &std::sync::Arc<codex_core::CodexThread>) {
@@ -753,56 +716,6 @@ async fn token_budget_context_uses_new_window_after_compaction(
         requests[2].body_contains_text("after compact"),
         "follow-up should still include the new turn input"
     );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_compaction_runs_compact_hooks() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    mount_sse_once(&server, compacted_response()).await;
-    let test = test_codex()
-        .with_pre_build_hook(write_token_budget_compact_hooks)
-        .with_config(|config| {
-            config.model_context_window = Some(CONFIGURED_CONTEXT_WINDOW);
-            config
-                .features
-                .enable(Feature::TokenBudget)
-                .expect("test config should allow token budget");
-            trust_discovered_hooks(config);
-        })
-        .build(&server)
-        .await?;
-
-    test.codex.submit(Op::Compact).await?;
-
-    let pre_compact = wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::HookCompleted(completed)
-            if completed.run.event_name == HookEventName::PreCompact =>
-        {
-            Some(completed.clone())
-        }
-        _ => None,
-    })
-    .await;
-    assert_eq!(pre_compact.run.status, HookRunStatus::Completed);
-
-    let post_compact = wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::HookCompleted(completed)
-            if completed.run.event_name == HookEventName::PostCompact =>
-        {
-            Some(completed.clone())
-        }
-        _ => None,
-    })
-    .await;
-    assert_eq!(post_compact.run.status, HookRunStatus::Completed);
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
 
     Ok(())
 }

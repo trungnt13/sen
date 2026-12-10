@@ -86,7 +86,6 @@ rustix = { workspace = true, features = ["fs", "process"] }
 tempfile = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-codex-mxc-sandbox = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -97,13 +96,12 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-codex-otel = { workspace = true, features = ["otlp"] }
+codex-otel = { workspace = true }
 h2 = "0.4.19"
 anyhow = { workspace = true }
 codex-exec-server-test-support = { workspace = true }
 codex-test-binary-support = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
-codex-windows-sandbox-test-support = { workspace = true }
 ctor = { workspace = true }
 http = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }

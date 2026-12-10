@@ -1,7 +1,6 @@
 //! Owns Guardian approval-request data, classification, and assessment/reporting mappings.
 //! Request debug output excludes action arguments, which may contain credentials.
 
-use codex_analytics::GuardianReviewedAction;
 use codex_protocol::approvals::GuardianAssessmentAction;
 use codex_protocol::approvals::GuardianCommandSource;
 use codex_protocol::approvals::NetworkApprovalProtocol;
@@ -162,7 +161,7 @@ fn command_assessment_action(
 ) -> GuardianAssessmentAction {
     GuardianAssessmentAction::Command {
         source,
-        command: codex_shell_command::parse_command::shlex_join(command),
+        command: command.join(" "),
         cwd: cwd.clone(),
     }
 }
@@ -234,77 +233,3 @@ pub fn guardian_assessment_action(
         },
     })
 }
-
-pub fn guardian_reviewed_action(request: &GuardianApprovalRequest) -> GuardianReviewedAction {
-    match request {
-        GuardianApprovalRequest::NativeToolCall { .. } => GuardianReviewedAction::NativeToolCall {},
-        GuardianApprovalRequest::ExecCommand {
-            sandbox_permissions,
-            additional_permissions,
-            tty,
-            ..
-        } => GuardianReviewedAction::UnifiedExec {
-            sandbox_permissions: *sandbox_permissions,
-            additional_permissions: additional_permissions.as_ref().map(Into::into),
-            tty: *tty,
-        },
-        GuardianApprovalRequest::WriteStdin { tty, .. } => {
-            GuardianReviewedAction::WriteStdin { tty: *tty }
-        }
-        GuardianApprovalRequest::ApplyPatch { .. } => GuardianReviewedAction::ApplyPatch {},
-        GuardianApprovalRequest::NetworkAccess { protocol, port, .. } => {
-            GuardianReviewedAction::NetworkAccess {
-                protocol: *protocol,
-                port: *port,
-            }
-        }
-        GuardianApprovalRequest::McpToolCall {
-            server,
-            tool_name,
-            connector_id,
-            connector_name,
-            tool_title,
-            ..
-        } => GuardianReviewedAction::McpToolCall {
-            server: server.clone(),
-            tool_name: tool_name.clone(),
-            connector_id: connector_id.clone(),
-            connector_name: connector_name.clone(),
-            tool_title: tool_title.clone(),
-        },
-        GuardianApprovalRequest::RequestPermissions { .. } => {
-            GuardianReviewedAction::RequestPermissions {}
-        }
-    }
-}
-
-pub fn guardian_request_target_item_id(request: &GuardianApprovalRequest) -> Option<&str> {
-    match request {
-        GuardianApprovalRequest::ExecCommand { id, .. }
-        | GuardianApprovalRequest::WriteStdin { id, .. }
-        | GuardianApprovalRequest::ApplyPatch { id, .. }
-        | GuardianApprovalRequest::McpToolCall { id, .. }
-        | GuardianApprovalRequest::RequestPermissions { id, .. }
-        | GuardianApprovalRequest::NativeToolCall { id, .. } => Some(id),
-        GuardianApprovalRequest::NetworkAccess { .. } => None,
-    }
-}
-
-pub fn guardian_request_turn_id<'a>(
-    request: &'a GuardianApprovalRequest,
-    default_turn_id: &'a str,
-) -> &'a str {
-    match request {
-        GuardianApprovalRequest::NetworkAccess { turn_id, .. }
-        | GuardianApprovalRequest::RequestPermissions { turn_id, .. } => turn_id,
-        GuardianApprovalRequest::ExecCommand { .. }
-        | GuardianApprovalRequest::WriteStdin { .. }
-        | GuardianApprovalRequest::ApplyPatch { .. }
-        | GuardianApprovalRequest::McpToolCall { .. }
-        | GuardianApprovalRequest::NativeToolCall { .. } => default_turn_id,
-    }
-}
-
-#[cfg(test)]
-#[path = "approval_request_tests.rs"]
-mod tests;

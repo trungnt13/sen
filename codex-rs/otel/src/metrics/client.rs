@@ -7,8 +7,6 @@ use crate::metrics::Result;
 use crate::metrics::catalog_lookups::CatalogLookups;
 use crate::metrics::config::MetricsConfig;
 use crate::metrics::config::MetricsExporter;
-#[cfg(feature = "otlp")]
-use crate::metrics::config::with_periodic_reader;
 use crate::metrics::names::TURN_CRITICAL_PATH_COMPONENT_METRIC;
 use crate::metrics::names::TURN_CRITICAL_PATH_DURATION_METRIC;
 use crate::metrics::timer::Timer;
@@ -41,10 +39,6 @@ use std::sync::Mutex;
 use std::sync::Weak;
 use std::time::Duration;
 use tracing::debug;
-
-#[cfg(feature = "otlp")]
-#[path = "otlp.rs"]
-mod otlp;
 
 #[cfg(test)]
 #[path = "client_tests.rs"]
@@ -360,8 +354,6 @@ impl MetricsClient {
         }
 
         let MetricsConfig {
-            #[cfg(feature = "otlp")]
-            headers_helper,
             http_client_factory,
             environment,
             service_name,
@@ -405,15 +397,6 @@ impl MetricsClient {
         let meter_provider = match exporter {
             MetricsExporter::InMemory(attach_reader) => attach_reader(provider, export_interval),
             MetricsExporter::Otlp(OtelExporter::None | OtelExporter::Statsig) => provider,
-            #[cfg(feature = "otlp")]
-            MetricsExporter::Otlp(
-                exporter @ (OtelExporter::OtlpGrpc { .. } | OtelExporter::OtlpHttp { .. }),
-            ) => {
-                let exporter =
-                    otlp::metric_exporter::<E>(exporter, &http_client_factory, headers_helper)?;
-                with_periodic_reader(provider, exporter, export_interval)
-            }
-            #[cfg(not(feature = "otlp"))]
             MetricsExporter::Otlp(
                 OtelExporter::OtlpGrpc { .. } | OtelExporter::OtlpHttp { .. },
             ) => {

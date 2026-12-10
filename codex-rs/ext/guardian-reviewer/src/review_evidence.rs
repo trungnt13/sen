@@ -12,7 +12,7 @@ use std::sync::PoisonError;
 use codex_extension_api::ConversationHistorySnapshot;
 pub use codex_guardian_context::GuardianAuthorizationVersion;
 use codex_guardian_context::GuardianRootMessage;
-use codex_guardian_context::MAX_PREVIOUS_REVIEWS;
+const MAX_PREVIOUS_REVIEWS: usize = 8;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::GuardianAssessmentEvent;
 use serde_json::json;

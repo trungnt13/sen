@@ -1,34 +1,36 @@
 use super::*;
 use codex_network_proxy::BlockedRequest;
-use codex_network_proxy::NetworkDecisionSource;
 use codex_protocol::approvals::NetworkPolicyAmendment;
 use codex_protocol::approvals::NetworkPolicyRuleAction;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 
 #[test]
 fn network_approval_context_requires_ask_from_decider() {
-    let payload = NetworkPolicyDecisionPayload {
-        decision: NetworkPolicyDecision::Deny,
-        source: NetworkDecisionSource::Decider,
-        protocol: Some(NetworkApprovalProtocol::Https),
-        host: Some("example.com".to_string()),
-        reason: Some("not_allowed".to_string()),
-        port: Some(443),
-    };
+    let payload = serde_json::from_value(json!({
+        "decision": "deny",
+        "source": "decider",
+        "protocol": NetworkApprovalProtocol::Https,
+        "host": "example.com",
+        "reason": "not_allowed",
+        "port": 443,
+    }))
+    .expect("payload should deserialize");
 
     assert_eq!(network_approval_context_from_payload(&payload), None);
 }
 
 #[test]
 fn network_approval_context_maps_http_https_and_socks_protocols() {
-    let http_payload = NetworkPolicyDecisionPayload {
-        decision: NetworkPolicyDecision::Ask,
-        source: NetworkDecisionSource::Decider,
-        protocol: Some(NetworkApprovalProtocol::Http),
-        host: Some("example.com".to_string()),
-        reason: Some("not_allowed".to_string()),
-        port: Some(80),
-    };
+    let http_payload = serde_json::from_value(json!({
+        "decision": "ask",
+        "source": "decider",
+        "protocol": NetworkApprovalProtocol::Http,
+        "host": "example.com",
+        "reason": "not_allowed",
+        "port": 80,
+    }))
+    .expect("payload should deserialize");
     assert_eq!(
         network_approval_context_from_payload(&http_payload),
         Some(NetworkApprovalContext {
@@ -37,14 +39,15 @@ fn network_approval_context_maps_http_https_and_socks_protocols() {
         })
     );
 
-    let https_payload = NetworkPolicyDecisionPayload {
-        decision: NetworkPolicyDecision::Ask,
-        source: NetworkDecisionSource::Decider,
-        protocol: Some(NetworkApprovalProtocol::Https),
-        host: Some("example.com".to_string()),
-        reason: Some("not_allowed".to_string()),
-        port: Some(443),
-    };
+    let https_payload = serde_json::from_value(json!({
+        "decision": "ask",
+        "source": "decider",
+        "protocol": NetworkApprovalProtocol::Https,
+        "host": "example.com",
+        "reason": "not_allowed",
+        "port": 443,
+    }))
+    .expect("payload should deserialize");
     assert_eq!(
         network_approval_context_from_payload(&https_payload),
         Some(NetworkApprovalContext {
@@ -53,14 +56,15 @@ fn network_approval_context_maps_http_https_and_socks_protocols() {
         })
     );
 
-    let http_connect_payload = NetworkPolicyDecisionPayload {
-        decision: NetworkPolicyDecision::Ask,
-        source: NetworkDecisionSource::Decider,
-        protocol: Some(NetworkApprovalProtocol::Https),
-        host: Some("example.com".to_string()),
-        reason: Some("not_allowed".to_string()),
-        port: Some(443),
-    };
+    let http_connect_payload = serde_json::from_value(json!({
+        "decision": "ask",
+        "source": "decider",
+        "protocol": NetworkApprovalProtocol::Https,
+        "host": "example.com",
+        "reason": "not_allowed",
+        "port": 443,
+    }))
+    .expect("payload should deserialize");
     assert_eq!(
         network_approval_context_from_payload(&http_connect_payload),
         Some(NetworkApprovalContext {
@@ -69,14 +73,15 @@ fn network_approval_context_maps_http_https_and_socks_protocols() {
         })
     );
 
-    let socks5_tcp_payload = NetworkPolicyDecisionPayload {
-        decision: NetworkPolicyDecision::Ask,
-        source: NetworkDecisionSource::Decider,
-        protocol: Some(NetworkApprovalProtocol::Socks5Tcp),
-        host: Some("example.com".to_string()),
-        reason: Some("not_allowed".to_string()),
-        port: Some(443),
-    };
+    let socks5_tcp_payload = serde_json::from_value(json!({
+        "decision": "ask",
+        "source": "decider",
+        "protocol": NetworkApprovalProtocol::Socks5Tcp,
+        "host": "example.com",
+        "reason": "not_allowed",
+        "port": 443,
+    }))
+    .expect("payload should deserialize");
     assert_eq!(
         network_approval_context_from_payload(&socks5_tcp_payload),
         Some(NetworkApprovalContext {
@@ -85,14 +90,15 @@ fn network_approval_context_maps_http_https_and_socks_protocols() {
         })
     );
 
-    let socks5_udp_payload = NetworkPolicyDecisionPayload {
-        decision: NetworkPolicyDecision::Ask,
-        source: NetworkDecisionSource::Decider,
-        protocol: Some(NetworkApprovalProtocol::Socks5Udp),
-        host: Some("example.com".to_string()),
-        reason: Some("not_allowed".to_string()),
-        port: Some(443),
-    };
+    let socks5_udp_payload = serde_json::from_value(json!({
+        "decision": "ask",
+        "source": "decider",
+        "protocol": NetworkApprovalProtocol::Socks5Udp,
+        "host": "example.com",
+        "reason": "not_allowed",
+        "port": 443,
+    }))
+    .expect("payload should deserialize");
     assert_eq!(
         network_approval_context_from_payload(&socks5_udp_payload),
         Some(NetworkApprovalContext {

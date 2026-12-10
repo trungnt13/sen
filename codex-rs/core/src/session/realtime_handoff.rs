@@ -77,7 +77,6 @@ impl Session {
             return Err(std::io::Error::other("invalid realtime chunk input"));
         }
         state.history.prepare_item_sampling(&mut envelope);
-        let staged = state.history.stage_realtime_input(&mut envelope);
         let items = settings_event
             .into_iter()
             .map(RolloutItem::EventMsg)
@@ -98,7 +97,7 @@ impl Session {
         }
         state
             .history
-            .record_sealed_realtime_input(&envelope, staged, policy);
+            .record_annotated_items(std::slice::from_mut(&mut envelope), policy);
         guard.disarm();
         Ok(envelope)
     }
@@ -129,7 +128,6 @@ impl Session {
         // Reserve sequence and order without adding model-facing content. A failed
         // seal may leave a gap, but siblings cannot reuse an uncertain input's ID.
         state.history.prepare_item_sampling(&mut envelope);
-        let staged_retained_context = state.history.stage_realtime_input(&mut envelope);
         let live = self
             .live_thread_for_persistence("accept realtime handoff")
             .map_err(std::io::Error::other)?;
@@ -161,23 +159,10 @@ impl Session {
                 "realtime history recovery is required",
             ));
         }
-        // Fresh recording exposes the source only after capturing the review backup;
-        // a cached retry replays its already persisted provenance.
-        let fresh_source = if replay {
-            None
-        } else {
-            envelope
-                .metadata
-                .as_mut()
-                .and_then(|metadata| metadata.retained_source.take())
-        };
         state
             .history
-            .record_sealed_realtime_input(&envelope, staged_retained_context, policy);
+            .record_annotated_items(std::slice::from_mut(&mut envelope), policy);
         seal_guard.disarm();
-        if let Some(source) = fresh_source {
-            envelope.metadata.get_or_insert_default().retained_source = Some(source);
-        }
         Ok(envelope)
     }
 

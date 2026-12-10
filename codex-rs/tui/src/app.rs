@@ -620,9 +620,8 @@ pub(crate) struct App {
 
     conversation_frame: owned_transcript::ConversationFrame,
 
-    // Alternate-screen overlays: transcript, diff, and analytics.
+    // Alternate-screen overlays: transcript and diff.
     pub(crate) overlay: Option<Overlay>,
-    pub(crate) retained_analytics: Option<Box<crate::analytics::AnalyticsView>>,
     pending_thread_switch_resets: usize,
     pending_input_drain: Option<ThreadTransition>,
 

@@ -13,7 +13,6 @@ use crate::tools::handlers::request_user_input_spec::request_user_input_tool_des
 use crate::tools::handlers::request_user_input_spec::request_user_input_unavailable_message;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
-use codex_features::Feature;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::request_user_input::RequestUserInputArgs;
 use codex_tools::ToolName;
@@ -78,10 +77,8 @@ impl RequestUserInputHandler {
             is_blocking: mode == ModeKind::Plan,
             auto_resolution_ms: None,
         };
-        // Retain answers even while an older checkpoint needs compatibility review.
-        let verify = turn.config.features.enabled(Feature::GuardianApproval);
         let response = session
-            .prompt_user(turn.as_ref(), call_id.into(), args, verify)
+            .request_user_input(turn.as_ref(), call_id.into(), args)
             .await
             .ok_or_else(|| {
                 FunctionCallError::RespondToModel(format!(

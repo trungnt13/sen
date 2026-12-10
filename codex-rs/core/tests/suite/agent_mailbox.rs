@@ -10,7 +10,6 @@ use codex_extension_api::MessageLifecycleContributor;
 use codex_extension_api::MessageLifecycleInput;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::AgentStatus;
-use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TurnAbortReason;
@@ -317,13 +316,6 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = one_worker_slot(extensions)
-        .with_pre_build_hook(|home| {
-            let hooks = json!({"hooks": {"SubagentStop": [{"hooks": [
-                {"type": "command", "command": "echo {}"}
-            ]}]}});
-            std::fs::write(home.join("hooks.json"), hooks.to_string()).unwrap();
-        })
-        .with_config(core_test_support::hooks::trust_discovered_hooks)
         .build_with_auto_env(&server)
         .await?;
     let mut created = test.thread_manager.subscribe_thread_created();
@@ -429,21 +421,11 @@ async fn v3_message_wakes_require_a_slot_only_for_idle_workers() -> Result<()> {
     )
     .await;
     assert_eq!(send("send-active", "second", ACTIVE).await?, "");
-    let mut stops = 0;
-    let end = wait_for_event(&second, |event| {
-        if let EventMsg::HookCompleted(hook) = event
-            && hook.run.event_name == HookEventName::SubagentStop
-        {
-            stops += 1;
-        }
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
+    let end = wait_for_event(&second, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     assert!(
         matches!(&end, EventMsg::TurnComplete(done) if done.error.is_none()),
         "{end:?}"
     );
-    assert_eq!(stops, 1);
     ThreadIdle::wait(&second).await;
     assert_eq!(second.agent_status().await, AgentStatus::Completed(None));
     assert_eq!(

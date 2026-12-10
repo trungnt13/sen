@@ -4,7 +4,6 @@
 
 mod pending;
 
-use super::PendingUserInput;
 use super::Session;
 use super::Submission;
 use super::SubmissionOp;
@@ -41,7 +40,7 @@ pub(super) struct PendingRequestPermissions {
 #[derive(Clone, Default)]
 pub(crate) struct Prompts {
     pub(super) permissions: Arc<Pending<PendingRequestPermissions>>,
-    pub(super) questions: Arc<Pending<PendingUserInput>>,
+    pub(super) questions: Arc<Pending<oneshot::Sender<RequestUserInputResponse>>>,
 }
 
 impl Prompts {

@@ -66,6 +66,7 @@ pub(crate) const WORKSPACES_KEY: &str = "workspaces";
 // App-server clients can specify additional metadata in the `responsesapi_client_metadata` param
 // when submitting a turn, but they must not override fields owned by core.
 const RESERVED_METADATA_KEYS: &[&str] = &[
+    "parent_response_id",
     "guardian_credits_requested",
     "guardian_recorded_items",
     INSTALLATION_ID_KEY,

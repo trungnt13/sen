@@ -797,15 +797,6 @@ async fn handle_approved_mcp_tool_call(
             );
             let mut result = result?;
             observe_server_result(&prepared_call, &result);
-            crate::tools::record_confirmed_code_mode_send(
-                sess,
-                &turn_context.sub_id,
-                call_id,
-                source,
-                &prepared_call,
-                &tool_input,
-                &result,
-            );
             // Capture trusted server metadata before result callbacks or model-facing rewrites.
             elicitation_type = mcp_tool_call_auth_elicitation_type(&server, connector_id, &result);
             process_mcp_tool_result(

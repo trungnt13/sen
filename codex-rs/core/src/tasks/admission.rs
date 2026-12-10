@@ -128,7 +128,6 @@ impl Session {
             .extension_data
             .remove::<SubmittedAdditionalContext>();
         for item in recordable_inputs(
-            self,
             &model_info,
             &input,
             &pending_input,

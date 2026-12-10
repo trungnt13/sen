@@ -695,14 +695,6 @@ fn guardian_checkpoint_applies_additional_context_policy_after_resume(include: b
     features
         .set_enabled(Feature::GuardianIncludeAdditionalContext, !include)
         .unwrap();
-    let mut history = ContextManager::for_session(
-        /*root_capabilities_restricted*/ false,
-        &features,
-        features.enabled(Feature::GuardianReuseParentCompaction),
-        codex_guardian_context::ContextBudgeting::Fixed,
-        thread_context_ids(),
-        /*retention*/ None,
-    );
     let output = |value: &str| ResponseItem::FunctionCallOutput {
         id: None,
         call_id: None,
@@ -713,25 +705,19 @@ fn guardian_checkpoint_applies_additional_context_policy_after_resume(include: b
     };
     let additional_context = output("captured page");
     let ordinary_output = output("ordinary result");
-    history.record_annotated_items(
-        &mut [
-            ResponseItemEnvelope {
-                item: additional_context.clone().into(),
-                metadata: Some(CodexHarnessMetadata {
-                    additional_context_tool_output: true,
-                    ..Default::default()
-                }),
-            },
-            ResponseItemEnvelope::new(ordinary_output.clone()),
-        ],
-        TruncationPolicy::Tokens(10_000),
-    );
+    let saved = GuardianHistoryCheckpoint(vec![
+        ResponseItemEnvelope {
+            item: additional_context.clone().into(),
+            metadata: Some(CodexHarnessMetadata {
+                additional_context_tool_output: true,
+                ..Default::default()
+            }),
+        },
+        ResponseItemEnvelope::new(ordinary_output.clone()),
+    ]);
     let compacted = vec![ResponseItemEnvelope::new(ordinary_output.clone())];
-    history.replace_compacted(compacted.clone(), /*reviewer_compaction_hash*/ None);
-    let checkpoint: GuardianHistoryCheckpoint = serde_json::from_str(
-        &serde_json::to_string(&history.guardian_history_checkpoint().unwrap()).unwrap(),
-    )
-    .unwrap();
+    let checkpoint: GuardianHistoryCheckpoint =
+        serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
 
     features
         .set_enabled(Feature::GuardianIncludeAdditionalContext, include)
@@ -1491,47 +1477,6 @@ fn record_annotated_items_preserves_metadata_while_processing_item(
             TruncationPolicy::Tokens(expected_token_limit),
         ))
     );
-}
-
-#[test]
-fn realtime_input_stages_provenance_without_copying_model_history() {
-    let mut history = create_history_with_items(vec![user_msg("earlier input")]);
-    let original_items = Arc::clone(&history.items);
-    let original_retained = history.retained_context().clone();
-    let mut envelope = ResponseItemEnvelope::new(ResponseItem::Message {
-        status: None,
-        encrypted_content: None,
-        id: Some(ResponseItemId::with_suffix("msg", "realtime")),
-        role: "user".to_owned(),
-        content: vec![ContentItem::InputText {
-            text: "use the smaller logo".to_owned(),
-        }]
-        .into(),
-        phase: None,
-        internal_chat_message_metadata_passthrough: Some(InternalChatMessageMetadataPassthrough {
-            turn_id: Some("realtime-turn".to_owned()),
-            content_item_kinds: Some(vec![ContentItemKind("user.text".to_owned())]),
-            ..Default::default()
-        }),
-    });
-    history.prepare_item_sampling(&mut envelope);
-    let staged = history.stage_realtime_input(&mut envelope);
-    assert!(Arc::ptr_eq(&history.items, &original_items));
-    assert_eq!(history.retained_context(), &original_retained);
-    assert!(
-        envelope
-            .metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.retained_source.is_some())
-    );
-
-    // A failed seal can retry the exact cached envelope, including its source revision.
-    drop(staged);
-    let cached = envelope.clone();
-    let staged = history.stage_realtime_input(&mut envelope);
-    assert_eq!(envelope, cached);
-    history.record_sealed_realtime_input(&envelope, staged, TruncationPolicy::Tokens(10_000));
-    assert_eq!(history.annotated_items().last(), Some(&cached));
 }
 
 #[tokio::test]
@@ -2503,8 +2448,6 @@ fn oversized_direct_delivery_retains_its_incomplete_marker_across_replay() {
     .unwrap();
     call.set_id(Some(ResponseItemId::with_suffix("call", "question")));
     call.set_turn_id_if_missing("turn");
-    const RECORD_BYTES: usize = 512;
-    let original = "x".repeat(RECORD_BYTES);
     let expected = codex_history::RetainedUserMessage {
         turn_id: "turn".to_owned(),
         message_id: call.id().map(|id| id.as_str().to_owned()),
@@ -2513,14 +2456,7 @@ fn oversized_direct_delivery_retains_its_incomplete_marker_across_replay() {
         origin: codex_history::UserInputOrigin::User,
         phase: None,
     };
-    let retention = Some(MessageRetention {
-        thread_id: codex_protocol::ThreadId::new(),
-        policy: serde_json::from_value(serde_json::json!({"assistant_record_bytes": RECORD_BYTES}))
-            .unwrap(),
-    });
-    let new_history = || ContextManager::new(thread_context_ids(), retention);
-    let mut live = new_history();
-    let mut items = [
+    let items = [
         ResponseItemEnvelope {
             item: call.into(),
             metadata: Some(CodexHarnessMetadata {
@@ -2534,15 +2470,13 @@ fn oversized_direct_delivery_retains_its_incomplete_marker_across_replay() {
             }))
             .unwrap(),
             metadata: Some(CodexHarnessMetadata {
-                delivered_assistant_message: Some(original),
+                delivered_assistant_message_incomplete: true,
                 ..Default::default()
             }),
         },
     ];
-    const TEST_HISTORY_TOKENS: usize = 10_000;
-    live.record_annotated_items(&mut items, TruncationPolicy::Tokens(TEST_HISTORY_TOKENS));
     let saved = serde_json::to_vec(&items.map(codex_history::RolloutItem::ResponseItem)).unwrap();
-    let mut replayed = new_history();
+    let mut replayed = ContextManager::default();
     let replay_items = serde_json::from_slice::<Vec<codex_history::RolloutItem>>(&saved)
         .unwrap()
         .into_iter()
@@ -2553,31 +2487,29 @@ fn oversized_direct_delivery_retains_its_incomplete_marker_across_replay() {
         .collect();
     replayed.replace_annotated(replay_items);
     replayed.restore_retained_context(/*checkpoint*/ None);
-    for history in [live, replayed] {
-        let metadata = history.annotated_items()[1].metadata.as_ref().unwrap();
-        assert_eq!(
-            (
-                metadata.delivered_assistant_message.as_deref(),
-                metadata.delivered_assistant_message_incomplete
-            ),
-            (None, true)
-        );
-        assert!(history.retained_context().has_omitted_assistant_messages());
-        let mut entries = history.retained_context().ordered_entries();
-        let Some((order, codex_history::RetainedContextEntry::AssistantMessage(message))) =
-            entries.next()
-        else {
-            panic!("missing confirmed delivery");
-        };
-        assert_eq!(
-            (order, message),
-            (codex_history::RetainedContextOrder::Local(0), &expected)
-        );
-    }
+    let metadata = replayed.annotated_items()[1].metadata.as_ref().unwrap();
+    assert_eq!(
+        (
+            metadata.delivered_assistant_message.as_deref(),
+            metadata.delivered_assistant_message_incomplete
+        ),
+        (None, true)
+    );
+    assert!(replayed.retained_context().has_omitted_assistant_messages());
+    let mut entries = replayed.retained_context().ordered_entries();
+    let Some((order, codex_history::RetainedContextEntry::AssistantMessage(message))) =
+        entries.next()
+    else {
+        panic!("missing confirmed delivery");
+    };
+    assert_eq!(
+        (order, message),
+        (codex_history::RetainedContextOrder::Local(0), &expected)
+    );
 }
 
 #[test]
-fn rollback_removes_assistant_sources_recorded_ahead_of_queued_input() {
+fn rollback_removes_assistant_messages_recorded_ahead_of_queued_input() {
     let mut history = root_history();
     let original = user_msg("Staging only.");
     let mut items = [
@@ -2595,17 +2527,6 @@ fn rollback_removes_assistant_sources_recorded_ahead_of_queued_input() {
     history.record_annotated_items(&mut items, TruncationPolicy::Tokens(10_000));
     history.drop_last_n_user_turns(/*num_turns*/ 1);
     assert_eq!(raw_items(&history), vec![original]);
-    assert!(
-        !history
-            .retained_context()
-            .ordered_entries()
-            .any(|(_, entry)| {
-                matches!(
-                    entry,
-                    codex_history::RetainedContextEntry::AssistantMessage(_)
-                )
-            })
-    );
 }
 
 #[tokio::test]

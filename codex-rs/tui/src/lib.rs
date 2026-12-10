@@ -104,7 +104,6 @@ pub(crate) use worktree_startup::ManagedTuiWorktree;
 
 mod activation_key_guard;
 mod additional_dirs;
-mod analytics;
 mod app;
 mod app_backtrack;
 mod app_command;
@@ -2132,25 +2131,6 @@ async fn run_ratatui_app(
     }
     startup_draft.apply_settings(&local_settings, config.cwd.as_path());
 
-    let statsig = if matches!(app_server_target, AppServerTarget::Embedded) {
-        codex_statsig::StatsigRuntime::current()
-    } else if config.statsig_enabled() {
-        let identity = if matches!(app_server_target, AppServerTarget::Remote { .. }) {
-            // Remote workspace config skips local login requirements.
-            crate::legacy_core::config::StatsigHostIdentity::Installation
-        } else {
-            // Defer reloading credentials and policy after account changes in another process.
-            crate::legacy_core::config::StatsigHostIdentity::LocalAccount
-        };
-        let mut config = config.clone();
-        codex_app_server_client::EmbeddedNetworkPolicy::default().activate(&mut config);
-        config
-            .start_statsig(crate::legacy_core::config::StatsigSurface::Tui, identity)
-            .await
-    } else {
-        None
-    };
-
     let display = &local_settings.tui;
     // Count launches that reach final config resolution, regardless of screen policy.
     if config.analytics_enabled != Some(false)
@@ -2406,7 +2386,6 @@ async fn run_ratatui_app(
     .await;
 
     terminal_restore_guard.restore_silently();
-    codex_statsig::StatsigRuntime::finish(statsig).await;
     // Mark the end of the recorded session.
     session_log::log_session_end();
     // ignore error when collecting usage – report underlying error instead

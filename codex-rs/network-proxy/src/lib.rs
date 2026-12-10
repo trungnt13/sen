@@ -1,7 +1,7 @@
+#![allow(dead_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod attribution;
-mod authorization_path;
 mod aws_sigv4;
 mod certs;
 mod config;
@@ -41,7 +41,6 @@ pub use config::NetworkMode;
 pub use config::NetworkProxyConfig;
 pub use config::NetworkUnixSocketPermission;
 pub use config::NetworkUnixSocketPermissions;
-pub use config::StaticNetworkProxyConfig;
 pub use config::host_and_port_from_network_addr;
 pub use config::managed_proxy_ports;
 pub use credential_broker::CREDENTIAL_BROKER_ACTIVE_ENV_KEY;
