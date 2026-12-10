@@ -838,7 +838,7 @@ impl App {
                 .contains_key(provider)
         {
             // The server may have changed credentials under the same ID since the last chat.
-            // Without a current definition, this chat can only use turn-derived quota.
+            // A live thread can still override the provider returned by config/read.
             resume_config.model_providers.remove(provider);
             if let Ok(defaults) = crate::config_update::read_effective_config_with_optional_layers(
                 &app_server.request_handle(),

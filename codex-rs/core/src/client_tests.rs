@@ -1767,6 +1767,7 @@ async fn response_stream_records_last_model_feedback_ids() {
             generation_duration_ms: Some(2_000),
             reasoning_removals: None,
             end_turn: Some(true),
+            engine_timing: None,
         }),
     ]);
     let mut stream = super::map_response_events(
@@ -2735,6 +2736,7 @@ async fn intercepted_output_reaches_websocket_bookkeeping() -> anyhow::Result<()
             generation_duration_ms: None,
             reasoning_removals: None,
             end_turn: None,
+            engine_timing: None,
         }))
         .await?;
     drop(tx_event);

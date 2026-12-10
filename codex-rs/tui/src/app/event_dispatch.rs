@@ -8,6 +8,7 @@ use super::rate_limit_refresh::RateLimitRefreshOutcome;
 use super::session_lifecycle::FreshSessionStart;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
+use crate::app_event::RateLimitReadError;
 use crate::app_event::RecapTrigger;
 use crate::app_event::ThreadTitleDestination;
 use crate::app_server_session::ForkGoalContinuation;
@@ -18,7 +19,6 @@ use crate::app_server_session::turn_permissions_overrides;
 use crate::config_update::format_config_error;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::session_resume::cwds_differ;
-use crate::status::StatusAccountDisplay;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadStatus;
@@ -184,6 +184,7 @@ impl App {
                     | AppEvent::ManagedWorktreeCreated(_)
                     | AppEvent::AgentsOverviewWorktreeCreated(_)
                     | AppEvent::AgentsOverviewPinToggled { .. }
+                    | AppEvent::ThreadNameSaved { .. }
                     | AppEvent::ArchiveFinished { .. }
                     | AppEvent::OpenAgentsOverview
                     | AppEvent::ShowMoreAgentsOverview
@@ -2207,13 +2208,21 @@ impl App {
                 request_id,
                 origin,
                 hard_stop_generation,
+                source,
                 result,
             } => {
-                let accepted = match self.rate_limit_refresh_state.finish(
+                let target_matches = self.rate_limit_source().as_ref() == Some(&source);
+                // An explicit lack of usage support is authoritative, subject to the same
+                // ordering and thread checks as a successful spend read.
+                let authoritative = matches!(
+                    &result,
+                    Ok(_) | Err(RateLimitReadError::UsageUnavailable)
+                );
+                let apply = match self.rate_limit_refresh_state.finish(
                     request_id,
                     hard_stop_generation,
                     self.rate_limit_hard_stop_generation,
-                    if result.is_ok() {
+                    if target_matches && authoritative {
                         RateLimitReadStatus::Succeeded
                     } else {
                         RateLimitReadStatus::Failed
@@ -2227,22 +2236,27 @@ impl App {
                         false
                     }
                 };
+                let accepted = apply && result.is_ok();
                 match result {
                 Ok(response) => {
                     let rate_limit_reset_credits = response.rate_limit_reset_credits.clone();
-                    let snapshots = if accepted && self.chat_widget.uses_account_quota()
-                    {
-                        self.chat_widget.apply_usage_notice_read(request_id);
-                        self.chat_widget.update_backend_banner(&response);
-                        self.apply_backend_banner_fallback(app_server).await;
-                        let snapshots = app_server_rate_limit_snapshots(response);
-                        // The account can outlive the popup or chat that requested this read.
-                        for snapshot in &snapshots {
-                            self.chat_widget.observe_quota_plan(snapshot);
+                    let snapshots = match source {
+                        RateLimitSource::Provider { .. } if accepted => {
+                            self.chat_widget.on_provider_usage_read(&response.rate_limits);
+                            Vec::new()
                         }
-                        snapshots
-                    } else {
-                        Vec::new()
+                        RateLimitSource::Account if accepted => {
+                            self.chat_widget.apply_usage_notice_read(request_id);
+                            self.chat_widget.update_backend_banner(&response);
+                            self.apply_backend_banner_fallback(app_server).await;
+                            let snapshots = app_server_rate_limit_snapshots(response);
+                            // The account can outlive the popup or chat that requested this read.
+                            for snapshot in &snapshots {
+                                self.chat_widget.observe_quota_plan(snapshot);
+                            }
+                            snapshots
+                        }
+                        RateLimitSource::Account | RateLimitSource::Provider { .. } => Vec::new(),
                     };
                     match origin {
                         RateLimitRefreshOrigin::Recovery | RateLimitRefreshOrigin::Periodic => {
@@ -2301,7 +2315,15 @@ impl App {
                         }
                     }
                 }
-                Err(err) => {
+                Err(RateLimitReadError::UsageUnavailable) => {
+                    if apply && let RateLimitSource::Provider { thread_id, .. } = source {
+                        self.chat_widget.provider_usage_unavailable_for = Some(thread_id);
+                    }
+                    if let RateLimitRefreshOrigin::StatusCommand { request_id } = origin {
+                        self.chat_widget.finish_status_rate_limit_refresh(request_id, Vec::new());
+                    }
+                }
+                Err(RateLimitReadError::Failed(err)) => {
                     // A failed read is not authoritative recovery. Keep the last valid banner.
                     tracing::warn!("account/rateLimits/read failed during TUI refresh: {err}");
                     match origin {
@@ -2610,12 +2632,14 @@ impl App {
             AppEvent::FetchModels { request_id } => {
                 if self.chat_widget.model_popup_request_is_current(request_id) {
                     self.model_catalog = self.chat_widget.model_catalog();
-                    app_server.fetch_models(request_id, self.model_catalog.provider(), self.chat_widget.event_sender().clone());
+                    // Only a refresh blocking turn submission needs a bounded wait.
+                    let timeout = self.chat_widget.daybreak_refresh_pending.then_some(Duration::from_secs(/*secs*/ 5));
+                    app_server.fetch_models(request_id, self.model_catalog.provider(), timeout, self.chat_widget.event_sender().clone());
                 }
             }
             AppEvent::ModelsLoaded { request_id, result: Ok(models) }
                 if self.chat_widget.model_popup_request_is_current(request_id)
-                    && self.chat_widget.status_account_display() == Some(&StatusAccountDisplay::ApiKey) =>
+                    && self.chat_widget.daybreak_uses_api_key_auth() =>
             {
                 let checked = app_server.constrain_api_key_models(
                     self.chat_widget.config_ref(),
@@ -2637,6 +2661,12 @@ impl App {
                     _ => result,
                 };
                 self.chat_widget.on_models_loaded(request_id, result);
+                if !self.chat_widget.daybreak_refresh_pending
+                    && let Some((fork_id, prompt)) = self.chat_widget.pending_safety_rewrite.take()
+                    && self.active_thread_id() == Some(fork_id)
+                {
+                    super::safety_recourse::submit_rewrite(self, app_server, fork_id, prompt).await;
+                }
                 let catalog = self.chat_widget.model_catalog();
                 if !Arc::ptr_eq(&self.model_catalog, &catalog) {
                     self.model_catalog = catalog;
@@ -3263,7 +3293,7 @@ impl App {
             }
             AppEvent::OpenAgentsOverview => self.open_agents_overview(app_server),
             AppEvent::SearchAgentsOverview(id, limit) => {
-                self.search_agents_overview(app_server, id, limit);
+                self.search_agents_overview(tui.frame_requester(), app_server, id, limit);
             }
             AppEvent::AgentsOverviewSearchPage { id, backend_id, rows, cursor, ok } => {
                 self.apply_agents_overview_search_page(id, backend_id, rows, cursor, ok);
@@ -3372,24 +3402,11 @@ impl App {
                 }
             }
             AppEvent::RenameAgentsOverviewThread { thread_id, name } => {
-                self.cancel_thread_title_generation(thread_id);
-                let result = match self.forget_automatic_thread_title(thread_id) {
-                    Ok(()) => app_server.thread_set_name(thread_id, name.clone()).await,
-                    Err(error) => Err(error.into()),
-                };
-                match result {
-                    Ok(()) => {
-                        self.chat_widget.display_thread_name(thread_id, name);
-                    }
-                    Err(error) => {
-                        if let Ok(mut state) = self.agents_overview.view_state.lock() {
-                            state.set_rename_input(&name, &self.keymap);
-                            state.rename_target = Some(thread_id);
-                        }
-                        self.repaint_agents_overview();
-                        self.add_agents_overview_error(format!("Failed to rename task: {error}"));
-                    }
-                }
+                let selection = self.overview_selected_thread_id();
+                self.rename_thread(app_server, thread_id, name, RenameOrigin::Overview { selection });
+            }
+            AppEvent::ThreadNameSaved { key, saved } => {
+                self.finish_thread_rename(app_server, key, saved).await;
             }
             AppEvent::AutoRenameThread { thread_id } => {
                 Box::pin(self.autorename_thread(app_server, thread_id)).await;

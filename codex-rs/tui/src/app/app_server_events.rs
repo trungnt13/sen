@@ -75,9 +75,11 @@ impl App {
         app_server_client: &AppServerSession,
         event: AppServerEvent,
     ) {
-        self.threads
-            .observe_parked_event(app_server_client.backend_id(), &event)
-            .await;
+        let owner = app_server_client.backend_id();
+        if self.observe_rename(owner, &event).await {
+            return;
+        }
+        self.threads.observe_parked_event(owner, &event).await;
         match event {
             AppServerEvent::CloudInventoryChanged(lifecycle) => {
                 self.invalidate_cloud_inventory(app_server_client, lifecycle.as_deref());

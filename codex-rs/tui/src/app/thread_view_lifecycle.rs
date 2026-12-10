@@ -44,12 +44,9 @@ impl App {
             self.apply_session_account(&mut init, account);
         }
         let presented = preserve_screen.then(|| std::mem::take(&mut self.conversation_frame));
-        self.replace_chat_widget_for_provider(
+        self.replace_chat_widget_for_session(
             ChatWidget::new_with_app_event(init),
-            snapshot
-                .session
-                .as_ref()
-                .map(|session| session.model_provider_id.as_str()),
+            snapshot.session.as_ref(),
             Some(thread_id),
         );
         if let Some(frame) = presented {
@@ -155,17 +152,17 @@ impl App {
     /// This helper copies every known nickname/role from `AgentNavigationState` into the
     /// replacement widget so that replayed collab items render agent names immediately.
     pub(super) fn replace_chat_widget(&mut self, chat_widget: ChatWidget) {
-        self.replace_chat_widget_for_provider(
+        self.replace_chat_widget_for_session(
             chat_widget,
-            /*thread_provider*/ None,
+            /*session*/ None,
             self.active_thread_id(),
         );
     }
 
-    pub(super) fn replace_chat_widget_for_provider(
+    pub(super) fn replace_chat_widget_for_session(
         &mut self,
         chat_widget: ChatWidget,
-        thread_provider: Option<&str>,
+        session: Option<&ThreadSessionState>,
         thread_id: Option<ThreadId>,
     ) {
         self.conversation_frame = Default::default();
@@ -181,6 +178,7 @@ impl App {
         self.bind_thread_view(thread_id);
         let chat_widget = &mut self.thread_views.current_mut().chat_widget;
         chat_widget.inherit_view_transition_key_guard(&mut previous);
+        chat_widget.daybreak_refresh_pending = session.is_some() && previous.thread_id().is_some();
         chat_widget.fork_in_progress = previous.fork_in_progress;
         // Transfer the last-written terminal title to the replacement widget
         // so it knows what OSC title is currently displayed. Without this, the
@@ -208,14 +206,16 @@ impl App {
                 previous.windows_sandbox_elevated_setup_complete;
         }
         // Different providers can report identical account details.
-        let provider_changed = thread_provider.is_some_and(|provider| {
+        let provider_changed = session.is_some_and(|session| {
+            let provider = &session.model_provider_id;
             provider != previous.quota_provider_id()
                 || chat_widget.config_ref().model_providers.get(provider)
                     != previous.config_ref().model_providers.get(provider)
         });
+        let quota_changed = provider_changed || previous.provider_usage_changed(session);
         let lost_chatgpt_account =
             previous.has_chatgpt_account() && !chat_widget.has_chatgpt_account();
-        if provider_changed || lost_chatgpt_account {
+        if quota_changed || lost_chatgpt_account {
             self.rate_limit_hard_stop_generation =
                 self.rate_limit_hard_stop_generation.wrapping_add(1);
             self.rate_limit_refresh_state.invalidate_recovery();
@@ -225,8 +225,10 @@ impl App {
         if chat_widget.status_account_display() == previous.status_account_display()
             && chat_widget.has_chatgpt_account() == previous.has_chatgpt_account()
         {
-            if !provider_changed {
+            if !quota_changed {
                 chat_widget.inherit_backend_banner_state(&mut previous);
+            } else if !provider_changed {
+                chat_widget.inherit_provider_spend_warning(&mut previous);
             }
             chat_widget.inherit_security_setup(&mut previous);
         }

@@ -1838,9 +1838,9 @@ impl App {
             let account = app_server.read_thread_account(&started.session).await;
             self.apply_session_account(&mut init, account.unwrap_or_default());
         }
-        self.replace_chat_widget_for_provider(
+        self.replace_chat_widget_for_session(
             ChatWidget::new_with_app_event(init),
-            Some(&started.session.model_provider_id),
+            Some(&started.session),
             /*thread_id*/ None,
         );
         if matches!(

@@ -15,6 +15,7 @@ use crate::app_event::PermissionProfileSelection;
 use crate::app_event::PluginLocation;
 use crate::app_event::PluginRemoteSectionError;
 use crate::app_event::RateLimitRefreshOrigin;
+use crate::app_event::RateLimitSource;
 use crate::app_event::RunningTaskExitAction;
 use crate::app_event::ThreadTitleDestination;
 #[cfg(target_os = "windows")]
@@ -316,6 +317,8 @@ mod thread_goal_actions;
 mod thread_links;
 mod thread_open;
 use thread_open::ThreadOpenState;
+mod thread_rename;
+use thread_rename::RenameOrigin;
 mod thread_routing;
 mod thread_session_state;
 mod thread_settings;

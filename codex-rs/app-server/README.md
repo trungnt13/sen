@@ -85,6 +85,11 @@ Each entry contains `turnId`, a nullable `sourceItemId`, `firstSeenOrdinal`
 and a typed `record`. One item can produce several entries across pages.
 Use `thread/items/read` with the source item ID for details.
 
+A `fileEdits` record carries one patch's ordered paths and preceding command
+working directory. Only a file's last occurrence carries its net added and
+removed lines. Both counts are null for a full revert. Missing or ambiguous
+counts and records larger than their source require the original turn items.
+
 ## Listing records and continuing a summary
 
 Call `thread/metadata/list` with `threadId` to page through turns from newest
@@ -210,6 +215,40 @@ ignore irrelevant thread IDs or suppress the method with `optOutNotificationMeth
 Revisions are equality tokens, not clocks: never compare or merge them across
 threads or hosts. When concurrent responses disagree, refresh with `thread/read`.
 Refresh the list after reconnecting to recover changes missed while disconnected.
+
+# Deferred images (experimental)
+
+Clients with `experimentalApi` can set `deferImages: true` on
+`thread/items/list` or paginated `thread/turns/list` summaries. An `imageRef` can
+replace an inline `url` or `result`. Images stay inline on NFS.
+Omitting the flag or sending `false` keeps the usual inline response.
+File IDs, remote URLs and local paths stay unchanged.
+
+For example, a user image at content index 1 can appear as
+
+```json
+{
+  "type": "image",
+  "imageRef": {
+    "turnId": "T1",
+    "itemId": "I1",
+    "index": 1,
+    "width": 384,
+    "height": 256,
+    "sourceKey": "M1:0"
+  }
+}
+```
+
+Use `width` and `height`, when present, to reserve space for the image.
+The read `index` counts all content entries. For uploads, `sourceKey` combines
+`clientUserMessageId` and the zero-based image position, including file IDs,
+remote URLs and local images. Here `M1:0` identifies the first image in message
+`M1`. Generated images and messages without a client ID have a null key.
+
+On a cache miss, call `thread/images/read` with the thread ID, `turnId`, `itemId`,
+`index` and, when present, `sourceKey`. It returns the original `url` for an
+upload or `result` for a generated image (index 0).
 
 # Guardian circuit-breaker errors
 
@@ -753,6 +792,9 @@ The old `features.personality` flag is ignored.
 server's startup attempt, even when notifications arrive together. It is null
 when there is no new measurement, including for reused connections, `starting`
 and `cancelled`. Older servers omit the field.
+
+Remote control skips these notifications for the ChatGPT iOS and Android
+clients. They can still request `mcpServerStatus/list`.
 
 # MCP server status
 

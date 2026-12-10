@@ -169,6 +169,7 @@ impl ChatWidget {
         }
         self.dismiss_empty_state();
         if self.input_queue.rate_limit_recovery_pending
+            || (self.daybreak_refresh_pending && !self.turn_lifecycle.agent_turn_running)
             || self.pending_image_submission.is_some()
             || self.input_queue.thread_switch_pending
             || self.safety_recourse.is_some()

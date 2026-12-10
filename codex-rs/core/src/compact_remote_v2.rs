@@ -1705,6 +1705,7 @@ mod tests {
                 usage_metadata: None,
                 reasoning_removals: None,
                 end_turn: Some(true),
+                engine_timing: None,
             }),
             hook_output: crate::client_common::SamplingCharge {
                 hooks: codex_hooks::ModelRequestHookOutcome {
@@ -1785,6 +1786,7 @@ mod tests {
                 generation_duration_ms: None,
                 reasoning_removals: None,
                 end_turn: Some(true),
+                engine_timing: None,
             }),
         ]);
 

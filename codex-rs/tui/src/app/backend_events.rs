@@ -26,6 +26,9 @@ impl App {
             if event.backend_id != app_server.backend_id() {
                 return;
             }
+            if self.observe_rename(event.backend_id, &event.event).await {
+                return;
+            }
             self.threads
                 .observe_parked_event(event.backend_id, &event.event)
                 .await;
@@ -140,12 +143,15 @@ impl App {
                 }
                 if let ServerNotification::ThreadSettingsUpdated(settings) = notification
                     && self.backend_registry.owner(thread_id) == Some(event.backend_id)
-                    && self
+                {
+                    self.invalidate_search_starts(Some(event.backend_id));
+                    if self
                         .update_retained_blank_settings(thread_id, settings)
                         .await
-                    && let Some(input) = parked_inputs.get_mut(&thread_id)
-                {
-                    input.pending_thread_settings = Some(settings.clone());
+                        && let Some(input) = parked_inputs.get_mut(&thread_id)
+                    {
+                        input.pending_thread_settings = Some(settings.clone());
+                    }
                 }
                 if self.voice_owner_thread_id() == Some(thread_id) {
                     self.deliver_background_voice_notification(thread_id, notification);
@@ -173,6 +179,9 @@ impl App {
             return;
         }
         let owner = app_server.backend_id();
+        if lifecycle.is_none() {
+            self.invalidate_search_starts(Some(owner));
+        }
         let status_changed = matches!(lifecycle, Some(ServerNotification::ThreadStatusChanged(_)));
         if let Some(
             notification @ (ServerNotification::ThreadArchived(_)

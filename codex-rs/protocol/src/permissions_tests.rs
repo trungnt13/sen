@@ -1598,6 +1598,44 @@ fn root_deny_does_not_materialize_as_unreadable_root() {
 }
 
 #[test]
+fn explicit_readable_roots_are_available_under_full_disk_read() -> io::Result<()> {
+    let temp = TempDir::new()?;
+    let cwd = AbsolutePathBuf::from_absolute_path(canonicalize_preserving_symlinks(temp.path())?)?;
+    let docs = cwd.join("docs");
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        docs.clone().into(),
+        FileSystemAccessMode::Read,
+    ));
+
+    assert!(policy.get_readable_roots_with_cwd(&cwd).is_empty());
+    assert!(
+        policy
+            .get_configured_readable_roots_with_cwd(&cwd)
+            .contains(&docs)
+    );
+    Ok(())
+}
+
+#[test]
+fn root_deny_covers_windows_drives_but_not_the_reverse() {
+    let root = FileSystemPath::Special {
+        value: FileSystemSpecialPath::Root,
+    };
+    let drive = PathUri::parse("file:///C:/").expect("drive root");
+    let repo = drive.join("repo").expect("repo on drive");
+    assert!(!grants_root_write(&[
+        FileSystemSandboxEntry::new(drive.clone().into(), FileSystemAccessMode::Write),
+        FileSystemSandboxEntry::new(repo.into(), FileSystemAccessMode::Write),
+        FileSystemSandboxEntry::new(root.clone(), FileSystemAccessMode::Deny),
+    ]));
+    assert!(grants_root_write(&[
+        FileSystemSandboxEntry::new(root, FileSystemAccessMode::Write),
+        FileSystemSandboxEntry::new(drive.into(), FileSystemAccessMode::Deny),
+    ]));
+}
+
+#[test]
 fn duplicate_root_deny_prevents_full_disk_write_access() {
     let cwd = TempDir::new().expect("tempdir");
     let root = AbsolutePathBuf::from_absolute_path(cwd.path())

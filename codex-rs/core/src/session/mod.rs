@@ -331,6 +331,7 @@ use self::code_mode_warning::unsupported_code_mode_warning;
 use self::compaction_replacement::CompactedHistoryReplacement;
 pub(crate) use self::compaction_replacement::PrefixCompactionInstallation;
 pub(crate) use self::environment::ThreadEnvironmentDefaults;
+use self::handlers::StandaloneCompaction;
 #[cfg(test)]
 use self::handlers::submission_dispatch_span;
 use self::handlers::submission_loop;
@@ -3491,6 +3492,15 @@ impl Session {
         if !is_final(&status) {
             return;
         }
+        // A standalone compaction completes a turn without answering the parent.
+        if matches!(status, AgentStatus::Completed(_))
+            && turn_context
+                .extension_data
+                .get::<StandaloneCompaction>()
+                .is_some()
+        {
+            return;
+        }
 
         let outcome = AgentTurnOutcome {
             thread_id: self.thread_id,
@@ -5302,6 +5312,7 @@ impl Session {
                 // MCP refresh can be large; keep it off the sampling request's stack.
                 Box::pin(self.mcp_runtime_for_step(
                     turn_context.as_ref(),
+                    &settings.model_info.slug,
                     &selected_capability_roots,
                     captured_executor_discovery_v2,
                     required_servers,

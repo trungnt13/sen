@@ -169,7 +169,6 @@ async fn statusline_uses_the_startup_flag_until_restart() -> Result<()> {
     std::fs::write(&selected, "[features]\ntui_extensions_statusline = true\n")?;
     std::fs::write(&managed, "")?;
     let (mut server, started) = start_feature_server(home.path(), &selected, &managed).await?;
-    let thread = started.session.thread_id;
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
     let cwd = app.config.cwd.display().to_string();
     let read_flag = async |server: &AppServerSession| -> Result<bool> {
@@ -178,7 +177,7 @@ async fn statusline_uses_the_startup_flag_until_restart() -> Result<()> {
             cwd.clone(),
         )
         .await?;
-        Ok(statusline_enabled(&defaults.config))
+        Ok(statusline_enabled(Some(&defaults), &[]))
     };
     app.chat_widget.statusline_feature_enabled = read_flag(&server).await?;
     assert!(app.chat_widget.statusline_feature_enabled);
@@ -202,10 +201,7 @@ async fn statusline_uses_the_startup_flag_until_restart() -> Result<()> {
         .unwrap()
         .clone();
 
-    let key = Feature::TuiExtensionsStatusLine.key();
-    let (tx, rx) = oneshot::channel();
-    app.save_experimental_features(&server, thread, vec![(key.into(), false)], tx);
-    assert!(rx.await?.expect("server save").warning.is_none());
+    std::fs::write(&selected, "[features]\ntui_extensions_statusline = false\n")?;
     assert_eq!(
         app.chat_widget.selected_statusline_provider(),
         Some(&provider)

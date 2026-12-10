@@ -676,6 +676,38 @@ pub fn project_roots_glob_pattern(subpath: &Path) -> String {
     format!("{PROJECT_ROOTS_GLOB_PATTERN_PREFIX}{}", subpath.display())
 }
 
+/// A deny at the same root overrides a write. Child restrictions only narrow it.
+pub fn grants_root_write(entries: &[FileSystemSandboxEntry]) -> bool {
+    let denied = |path: &FileSystemPath| {
+        entries.iter().any(|other| {
+            // MXC expands a `:root` deny to every drive. A single drive deny
+            // cannot cancel a `:root` write on the remaining drives.
+            other.access == FileSystemAccessMode::Deny
+                && (path == &other.path
+                    || matches!(
+                        (path, &other.path),
+                        (FileSystemPath::Path { path }, FileSystemPath::Special { value: FileSystemSpecialPath::Root })
+                            if path.to_url().host_str().is_none()
+                    )
+                    || cfg!(unix)
+                        && file_system_paths_share_target(path, &other.path, PathConvention::Posix))
+        })
+    };
+    entries.iter().any(|entry| {
+        if !entry.access.can_write() {
+            return false;
+        }
+        let is_root = match &entry.path {
+            FileSystemPath::Special { value } => *value == FileSystemSpecialPath::Root,
+            FileSystemPath::Path { path } => {
+                special_path_matches_path_uri(&FileSystemSpecialPath::Root, path)
+            }
+            FileSystemPath::GlobPattern { .. } => false,
+        };
+        is_root && !denied(&entry.path)
+    })
+}
+
 pub(crate) fn has_workspace_root_rules(entries: &[FileSystemSandboxEntry]) -> bool {
     entries.iter().any(|entry| match &entry.path {
         FileSystemPath::Special { value } => {
@@ -1113,13 +1145,14 @@ impl FileSystemSandboxPolicy {
     }
 
     /// Checks executor-owned paths lexically and denies reads when a deny glob is malformed.
-    pub fn read_path_matcher(
-        &self,
-        context: &FileSystemSandboxPolicyContext<'_>,
-    ) -> impl Fn(&PathUri) -> bool {
+    pub fn read_path_matcher<'a>(
+        &'a self,
+        context: &'a FileSystemSandboxPolicyContext<'a>,
+    ) -> impl Fn(&PathUri) -> bool + 'a {
+        let access = PathAccessMatcher::new(Cow::Borrowed(self), *context);
         read_check(
             ReadDenyMatcher::from_context(self, context),
-            move |path| self.can_read_path(path, context),
+            move |path| access.resolve_access(path).can_read(),
             move |matcher, path| matcher.is_read_denied_uri(path, context),
         )
     }
@@ -1460,11 +1493,17 @@ impl FileSystemSandboxPolicy {
             .is_ok_and(|other| signature == other)
     }
 
-    /// Returns the explicit readable roots resolved against the provided cwd.
+    /// Returns the readable roots to allow individually when reads are restricted.
     pub fn get_readable_roots_with_cwd(&self, cwd: &Path) -> Vec<AbsolutePathBuf> {
         if self.has_full_disk_read_access() {
             return Vec::new();
         }
+        self.get_configured_readable_roots_with_cwd(cwd)
+    }
+
+    /// Includes configured paths even under full-disk read. The Windows sandbox
+    /// account may still need filesystem permissions on these paths.
+    pub fn get_configured_readable_roots_with_cwd(&self, cwd: &Path) -> Vec<AbsolutePathBuf> {
         let Some(local_context) = LocalPolicyContext::new(cwd) else {
             return Vec::new();
         };

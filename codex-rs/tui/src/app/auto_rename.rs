@@ -98,6 +98,13 @@ impl App {
             return None;
         };
         let thread_id = self.active_thread_id()?;
+        if self
+            .threads
+            .renames
+            .contains_key(&self.thread_view_key(thread_id))
+        {
+            return None;
+        }
         if settings.auto_update
             && let ServerNotification::ItemCompleted(item) = notification.as_ref()
             && (self.chat_widget.thread_name().is_none()
