@@ -8,7 +8,6 @@ use codex_protocol::protocol::MultiAgentVersion;
 
 const DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT: &str = r#"You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 
-Before using `spawn_agent` to create a new worker, use `list_agents` and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task.
 Child agents can also spawn their own sub-agents.
 
 You can decide how much context you want to propagate to your sub-agents with the `fork_turns` parameter.
@@ -16,8 +15,6 @@ You can decide how much context you want to propagate to your sub-agents with th
 const DEFAULT_MULTI_AGENT_V2_SUBAGENT_USAGE_HINT_TEXT: &str = r#"You are an agent in a team of agents collaborating to complete a task.
 
 You can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.
-
-Before using `spawn_agent` to create a new worker, use `list_agents` and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task.
 
 When you provide a response in the final channel, that content is immediately delivered back to your parent agent.
 "#;

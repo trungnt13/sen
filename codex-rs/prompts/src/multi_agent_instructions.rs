@@ -12,7 +12,9 @@ const DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT: &str =
     "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
 const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Use `spawn_agent` to start workers, `list_agents` to check their status, `wait_agent` (when enabled) to wait for updates, and `interrupt_agent` to interrupt a running turn. These tools do not require direct messaging.
 
-Use `followup_task` to assign more work to an existing child. If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
+Before using `spawn_agent` to create a new worker, use `list_agents` and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task.
+
+If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
 
 In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime exposes a tool as direct-only, use its listed direct entry point. Do not assume a fixed namespace.
 
