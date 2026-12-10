@@ -118,10 +118,15 @@ impl From<&ChatWidget> for Usage {
             context: Context {
                 context_window_size,
                 used_tokens: chat.token_info.as_ref().and_then(|info| {
+                    let input = info.last_token_usage.input_tokens;
                     if agy {
-                        let input = info.last_token_usage.input_tokens;
                         (input > 0 && context_window_size.is_some_and(|window| window > 0))
                             .then_some(input)
+                    } else if matches!(
+                        NativeRuntime::for_model(chat.current_model()),
+                        Some((NativeRuntime::CursorAgent, _))
+                    ) {
+                        (input > 0).then_some(input)
                     } else {
                         Some(info.last_token_usage.tokens_in_context_window())
                     }

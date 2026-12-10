@@ -253,8 +253,7 @@ async fn complete_cursor_thinking(
         .await;
 }
 
-pub(super) fn reported_usage(result: &Value) -> Option<TokenUsage> {
-    let usage = &result["usage"];
+pub(super) fn reported_usage(usage: &Value) -> Option<TokenUsage> {
     let count = |field: &str| usage[field].as_i64().filter(|count| *count >= 0);
     let input_tokens = count("inputTokens")?;
     let output_tokens = count("outputTokens")?;
