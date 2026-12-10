@@ -2312,7 +2312,9 @@ impl Session {
 
                 // Seed usage info from the recorded rollout so UIs can show token counts
                 // immediately on resume/fork.
-                if let Some(info) = Self::last_token_info_from_rollout(&rollout_items, curr) {
+                if let Some(info) =
+                    Self::last_token_info_from_rollout(&rollout_items, &turn_context)
+                {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
@@ -2358,10 +2360,9 @@ impl Session {
 
                 // Seed usage info from the recorded rollout so UIs can show token counts
                 // immediately on resume/fork.
-                if let Some(info) = Self::last_token_info_from_rollout(
-                    &rollout_items,
-                    &turn_context.model_info().slug,
-                ) {
+                if let Some(info) =
+                    Self::last_token_info_from_rollout(&rollout_items, &turn_context)
+                {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
@@ -2609,7 +2610,7 @@ impl Session {
 
     fn last_token_info_from_rollout(
         rollout_items: &[RolloutItem],
-        model: &str,
+        turn_context: &TurnContext,
     ) -> Option<TokenUsageInfo> {
         let mut items = rollout_items.iter().rev();
         let mut info = items.find_map(|item| match item {
@@ -2619,19 +2620,23 @@ impl Session {
             } => ev.info.clone(),
             _ => None,
         })?;
-        if matches!(
-            NativeRuntime::for_model(model),
-            Some((NativeRuntime::Agy, _))
-        ) && (info.model_context_window.is_none_or(|window| window <= 0)
-            || items.find_map(|item| match item {
-                RolloutItem::TurnContext(context) => Some(context.model.as_str()),
-                _ => None,
-            }) != Some(model))
+        let model = turn_context.model_info().slug.as_str();
+        if let Some((runtime @ (NativeRuntime::Agy | NativeRuntime::CursorAgent), _)) =
+            NativeRuntime::for_model(model)
         {
-            // Older Antigravity rollouts saved spending deltas as latest-request usage.
-            info.last_token_usage = TokenUsage::default();
-            info.last_usage_includes_reasoning = None;
-            info.model_context_window = None;
+            if info.model_context_window.is_none_or(|window| window <= 0)
+                || items.find_map(|item| match item {
+                    RolloutItem::TurnContext(context) => Some(context.model.as_str()),
+                    _ => None,
+                }) != Some(model)
+            {
+                // Windowless native snapshots may contain older spending counters, not a request sample.
+                info.last_token_usage = TokenUsage::default();
+                info.last_usage_includes_reasoning = None;
+                info.model_context_window = None;
+            } else if runtime == NativeRuntime::CursorAgent {
+                info.model_context_window = turn_context.cursor_status_context_window();
+            }
         }
         Some(info)
     }

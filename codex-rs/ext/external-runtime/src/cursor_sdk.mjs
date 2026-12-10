@@ -562,6 +562,7 @@ async function prompt(frame, turn) {
     }
 
     let displayedText = false;
+    let lastRequestUsage;
     const run = await agent.send({ text: text.join("\n\n"), images }, {
       model: selection,
       local: { customTools },
@@ -576,9 +577,12 @@ async function prompt(frame, turn) {
           emit({ type: "thinking_end" });
         } else if (update.type === "tool-call-started") {
           emit({ type: "assistant_end" });
+        } else if (update.type === "model-call-completed") {
+          lastRequestUsage = update.usage;
         } else if (update.type === "turn-ended") {
           if (turn.steering) emit({ type: "steer_ack", outcome: "uncertain" });
-          turn.ended = { type: "result", status: "finished", finalizing: true, usage: update.usage, receivedMailBatches: turn.receivedMailBatches };
+          turn.ended = { type: "result", status: "finished", finalizing: true, usage: update.usage,
+            lastRequestUsage, receivedMailBatches: turn.receivedMailBatches };
           if (turn.run) emit({ ...turn.ended, uuid: turn.run.id });
         }
       },
@@ -590,7 +594,7 @@ async function prompt(frame, turn) {
     const result = await run.wait();
     if (!turn.ended && !displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
-      receivedMailBatches: turn.receivedMailBatches,
+      lastRequestUsage, receivedMailBatches: turn.receivedMailBatches,
       code: result.status === "error" ? errorCode(result.error) : undefined };
     if (durableSession && result.status === "finished") {
       try {

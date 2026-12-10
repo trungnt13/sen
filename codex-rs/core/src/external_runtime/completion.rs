@@ -210,8 +210,8 @@ pub(super) async fn record_native_spending_usage(
         ),
         RuntimeProcess::Cursor(_) => (
             result["uuid"].as_str(),
-            cursor::reported_usage(result),
-            TokenUsageContext::SpendingOnly,
+            cursor::reported_usage(&result["usage"]),
+            TokenUsageContext::AggregateSpending,
             "Cursor SDK did not report token usage for this response.",
         ),
         RuntimeProcess::Claude(_) => return Ok(()),
@@ -226,19 +226,22 @@ pub(super) async fn record_native_spending_usage(
             )
             .await;
     }
-    let result = record_spending_usage(session, turn, response_id, usage.as_ref(), context).await;
-    // Keep spending counters for the status line, but never treat them as context fill.
-    if matches!(&runtime.runtime, RuntimeProcess::Cursor(_))
-        && (usage.is_some() || session.token_usage_info().await.is_some())
-    {
-        session
-            .set_reported_context_usage(
-                usage.unwrap_or_default(),
-                /*model_context_window*/ None,
-            )
-            .await;
+    let budget_result =
+        record_spending_usage(session, turn, response_id, usage.as_ref(), context).await;
+    if matches!(&runtime.runtime, RuntimeProcess::Cursor(_)) {
+        let latest = cursor::reported_usage(&result["lastRequestUsage"]).filter(|usage| {
+            usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens
+        });
+        if latest.is_some() || session.token_usage_info().await.is_some() {
+            let window = latest
+                .as_ref()
+                .and_then(|_| turn.cursor_status_context_window());
+            session
+                .set_reported_context_usage(latest.unwrap_or_default(), window)
+                .await;
+        }
     }
-    result
+    budget_result
 }
 
 async fn record_spending_usage(

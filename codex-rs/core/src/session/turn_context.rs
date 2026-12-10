@@ -938,6 +938,17 @@ impl TurnContext {
         self.model_info().usable_context_window()
     }
 
+    /// Cursor owns its native context limit; the SEN window is only a display reference.
+    pub(crate) fn cursor_status_context_window(&self) -> Option<i64> {
+        let model = self.model_info();
+        let window = if model.origin == ModelOrigin::Synthetic {
+            self.config.model_context_window
+        } else {
+            model.resolved_context_window()
+        };
+        window.filter(|window| *window > 0)
+    }
+
     pub(crate) fn apps_enabled(&self) -> bool {
         let uses_codex_backend = self
             .auth_manager

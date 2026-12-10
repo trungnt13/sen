@@ -56,6 +56,7 @@ const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
 
 #[derive(Debug, Clone)]
 struct StatusContextWindowData {
+    label: &'static str,
     percent_remaining: i64,
     tokens_in_context: i64,
     window: i64,
@@ -364,12 +365,20 @@ impl StatusReport {
             None => (&default_usage, config.model_context_window),
         };
         let context_window = context_window.map(|window| StatusContextWindowData {
+            label: if native_runtime == Some(NativeRuntime::CursorAgent) {
+                "SEN context reference"
+            } else {
+                "Context window"
+            },
             percent_remaining: context_window_remaining_percent(
                 context_usage,
                 window,
                 external_runtime,
             ),
-            tokens_in_context: if native_runtime == Some(NativeRuntime::Agy) {
+            tokens_in_context: if matches!(
+                native_runtime,
+                Some(NativeRuntime::Agy | NativeRuntime::CursorAgent)
+            ) {
                 context_usage.input_tokens
             } else {
                 context_usage.tokens_in_context_window()
@@ -438,20 +447,19 @@ impl StatusReport {
         ]
     }
 
-    fn context_window_spans(&self) -> Option<Vec<Span<'static>>> {
-        let context = self.token_usage.context_window.as_ref()?;
+    fn context_window_spans(context: &StatusContextWindowData) -> Vec<Span<'static>> {
         let percent = context.percent_remaining;
         let used_fmt = format_tokens_compact(context.tokens_in_context);
         let window_fmt = format_tokens_compact(context.window);
 
-        Some(vec![
+        vec![
             Span::from(format!("{percent}% left")),
             Span::from(" (").dim(),
             Span::from(used_fmt).dim(),
             Span::from(" used / ").dim(),
             Span::from(window_fmt).dim(),
             Span::from(")").dim(),
-        ])
+        ]
     }
 
     fn rate_limit_rows(
@@ -828,8 +836,8 @@ impl StatusReport {
             push_label(&mut labels, &mut seen, "Collaboration mode");
         }
         push_label(&mut labels, &mut seen, "Token usage");
-        if self.token_usage.context_window.is_some() {
-            push_label(&mut labels, &mut seen, "Context window");
+        if let Some(context) = &self.token_usage.context_window {
+            push_label(&mut labels, &mut seen, context.label);
         }
         self.collect_rate_limit_labels(&rate_limit_state, &mut seen, &mut labels);
         self.thread_usage.push_labels(&mut labels, &mut seen);
@@ -926,15 +934,16 @@ impl StatusReport {
             overview.push(formatter.row("Token usage", self.token_usage_spans()));
         }
 
-        if let Some(mut spans) = self.context_window_spans() {
+        if let Some(context) = &self.token_usage.context_window {
+            let mut spans = Self::context_window_spans(context);
             let value = spans.iter().map(|span| span.content.as_ref()).collect();
-            if tabbed && let Some(context) = &self.token_usage.context_window {
+            if tabbed {
                 let bar = render_status_limit_progress_bar(context.percent_remaining as f64);
                 if line_width(&Line::from(spans.clone())) + bar.chars().count() < value_width {
                     spans.insert(0, format!("{bar} ").into());
                 }
             }
-            overview.push(formatter.row_with_value("Context window", spans, value));
+            overview.push(formatter.row_with_value(context.label, spans, value));
         }
 
         overview.extend(self.rate_limit_rows(&rate_limit_state, available_width, &formatter));
