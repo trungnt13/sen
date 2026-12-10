@@ -53,7 +53,7 @@ const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const LOGS_DB_FILENAME: &str = "logs_2.sqlite";
 const GOALS_DB_FILENAME: &str = "goals_1.sqlite";
-const MEMORIES_DB_FILENAME: &str = "memories_1.sqlite";
+const MEMORIES_DB_FILENAME: &str = "memories_v2_1.sqlite";
 const QUEUE_DB_FILENAME: &str = "queue_1.sqlite";
 const STATE_DB_FILENAME: &str = "state_5.sqlite";
 // Fork-only transcript items and migrations must not enter the stock reader's cache.
@@ -121,20 +121,13 @@ const GOALS_DB: RuntimeDbSpec = RuntimeDbSpec {
 };
 
 const MEMORIES_DB: RuntimeDbSpec = RuntimeDbSpec {
-    label: "memories DB",
+    label: "memories v2 DB",
     filename: MEMORIES_DB_FILENAME,
     kind: DbKind::Memories,
     open_phase: "open_memories",
     migrate_phase: "migrate_memories",
     background_reclamation: false,
     recovery: RecoveryMode::BackupAndRebuild,
-};
-
-const MEMORIES_V2_DB: RuntimeDbSpec = RuntimeDbSpec {
-    label: "memories v2 DB",
-    filename: "memories_v2_1.sqlite",
-    background_reclamation: false,
-    ..MEMORIES_DB
 };
 
 const QUEUE_DB: RuntimeDbSpec = RuntimeDbSpec {
@@ -157,12 +150,11 @@ const THREAD_HISTORY_DB: RuntimeDbSpec = RuntimeDbSpec {
     recovery: RecoveryMode::Unavailable,
 };
 
-const RUNTIME_DBS: [RuntimeDbSpec; 7] = [
+const RUNTIME_DBS: [RuntimeDbSpec; 6] = [
     STATE_DB,
     LOGS_DB,
     GOALS_DB,
     MEMORIES_DB,
-    MEMORIES_V2_DB,
     QUEUE_DB,
     THREAD_HISTORY_DB,
 ];
@@ -324,10 +316,6 @@ impl SqliteConfig {
     /// Return the path to the memories database.
     pub fn memories_db_path(&self) -> PathBuf {
         MEMORIES_DB.path(self)
-    }
-
-    pub(crate) fn memories_v2_db_path(&self) -> PathBuf {
-        MEMORIES_V2_DB.path(self)
     }
 
     /// Return the path to the durable user-message queue database.

@@ -2,72 +2,72 @@
 source: tui/src/bottom_pane/memories_settings_view_tests.rs
 expression: "snapshots.join(\"\\n\\n\")"
 ---
-width=68
+width=60
 
-  Reset all memories?
-  This clears local memory files and rollout summaries for the
-  current Codex home.
-
-
-› Reset all memories  Delete local memory files and rollout
-                      summaries
-  Go back             Return to memory settings
+  Reset active memories?
+  This clears active memory files and state. Legacy memory
+  and saved chats remain.
 
 
-
-  enter select · esc back
-
-width=69
-
-  Reset all memories?
-  This clears local memory files and rollout summaries for the
-  current Codex home.
-
-
-› Reset all memories  Delete local memory files and rollout summaries
-  Go back             Return to memory settings
+› Reset active memories  Delete active memory files and
+                         state
+  Go back                Return to memory settings
 
 
 
   enter select · esc back
 
-width=70
+width=61
 
-  Reset all memories?
-  This clears local memory files and rollout summaries for the
-  current Codex home.
-
-
-› Reset all memories  Delete local memory files and rollout summaries
-  Go back             Return to memory settings
+  Reset active memories?
+  This clears active memory files and state. Legacy memory
+  and saved chats remain.
 
 
-
-  enter select · esc back
-
-width=71
-
-  Reset all memories?
-  This clears local memory files and rollout summaries for the
-  current Codex home.
-
-
-› Reset all memories  Delete local memory files and rollout summaries
-  Go back             Return to memory settings
+› Reset active memories  Delete active memory files and state
+  Go back                Return to memory settings
 
 
 
   enter select · esc back
 
-width=72
+width=62
 
-  Reset all memories?
-  This clears local memory files and rollout summaries for the current
-  Codex home.
+  Reset active memories?
+  This clears active memory files and state. Legacy memory
+  and saved chats remain.
 
 
-› Reset all memories  Delete local memory files and rollout summaries
-  Go back             Return to memory settings
+› Reset active memories  Delete active memory files and state
+  Go back                Return to memory settings
+
+
+
+  enter select · esc back
+
+width=63
+
+  Reset active memories?
+  This clears active memory files and state. Legacy memory
+  and saved chats remain.
+
+
+› Reset active memories  Delete active memory files and state
+  Go back                Return to memory settings
+
+
+
+  enter select · esc back
+
+width=64
+
+  Reset active memories?
+  This clears active memory files and state. Legacy memory and
+  saved chats remain.
+
+
+› Reset active memories  Delete active memory files and state
+  Go back                Return to memory settings
 
 
 

@@ -19,6 +19,7 @@ mod storage;
 pub mod workspace;
 mod workspace_lock;
 
+use codex_protocol::MEMORIES_DIRECTORY;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::path::Path;
 use std::path::PathBuf;
@@ -27,14 +28,8 @@ use std::path::PathBuf;
 const RETIRED_MEMORY_EXTENSION: &str = "extensions/ad_hoc";
 
 pub use control::clear_memory_roots_contents;
-pub use extensions::prune_old_extension_resources;
-pub use prompts::build_consolidation_prompt;
-pub use prompts::build_stage_one_input_message;
 pub use start::start_memories_startup_task;
-pub use storage::rebuild_raw_memories_file_from_memories;
-pub use storage::rollout_summary_file_stem;
-pub use storage::sync_rollout_summaries_from_memories;
-pub use workspace_lock::MemoryWorkspaceLock;
+use workspace_lock::MemoryWorkspaceLock;
 
 #[cfg(test)]
 mod startup_tests;
@@ -42,7 +37,6 @@ mod startup_tests;
 mod artifacts {
     pub(super) const EXTENSIONS_SUBDIR: &str = "extensions";
     pub(super) const ROLLOUT_SUMMARIES_SUBDIR: &str = "rollout_summaries";
-    pub(super) const RAW_MEMORIES_FILENAME: &str = "raw_memories.md";
 }
 
 mod extension_resources {
@@ -93,7 +87,7 @@ mod stage_one {
     pub(super) const PRUNE_BATCH_SIZE: usize = 200;
 
     /// Prompt used for phase 1 extraction.
-    pub(super) const PROMPT: &str = include_str!("../templates/memories/stage_one_system.md");
+    pub(super) const PROMPT: &str = include_str!("../templates/memories/stage_one_system_v2.md");
 
     /// Fallback stage-1 rollout truncation limit (tokens) when model metadata
     /// does not include a valid context window.
@@ -121,23 +115,19 @@ mod workspace_diff {
     pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
 }
 
-pub fn memory_root(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
-    codex_home.join("memories")
+fn memory_root(codex_home: &AbsolutePathBuf) -> AbsolutePathBuf {
+    codex_home.join(MEMORIES_DIRECTORY)
 }
 
-pub fn rollout_summaries_dir(root: &Path) -> PathBuf {
+fn rollout_summaries_dir(root: &Path) -> PathBuf {
     root.join(artifacts::ROLLOUT_SUMMARIES_SUBDIR)
 }
 
-pub fn memory_extensions_root(root: &Path) -> PathBuf {
+fn memory_extensions_root(root: &Path) -> PathBuf {
     root.join(artifacts::EXTENSIONS_SUBDIR)
 }
 
-pub fn raw_memories_file(root: &Path) -> PathBuf {
-    root.join(artifacts::RAW_MEMORIES_FILENAME)
-}
-
-pub async fn ensure_layout(root: &Path) -> std::io::Result<()> {
+async fn ensure_layout(root: &Path) -> std::io::Result<()> {
     tokio::fs::create_dir_all(root).await?;
     if tokio::fs::symlink_metadata(root)
         .await?

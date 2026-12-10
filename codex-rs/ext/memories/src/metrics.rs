@@ -35,12 +35,8 @@ pub(crate) fn scope_from_path(path: &str) -> &'static str {
 
     if path.is_empty() {
         "root"
-    } else if path == "MEMORY.md" {
-        "memory_md"
     } else if path == "memory_summary.md" {
         "memory_summary"
-    } else if path == "raw_memories.md" {
-        "raw_memories"
     } else if path == "rollout_summaries" || path.starts_with("rollout_summaries/") {
         "rollout_summaries"
     } else if path == "skills" || path.starts_with("skills/") {

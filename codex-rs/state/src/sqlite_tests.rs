@@ -522,7 +522,6 @@ async fn required_nfs_migration_preserves_runtime_data_and_backups_after_restart
     for kind in [
         AuxiliaryDbKind::Goals,
         AuxiliaryDbKind::Memories,
-        AuxiliaryDbKind::MemoriesV2,
         AuxiliaryDbKind::Queue,
     ] {
         let db = AuxiliaryDb::new(&original, kind);
@@ -575,7 +574,7 @@ async fn required_nfs_migration_preserves_runtime_data_and_backups_after_restart
     assert!(!crate::NfsDbMigration::needs_migration(&state_path).await?);
 
     // Simulate a crash after moving the original but before reinstalling a lazy database.
-    let lazy = sqlite.memories_v2_db_path();
+    let lazy = sqlite.memories_db_path();
     let name = lazy.file_name().unwrap().to_str().unwrap();
     std::fs::rename(
         &lazy,

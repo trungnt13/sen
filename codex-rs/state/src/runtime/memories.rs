@@ -31,7 +31,7 @@ const DEFAULT_RETRY_REMAINING: i64 = 3;
 /// Store for generated memory state and memory extraction/consolidation jobs.
 #[derive(Clone)]
 pub struct MemoryStore {
-    pub(super) db: Arc<AuxiliaryDb>,
+    db: Arc<AuxiliaryDb>,
     state_pool: Arc<SqlitePool>,
 }
 
@@ -40,20 +40,14 @@ impl MemoryStore {
         Self { db, state_pool }
     }
 
-    pub(crate) async fn close(&self) {
-        self.db.close().await;
+    /// Initialize memory storage before creating or modifying its workspace.
+    #[tracing::instrument(skip_all)]
+    pub async fn ensure_open(&self) -> anyhow::Result<()> {
+        self.db.open().await.map(|_| ())
     }
 
-    /// Deletes all persisted memory state in one transaction.
-    ///
-    /// This removes every `stage1_outputs` row and all `jobs` rows for the
-    /// stage-1 (`memory_stage1`) and phase-2 (`memory_consolidate_global`)
-    /// memory pipelines.
-    pub async fn clear_memory_data(&self) -> anyhow::Result<()> {
-        let Some(pool) = self.db.open_existing().await? else {
-            return Ok(());
-        };
-        clear_memory_data_in_pool(pool).await
+    pub(crate) async fn close(&self) {
+        self.db.close().await;
     }
 
     /// Record usage for cited stage-1 outputs.
@@ -365,7 +359,7 @@ WHERE kind = ? AND job_key = ?
     /// Lists the most recent non-empty stage-1 outputs for global consolidation.
     ///
     /// Query behavior:
-    /// - filters out rows where both `raw_memory` and `rollout_summary` are blank
+    /// - filters out rows with blank `rollout_summary`
     /// - hydrates thread `cwd`, `rollout_path`, and `git_branch` from the state DB
     /// - filters out missing or non-enabled threads
     /// - orders by `source_updated_at DESC, thread_id DESC`
@@ -386,12 +380,11 @@ WHERE kind = ? AND job_key = ?
 SELECT
     so.thread_id,
     so.source_updated_at,
-    so.raw_memory,
     so.rollout_summary,
     so.rollout_slug,
     so.generated_at
 FROM stage1_outputs AS so
-WHERE length(trim(so.raw_memory)) > 0 OR length(trim(so.rollout_summary)) > 0
+WHERE length(trim(so.rollout_summary)) > 0
 ORDER BY so.source_updated_at DESC, so.thread_id DESC
             "#,
         )
@@ -497,7 +490,7 @@ SELECT
     so.thread_id,
     so.source_updated_at
 FROM stage1_outputs AS so
-WHERE (length(trim(so.raw_memory)) > 0 OR length(trim(so.rollout_summary)) > 0)
+WHERE length(trim(so.rollout_summary)) > 0
   AND (
         (so.last_usage IS NOT NULL AND so.last_usage >= ?)
         OR (so.last_usage IS NULL AND so.source_updated_at >= ?)
@@ -547,7 +540,6 @@ LIMIT ? OFFSET ?
 SELECT
     so.thread_id,
     so.source_updated_at,
-    so.raw_memory,
     so.rollout_summary,
     so.rollout_slug,
     so.generated_at
@@ -901,7 +893,6 @@ WHERE kind = ? AND job_key = ?
         thread_id: ThreadId,
         ownership_token: &str,
         source_updated_at: i64,
-        raw_memory: &str,
         rollout_summary: &str,
         rollout_slug: Option<&str>,
     ) -> anyhow::Result<bool> {
@@ -935,6 +926,7 @@ WHERE kind = ? AND job_key = ?
             return Ok(false);
         }
 
+        // The shipped schema requires raw_memory on insert; V2 only uses the rollout summary.
         sqlx::query(
             r#"
 INSERT INTO stage1_outputs (
@@ -944,10 +936,9 @@ INSERT INTO stage1_outputs (
     rollout_summary,
     rollout_slug,
     generated_at
-) VALUES (?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, '', ?, ?, ?)
 ON CONFLICT(thread_id) DO UPDATE SET
     source_updated_at = excluded.source_updated_at,
-    raw_memory = excluded.raw_memory,
     rollout_summary = excluded.rollout_summary,
     rollout_slug = excluded.rollout_slug,
     generated_at = excluded.generated_at
@@ -956,7 +947,6 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
         )
         .bind(thread_id.as_str())
         .bind(source_updated_at)
-        .bind(raw_memory)
         .bind(rollout_summary)
         .bind(rollout_slug)
         .bind(now)
@@ -1465,7 +1455,35 @@ WHERE kind = ? AND job_key = ?
     Ok(rows_affected)
 }
 
-pub(super) async fn clear_memory_data_in_pool(pool: &SqlitePool) -> anyhow::Result<()> {
+impl StateRuntime {
+    /// Clear generated memory state without creating a database.
+    #[tracing::instrument(skip_all)]
+    pub async fn clear_all_memory_data(&self) -> anyhow::Result<()> {
+        if tokio::fs::try_exists(self.sqlite.memories_db_path()).await?
+            && let Some(pool) = self.memories.db.open_existing().await?
+        {
+            clear_memory_data_in_pool(pool).await?;
+        }
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub async fn clear_memory_data_in_sqlite_home(sqlite: &SqliteConfig) -> anyhow::Result<bool> {
+        // Cleanup must not create a database at a dangling symlink's target.
+        if !tokio::fs::try_exists(sqlite.memories_db_path()).await? {
+            return Ok(false);
+        }
+        let db = AuxiliaryDb::new(sqlite, AuxiliaryDbKind::Memories);
+        let Some(pool) = db.open_existing().await? else {
+            return Ok(false);
+        };
+        let result = clear_memory_data_in_pool(pool).await;
+        db.close().await;
+        result.map(|()| true)
+    }
+}
+
+async fn clear_memory_data_in_pool(pool: &SqlitePool) -> anyhow::Result<()> {
     let mut tx = pool.begin_immediate().await?;
     sqlx::query("UPDATE consolidation_progress SET max_thread_count = 0")
         .execute(&mut *tx)
@@ -1506,7 +1524,6 @@ fn stage1_output_from_row_and_thread(
         thread_id: thread.id,
         rollout_path: thread.rollout_path,
         source_updated_at,
-        raw_memory: row.try_get("raw_memory")?,
         rollout_summary: row.try_get("rollout_summary")?,
         rollout_slug: row.try_get("rollout_slug")?,
         cwd: thread.cwd,
@@ -1572,11 +1589,11 @@ ON CONFLICT(kind, job_key) DO UPDATE SET
 }
 
 #[cfg(test)]
-impl StateRuntime {
-    async fn clear_memory_data(&self) -> anyhow::Result<()> {
-        self.memories.clear_memory_data().await
-    }
+#[path = "memory_reset_tests.rs"]
+mod reset_tests;
 
+#[cfg(test)]
+impl StateRuntime {
     async fn record_stage1_output_usage(&self, thread_ids: &[ThreadId]) -> anyhow::Result<usize> {
         self.memories.record_stage1_output_usage(thread_ids).await
     }
@@ -1645,7 +1662,6 @@ impl StateRuntime {
         thread_id: ThreadId,
         ownership_token: &str,
         source_updated_at: i64,
-        raw_memory: &str,
         rollout_summary: &str,
         rollout_slug: Option<&str>,
     ) -> anyhow::Result<bool> {
@@ -1654,7 +1670,6 @@ impl StateRuntime {
                 thread_id,
                 ownership_token,
                 source_updated_at,
-                raw_memory,
                 rollout_summary,
                 rollout_slug,
             )
@@ -1829,7 +1844,6 @@ mod tests {
                     thread_id,
                     ownership_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw",
                     "sum",
                     /*rollout_slug*/ None,
                 )
@@ -2219,7 +2233,6 @@ mod tests {
                     up_to_date_thread_id,
                     up_to_date_token.as_str(),
                     up_to_date.updated_at.timestamp(),
-                    "raw",
                     "summary",
                     /*rollout_slug*/ None,
                 )
@@ -2419,7 +2432,6 @@ mod tests {
                     enabled_thread_id,
                     ownership_token.as_str(),
                     enabled.updated_at.timestamp(),
-                    "raw",
                     "summary",
                     /*rollout_slug*/ None,
                 )
@@ -2447,7 +2459,7 @@ mod tests {
             .expect("disable existing thread");
 
         runtime
-            .clear_memory_data()
+            .clear_all_memory_data()
             .await
             .expect("clear memory data");
 
@@ -2676,7 +2688,6 @@ WHERE kind = 'memory_stage1'
                         claim.thread.id,
                         claim.ownership_token.as_str(),
                         claim.thread.updated_at.timestamp(),
-                        "raw",
                         "summary",
                         /*rollout_slug*/ None,
                     )
@@ -2740,7 +2751,6 @@ WHERE kind = 'memory_stage1'
                     thread_id,
                     ownership_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw",
                     "sum",
                     /*rollout_slug*/ None,
                 )
@@ -2950,7 +2960,6 @@ WHERE kind = ? AND job_key = ?
                     thread_id,
                     first_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw",
                     "sum",
                     /*rollout_slug*/ None
                 )
@@ -3325,7 +3334,6 @@ WHERE kind = ? AND job_key = ?
                     thread_id_a,
                     ownership_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw memory a",
                     "summary a",
                     /*rollout_slug*/ None,
                 )
@@ -3354,7 +3362,6 @@ WHERE kind = ? AND job_key = ?
                     thread_id_b,
                     ownership_token.as_str(),
                     /*source_updated_at*/ 101,
-                    "raw memory b",
                     "summary b",
                     Some("rollout-b"),
                 )
@@ -3416,12 +3423,11 @@ WHERE kind = ? AND job_key = ?
         sqlx::query(
             r#"
 INSERT INTO stage1_outputs (thread_id, source_updated_at, raw_memory, rollout_summary, generated_at)
-VALUES (?, ?, ?, ?, ?)
+VALUES (?, ?, '', ?, ?)
             "#,
         )
         .bind(thread_id_non_empty.to_string())
         .bind(100_i64)
-        .bind("raw memory")
         .bind("summary")
         .bind(100_i64)
         .execute(memory_pool(&runtime).await)
@@ -3430,12 +3436,11 @@ VALUES (?, ?, ?, ?, ?)
         sqlx::query(
             r#"
 INSERT INTO stage1_outputs (thread_id, source_updated_at, raw_memory, rollout_summary, generated_at)
-VALUES (?, ?, ?, ?, ?)
+VALUES (?, ?, '', ?, ?)
             "#,
         )
         .bind(thread_id_empty.to_string())
         .bind(101_i64)
-        .bind("")
         .bind("")
         .bind(101_i64)
         .execute(memory_pool(&runtime).await)
@@ -3499,7 +3504,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         /*source_updated_at*/ 100,
-                        "raw memory",
                         "summary",
                         /*rollout_slug*/ None,
                     )
@@ -3576,7 +3580,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         updated_at,
-                        &format!("raw-{updated_at}"),
                         &format!("summary-{updated_at}"),
                         slug,
                     )
@@ -3685,7 +3688,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         updated_at,
-                        &format!("raw-{updated_at}"),
                         &format!("summary-{updated_at}"),
                         /*rollout_slug*/ None,
                     )
@@ -3776,7 +3778,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     ownership_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw",
                     "summary",
                     /*rollout_slug*/ None,
                 )
@@ -3868,7 +3869,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     ownership_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw",
                     "summary",
                     /*rollout_slug*/ None,
                 )
@@ -3966,7 +3966,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     first_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw-100",
                     "summary-100",
                     Some("rollout-100"),
                 )
@@ -4019,7 +4018,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     refreshed_token.as_str(),
                     /*source_updated_at*/ 101,
-                    "raw-101",
                     "summary-101",
                     Some("rollout-101"),
                 )
@@ -4105,7 +4103,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         updated_at,
-                        &format!("raw-{updated_at}"),
                         &format!("summary-{updated_at}"),
                         slug,
                     )
@@ -4171,7 +4168,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         updated_at,
-                        &format!("raw-{updated_at}"),
                         &format!("summary-{updated_at}"),
                         slug,
                     )
@@ -4234,7 +4230,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     initial_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw-100",
                     "summary-100",
                     Some("rollout-100"),
                 )
@@ -4287,7 +4282,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     refreshed_token.as_str(),
                     /*source_updated_at*/ 101,
-                    "raw-101",
                     "summary-101",
                     Some("rollout-101"),
                 )
@@ -4387,7 +4381,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     initial_token.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw-100",
                     "summary-100",
                     Some("rollout-100"),
                 )
@@ -4430,7 +4423,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_id,
                     refreshed_token.as_str(),
                     /*source_updated_at*/ 101,
-                    "raw-101",
                     "summary-101",
                     Some("rollout-101"),
                 )
@@ -4521,7 +4513,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_a,
                     token_a.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw a",
                     "sum a",
                     /*rollout_slug*/ None
                 )
@@ -4546,7 +4537,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_b,
                     token_b.as_str(),
                     /*source_updated_at*/ 101,
-                    "raw b",
                     "sum b",
                     /*rollout_slug*/ None
                 )
@@ -4651,7 +4641,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         source_updated_at,
-                        &format!("raw-{summary}"),
                         summary,
                         /*rollout_slug*/ None,
                     )
@@ -4750,7 +4739,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         source_updated_at,
-                        &format!("raw-{summary}"),
                         summary,
                         /*rollout_slug*/ None,
                     )
@@ -4846,7 +4834,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         source_updated_at,
-                        &format!("raw-{summary}"),
                         summary,
                         /*rollout_slug*/ None,
                     )
@@ -4958,7 +4945,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         source_updated_at,
-                        &format!("raw-{summary}"),
                         summary,
                         /*rollout_slug*/ None,
                     )
@@ -5082,7 +5068,6 @@ VALUES (?, ?, ?, ?, ?)
                         thread_id,
                         ownership_token.as_str(),
                         source_updated_at,
-                        &format!("raw-{summary}"),
                         summary,
                         /*rollout_slug*/ None,
                     )
@@ -5155,7 +5140,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_a,
                     token_a.as_str(),
                     /*source_updated_at*/ 100,
-                    "raw-a",
                     "summary-a",
                     /*rollout_slug*/ None,
                 )
@@ -5181,7 +5165,6 @@ VALUES (?, ?, ?, ?, ?)
                     thread_b,
                     token_b.as_str(),
                     /*source_updated_at*/ 101,
-                    "raw-b",
                     "summary-b",
                     /*rollout_slug*/ None,
                 )

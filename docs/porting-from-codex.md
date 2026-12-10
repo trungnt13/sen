@@ -567,9 +567,10 @@ Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` us
 
 ### Automatic memory
 
-- Keep automatic extraction, consolidation, and read tools. Do not expose ad-hoc note writing or inject instructions to save notes. Leave legacy note files on disk and exclude their directory from consolidation inputs. Do not rewrite saved chats or existing summaries to migrate this change.
+- Keep automatic extraction and consolidation in V2. Write `memories_v2/memory_summary.md`, but do not inject it or a memory developer block into agent prompts. Expose read-only memory tools by default when memory use is enabled; explicit `dedicated_tools = false` still opts out.
+- Do not expose ad-hoc note writing. Leave legacy notes on disk and exclude their directory from consolidation inputs. Ignore obsolete `[memories]` `version` and `dual_write` settings without migrating or deleting V1 files or rewriting saved chats. Explicit memory reset operates on the active V2 store.
 
-Optional `[memories] extract_reasoning_effort`/`consolidation_reasoning_effort` use the existing effort type for V1/V2. Defaults: `low`/`medium`, independent of parent. Keep models and other memory behavior.
+Optional `[memories] extract_reasoning_effort`/`consolidation_reasoning_effort` use the existing effort type. Defaults: `low`/`medium`, independent of parent. Keep models and other memory behavior.
 
 ### Compact Markdown links
 

@@ -335,25 +335,18 @@ pub struct ToolSuggestConfig {
     pub disabled_tools: Vec<ToolSuggestDisabledTool>,
 }
 
-pub use codex_protocol::MemoryVersion;
-
 /// Memories settings loaded from config.toml.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct MemoriesToml {
-    /// Selects the memory pipeline. Fresh profiles default to v2 when memories are enabled,
-    /// unless dual-write is explicitly disabled; existing v1 profiles default to v1.
-    pub version: Option<MemoryVersion>,
-    /// Generate both versions while v1 is selected; v2 runs alone after cutover.
-    pub dual_write: Option<bool>,
     /// When `true`, external context sources mark the thread `memory_mode` as `"polluted"`.
     #[serde(alias = "no_memories_if_mcp_or_web_search")]
     pub disable_on_external_context: Option<bool>,
     /// When `false`, newly created threads are stored with `memory_mode = "disabled"` in the state DB.
     pub generate_memories: Option<bool>,
-    /// When `false`, skip injecting memory usage instructions into developer prompts.
+    /// When `false`, disable access to generated memory for this thread.
     pub use_memories: Option<bool>,
-    /// When `true`, expose dedicated memory tools through the extension tool surface.
+    /// Expose dedicated read-only memory tools when memory access is enabled. Defaults to true.
     pub dedicated_tools: Option<bool>,
     /// Maximum number of recent raw memories retained for global consolidation.
     #[schemars(range(min = 1, max = 4096))]
@@ -385,8 +378,6 @@ pub struct MemoriesToml {
 /// Effective memories settings after defaults are applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemoriesConfig {
-    pub version: MemoryVersion,
-    pub dual_write: bool,
     pub disable_on_external_context: bool,
     pub generate_memories: bool,
     pub use_memories: bool,
@@ -407,12 +398,10 @@ pub struct MemoriesConfig {
 impl Default for MemoriesConfig {
     fn default() -> Self {
         Self {
-            version: MemoryVersion::V1,
-            dual_write: false,
             disable_on_external_context: false,
             generate_memories: true,
             use_memories: true,
-            dedicated_tools: false,
+            dedicated_tools: true,
             max_raw_memories_for_consolidation: DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
             max_unused_days: DEFAULT_MEMORIES_MAX_UNUSED_DAYS,
             max_rollout_age_days: DEFAULT_MEMORIES_MAX_ROLLOUT_AGE_DAYS,
@@ -432,8 +421,6 @@ impl From<MemoriesToml> for MemoriesConfig {
     fn from(toml: MemoriesToml) -> Self {
         let defaults = Self::default();
         Self {
-            version: toml.version.unwrap_or(defaults.version),
-            dual_write: toml.dual_write.unwrap_or(defaults.dual_write),
             disable_on_external_context: toml
                 .disable_on_external_context
                 .unwrap_or(defaults.disable_on_external_context),

@@ -8,8 +8,7 @@ expression: popup
 
 › [x] Use memories       Use memories starting with the next thread
   [ ] Generate memories  Generate memories from this thread and future threads
-  Reset all memories     Clear local memory files and summaries without changing
-                         existing threads
+  Reset active memories  Clear active memory without changing saved threads
 
 
   Learn more: https://developers.openai.com/codex/memories

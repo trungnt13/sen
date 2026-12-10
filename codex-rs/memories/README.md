@@ -2,14 +2,17 @@
 
 This directory owns reusable memory crates and the memory pipeline documentation.
 
-Runtime orchestration for Phase 1 and Phase 2 still lives in `codex-core` under
-`codex-rs/core/src/memories/`.
+The app server starts the background pipeline in `codex-memories-write`.
+The active workspace is `$CODEX_HOME/memories_v2/`; the memory database is
+`memories_v2_1.sqlite` in the configured SQLite home. The pipeline does not
+read or migrate the legacy V1 workspace or database.
 
 ## Crates
 
 - `codex-rs/memories/read` (`codex-memories-read`) owns the read path:
-  memory developer-instruction injection, memory citation parsing, and
-  read-usage telemetry classification.
+  memory citation parsing and read-usage telemetry classification.
+- `codex-rs/ext/memories` provides on-demand memory read tools. The pipeline
+  does not inject memory into new sessions.
 - `codex-rs/memories/write` (`codex-memories-write`) owns the write path:
   Phase 1 and Phase 2 prompt rendering, filesystem artifact helpers,
   workspace diff helpers, and extension resource pruning.
@@ -18,13 +21,9 @@ Runtime orchestration for Phase 1 and Phase 2 still lives in `codex-core` under
 
 Memory prompt templates live with the crate that uses them:
 
-- The undated template files are the canonical latest versions used at runtime:
-  - `read/templates/memories/read_path.md`
-  - `write/templates/memories/stage_one_system.md`
-  - `write/templates/memories/stage_one_input.md`
-  - `write/templates/memories/consolidation.md`
-- In `codex`, edit those undated template files in place.
-- The dated snapshot-copy workflow is used in the separate `openai/project/agent_memory/write` harness repo, not here.
+- `write/templates/memories/stage_one_system_v2.md`
+- `write/templates/memories/stage_one_input_v2.md`
+- `write/templates/memories/consolidation_v2.md`
 
 ## When it runs
 
@@ -56,9 +55,8 @@ What it does:
 - filters rollout content down to memory-relevant response items
 - sends each rollout to a model (in parallel, with a concurrency cap)
 - expects structured output containing:
-  - a detailed `raw_memory`
-  - a compact `rollout_summary`
-  - an optional `rollout_slug`
+  - a compact Markdown `rollout_summary`
+  - a string `rollout_slug` for the summary filename
 - redacts secrets from the generated memory fields
 - stores successful outputs back into the state DB as stage-1 outputs
 
@@ -93,30 +91,28 @@ What it does:
   - ranks eligible memories by `usage_count` first, then by the most recent
     `last_usage` / `generated_at`
 - computes a completion watermark from the claimed watermark + newest input timestamps
-- syncs local memory artifacts under the memories root:
-  - `raw_memories.md` (merged raw memories, stable ascending thread-id order)
-  - `rollout_summaries/` (one summary file per selected rollout)
-- keeps the memories root itself as a git-baseline directory, initialized under
-  `~/.codex/memories/.git` by `codex-git-utils`
+- syncs one file per selected rollout to `rollout_summaries/`
+- keeps a git baseline in `$CODEX_HOME/memories_v2/.git` using `codex-git-utils`
 - prunes stale rollout summaries that are no longer selected
 - prunes memory extension resource files older than the extension retention
   window, so cleanup appears in the workspace diff
 - writes `phase2_workspace_diff.md` in the memories root with the git-style diff
   from the previous successful Phase 2 baseline to the current worktree
-- if the memory workspace has no changes after artifact sync/pruning, marks the
-  job successful and exits
+- if the memory workspace has no changes after artifact sync/pruning and the
+  consolidated summary is valid, marks the job successful and exits
 
-If the memory workspace has changes, it then:
+Otherwise, it:
 
 - spawns an internal consolidation sub-agent
 - builds the Phase 2 prompt with the path to the generated workspace diff
 - points the agent at `phase2_workspace_diff.md` for the detailed diff context
-- runs it with no approvals, no network, and local write access only
+- runs it with no approvals; when using a Codex-managed sandbox, grants write
+  access only to the memory workspace and disables network access
 - disables collab for that agent (to prevent recursive delegation)
 - watches the agent status and heartbeats the global job lease while it runs
-- resets the memory git baseline after the agent completes successfully; the
-  generated diff file is removed before this reset so deleted content is not
-  kept in the prompt artifact or unreachable git objects
+- checks that the agent left a valid `memory_summary.md` before resetting the
+  memory git baseline; the generated diff file is removed before reset so
+  deleted content is not kept in the diff or unreachable git objects
 - marks the phase-2 job success/failure in the state DB when the agent finishes
 
 Selection and workspace-diff behavior:
@@ -127,14 +123,13 @@ Selection and workspace-diff behavior:
 - Phase 1 upserts preserve the previous `selected_for_phase2` baseline until
   the next successful Phase 2 run rewrites it
 - Phase 2 loads only the current top-N selected stage-1 inputs, syncs
-  `rollout_summaries/` directly to that selection, renders `raw_memories.md`
-  in stable ascending thread-id order to avoid usage-rank churn, then lets the
-  git-style workspace diff surface additions, modifications, and deletions
-  against the previous successful memory baseline
+  `rollout_summaries/` to that selection, and lets the git-style workspace diff
+  surface additions, modifications, and deletions against the previous
+  successful memory baseline
 - when the selected input set is empty, stale `rollout_summaries/` files are
-  removed and `raw_memories.md` is rewritten to the empty-input placeholder;
-  consolidated outputs such as `MEMORY.md`, `memory_summary.md`, and `skills/`
-  are left for the agent to update
+  removed and `memory_summary.md` is left for the agent to update
+- the retired `extensions/ad_hoc/` directory, including case variants, is not
+  pruned or included in consolidation inputs
 
 Watermark behavior:
 
@@ -149,7 +144,7 @@ Watermark behavior:
 - This avoids moving the recorded completion watermark backwards, but does not
   decide whether Phase 2 has work.
 
-In practice, this phase is responsible for refreshing the on-disk memory workspace and producing/updating the higher-level consolidated memory outputs.
+In practice, this phase is responsible for refreshing the on-disk memory workspace and producing or updating the consolidated summary.
 
 ## Why it is split into two phases
 

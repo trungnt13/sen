@@ -121,7 +121,7 @@ extends = "startup"
         let memory_root = initial
             .config
             .codex_home
-            .join(initial.config.memories.version.directory_name());
+            .join(codex_protocol::MEMORIES_DIRECTORY);
         assert!(
             filesystem
                 .can_read_local_path_with_cwd(memory_root.as_path(), initial.config.cwd.as_path())

@@ -1,25 +1,24 @@
 use crate::MemoryWorkspaceLock;
+use crate::extensions::prune_old_extension_resources;
+use crate::memory_root;
 use crate::metrics::MEMORY_PHASE_TWO_E2E_MS;
 use crate::metrics::MEMORY_PHASE_TWO_INPUT;
 use crate::metrics::MEMORY_PHASE_TWO_JOBS;
 use crate::metrics::MEMORY_PHASE_TWO_TOKEN_USAGE;
-use crate::prompts::build_consolidation_prompt_for_version;
-use crate::prune_old_extension_resources;
-use crate::rebuild_raw_memories_file_from_memories;
+use crate::prompts::build_consolidation_prompt;
 use crate::runtime::MemoryStartupContext;
 use crate::runtime::SpawnedConsolidationAgent;
-use crate::sync_rollout_summaries_from_memories;
+use crate::storage::sync_rollout_summaries_from_memories;
 use crate::workspace::memory_workspace_diff;
 use crate::workspace::prepare_memory_workspace;
 use crate::workspace::remove_memory_symlinks;
 use crate::workspace::reset_memory_workspace_baseline;
-use crate::workspace::validate_consolidation_artifacts_for_version;
+use crate::workspace::validate_consolidation_artifacts;
 use crate::workspace::write_workspace_diff;
 use codex_config::Constrained;
 use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider::ModelProvider;
-use codex_protocol::MemoryVersion;
 use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -28,7 +27,6 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::user_input::UserInput;
 use codex_state::MemoryStore;
-use codex_state::Stage1Output;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -54,14 +52,12 @@ pub async fn run(
 ) {
     let phase_two_e2e_timer = context.start_timer(MEMORY_PHASE_TWO_E2E_MS);
 
-    let Some(db) = context.memory_store().await else {
+    let Some(db) = context.memory_store() else {
         // This should not happen.
         return;
     };
-    let root = config
-        .codex_home
-        .join(config.memories.version.directory_name());
-    let max_raw_memories = config.memories.max_raw_memories_for_consolidation;
+    let root = memory_root(&config.codex_home);
+    let max_summaries = config.memories.max_raw_memories_for_consolidation;
     let max_unused_days = config.memories.max_unused_days;
 
     let workspace_lock = match MemoryWorkspaceLock::try_acquire(&root) {
@@ -107,22 +103,22 @@ pub async fn run(
     };
 
     // 4. Load current DB-backed Phase 2 inputs.
-    let raw_memories = match db
-        .get_phase2_input_selection(max_raw_memories, max_unused_days)
+    let summaries = match db
+        .get_phase2_input_selection(max_summaries, max_unused_days)
         .await
     {
-        Ok(raw_memories) => raw_memories,
+        Ok(summaries) => summaries,
         Err(err) => {
             tracing::error!("failed to list stage1 outputs from global: {err}");
             job::failed(context.as_ref(), &db, &claim, "failed_load_stage1_outputs").await;
             return;
         }
     };
-    let raw_memory_count = raw_memories.len();
-    let new_watermark = get_watermark(claim.watermark, &raw_memories);
+    let summary_count = summaries.len();
+    let new_watermark = get_watermark(claim.watermark, &summaries);
 
     // 5. Sync the current inputs into the memory workspace.
-    if let Err(err) = sync_phase2_workspace_inputs(&root, &raw_memories, &config).await {
+    if let Err(err) = sync_rollout_summaries_from_memories(&root, &summaries).await {
         tracing::error!("failed syncing phase2 workspace inputs: {err}");
         job::failed(
             context.as_ref(),
@@ -134,6 +130,8 @@ pub async fn run(
         return;
     }
 
+    prune_old_extension_resources(&root).await;
+
     // 6. Use git to decide whether the synced workspace actually changed.
     let workspace_diff = match memory_workspace_diff(&root).await {
         Ok(diff) => diff,
@@ -143,11 +141,7 @@ pub async fn run(
             return;
         }
     };
-    if !workspace_diff.has_changes()
-        && validate_consolidation_artifacts_for_version(&root, config.memories.version)
-            .await
-            .is_ok()
-    {
+    if !workspace_diff.has_changes() && validate_consolidation_artifacts(&root).await.is_ok() {
         tracing::error!("Phase 2 no changes");
         // We check only after sync of the file system.
         if job::succeed(
@@ -155,7 +149,7 @@ pub async fn run(
             &db,
             &claim,
             new_watermark,
-            &raw_memories,
+            &summaries,
             "succeeded_no_workspace_changes",
         )
         .await
@@ -174,7 +168,7 @@ pub async fn run(
     }
 
     // 8. Spawn the consolidation agent.
-    let prompt = agent::get_prompt(&root, config.memories.version);
+    let prompt = agent::get_prompt(&root);
     let agent = match context
         .spawn_consolidation_agent(agent_config, prompt, Arc::clone(&workspace_lock))
         .await
@@ -192,9 +186,8 @@ pub async fn run(
         Arc::clone(&context),
         claim,
         new_watermark,
-        raw_memories.clone(),
+        summaries.clone(),
         root,
-        config.memories.version,
         agent,
         workspace_lock,
         phase_two_e2e_timer,
@@ -202,26 +195,9 @@ pub async fn run(
 
     // 10. Emit dispatch metrics.
     let counters = Counters {
-        input: raw_memory_count as i64,
+        input: summary_count as i64,
     };
     emit_metrics(context.as_ref(), counters);
-}
-
-async fn sync_phase2_workspace_inputs(
-    root: &Path,
-    raw_memories: &[Stage1Output],
-    config: &Config,
-) -> std::io::Result<()> {
-    let raw_memory_count = raw_memories.len();
-    sync_rollout_summaries_from_memories(root, raw_memories, raw_memory_count).await?;
-    match config.memories.version {
-        MemoryVersion::V1 => {
-            rebuild_raw_memories_file_from_memories(root, raw_memories, raw_memory_count).await?
-        }
-        MemoryVersion::V2 => {}
-    }
-    prune_old_extension_resources(root).await;
-    Ok(())
 }
 
 mod job {
@@ -312,9 +288,7 @@ mod agent {
         parent_permission_profile: PermissionProfile,
         provider: &dyn ModelProvider,
     ) -> Option<Config> {
-        let root = config
-            .codex_home
-            .join(config.memories.version.directory_name());
+        let root = memory_root(&config.codex_home);
         let mut agent_config = config.clone();
 
         agent_config.cwd = root.clone();
@@ -380,8 +354,8 @@ mod agent {
         Some(agent_config)
     }
 
-    pub(super) fn get_prompt(root: &Path, version: MemoryVersion) -> Vec<UserInput> {
-        let prompt = build_consolidation_prompt_for_version(root, version);
+    pub(super) fn get_prompt(root: &Path) -> Vec<UserInput> {
+        let prompt = build_consolidation_prompt(root);
         vec![UserInput::Text {
             text: prompt,
             text_elements: vec![],
@@ -396,14 +370,13 @@ mod agent {
         new_watermark: i64,
         selected_outputs: Vec<codex_state::Stage1Output>,
         memory_root: codex_utils_absolute_path::AbsolutePathBuf,
-        version: MemoryVersion,
         agent: SpawnedConsolidationAgent,
         workspace_lock: Arc<MemoryWorkspaceLock>,
         phase_two_e2e_timer: Option<codex_otel::Timer>,
     ) {
         tokio::spawn(async move {
             let _workspace_lock = workspace_lock;
-            let Some(db) = context.memory_store().await else {
+            let Some(db) = context.memory_store() else {
                 return;
             };
             let SpawnedConsolidationAgent { thread_id, thread } = agent;
@@ -433,7 +406,7 @@ mod agent {
             }
 
             let artifacts_valid = if agent_completed {
-                match validate_consolidation_artifacts_for_version(&memory_root, version).await {
+                match validate_consolidation_artifacts(&memory_root).await {
                     Ok(()) => true,
                     Err(err) => {
                         tracing::error!("memory consolidation artifacts are invalid: {err}");

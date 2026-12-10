@@ -25,7 +25,6 @@ use codex_model_provider::ProviderAuthContext;
 use codex_model_provider::SharedModelProvider;
 use codex_otel::SessionTelemetry;
 use codex_otel::TelemetryAuthMode;
-use codex_protocol::MemoryVersion;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ReasoningSummary;
@@ -51,7 +50,6 @@ pub(crate) struct SpawnedConsolidationAgent {
 
 #[derive(Clone, Debug)]
 pub(crate) struct StageOneRequestContext {
-    version: MemoryVersion,
     pub(crate) model_info: ModelInfo,
     pub(crate) session_telemetry: SessionTelemetry,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
@@ -62,23 +60,22 @@ pub(crate) struct StageOneRequestContext {
 impl StageOneRequestContext {
     pub(crate) fn start_timer(&self, name: &str) -> Option<codex_otel::Timer> {
         self.session_telemetry
-            .start_timer(name, &memory_metric_tags(self.version, &[]))
+            .start_timer(name, &memory_metric_tags(&[]))
             .ok()
     }
 
     pub(crate) fn counter(&self, name: &str, inc: i64, tags: &[(&str, &str)]) {
         self.session_telemetry
-            .counter(name, inc, &memory_metric_tags(self.version, tags));
+            .counter(name, inc, &memory_metric_tags(tags));
     }
 
     pub(crate) fn histogram(&self, name: &str, value: i64, tags: &[(&str, &str)]) {
         self.session_telemetry
-            .histogram(name, value, &memory_metric_tags(self.version, tags));
+            .histogram(name, value, &memory_metric_tags(tags));
     }
 }
 
 pub(crate) struct MemoryStartupContext {
-    version: MemoryVersion,
     thread_id: ThreadId,
     thread: Arc<CodexThread>,
     pub(crate) thread_manager: Arc<ThreadManager>,
@@ -87,18 +84,9 @@ pub(crate) struct MemoryStartupContext {
     session_telemetry: SessionTelemetry,
 }
 
-fn memory_metric_tags<'a>(
-    version: MemoryVersion,
-    tags: &[(&'a str, &'a str)],
-) -> Vec<(&'a str, &'a str)> {
+fn memory_metric_tags<'a>(tags: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut tags = tags.to_vec();
-    tags.push((
-        "memory_version",
-        match version {
-            MemoryVersion::V1 => "v1",
-            MemoryVersion::V2 => "v2",
-        },
-    ));
+    tags.push(("memory_version", "v2"));
     tags
 }
 
@@ -139,10 +127,6 @@ fn build_session_telemetry(
 }
 
 impl MemoryStartupContext {
-    pub(crate) fn context_ids(&self) -> &codex_thread_context_ids::ThreadContextIds {
-        self.thread.context_ids()
-    }
-
     pub(crate) fn new(
         thread_manager: Arc<ThreadManager>,
         auth: Arc<ProviderAuthContext>,
@@ -204,7 +188,6 @@ impl MemoryStartupContext {
         );
 
         Self {
-            version: config.memories.version,
             thread_id,
             thread,
             thread_manager,
@@ -244,23 +227,12 @@ impl MemoryStartupContext {
                 268_435_456.0,
                 1_073_741_824.0,
             ],
-            &memory_metric_tags(self.version, &[]),
+            &memory_metric_tags(&[]),
         );
     }
 
-    pub(crate) async fn memory_store(&self) -> Option<MemoryStore> {
-        match self
-            .thread
-            .state_db()?
-            .memories_for_version(self.version)
-            .await
-        {
-            Ok(store) => Some(store),
-            Err(err) => {
-                tracing::warn!("failed opening memory store: {err}");
-                None
-            }
-        }
+    pub(crate) fn memory_store(&self) -> Option<MemoryStore> {
+        Some(self.thread.state_db()?.memories().clone())
     }
 
     pub(crate) fn provider(&self) -> &dyn ModelProvider {
@@ -269,17 +241,17 @@ impl MemoryStartupContext {
 
     pub(crate) fn counter(&self, name: &str, inc: i64, tags: &[(&str, &str)]) {
         self.session_telemetry
-            .counter(name, inc, &memory_metric_tags(self.version, tags));
+            .counter(name, inc, &memory_metric_tags(tags));
     }
 
     pub(crate) fn histogram(&self, name: &str, value: i64, tags: &[(&str, &str)]) {
         self.session_telemetry
-            .histogram(name, value, &memory_metric_tags(self.version, tags));
+            .histogram(name, value, &memory_metric_tags(tags));
     }
 
     pub(crate) fn start_timer(&self, name: &str) -> Option<codex_otel::Timer> {
         self.session_telemetry
-            .start_timer(name, &memory_metric_tags(self.version, &[]))
+            .start_timer(name, &memory_metric_tags(&[]))
             .ok()
     }
 
@@ -299,7 +271,6 @@ impl MemoryStartupContext {
             .unwrap_or(model_info.default_reasoning_summary);
 
         StageOneRequestContext {
-            version: self.version,
             model_info: Arc::unwrap_or_clone(model_info.model),
             session_telemetry: build_session_telemetry(
                 &self.auth_manager,
@@ -333,7 +304,7 @@ impl MemoryStartupContext {
             Arc::clone(&self.provider),
             AgentIdentityAuthPolicy::JwtOnly,
             self.thread_id,
-            self.context_ids().clone(),
+            self.thread.context_ids().clone(),
             session_source.clone(),
             config_snapshot.originator,
             config.model_verbosity,
