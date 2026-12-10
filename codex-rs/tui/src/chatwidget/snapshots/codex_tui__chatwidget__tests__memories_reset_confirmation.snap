@@ -2,13 +2,13 @@
 source: tui/src/chatwidget/tests/popups_and_settings.rs
 expression: popup
 ---
-  Reset active memories?
-  This clears active memory files and state. Legacy memory and saved chats
-  remain.
+  Reset memories?
+  This clears memory on the connected server, which may also clear legacy
+  memory. Saved chats are not deleted.
 
 
-› Reset active memories  Delete active memory files and state
-  Go back                Return to memory settings
+› Reset memories  Delete memory files and state on the server
+  Go back         Return to memory settings
 
 
 

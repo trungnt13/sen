@@ -93,8 +93,8 @@ impl MemoriesSettingsView {
                 },
                 MemoriesMenuItem::Action {
                     action: MemoriesAction::Reset,
-                    name: "Reset active memories",
-                    description: "Clear active memory without changing saved threads",
+                    name: "Reset memories",
+                    description: "Clear memory on the connected server without deleting saved chats",
                 },
             ],
             state: ScrollState::new(),
@@ -131,12 +131,11 @@ impl MemoriesSettingsView {
 
     fn reset_confirmation_header(&self) -> ColumnRenderable<'_> {
         let mut header = ColumnRenderable::new();
-        header.push(
-            Paragraph::new(Line::from("Reset active memories?".bold())).wrap(Wrap { trim: false }),
-        );
+        header
+            .push(Paragraph::new(Line::from("Reset memories?".bold())).wrap(Wrap { trim: false }));
         header.push(
             Paragraph::new(Line::from(
-                "This clears active memory files and state. Legacy memory and saved chats remain."
+                "This clears memory on the connected server, which may also clear legacy memory. Saved chats are not deleted."
                     .dim(),
             ))
             .wrap(Wrap { trim: false }),
@@ -162,7 +161,7 @@ impl MemoriesSettingsView {
 
     fn build_rows(&self) -> Vec<GenericDisplayRow> {
         if let Some(state) = self.reset_confirmation.as_ref() {
-            return ["Reset active memories", "Go back"]
+            return ["Reset memories", "Go back"]
                 .into_iter()
                 .enumerate()
                 .map(|(idx, name)| GenericDisplayRow {
@@ -174,7 +173,7 @@ impl MemoriesSettingsView {
                         format!("  {name}")
                     },
                     description: Some(match idx {
-                        0 => "Delete active memory files and state".to_string(),
+                        0 => "Delete memory files and state on the server".to_string(),
                         1 => "Return to memory settings".to_string(),
                         _ => unreachable!("reset confirmation only renders two rows"),
                     }),

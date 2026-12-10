@@ -4,14 +4,14 @@ expression: "snapshots.join(\"\\n\\n\")"
 ---
 width=60
 
-  Reset active memories?
-  This clears active memory files and state. Legacy memory
-  and saved chats remain.
+  Reset memories?
+  This clears memory on the connected server, which may
+  also clear legacy memory. Saved chats are not deleted.
 
 
-› Reset active memories  Delete active memory files and
-                         state
-  Go back                Return to memory settings
+› Reset memories  Delete memory files and state on the
+                  server
+  Go back         Return to memory settings
 
 
 
@@ -19,13 +19,13 @@ width=60
 
 width=61
 
-  Reset active memories?
-  This clears active memory files and state. Legacy memory
-  and saved chats remain.
+  Reset memories?
+  This clears memory on the connected server, which may
+  also clear legacy memory. Saved chats are not deleted.
 
 
-› Reset active memories  Delete active memory files and state
-  Go back                Return to memory settings
+› Reset memories  Delete memory files and state on the server
+  Go back         Return to memory settings
 
 
 
@@ -33,13 +33,13 @@ width=61
 
 width=62
 
-  Reset active memories?
-  This clears active memory files and state. Legacy memory
-  and saved chats remain.
+  Reset memories?
+  This clears memory on the connected server, which may also
+  clear legacy memory. Saved chats are not deleted.
 
 
-› Reset active memories  Delete active memory files and state
-  Go back                Return to memory settings
+› Reset memories  Delete memory files and state on the server
+  Go back         Return to memory settings
 
 
 
@@ -47,13 +47,13 @@ width=62
 
 width=63
 
-  Reset active memories?
-  This clears active memory files and state. Legacy memory
-  and saved chats remain.
+  Reset memories?
+  This clears memory on the connected server, which may also
+  clear legacy memory. Saved chats are not deleted.
 
 
-› Reset active memories  Delete active memory files and state
-  Go back                Return to memory settings
+› Reset memories  Delete memory files and state on the server
+  Go back         Return to memory settings
 
 
 
@@ -61,13 +61,13 @@ width=63
 
 width=64
 
-  Reset active memories?
-  This clears active memory files and state. Legacy memory and
-  saved chats remain.
+  Reset memories?
+  This clears memory on the connected server, which may also
+  clear legacy memory. Saved chats are not deleted.
 
 
-› Reset active memories  Delete active memory files and state
-  Go back                Return to memory settings
+› Reset memories  Delete memory files and state on the server
+  Go back         Return to memory settings
 
 
 
