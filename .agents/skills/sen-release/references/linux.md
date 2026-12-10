@@ -158,10 +158,18 @@ these limits: 890 completions, 100M input tokens, 245K output tokens, 60 minutes
 or $4.90 API-equivalent. Actual charges are unknown. Never publish training homes,
 histories, or credentials.
 
-For a full live run, verify 10/15/20 root turns and parallel child peaks of 4/3/2. Check the cheap
-model, fixture results, and streaming. Merge only that run's
-`profiles/*.profraw` with matching `llvm-profdata`. Publish the indexed result
-and update both hashes and provenance. Keep failed runs separate.
+Before repinning, benchmark the old and new profiles on the same commit with
+identical build settings and equivalent verified work. Use repeated paired
+runs on a quiet host. Require at least **0.5% lower median paired CPU time**
+on a representative workload, a repeatable improvement above measurement
+noise, and no material regression in the measured workloads or latency.
+Keep the existing pin if the result is inconclusive.
+
+For a full live run, verify 10/15/20 root turns and parallel child peaks of
+4/3/2. Check the cheap model, fixture results, and streaming. Merge verified
+raw profiles from the live run and any deliberate coverage runs from the same
+instrumented build with matching `llvm-profdata`. Exclude pipeline-smoke and
+failed runs. Publish the indexed result and update both hashes and provenance.
 
 Use the profile manifest for measured concurrency and provenance. Training does not
 cover every production path. Keep runner disk and swap checks, and require a
