@@ -9,7 +9,6 @@ use crate::AgentMessageBoard;
 use crate::AppendRequest;
 use crate::ChannelQuery;
 use crate::CreateChannelRequest;
-use crate::FollowupResult;
 use crate::Page;
 use crate::PageRequest;
 use crate::PermissionDenied;
@@ -49,12 +48,12 @@ pub const MAX_TOOL_ARGUMENT_KIB: usize = 128;
 /// Maximum response size including JSON escaping and metadata, for direct and Code Mode calls.
 pub const MAX_TOOL_RESPONSE_BYTES: usize = 11_900;
 
-/// Creates the selected tools supported by the board, in the supplied order.
+/// Creates only the selected tools, in the supplied order, without registering them.
 /// The caller and its path must come from the host's authoritative tree metadata.
 /// Namespace metadata must match the consumer's other tools. Optional model-catalog
 /// descriptions override the bundled descriptions without changing tool parameters.
-pub fn message_board_tools<'a>(
-    tools: impl IntoIterator<Item = &'a MessageBoardTool>,
+pub fn message_board_tools(
+    tools: &[MessageBoardTool],
     board: Arc<dyn AgentMessageBoard>,
     caller: ThreadId,
     caller_path: AgentPath,
@@ -63,8 +62,7 @@ pub fn message_board_tools<'a>(
     tool_messages: Option<&MultiAgentToolMessages>,
 ) -> Vec<Arc<dyn ToolExecutor>> {
     tools
-        .into_iter()
-        .filter(|&&tool| tool != MessageBoardTool::PostFollowupTask || board.supports_followup())
+        .iter()
         .map(|&tool| {
             let name = tool.name();
             let tool_message = tool_messages.and_then(|tools| tools.by_name(name));
@@ -363,57 +361,26 @@ impl BoardTool {
                         .await,
                 )
             }
-            MessageBoardTool::Post
-            | MessageBoardTool::PostFollowupTask
-            | MessageBoardTool::Append => {
-                let (args, assignee) = match self.tool {
-                    MessageBoardTool::Append => {
-                        let args: arguments::Append =
-                            serde_json::from_str(raw).map_err(model_error)?;
-                        (
-                            arguments::Post {
-                                text: args.text,
-                                channel_name: args.channel_name,
-                                new_channel_name: args.new_channel_name,
-                                thread_id: args.thread_id,
-                                agents_to_notify: None,
-                            },
-                            None,
-                        )
-                    }
-                    MessageBoardTool::PostFollowupTask => {
-                        let args: arguments::PostFollowupTask =
-                            serde_json::from_str(raw).map_err(model_error)?;
-                        (
-                            arguments::Post {
-                                text: args.message,
-                                channel_name: args.channel_name,
-                                new_channel_name: args.new_channel_name,
-                                thread_id: args.thread_id,
-                                agents_to_notify: None,
-                            },
-                            Some(args.target),
-                        )
-                    }
-                    _ => (serde_json::from_str(raw).map_err(model_error)?, None),
-                };
+            MessageBoardTool::Post | MessageBoardTool::Append => {
                 let arguments::Post {
                     text,
                     channel_name,
                     new_channel_name,
                     thread_id,
                     agents_to_notify,
-                } = args;
-                let followup_budget = if assignee.is_some() {
-                    // Reserve the nested object and the worst-case JSON escaping of a reason.
-                    64 + 6 * FollowupResult::MAX_REASON_BYTES
+                } = if self.tool == MessageBoardTool::Append {
+                    let args: arguments::Append = serde_json::from_str(raw).map_err(model_error)?;
+                    arguments::Post {
+                        text: args.text,
+                        channel_name: args.channel_name,
+                        new_channel_name: args.new_channel_name,
+                        thread_id: args.thread_id,
+                        agents_to_notify: None,
+                    }
                 } else {
-                    0
+                    serde_json::from_str(raw).map_err(model_error)?
                 };
-                self.check_mutation_budget(
-                    budget.saturating_sub(followup_budget),
-                    /*target_path_bytes*/ 0,
-                )?;
+                self.check_mutation_budget(budget, /*target_path_bytes*/ 0)?;
                 let destination = match (channel_name, new_channel_name, thread_id) {
                     (Some(channel), None, None) => PostDestination::Channel(channel),
                     (None, Some(channel), None) => PostDestination::NewChannel(channel),
@@ -433,41 +400,35 @@ impl BoardTool {
                     } => format!("{cell_id}:{runtime_tool_call_id}"),
                 };
                 let request_id = format!("{}:{invocation}", call.turn_id);
-                if self.tool == MessageBoardTool::Append {
-                    return encode(
-                        board
-                            .append(
-                                caller,
-                                AppendRequest {
-                                    request_id,
-                                    destination,
-                                    text,
-                                },
-                            )
-                            .await,
-                    );
-                }
-                let request = PostRequest {
-                    request_id,
-                    destination,
-                    text,
-                    agents_to_notify: agents_to_notify
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|path| self.caller_path.resolve(&path))
-                        .collect::<Result<_, _>>()
-                        .map_err(model_error)?,
-                };
-                if let Some(path) = assignee {
-                    let path = self.caller_path.resolve(&path).map_err(model_error)?;
-                    encode(
-                        board
-                            .post_with_followup(caller, request, path, call.turn_id.clone())
-                            .await,
-                    )
+                encode(if self.tool == MessageBoardTool::Append {
+                    board
+                        .append(
+                            caller,
+                            AppendRequest {
+                                request_id,
+                                destination,
+                                text,
+                            },
+                        )
+                        .await
                 } else {
-                    encode(board.post(caller, request).await)
-                }
+                    board
+                        .post(
+                            caller,
+                            PostRequest {
+                                request_id,
+                                destination,
+                                text,
+                                agents_to_notify: agents_to_notify
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|path| self.caller_path.resolve(&path))
+                                    .collect::<Result<_, _>>()
+                                    .map_err(model_error)?,
+                            },
+                        )
+                        .await
+                })
             }
         }
     }

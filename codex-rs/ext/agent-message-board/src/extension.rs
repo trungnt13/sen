@@ -126,9 +126,7 @@ impl<C> BoardExtension<C> {
             .get::<Binding>()
             .map_or_else(Vec::new, |binding| {
                 message_board_tools(
-                    MessageBoardTool::DISCUSSION
-                        .iter()
-                        .chain([&MessageBoardTool::PostFollowupTask]),
+                    &MessageBoardTool::DISCUSSION,
                     binding.board.clone(),
                     binding.caller,
                     binding.path.clone(),

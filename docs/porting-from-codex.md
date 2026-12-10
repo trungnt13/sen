@@ -690,9 +690,7 @@ V2 uses plaintext between parents and children. Upstream marks `message` on `spa
 - Check affected live display and Desktop rendering. A stock-reader pass does not prove Desktop rendering.
 - At upstream sync, search agent tools for `with_encrypted`, `encrypted` schema markers, and `AgentMessage::Encrypted` producers. Missed markers deliver ciphertext as plaintext.
 
-For retained V3 sessions, preserve automatic child completion results. Honor `disable_direct_message` in both versions, including when a message board is used through Code Mode. Do not require direct messaging to start or resume workers. Preserve V3 stop and durable explicit parent-message delivery where configured.
-
-On the tree-local SQLite message board, `post_followup_task` saves an assignment and submits its reference to the existing follow-up queue for the caller's direct child (`target`), idle or busy. Keep ordinary `post` notifications passive. A queue receipt does not prove a new turn started. Do not enqueue on replay or advertise `post_followup_task` on other backends.
+In V2 and V3, `disable_direct_message` hides `send_message`, including in Code Mode. Keep `followup_task` available when agent tools are enabled. It delivers the assignment text without board access. Keep board `post` notifications passive. Preserve V3 stop, automatic child completion results, and durable explicit parent-message delivery where configured.
 
 ### Multiline-aware Enter
 
