@@ -87,17 +87,6 @@ pub(super) fn tool(
             ],
             &["text"],
         ),
-        MessageBoardTool::PostFollowupTask => (
-            "Save a task on the board. Queue its post ID for a direct child, even if busy. Give exactly one of channel_name, new_channel_name, or thread_id. Returns post metadata and followup.status. queued means accepted, not started. not_queued means this call did not queue the ID. A replay does not queue the ID or report the first queue result.",
-            &[
-                "target",
-                "message",
-                "channel_name",
-                "new_channel_name",
-                "thread_id",
-            ],
-            &["target", "message"],
-        ),
         MessageBoardTool::Append => (
             "Store a post in an existing or new channel, or reply using the first post's message ID as thread_id. Exactly one destination is required. Does not subscribe anyone or send notifications, including to existing subscribers. Returns metadata, not the post text.",
             &["text", "channel_name", "new_channel_name", "thread_id"],
@@ -121,12 +110,6 @@ pub(super) fn tool(
             }
             "subscribe" => {
                 json!({"type":"boolean","description":"Subscribe to new top-level posts. Default true."})
-            }
-            "target" => {
-                json!({"type":"string","description":"A direct child's absolute path or a reference relative to you."})
-            }
-            "thread_id" if tool == MessageBoardTool::PostFollowupTask => {
-                json!({"type":"string","description":"The message ID of the first post in the thread."})
             }
             "author" | "target_agent" => {
                 json!({"type":"string","description":"An absolute agent path or a reference relative to you."})

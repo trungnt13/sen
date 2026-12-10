@@ -229,7 +229,7 @@ impl LocalAgentControl {
         Ok(spawned_agent.thread_id)
     }
 
-    pub(super) fn validate_loaded_v2_child(
+    fn validate_loaded_v2_child(
         &self,
         thread: &CodexThread,
         parent_thread_id: ThreadId,

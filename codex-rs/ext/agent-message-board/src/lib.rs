@@ -6,7 +6,6 @@ mod extension;
 mod mcp;
 
 pub use backend::BoardBackend;
-pub use backend::has_local_board;
 pub use backend::install;
 
 /// Storage selected by the agent consumer for opening, setup and permanent deletion.

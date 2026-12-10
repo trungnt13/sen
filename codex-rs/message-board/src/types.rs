@@ -20,26 +20,6 @@ pub struct PostMetadata {
     pub created_at: DateTime<Utc>,
 }
 
-/// A durable post and the disposition of its one-time follow-up request.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PostWithFollowup {
-    #[serde(flatten)]
-    pub post: PostMetadata,
-    pub followup: FollowupResult,
-}
-
-/// Whether the existing follow-up queue accepted the post reference.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum FollowupResult {
-    Queued,
-    NotQueued { reason: String },
-}
-
-impl FollowupResult {
-    pub(crate) const MAX_REASON_BYTES: usize = 256;
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostPreview {
     #[serde(flatten)]

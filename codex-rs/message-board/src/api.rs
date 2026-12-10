@@ -7,7 +7,6 @@ use crate::Page;
 use crate::PostContent;
 use crate::PostMetadata;
 use crate::PostPreview;
-use crate::PostWithFollowup;
 use crate::SubscriptionState;
 use crate::ThreadPage;
 use crate::ThreadSummary;
@@ -91,23 +90,6 @@ pub trait AgentMessageBoard: Send + Sync {
     /// different input is an error; a successful retry returns the same metadata.
     /// Creating a channel while posting also subscribes its author to new roots there.
     fn post(&self, caller: ThreadId, request: PostRequest) -> BoxFuture<'_, Result<PostMetadata>>;
-
-    /// Whether this board supports requesting a follow-up when posting.
-    fn supports_followup(&self) -> bool {
-        false
-    }
-
-    /// Commit the post before requesting one turn for a direct child. Do not send
-    /// it the regular notification for this post or start work on a replay.
-    fn post_with_followup(
-        &self,
-        _caller: ThreadId,
-        _request: PostRequest,
-        _path: AgentPath,
-        _parent_turn_id: String,
-    ) -> BoxFuture<'_, Result<PostWithFollowup>> {
-        unsupported("posting with follow-up on this message board")
-    }
 
     /// Writes without automatic subscriptions or notifications. Uses caller-scoped
     /// retry IDs shared with posting; changing the operation or payload is an error.

@@ -68,7 +68,6 @@ pub(in crate::agent) use spawn_guard::SpawnOwner;
 
 mod api;
 mod budget;
-mod child_followup;
 mod completion;
 mod delivery;
 mod execution;
@@ -281,6 +280,15 @@ impl LocalAgentControl {
         start_options: TurnStartOptions,
     ) -> CodexResult<String> {
         let terminal_result = context.kind == AgentCommunicationKind::Result;
+        let publish = || {
+            Some(MessageDelivery::publish(
+                &context,
+                state.extensions.message_lifecycle_contributors(),
+                (terminal_result || context.kind == AgentCommunicationKind::ParentMessage)
+                    .then_some(&self.runtime.unconfirmed_results),
+            ))
+        };
+        let log_content = crate::agent_communication::send_log_content(&communication);
         let (thread, guard) = {
             // Choose the loaded submission queue or the eviction mailbox while reload is fenced.
             let threads = state.threads.read().await;
@@ -299,15 +307,10 @@ impl LocalAgentControl {
                     self.runtime.ensure_agent_known(agent_id)?;
                 }
                 let submission_id = Uuid::now_v7().to_string();
-                let log_content = crate::agent_communication::send_log_content(&communication);
-                let delivery = self.publish_communication(state, &context);
                 self.runtime.mailboxes.enqueue(
                     agent_id,
                     Some(submission_id.clone()),
-                    vec![crate::PendingAgentMessage::new(
-                        communication,
-                        Some(delivery),
-                    )],
+                    vec![crate::PendingAgentMessage::new(communication, publish())],
                 )?;
                 drop(threads);
                 crate::agent_communication::emit_agent_communication_send(
@@ -328,56 +331,19 @@ impl LocalAgentControl {
             Some(guard) => Some(guard),
             None => self.runtime.pin_v2_residency(&thread).await?,
         };
-        self.submit_loaded_communication(
-            state,
-            &thread,
-            guard,
-            communication,
-            context,
-            start_options,
-        )
-        .await
-    }
-
-    fn publish_communication(
-        &self,
-        state: &ThreadManagerState,
-        context: &AgentCommunicationContext,
-    ) -> MessageDelivery {
-        MessageDelivery::publish(
-            context,
-            state.extensions.message_lifecycle_contributors(),
-            matches!(
-                context.kind,
-                AgentCommunicationKind::Result | AgentCommunicationKind::ParentMessage
-            )
-            .then_some(&self.runtime.unconfirmed_results),
-        )
-    }
-
-    async fn submit_loaded_communication(
-        &self,
-        state: &Arc<ThreadManagerState>,
-        thread: &Arc<CodexThread>,
-        guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
-        communication: InterAgentCommunication,
-        context: AgentCommunicationContext,
-        start_options: TurnStartOptions,
-    ) -> CodexResult<String> {
-        let delivery = Some(self.publish_communication(state, &context));
-        let log_content = crate::agent_communication::send_log_content(&communication);
+        let delivery = publish();
         let result = submit_loaded_agent_communication(
-            thread.session.thread_id,
+            agent_id,
             communication,
             context,
             log_content.as_deref(),
             start_options,
             |op, parent_turn_id, root_turn_id| {
-                state.send_pinned_op(thread, op, parent_turn_id, root_turn_id, guard, delivery)
+                state.send_pinned_op(&thread, op, parent_turn_id, root_turn_id, guard, delivery)
             },
         )
         .await;
-        self.handle_thread_request_result(thread, state, result)
+        self.handle_thread_request_result(&thread, state, result)
             .await
     }
 

@@ -884,11 +884,9 @@ fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> b
 
 pub(super) fn is_native_agent_tool(tool: &RegisteredTool, turn: &TurnContext) -> bool {
     let name = tool.runtime.tool_name();
-    // Board writes are built-in extensions. Client and MCP tools can share their names.
+    // Board posts are built-in extensions. Client and MCP tools can share their names.
     name.namespace == turn.config.multi_agent_v2.tool_namespace
-        && (tool.is_trusted
-            || (matches!(name.name.as_str(), "post" | "post_followup_task")
-                && !tool.runtime.is_third_party_tool()))
+        && (tool.is_trusted || (name.name == "post" && !tool.runtime.is_third_party_tool()))
 }
 
 fn required_child_management_tool_names(
@@ -904,7 +902,7 @@ fn required_child_management_tool_names(
         MultiAgentVersion::V3 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
-                &["stop_agent", "list_agents"]
+                &["followup_task", "stop_agent", "list_agents"]
             } else {
                 &["send_message", "followup_task", "stop_agent", "list_agents"]
             },
@@ -912,7 +910,7 @@ fn required_child_management_tool_names(
         MultiAgentVersion::V2 => (
             turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
-                &["interrupt_agent", "list_agents"]
+                &["followup_task", "interrupt_agent", "list_agents"]
             } else {
                 &[
                     "send_message",
@@ -1858,17 +1856,17 @@ pub(crate) fn register_multi_agent_v2_communication_tools(
             exposure,
             native_review,
         );
-        registry.register_trusted_with_native_review(
-            multi_agent_v2_handler(
-                FollowupTaskHandlerV2,
-                tool_namespace,
-                model_messages.multi_agent_tool_description_override("followup_task"),
-                model_messages.multi_agent_tool_parameters_override("followup_task"),
-            ),
-            exposure,
-            native_review,
-        );
     }
+    registry.register_trusted_with_native_review(
+        multi_agent_v2_handler(
+            FollowupTaskHandlerV2,
+            tool_namespace,
+            model_messages.multi_agent_tool_description_override("followup_task"),
+            model_messages.multi_agent_tool_parameters_override("followup_task"),
+        ),
+        exposure,
+        native_review,
+    );
     if turn_context.config.multi_agent_v2.wait_agent_enabled {
         registry.register_trusted_with_exposure(
             multi_agent_v2_handler(

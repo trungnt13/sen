@@ -142,12 +142,17 @@ async fn unavailable_board_calls_return_model_errors(
             .as_deref(),
         Some("unsupported call: collaborationpost")
     );
-    for name in ["post", "send_message", "followup_task"] {
+    for name in ["post", "send_message"] {
         assert!(
             responses::namespace_child_tool(&requests[0].body_json(), "collaboration", name)
                 .is_none()
         );
     }
+    assert_eq!(
+        responses::namespace_child_tool(&requests[0].body_json(), "collaboration", "followup_task")
+            .is_some(),
+        multi_agent_v2,
+    );
     assert!(
         !test
             .config
@@ -590,7 +595,7 @@ async fn board_notifications_do_not_reopen_a_final_answer(
 }
 
 #[test_case::test_case(false; "direct_messages")]
-#[test_case::test_case(true; "channels_only")]
+#[test_case::test_case(true; "no_direct_messages")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
     disable_direct_message: bool,
@@ -887,15 +892,13 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
     let requests = streaming.requests().await;
     for body in &requests {
         let request: Value = serde_json::from_slice(body)?;
-        for name in ["send_message", "followup_task"] {
-            assert_eq!(
-                responses::namespace_child_tool(&request, "collaboration", name).is_some(),
-                !disable_direct_message,
-                "{name}",
-            );
-        }
+        assert_eq!(
+            responses::namespace_child_tool(&request, "collaboration", "send_message").is_some(),
+            !disable_direct_message,
+        );
         for name in [
             "spawn_agent",
+            "followup_task",
             "wait_agent",
             "interrupt_agent",
             "list_agents",

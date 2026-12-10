@@ -8,7 +8,6 @@ use codex_protocol::protocol::MultiAgentVersion;
 
 const DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT: &str = r#"You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 
-Use `spawn_agent` to start a new worker. When available, use the message board's `post_followup_task` to give an existing child a new task. Use `post` and `agents_to_notify` for updates that should not start work.
 Child agents can also spawn their own sub-agents.
 
 You can decide how much context you want to propagate to your sub-agents with the `fork_turns` parameter.
@@ -16,8 +15,6 @@ You can decide how much context you want to propagate to your sub-agents with th
 const DEFAULT_MULTI_AGENT_V2_SUBAGENT_USAGE_HINT_TEXT: &str = r#"You are an agent in a team of agents collaborating to complete a task.
 
 You can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.
-
-Use `spawn_agent` to start a new worker. When available, use the message board's `post_followup_task` to give an existing child a new task. Use `post` and `agents_to_notify` for updates that should not start work.
 
 When you provide a response in the final channel, that content is immediately delivered back to your parent agent.
 "#;
@@ -56,7 +53,7 @@ impl<'a> ResolvedMultiAgentMessages<'a> {
         let mode = messages.and_then(|messages| messages.mode.as_ref());
         let (root, subagent) = if role_version == MultiAgentVersion::V3 {
             (
-                "You are `/root`. Use `spawn_agent` to delegate work. If direct messaging is available, use `send_message` to give a worker more input, including after it stops. If using a shared channel, tell workers where to post progress. Use `stop_agent` to stop a worker when its work is no longer needed.",
+                "You are `/root`. Use `spawn_agent` to delegate work and `followup_task` to give an existing worker a new task, including after it stops. If available, use `send_message` for direct messages. If using a shared channel, tell workers where to post progress. Use `stop_agent` to stop a worker when its work is no longer needed.",
                 "You are a worker. Use the agreed shared channel or available direct tools to communicate. Your final result is delivered automatically. If your runtime supports self-stop, you can call `stop_agent` with your own path to stop early; otherwise return your result.",
             )
         } else {

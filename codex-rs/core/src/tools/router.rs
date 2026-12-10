@@ -500,12 +500,10 @@ impl ToolRouter {
             .worker_self_stop
             .as_ref()
             .filter(|_| {
-                matches!(
-                    tool_name.name.as_str(),
-                    "send_message" | "post" | "post_followup_task"
-                ) && self
-                    .registered_tool(&tool_name)
-                    .is_some_and(|tool| is_native_agent_tool(tool, &step_context.turn))
+                matches!(tool_name.name.as_str(), "send_message" | "post")
+                    && self
+                        .registered_tool(&tool_name)
+                        .is_some_and(|tool| is_native_agent_tool(tool, &step_context.turn))
             })
             .cloned();
         // Keep the legacy ToolInvocation.turn field tied to the same request state until handlers migrate.
