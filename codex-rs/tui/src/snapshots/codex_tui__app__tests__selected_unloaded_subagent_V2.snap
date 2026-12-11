@@ -5,7 +5,7 @@ expression: "format!(\"{composer}\\n\\n{exit}\")"
                                                                            Main
 › Viewing sub-agent — direct input is disabled
 
-  sol62 def·/tmp/project·child-1[worker]
+  ast63 def·/tmp/project·child-1[worker]
   ← for agents · ? for shortcuts
 
 To continue this session, run:

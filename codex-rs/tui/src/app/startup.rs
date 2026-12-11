@@ -283,7 +283,7 @@ impl App {
                         store.side_parent_pending_status().is_some()
                     })
             }) || self
-                .pending_primary_events
+                .startup_events
                 .iter()
                 .any(|event| matches!(event, ThreadBufferedEvent::Request(_))))
     }
@@ -1223,7 +1223,6 @@ See the Codex keymap documentation for supported actions and examples."
             sidebar_press: None,
             primary_thread_id: None,
             last_subagent_backfill_attempt: None,
-            pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates,
             pending_startup_thread_start,
             pending_server_version_notice: if pending_startup_thread_start {
@@ -1871,7 +1870,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 && app_event_rx.is_empty()
                                 && !app.startup_pending_protected_request
                                 && !app.has_queued_thread_events()
-                                && !app.pending_primary_events.iter().any(|event| {
+                                && !app.startup_events.iter().any(|event| {
                                     matches!(event, ThreadBufferedEvent::Request(_))
                                 })
                             {

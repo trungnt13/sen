@@ -90,6 +90,18 @@ pub(super) struct AgentPickerRefreshState {
 }
 
 impl AgentNavigationState {
+    /// Keep descendants while resetting picker state and authoritative root ownership.
+    pub(super) fn begin_visit(&mut self, root: ThreadId, parent_owned: bool) {
+        if parent_owned {
+            self.mark_parent_owned(root);
+        } else {
+            self.parent_owned_threads.remove(&root);
+        }
+        self.pending_approvals.clear();
+        self.picker_row_ids.clear();
+        self.picker_refresh = None;
+    }
+
     pub(crate) fn begin_picker_refresh(&mut self, thread_id: ThreadId) -> Option<Uuid> {
         if self
             .picker_refresh

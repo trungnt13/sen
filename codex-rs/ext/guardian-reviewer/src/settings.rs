@@ -19,5 +19,6 @@ pub fn reviewer_tool_policy() -> ToolPolicy {
         require_managed_sandbox: true,
         require_unified_exec: true,
         expose_additional_permissions: false,
+        dynamic_tools_only: false,
     }
 }

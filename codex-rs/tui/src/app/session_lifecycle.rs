@@ -1043,7 +1043,10 @@ impl App {
                     self.threads
                         .parked_stores
                         .entry(owner.thread(*thread_id))
-                        .or_insert_with(|| Arc::clone(&channel.store));
+                        .or_insert_with(|| backend_threads::ParkedSubscription {
+                            store: Arc::clone(&channel.store),
+                            agents: None,
+                        });
                 }
                 for request in store.pending_replay_requests() {
                     if !requests
@@ -1103,11 +1106,17 @@ impl App {
         self.threads.realtime_replay_order.clear();
         self.threads.pending_server_profiles.clear();
         self.threads.overview.activity.clear();
-        self.threads.agent_navigation.clear();
+        if let Some(root) = self.primary_thread_id.map(|id| self.thread_view_key(id))
+            && let Some(parked) = self.threads.parked_stores.get_mut(&root)
+        {
+            parked.agents = Some(std::mem::take(&mut self.threads.agent_navigation));
+        } else {
+            self.threads.agent_navigation.clear();
+        }
         self.thread_views.detach();
         self.primary_thread_id = None;
         self.last_subagent_backfill_attempt = None;
-        self.pending_primary_events.clear();
+        self.startup_events.clear();
         if voice_owner.is_none() {
             let side_thread_ids: Vec<_> = self.threads.side_threads.keys().copied().collect();
             for thread_id in side_thread_ids {
@@ -1175,7 +1184,7 @@ impl App {
                     app_server.remember_task_tool_thread(thread_id);
                     self.chat_widget.set_task_mentions_enabled(/*enabled*/ true);
                 }
-                self.pending_primary_events.retain(|event| match event {
+                self.startup_events.retain(|event| match event {
                     ThreadBufferedEvent::Notification(notification) => matches!(
                         server_notification_thread_target(notification),
                         ServerNotificationThreadTarget::Thread(event_thread_id)
@@ -1190,7 +1199,7 @@ impl App {
                 });
                 let previous_pending =
                     std::mem::take(&mut self.threads.pending_app_server_requests);
-                for event in &self.pending_primary_events {
+                for event in &self.thread_views.current().startup_events {
                     if let ThreadBufferedEvent::Request(request) = event {
                         let retained = previous_pending.buffered_request((**request).clone());
                         #[cfg(test)]
@@ -1213,7 +1222,7 @@ impl App {
                 }
                 // Lifecycle notifications may arrive before the thread/start response.
                 if !self.config.ephemeral
-                    && !self.pending_primary_events.iter().any(|event| {
+                    && !self.startup_events.iter().any(|event| {
                         matches!(event, ThreadBufferedEvent::Notification(notification)
                             if matches!(notification.as_ref(),
                                 ServerNotification::TurnStarted(_)

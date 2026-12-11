@@ -231,7 +231,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `74e84832e5111a34b32212a3d458b3228bd45004`, 2026-12-11. Subject: Keep visible Cloud threads subscribed across navigation (#67268).
+Last incorporated commit: `d5532b08a11d1af132be7c9e268511aac65172a8`, 2026-12-11. Subject: Add per-command revocation for proxy file credentials (#67306).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

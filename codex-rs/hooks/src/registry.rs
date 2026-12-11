@@ -169,6 +169,11 @@ impl Hooks {
         }
     }
 
+    /// Returns whether executor cleanup is queued or still running.
+    pub async fn has_pending_cleanup(&self) -> bool {
+        self.async_cleanup_tasks.has_pending_tasks().await
+    }
+
     pub async fn shutdown(&self) {
         self.async_cleanup_tasks.shutdown().await;
     }

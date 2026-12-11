@@ -3,6 +3,7 @@
 
 use super::App;
 use super::InitialHistoryReplayBuffer;
+use super::ThreadBufferedEvent;
 use super::native_history::NativeHistory;
 use super::recap::RecapState;
 use super::startup_prompts::SkillLoadWarningState;
@@ -17,6 +18,7 @@ use crate::transcript_view::TranscriptBookmark;
 use crate::transcript_view::TranscriptView;
 use codex_protocol::ThreadId;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::Arc;
@@ -24,6 +26,8 @@ use std::sync::Weak;
 
 /// A widget and the history it has committed share one lifetime.
 pub(crate) struct ThreadView {
+    /// Buffered server events before this editor receives a confirmed thread ID.
+    pub(super) startup_events: VecDeque<ThreadBufferedEvent>,
     pub(crate) chat_widget: ChatWidget,
     pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
     pub(crate) transcript_view: TranscriptView,
@@ -45,6 +49,7 @@ pub(crate) struct ThreadView {
 impl ThreadView {
     pub(super) fn new(chat_widget: ChatWidget) -> Self {
         Self {
+            startup_events: VecDeque::new(),
             chat_widget,
             transcript_cells: Vec::new(),
             transcript_view: TranscriptView::default(),

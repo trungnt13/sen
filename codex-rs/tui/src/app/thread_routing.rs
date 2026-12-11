@@ -1793,6 +1793,30 @@ impl App {
             self.recap.reset_for_new_thread(Instant::now());
         }
         self.primary_thread_id = Some(thread_id);
+        let key = self.thread_view_key(thread_id);
+        let parked = self.threads.parked_stores.remove(&key);
+        let mut snapshot = None;
+        if let Some(parked) = parked {
+            snapshot = parked.store.lock().await.resume_parked_turn(&session);
+            if snapshot.is_some() {
+                self.ensure_thread_channel(thread_id).store = parked.store;
+                if let Some(mut agents) = parked.agents {
+                    agents.begin_visit(
+                        thread_id,
+                        self.threads.agent_navigation.is_parent_owned(thread_id),
+                    );
+                    let chat_widget = &mut self.thread_views.current_mut().chat_widget;
+                    for (id, entry) in agents.ordered_threads() {
+                        chat_widget.set_collab_agent_metadata(
+                            id,
+                            entry.agent_nickname.clone(),
+                            entry.agent_role.clone(),
+                        );
+                    }
+                    self.threads.agent_navigation = agents;
+                }
+            }
+        }
         if self.local_settings.workspace_enabled(&self.config)
             && matches!(
                 presentation,
@@ -1805,8 +1829,9 @@ impl App {
                 &turns,
                 super::sidebar_subagents::OutcomeReplay::History,
             );
-            self.app_event_tx
-                .send(AppEvent::DiscoverSidebarAgents(thread_id));
+            self.app_event_tx.send(AppEvent::DiscoverSidebarAgents(
+                self.thread_view_key(thread_id),
+            ));
         }
         self.threads.overview.hidden_threads.remove(&thread_id);
         self.threads.overview.threads.entry(thread_id).or_default();
@@ -1820,20 +1845,8 @@ impl App {
             session.reasoning_effort.clone(),
         );
         self.sync_agent_picker_thread(thread_id);
-        let parked = self
-            .app_server_backend_id
-            .or_else(|| self.backend_registry.owner(thread_id))
-            .and_then(|owner| self.threads.parked_stores.remove(&owner.thread(thread_id)));
-        let channel = self.ensure_thread_channel(thread_id);
-        let mut snapshot = None;
-        if let Some(parked) = parked {
-            snapshot = parked.lock().await.resume_parked_turn(&session);
-            if snapshot.is_some() {
-                channel.store = parked;
-            }
-        }
         if snapshot.is_none() {
-            channel
+            self.ensure_thread_channel(thread_id)
                 .store
                 .lock()
                 .await
@@ -1908,7 +1921,7 @@ impl App {
     }
 
     async fn finish_primary_session(&mut self, thread_id: ThreadId) -> Result<()> {
-        let pending = std::mem::take(&mut self.pending_primary_events);
+        let pending = std::mem::take(&mut self.startup_events);
         for pending_event in pending {
             match pending_event {
                 ThreadBufferedEvent::Notification(notification) => {
@@ -1946,7 +1959,7 @@ impl App {
                 .enqueue_thread_notification(thread_id, notification)
                 .await;
         }
-        self.pending_primary_events
+        self.startup_events
             .push_back(ThreadBufferedEvent::Notification(Box::new(notification)));
         Ok(())
     }
@@ -1958,7 +1971,7 @@ impl App {
         if let Some(thread_id) = self.primary_thread_id {
             return self.enqueue_thread_request(thread_id, request).await;
         }
-        self.pending_primary_events
+        self.startup_events
             .push_back(ThreadBufferedEvent::Request(Box::new(request)));
         Ok(())
     }

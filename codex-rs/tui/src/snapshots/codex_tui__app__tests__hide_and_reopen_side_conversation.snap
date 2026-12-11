@@ -20,7 +20,7 @@ parent-29
                                                                                                Main
 › parent draft
 
-  sol62 def·Main[default]
+  ast63 def·Main[default]
   New activity · esc latest
 
 100 columns, reopened
@@ -40,7 +40,7 @@ parent-29                                                      │
                                                                │                               Side
 › parent draft-                                                │› child draft!
                                                                │
-  sol62 def                                                    │  sol62 def·Agent
+  ast63 def                                                    │  ast63 def·Agent
                                                                │
 
 99 columns, reopened
@@ -60,5 +60,5 @@ child-29
                                                                                               Side
 › child draft!
 
-  sol62 def·Agent
+  ast63 def·Agent
   Side from main thread · ⌃/ to switch · ⌃c to close

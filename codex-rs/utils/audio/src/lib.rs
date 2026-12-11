@@ -17,6 +17,9 @@ use std::sync::OnceLock;
 use tracing::warn;
 
 mod duration;
+mod wav;
+
+pub use wav::wav_duration_seconds;
 
 const AUDIO_PROCESSING_ERROR_PLACEHOLDER: &str =
     "audio content omitted because it could not be processed";
