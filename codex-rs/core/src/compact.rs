@@ -1001,7 +1001,6 @@ async fn drain_to_completed(
             }
             Ok(ResponseEvent::RateLimits(snapshot)) => {
                 if !client_session.using_api_billing() {
-                    sess.services.model_client.observe_allowance(&snapshot);
                     sess.update_rate_limits(turn_context, snapshot).await;
                 }
             }

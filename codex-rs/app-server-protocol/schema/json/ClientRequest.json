@@ -2351,8 +2351,7 @@
       "enum": [
         "subscription",
         "api",
-        "afterCredits",
-        "beforeCredits"
+        "afterCredits"
       ],
       "type": "string"
     },

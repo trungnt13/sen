@@ -1164,13 +1164,18 @@ impl AccountRequestProcessor {
                 && response.user_id.is_some()
                 && response.user_id == auth.get_chatgpt_user_id()
         });
-        if matches_active_account && let Some(thread) = billing_thread {
-            thread.observe_chatgpt_allowance(
-                &rate_limits,
-                response
-                    .ordinary_usage_allowed
-                    .filter(|_| response.rate_limit_upsell.is_none()),
-            );
+        if matches_active_account
+            && response.ordinary_usage_allowed == Some(true)
+            && response.rate_limit_upsell.is_none()
+            && rate_limits
+                .limit_id
+                .as_deref()
+                .is_none_or(|id| id == "codex")
+            && rate_limits.rate_limit_reached_type.is_none()
+            && rate_limits.spend_control_reached != Some(true)
+            && let Some(thread) = billing_thread
+        {
+            thread.chatgpt_usage_recovered();
         }
         let rate_limit_upsell = response
             .rate_limit_upsell

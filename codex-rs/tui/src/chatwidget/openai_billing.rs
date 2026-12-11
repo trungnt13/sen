@@ -74,10 +74,9 @@ impl ChatWidget {
         }
 
         let items = [
+            OpenaiBillingMode::AfterCredits,
             OpenaiBillingMode::Subscription,
             OpenaiBillingMode::Api,
-            OpenaiBillingMode::AfterCredits,
-            OpenaiBillingMode::BeforeCredits,
         ]
         .into_iter()
         .map(|mode| {
@@ -116,18 +115,11 @@ impl ChatWidget {
 
 fn billing_option(mode: OpenaiBillingMode) -> (&'static str, &'static str) {
     match mode {
-        OpenaiBillingMode::Subscription => (
-            "Subscription",
-            "Use only ChatGPT plan usage and credits (default)",
-        ),
-        OpenaiBillingMode::Api => ("API", "Use only the separately billed OpenAI API"),
         OpenaiBillingMode::AfterCredits => (
-            "API after credits",
-            "Switch to the API after ChatGPT limits are reached; return at reset",
+            "Automatic",
+            "Use ChatGPT plan usage, then credits, then the API",
         ),
-        OpenaiBillingMode::BeforeCredits => (
-            "API before credits",
-            "Try to switch to the API before spending ChatGPT credits; return at reset",
-        ),
+        OpenaiBillingMode::Subscription => ("ChatGPT only", "Never use the API key"),
+        OpenaiBillingMode::Api => ("API only", "Use the API key immediately"),
     }
 }

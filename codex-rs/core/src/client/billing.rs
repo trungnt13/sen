@@ -26,7 +26,6 @@ use codex_protocol::openai_models::is_native_runtime_model;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::OpenaiBillingMode;
 use codex_protocol::protocol::RateLimitReachedType;
-use codex_protocol::protocol::RateLimitSnapshot;
 use codex_protocol::protocol::WarningEvent;
 use std::sync::Arc;
 
@@ -34,7 +33,6 @@ use std::sync::Arc;
 pub(super) struct Billing {
     mode: OpenaiBillingMode,
     api: Option<(AuthOwner, Arc<ModelClientState>)>,
-    allowance_reset: Option<i64>,
     blocked_until: Option<i64>,
     blocked_turn: Option<String>,
     using_api: bool,
@@ -47,35 +45,22 @@ impl Billing {
         match self.mode {
             OpenaiBillingMode::Subscription => false,
             OpenaiBillingMode::Api => true,
-            OpenaiBillingMode::BeforeCredits | OpenaiBillingMode::AfterCredits => {
-                let now = Utc::now().timestamp();
-                self.blocked_until.is_some_and(|reset| reset > now)
+            OpenaiBillingMode::AfterCredits => {
+                self.blocked_until
+                    .is_some_and(|reset| reset > Utc::now().timestamp())
                     || (turn.is_some() && self.blocked_turn.as_deref() == turn)
-                    || (self.mode == OpenaiBillingMode::BeforeCredits
-                        && self.allowance_reset.is_some_and(|reset| reset > now))
             }
         }
     }
 }
 
 impl CodexThread {
-    /// Reuse the account read for this thread, including before its first inference.
-    pub fn observe_chatgpt_allowance(
-        &self,
-        limits: &RateLimitSnapshot,
-        ordinary_usage_allowed: Option<bool>,
-    ) {
+    /// A verified account refresh can restore ChatGPT before the reported reset.
+    pub fn chatgpt_usage_recovered(&self) {
         let client = &self.session.services.model_client;
-        client.observe_allowance(limits);
-        if ordinary_usage_allowed == Some(true)
-            && limits.limit_id.as_deref().is_none_or(|id| id == "codex")
-            && limits.rate_limit_reached_type.is_none()
-            && limits.spend_control_reached != Some(true)
-        {
-            let mut billing = client.state.billing.lock().expect("billing lock");
-            billing.blocked_turn = None;
-            billing.blocked_until = None;
-        }
+        let mut billing = client.state.billing.lock().expect("billing lock");
+        billing.blocked_turn = None;
+        billing.blocked_until = None;
     }
 
     /// Read or explicitly set the inference policy. Never store a spending preference on disk.
@@ -185,25 +170,6 @@ impl ModelClient {
             support
         }
     }
-
-    pub(crate) fn observe_allowance(&self, snapshot: &RateLimitSnapshot) {
-        if snapshot.limit_id.as_deref().is_some_and(|id| id != "codex")
-            || (snapshot.primary.is_none() && snapshot.secondary.is_none())
-        {
-            return;
-        }
-        let mut billing = self.state.billing.lock().expect("billing lock");
-        if snapshot.spend_control_reached == Some(true) {
-            billing.allowance_reset = None;
-            return;
-        }
-        billing.allowance_reset = [snapshot.primary.as_ref(), snapshot.secondary.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter(|window| window.used_percent >= 100.0)
-            .filter_map(|window| window.resets_at)
-            .max();
-    }
 }
 
 impl ModelClientSession {
@@ -249,10 +215,7 @@ impl Session {
             }
             if let Some(limit) = rejection {
                 if session.client.api_billing
-                    || !matches!(
-                        billing.mode,
-                        OpenaiBillingMode::BeforeCredits | OpenaiBillingMode::AfterCredits
-                    )
+                    || billing.mode != OpenaiBillingMode::AfterCredits
                     || !matches!(
                         limit.rate_limit_reached_type,
                         None | Some(RateLimitReachedType::RateLimitReached)
@@ -267,7 +230,6 @@ impl Session {
                 billing.blocked_until = limit
                     .resets_at
                     .map(|time| time.timestamp())
-                    .or(billing.allowance_reset)
                     .filter(|reset| *reset > Utc::now().timestamp());
                 billing.blocked_turn = billing.blocked_until.is_none().then(|| turn.sub_id.clone());
             }

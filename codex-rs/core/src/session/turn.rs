@@ -3950,7 +3950,6 @@ async fn try_run_sampling_request(
                 if client_session.using_api_billing() {
                     continue;
                 }
-                sess.services.model_client.observe_allowance(&snapshot);
                 sess.record_rate_limits_info(snapshot).await;
                 should_emit_token_count = true;
             }

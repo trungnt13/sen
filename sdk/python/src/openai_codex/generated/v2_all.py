@@ -3307,7 +3307,6 @@ class OpenaiBillingMode(Enum):
     subscription = "subscription"
     api = "api"
     after_credits = "afterCredits"
-    before_credits = "beforeCredits"
 
 
 class OtelExporterValue(Enum):
