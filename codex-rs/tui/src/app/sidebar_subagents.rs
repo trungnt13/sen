@@ -366,7 +366,7 @@ impl App {
             && !self.threads.agent_navigation.queue_picker_refresh(root)
         {
             self.app_event_tx
-                .send(AppEvent::DiscoverSidebarAgents(root));
+                .send(AppEvent::DiscoverSidebarAgents(self.thread_view_key(root)));
         }
     }
 

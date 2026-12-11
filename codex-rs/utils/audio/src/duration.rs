@@ -2,7 +2,7 @@ use super::normalized_samples;
 
 pub(super) fn estimate_samples(mime: &str, bytes: &[u8]) -> Option<u64> {
     let samples = match mime {
-        "audio/wav" => wave_samples(bytes),
+        "audio/wav" => wave_samples(bytes).or_else(|| super::wav::streamed_sample_count(bytes)),
         "audio/mpeg" => mpeg_samples(bytes),
         "audio/mp4" => mp4_samples(bytes),
         "audio/ogg" => ogg_samples(bytes),

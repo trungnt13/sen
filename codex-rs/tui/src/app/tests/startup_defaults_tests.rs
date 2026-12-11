@@ -998,7 +998,7 @@ async fn fresh_startup_reads_destination_and_cleared_model_uses_catalog() -> Res
                                                                                        Main
             › Ask SEN to do anything
 
-              sol62 hig·<PROJECT>
+              ast63 hig·<PROJECT>
               ? for shortcuts
             ");
         }

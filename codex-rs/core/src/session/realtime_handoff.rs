@@ -32,8 +32,8 @@ use codex_utils_output_truncation::TruncationPolicy;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// A canceled seal has an unknown durable outcome and cannot leave the live thread usable.
-struct RealtimeSealGuard {
+/// Cancellation requires recovery until live history and any handoff ID reflect the seal.
+pub(super) struct RealtimeSealGuard {
     conversation: Option<Arc<RealtimeConversationManager>>,
 }
 
@@ -110,7 +110,7 @@ impl Session {
         prepared: &PreparedRealtimeInput,
         settings_event: Option<EventMsg>,
         policy: TruncationPolicy,
-    ) -> std::io::Result<ResponseItemEnvelope> {
+    ) -> std::io::Result<(ResponseItemEnvelope, RealtimeSealGuard)> {
         if self.conversation.history_recovery_required() {
             return Err(std::io::Error::other(
                 "realtime history recovery is required",
@@ -162,8 +162,7 @@ impl Session {
         state
             .history
             .record_annotated_items(std::slice::from_mut(&mut envelope), policy);
-        seal_guard.disarm();
-        Ok(envelope)
+        Ok((envelope, seal_guard))
     }
 
     pub(crate) async fn route_realtime_handoff(
@@ -396,10 +395,11 @@ impl Session {
             .ok_or_else(|| std::io::Error::other("realtime handoff is no longer pending"))
     }
 
-    pub(crate) async fn finish_realtime_handoff(
+    pub(super) async fn finish_realtime_handoff(
         &self,
         prepared: &PreparedRealtimeInput,
         envelope: &ResponseItemEnvelope,
+        mut seal_guard: RealtimeSealGuard,
     ) {
         if let Some(history) = &self.realtime_history {
             history
@@ -407,6 +407,7 @@ impl Session {
                 .await
                 .finish_handoff(prepared.id, envelope.item.turn_id());
         }
+        seal_guard.disarm();
         self.publish_realtime_acceptance(&prepared.new_items).await;
         if let Some(receipt) = envelope.realtime_handoff_item() {
             self.publish_realtime_acceptance(std::slice::from_ref(&receipt))

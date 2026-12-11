@@ -452,7 +452,7 @@ impl App {
                 }
                 let notification_thread_id =
                     codex_protocol::ThreadId::from_string(&notification.thread_id).ok();
-                self.pending_primary_events.retain(|event| {
+                self.startup_events.retain(|event| {
                     !matches!(event, ThreadBufferedEvent::Request(request)
                         if request.id() == &notification.request_id
                             && server_request_thread_id(request) == notification_thread_id)
@@ -939,7 +939,7 @@ impl App {
                 .await;
                 return;
             }
-            self.pending_primary_events
+            self.startup_events
                 .push_back(ThreadBufferedEvent::Request(Box::new(
                     buffered_request.request,
                 )));

@@ -168,6 +168,7 @@ impl App {
         let Some(request_id) = self.threads.agent_navigation.begin_picker_refresh(root) else {
             return;
         };
+        let key = app_server.backend_id().thread(root);
         let request_handle = app_server.request_handle();
         let app_event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
@@ -246,7 +247,7 @@ impl App {
             .await;
 
             app_event_tx.send(AppEvent::AgentPickerThreadsLoaded {
-                primary_thread_id: root,
+                root: key,
                 request_id,
                 result,
             });

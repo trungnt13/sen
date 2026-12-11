@@ -1,4 +1,5 @@
 use super::ThreadEvictionOutcome;
+use super::ThreadEvictionPolicy;
 use super::V2ResidencySlot;
 use crate::StartThreadOptions;
 use crate::ThreadManager;
@@ -106,7 +107,11 @@ async fn residency_slot_reservation_unloads_oldest_idle_v2_agent() {
             .expect("dispatch the accepted prefix");
         assert_eq!(
             state
-                .try_evict_v2_thread(Arc::clone(&first.thread), &membership)
+                .try_evict_v2_thread(
+                    Arc::clone(&first.thread),
+                    &membership,
+                    ThreadEvictionPolicy::Standard
+                )
                 .await
                 .unwrap(),
             ThreadEvictionOutcome::Busy,

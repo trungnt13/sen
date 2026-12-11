@@ -77,6 +77,7 @@ mod interrupt;
 mod mailbox;
 mod residency;
 pub use residency::ThreadEvictionOutcome;
+pub use residency::ThreadEvictionPolicy;
 mod root_handoff;
 mod runtime;
 mod runtime_context;

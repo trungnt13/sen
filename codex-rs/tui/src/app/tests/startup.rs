@@ -1665,7 +1665,7 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
     .await
     .expect("startup thread should attach");
 
-    assert!(app.pending_primary_events.is_empty());
+    assert!(app.startup_events.is_empty());
     assert!(!app.has_queued_thread_events());
 }
 

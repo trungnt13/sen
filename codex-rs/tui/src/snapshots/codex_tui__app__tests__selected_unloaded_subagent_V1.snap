@@ -5,7 +5,7 @@ expression: "format!(\"{composer}\\n\\n{exit}\")"
                                                                            Main
 › Ask SEN to do anything
 
-  sol62 def·/tmp/project·child-0[worker]
+  ast63 def·/tmp/project·child-0[worker]
   ← for agents · ? for shortcuts
 
 To continue this session, run:
