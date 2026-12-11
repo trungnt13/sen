@@ -3,6 +3,8 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadListItem;
+use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_app_server_protocol::Turn;
 
@@ -59,14 +61,30 @@ pub(crate) fn filter(message: &mut OutgoingMessage) -> bool {
                     .iter_mut()
                     .for_each(|entry| filter_thread(&mut entry.thread));
             }
-            ClientResponsePayload::ThreadTurnsList(r) => {
-                r.data
-                    .iter_mut()
-                    .for_each(|entry| filter_turn(&mut entry.turn));
-            }
-            ClientResponsePayload::ThreadItemsList(r) => {
-                r.data.retain(|entry| supported(&entry.item))
-            }
+            ClientResponsePayload::ThreadTurnsList(r) => match &mut r.data {
+                ThreadListRows::Original(entries) => {
+                    entries
+                        .iter_mut()
+                        .for_each(|entry| filter_turn(&mut entry.turn));
+                }
+                ThreadListRows::Projected(entries) => {
+                    for entry in entries {
+                        entry.turn.items.retain(|item| match item {
+                            ThreadListItem::Item(item) => supported(item),
+                            ThreadListItem::Deferred { .. } => true,
+                        });
+                    }
+                }
+            },
+            ClientResponsePayload::ThreadItemsList(r) => match &mut r.data {
+                ThreadListRows::Original(entries) => entries.retain(|entry| supported(&entry.item)),
+                ThreadListRows::Projected(entries) => {
+                    entries.retain(|entry| match &entry.entry.item {
+                        ThreadListItem::Item(item) => supported(item),
+                        ThreadListItem::Deferred { .. } => true,
+                    })
+                }
+            },
             ClientResponsePayload::ThreadItemsRead(r) => {
                 r.data.retain(|entry| supported(&entry.item))
             }

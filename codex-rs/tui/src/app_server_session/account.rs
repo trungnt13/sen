@@ -5,6 +5,7 @@ use crate::config_update::EffectiveConfig;
 use codex_app_server_protocol::ConfigReadParams;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::is_removed_cloud_provider_id;
 
 #[derive(Default)]
 pub(crate) struct SessionAccount {
@@ -104,10 +105,15 @@ impl AppServerSession {
             return Ok(SessionAccount::default());
         }
         // The default can change between the two reads. Only apply compatible capabilities.
-        let auth_mismatch = built_in_model_providers(/*openai_base_url*/ None)
-            .get(provider)
-            .is_some_and(|info| info.requires_openai_auth != response.requires_openai_auth);
-        if auth_mismatch {
+        let expected_openai_auth = if is_removed_cloud_provider_id(provider) {
+            // Older remote servers can still return these non-OpenAI providers.
+            Some(false)
+        } else {
+            built_in_model_providers(/*openai_base_url*/ None)
+                .get(provider)
+                .map(|info| info.requires_openai_auth)
+        };
+        if expected_openai_auth.is_some_and(|expected| expected != response.requires_openai_auth) {
             color_eyre::eyre::bail!(
                 "the server's account details do not match this chat's provider"
             );

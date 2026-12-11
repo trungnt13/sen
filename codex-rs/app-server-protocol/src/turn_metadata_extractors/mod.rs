@@ -7,7 +7,9 @@ use crate::ThreadTurnMetadataRecord;
 mod activity;
 mod agents;
 mod attachments;
+pub(crate) mod file_edits;
 mod images;
+mod mcp;
 mod web_search;
 
 /// Storage format shared by compatible records. Use a new tag for incompatible record semantics.
@@ -33,6 +35,7 @@ pub fn extract(item: ThreadItemPayload, in_summary: bool) -> Option<Vec<ThreadTu
         | ThreadItemPayload::CollabAgentToolCall { .. }) => {
             agents::collect(item, &mut records)?;
         }
+        item @ ThreadItemPayload::McpToolCall { .. } => mcp::collect(item, &mut records)?,
         item => activity::collect(item, &mut records)?,
     }
     Some(records)

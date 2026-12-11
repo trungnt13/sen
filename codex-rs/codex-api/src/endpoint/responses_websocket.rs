@@ -11,6 +11,7 @@ use crate::endpoint::responses_websocket_probe::ResponsesWebsocketClose;
 use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbe;
 use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbeError;
 use crate::endpoint::responses_websocket_probe::ResponsesWebsocketProbeFailureStage;
+use crate::engine_timing::ResponseEngineTimingTracker;
 use crate::error::ApiError;
 use crate::provider::Provider;
 use crate::rate_limits::parse_rate_limit_event;
@@ -543,6 +544,7 @@ impl ResponsesWebsocketConnection {
         let server_reasoning_included = self.server_reasoning_included;
         let server_model = self.server_model.clone();
         let telemetry = self.telemetry.clone();
+        let request_text = serialize_websocket_request(&request)?;
         let ResponsesWsRequest::ResponseCreate(ws_request) = &request;
         let client_metadata = ws_request.client_metadata.as_ref();
         let timing_log_context = ResponsesWebsocketTimingLogContext {
@@ -568,7 +570,7 @@ impl ResponsesWebsocketConnection {
             warmup: ws_request.generate == Some(false),
             connection_reused,
         };
-        let request_text = Utf8Bytes::from(serialize_websocket_request(&request)?);
+        let request_text = Utf8Bytes::from(request_text);
         on_encoded(request_text.as_ref());
         let enriched = with_tool_results(request_text.as_str(), &ws_request.tool_results);
         let private = enriched.is_some();
@@ -1111,6 +1113,7 @@ async fn run_websocket_response_stream(
     let mut interrupt_request = interrupt.clone().fuse();
     let mut interruption = None;
     let mut response_id = None;
+    let mut engine_timing_tracker = ResponseEngineTimingTracker::default();
     let mut received_text = false;
     let mut awaiting_interrupt_ack = false;
     loop {
@@ -1277,17 +1280,23 @@ async fn run_websocket_response_stream(
                     }
                     continue;
                 }
+                if let Some(timing) = event.engine_timing() {
+                    engine_timing_tracker.record_timing(timing);
+                }
                 let model = event.response_model();
                 // Preserve terminal usage before any accompanying notification can block.
                 let event = process_responses_event(event);
                 let event = match event {
                     Ok(Some(mut event @ ResponseEvent::Completed { .. })) => {
                         if let ResponseEvent::Completed {
+                            response_id,
+                            engine_timing,
                             request_duration_ms,
                             generation_duration_ms,
                             ..
                         } = &mut event
                         {
+                            *engine_timing = engine_timing_tracker.take_for_response(response_id);
                             *request_duration_ms = completed_duration_ms;
                             *generation_duration_ms = generation_duration;
                         }
@@ -1312,6 +1321,7 @@ async fn run_websocket_response_stream(
                     Ok(Some(event)) => {
                         if let ResponseEvent::Created { response_id: id } = &event {
                             response_id.clone_from(id);
+                            engine_timing_tracker.record_response();
                         }
                         let _ = tx_event.send(Ok(event)).await;
                     }

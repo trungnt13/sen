@@ -150,7 +150,7 @@ impl StartupDraft {
         pump.bottom_pane.set_keymap_bindings(&screen.keymap);
         pump.bottom_pane
             .set_disable_paste_burst(screen.disable_paste_burst);
-        pump.key_chords = screen.keymap.chords;
+        pump.key_chords = screen.keymap.chords.clone();
         let mut draft = Self {
             tui,
             terminal_restore_guard,
@@ -230,7 +230,7 @@ impl StartupDraftPump {
             configured_cwd: None,
             submission_pending: false,
             key_chord_matcher: Default::default(),
-            key_chords: RuntimeKeymap::defaults().chords,
+            key_chords: RuntimeKeymap::defaults().chords.clone(),
         }
     }
 
@@ -350,7 +350,7 @@ impl StartupDraftPump {
             }
             self.bottom_pane.set_keymap_bindings(&keymap);
             self.key_chord_matcher.cancel();
-            self.key_chords = keymap.chords;
+            self.key_chords = keymap.chords.clone();
         }
     }
 

@@ -51,6 +51,9 @@ pub struct TurnCriticalPathDurations {
     pub duration_ms: u64,
     pub inference_ms: u64,
     pub sampling_ms: u64,
+    /// Engine subcomponents of intact sampling intervals; not additional leaf categories.
+    pub sampling_engine_ttft_ms: Option<u64>,
+    pub sampling_engine_generation_ms: Option<u64>,
     pub compaction_ms: u64,
     pub auto_review_ms: u64,
     /// Portion of auto_review_ms outside observed Guardian turn execution; not additive.

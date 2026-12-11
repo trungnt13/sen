@@ -1173,7 +1173,16 @@ impl AppServerSession {
                 requirements,
             );
         }
-        if matches!(account.account, Some(Account::ApiKey {})) {
+        if matches!(account.account, Some(Account::ApiKey {}))
+            || config
+                .model_providers
+                .get(
+                    catalog_provider
+                        .as_deref()
+                        .unwrap_or(&config.model_provider_id),
+                )
+                .is_some_and(codex_model_provider_info::ModelProviderInfo::has_command_auth)
+        {
             available_models = self
                 .constrain_api_key_models(
                     config,
@@ -2407,6 +2416,22 @@ impl AppServerSession {
             gate,
             expected_name,
         }
+    }
+
+    /// Retire pending reads and finish any automatic save before the first manual edit.
+    pub(crate) fn retire_automatic_name(
+        &mut self,
+        thread_id: ThreadId,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let gate = self
+            .automatic_name_writes
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&thread_id)?;
+        Some(tokio::spawn(async move {
+            let _permit = gate.acquire().await.ok();
+            gate.close();
+        }))
     }
 
     pub(crate) async fn thread_set_name(
@@ -3793,7 +3818,6 @@ mod tests {
     use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_READ_ONLY;
     use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
     use codex_protocol::models::ManagedFileSystemPermissions;
-    use codex_protocol::openai_models::ModelAccessPrograms;
     use codex_protocol::openai_models::ModelServiceTier;
     use codex_protocol::openai_models::ReasoningEffort;
     use codex_protocol::permissions::FileSystemAccessMode;
@@ -3866,13 +3890,7 @@ mod tests {
         let mut config = build_config(&codex_home).await;
         let mut catalog = codex_models_manager::bundled_models_response()?;
         for model in &mut catalog.models {
-            model.available_access_programs = Some(ModelAccessPrograms {
-                daybreak_availability: Default::default(),
-                cyber: vec![
-                    CyberAccessProgram::Standard,
-                    CyberAccessProgram::DaybreakBlue,
-                ],
-            });
+            model.available_access_programs = Some(crate::test_support::DAYBREAK_PROGRAMS.clone());
         }
         config.model_catalog = Some(catalog);
         let mut app_server = crate::start_embedded_app_server_for_picker(&config).await?;
@@ -3955,6 +3973,32 @@ mod tests {
                 }
             }
             assert_eq!(api_key.available_models, expected);
+            // Command-backed tokens have no account/read identity but use the same
+            // server forwarding gate as API keys, even when the client flag is on.
+            let mut command_config = client_config.clone();
+            command_config.model_provider_id = "proxy".into();
+            command_config.model_provider =
+                toml::from_str(crate::test_support::COMMAND_AUTH_PROXY)?;
+            command_config
+                .model_providers
+                .insert("proxy".into(), command_config.model_provider.clone());
+            if cli_override.is_none() {
+                command_config
+                    .features
+                    .enable(Feature::ApiKeyCyberAccessPrograms)?;
+            }
+            let command_auth = app_server
+                .bootstrap_with_account(
+                    &command_config,
+                    GetAccountResponse {
+                        user_id: None,
+                        account: None,
+                        requires_openai_auth: false,
+                        workspace_routing: None,
+                    },
+                )
+                .await?;
+            assert_eq!(command_auth.available_models, expected);
             let thread = app_server.start_thread(&client_config).await?;
             let refreshed = app_server
                 .constrain_api_key_models(
@@ -5963,6 +6007,7 @@ mod tests {
             initial_turns_page: None,
             turns_backwards_cursor: None,
             items_backwards_cursor: None,
+            items_revision: None,
         };
 
         let started = started_thread_from_resume_response(

@@ -78,7 +78,7 @@ async fn owned_screen_lifecycle_child() {
     let mut pager = Overlay::new_static_with_lines(
         vec!["static pager".into()],
         "DETAILS".to_string(),
-        crate::keymap::RuntimeKeymap::defaults().pager,
+        crate::keymap::RuntimeKeymap::defaults().pager.clone(),
     );
     pager
         .handle_event(&mut tui, TuiEvent::FocusLost)
@@ -111,7 +111,7 @@ async fn owned_screen_lifecycle_child() {
     let mut pager = Overlay::new_static_with_lines(
         vec!["static pager".into()],
         "DETAILS".to_string(),
-        crate::keymap::RuntimeKeymap::defaults().pager,
+        crate::keymap::RuntimeKeymap::defaults().pager.clone(),
     );
     pager
         .handle_event(&mut tui, TuiEvent::FocusLost)

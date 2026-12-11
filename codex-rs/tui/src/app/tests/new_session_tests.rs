@@ -130,7 +130,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             backend.uri(),
         ),
     )?;
-    let (mut server, _requests, proxy) =
+    let (mut server, requests, proxy) =
         Box::pin(session_lifecycle_requests::start_recording_remote_app_server(&server_config))
             .await?;
     app.app_server_target = AppServerTarget::Remote {
@@ -230,6 +230,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             request_id,
             origin: RateLimitRefreshOrigin::Recovery,
             hard_stop_generation,
+            source: RateLimitSource::Account,
             result: Ok(super::rate_limits::account_rate_limits_response(snapshot)),
         };
         Box::pin(app.handle_event(&mut tui, &mut server, late_read)).await?;
@@ -274,7 +275,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
                 /*git_info*/ None,
             )
             .expect("seed saved chat history");
-            let resume = AppEvent::ResumeSessionByIdOrName(id);
+            let resume = AppEvent::ResumeSessionByIdOrName(id.clone());
             crate::boxed_future!(app.handle_event(&mut tui, &mut server, resume)).await?;
             app.drain_active_thread_events(&mut tui, &mut server)
                 .await?;
@@ -283,7 +284,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             let has_matching_account = chatgpt && provider == default_provider;
             assert_eq!(app.chat_widget.has_chatgpt_account(), has_matching_account);
             assert_eq!(
-                app.chat_widget.rate_limit_refresh_interval().is_some(),
+                app.rate_limit_source() == Some(RateLimitSource::Account),
                 has_matching_account && shares_quota
             );
 
@@ -294,10 +295,28 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             app.refresh_rate_limits(&server, origin);
             let read =
                 super::backend_banner_recovery_tests::next_rate_limits_loaded(&mut events).await?;
+            assert_matches!(
+                &read,
+                AppEvent::RateLimitsLoaded {
+                    source: RateLimitSource::Account,
+                    result: Ok(_),
+                    ..
+                }
+            );
             Box::pin(app.handle_event(&mut tui, &mut server, read)).await?;
+            let params = recorded_params(&requests, "account/rateLimits/read");
+            assert_eq!(
+                params.last().unwrap()["threadId"],
+                serde_json::json!((has_matching_account && shares_quota).then_some(id))
+            );
+            let picker = render_bottom_popup(&app.chat_widget, /*width*/ 100);
+            assert!(
+                picker.contains("1 usage limit reset available."),
+                "{picker}"
+            );
             assert_eq!(
                 app.chat_widget.usage_notice(/*width*/ 100).is_some(),
-                shares_quota
+                has_matching_account && shares_quota
             );
         }
     }
@@ -515,6 +534,7 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
         request_id,
         origin: RateLimitRefreshOrigin::Recovery,
         hard_stop_generation,
+        source: RateLimitSource::Account,
         result: Ok(super::rate_limits::account_rate_limits_response(snapshot)),
     };
     Box::pin(app.handle_event(&mut tui, &mut server, reply)).await?;
@@ -544,7 +564,7 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
     app.drain_active_thread_events(&mut tui, &mut server)
         .await?;
     set_chatgpt_auth(&mut app.chat_widget);
-    assert!(app.chat_widget.rate_limit_refresh_interval().is_some());
+    assert_eq!(app.rate_limit_source(), Some(RateLimitSource::Account));
     let quota = super::rate_limits::rate_limit_snapshot(
         /*used_percent*/ 73, /*rate_limit_reached_type*/ None,
         /*spend_control_reached*/ None,
@@ -583,6 +603,7 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
         AppEvent::RateLimitsLoaded {
             request_id,
             hard_stop_generation,
+            source: RateLimitSource::Account,
             origin: RateLimitRefreshOrigin::Periodic,
             result: Ok(super::rate_limits::account_rate_limits_response(quota)),
         },
@@ -591,7 +612,7 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
     let state = serde_json::to_value(app.chat_widget.statusline_state())?;
     assert_eq!(state["thread"]["model"]["provider"], "amazon-bedrock");
     assert_eq!(state["account"]["rate_limits"], serde_json::json!([]));
-    assert!(app.chat_widget.rate_limit_refresh_interval().is_none());
+    assert_eq!(app.rate_limit_source(), None);
     server.shutdown().await?;
     Ok(())
 }

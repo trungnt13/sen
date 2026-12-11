@@ -37,6 +37,8 @@ mod background_task_defaults_tests;
 mod browsing_pagination_tests;
 #[path = "tests/buffered_replay.rs"]
 mod buffered_replay;
+#[path = "tests/command_auth_daybreak_tests.rs"]
+mod command_auth_daybreak;
 #[path = "tests/connector_policy.rs"]
 mod connector_policy;
 #[path = "tests/disconnect_tests.rs"]
@@ -2973,6 +2975,9 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
         app.submit_active_thread_op(&mut app_server, Op::set_thread_name("Review changes".into()))
             .await?;
         let mut tui = crate::tui::test_support::make_test_tui()?;
+        // Resume hints use the saved name. Process its receipt before draining unrelated events.
+        let saved = super::agents_overview::tests::next_rename_result(&mut app_event_rx).await;
+        app.handle_event(&mut tui, &mut app_server, saved).await?;
         for (index, (child_thread_id, multi_agent_version)) in child_thread_ids
             .iter()
             .copied()
@@ -3797,6 +3802,14 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         ))),
     )
     .await;
+    // The saved name has settled, but the earlier attachment has yet to install.
+    let edit = AppEvent::RenameAgentsOverviewThread {
+        thread_id: child,
+        name: "Edited while opening".into(),
+    };
+    app.handle_event(&mut tui, &mut server, edit).await?;
+    let saved = super::agents_overview::tests::next_rename_result(&mut events).await;
+    app.handle_event(&mut tui, &mut server, saved).await?;
     let notifications = [
         turn_started_notification(child, "during-open"),
         agent_message_delta_notification(child, "during-open", "live-item", "first"),
@@ -3827,6 +3840,10 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     {
         let store = app.threads.thread_event_channels[&child].store.lock().await;
         assert_eq!(store.active_turn_id(), Some("during-open"));
+        assert_eq!(
+            store.session.as_ref().unwrap().thread_name.as_deref(),
+            Some("Edited while opening")
+        );
         assert_eq!(store.session.as_ref().unwrap().approval_policy, live_policy);
         let deltas: Vec<_> = store
             .buffer
@@ -13241,7 +13258,7 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
     }) as Arc<dyn HistoryCell>];
     app.overlay = Some(Overlay::new_transcript(
         app.transcript_cells.clone(),
-        crate::keymap::RuntimeKeymap::defaults().pager,
+        crate::keymap::RuntimeKeymap::defaults().pager.clone(),
         /*copy_on_select*/ false,
         /*mouse_scroll_speed*/ 1.0,
         /*bidi_layout*/ false,

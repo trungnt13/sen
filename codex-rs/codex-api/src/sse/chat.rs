@@ -265,6 +265,7 @@ async fn decode_chat_stream(
                     .unwrap_or(i64::MAX),
             ),
             generation_duration_ms: None,
+            engine_timing: None,
             reasoning_removals: None,
             end_turn: Some(end_turn),
         }))

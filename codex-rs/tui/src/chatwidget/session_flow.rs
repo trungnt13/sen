@@ -98,6 +98,12 @@ impl ChatWidget {
         self.set_skills(/*skills*/ None);
         self.session_network_proxy = session.network_proxy.clone();
         let previous_thread_id = self.thread_id;
+        let needs_catalog_check = self.daybreak_refresh_pending;
+        if self.provider_usage_changed(Some(&session)) {
+            self.rate_limit_snapshots_by_limit_id.clear();
+            self.provider_usage_unavailable_for = None;
+            self.usage_notice_state.spend_notice = None;
+        }
         if previous_thread_id != Some(session.thread_id) || self.cloud_picker_selection.is_some() {
             self.dismiss_stale_model_picker();
         }
@@ -129,14 +135,20 @@ impl ChatWidget {
         }
         self.bottom_pane
             .set_queue_submissions(/*queue_submissions*/ false);
+        // A server-only provider may already match the catalog even though bootstrap used
+        // the client's default (for example, when the server returned an unscoped list).
+        let provider_changed = self.config.model_provider_id != session.model_provider_id;
         self.set_model_provider(&session.model_provider_id);
         if previous_thread_id != self.thread_id {
             if previous_thread_id.is_some() {
                 self.dismiss_getting_started();
             }
             if self.model_popup_request_id.is_none()
-                && (previous_thread_id.is_some() || cwd_changed)
-                && self.status_account_display == Some(StatusAccountDisplay::ApiKey)
+                && (previous_thread_id.is_some()
+                    || cwd_changed
+                    || provider_changed
+                    || needs_catalog_check)
+                && self.daybreak_uses_api_key_auth()
             {
                 self.refresh_account_scoped_models();
             }
@@ -259,7 +271,7 @@ impl ChatWidget {
         self.refresh_model_display();
         self.refresh_status_surfaces();
         if previous_thread_id != self.thread_id
-            && self.should_prefetch_rate_limits()
+            && self.rate_limit_source() == Some(RateLimitSource::Account)
             && (self.current_model() == crate::model_catalog::LUNA_RESERVE_MODEL
                 || self.backend_banner_fallback().is_some())
         {
@@ -461,9 +473,9 @@ impl ChatWidget {
     }
 
     /// Show a provisional or manually chosen name before its server notification arrives.
-    pub(crate) fn display_thread_name(&mut self, thread_id: ThreadId, name: String) {
-        if self.thread_id == Some(thread_id) {
-            self.thread_name = Some(name);
+    pub(crate) fn display_thread_name(&mut self, id: ThreadId, name: impl Into<Option<String>>) {
+        if self.thread_id == Some(id) {
+            self.thread_name = name.into();
             self.refresh_status_surfaces();
             self.request_redraw();
         }

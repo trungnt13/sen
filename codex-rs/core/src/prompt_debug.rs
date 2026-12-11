@@ -168,6 +168,10 @@ async fn prepare_debug_prompt(
 ) -> CodexResult<(Prompt, Arc<StepContext>, BaseInstructions)> {
     let turn_context = sess.new_default_turn().await;
     // Prompt debugging builds a standalone request without entering run_turn.
+    turn_context
+        .turn_timing_state
+        .mark_turn_started(std::time::Instant::now())
+        .await;
     let step_context = sess
         .capture_step_context(Arc::clone(&turn_context), &CancellationToken::new())
         .await?;

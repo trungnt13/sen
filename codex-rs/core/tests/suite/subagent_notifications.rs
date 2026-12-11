@@ -8,6 +8,13 @@ use codex_agent_graph_store::ThreadSpawnEdgeStatus;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerSource;
 use codex_config::ConfigLayerStack;
+use codex_core::AgentRuntimeOwnership;
+use codex_core::AgentTurnAdmission;
+use codex_core::InheritedSessionId;
+use codex_core::RestrictRootCapabilities;
+use codex_core::SleepFuture;
+use codex_core::SleepRequest;
+use codex_core::StartThreadOptions;
 use codex_core::ThreadConfigSnapshot;
 use codex_core::TurnInputRequest;
 use codex_core::TurnStartOptions;
@@ -1083,11 +1090,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
                 Ok(chrono::Utc::now())
             }
 
-            fn sleep(
-                &self,
-                _thread_id: ThreadId,
-                _duration: Duration,
-            ) -> codex_core::SleepFuture<'_> {
+            fn sleep(&self, _: SleepRequest) -> SleepFuture<'_> {
                 Box::pin(async { Ok(()) })
             }
         }
@@ -1463,6 +1466,13 @@ async fn spawned_agent_uses_summary_support_for_final_model(
 async fn spawn_v2_child_and_capture_requests(
     builder: TestCodexBuilder,
 ) -> Result<(ResponsesRequest, ResponsesRequest)> {
+    spawn_v2_child_with_fork_turns(builder, "all").await
+}
+
+async fn spawn_v2_child_with_fork_turns(
+    builder: TestCodexBuilder,
+    fork_turns: &str,
+) -> Result<(ResponsesRequest, ResponsesRequest)> {
     let server = start_mock_server().await;
     let test = builder
         .with_config(|config| {
@@ -1481,7 +1491,8 @@ async fn spawn_v2_child_and_capture_requests(
         SPAWN_CALL_ID,
         MULTI_AGENT_V2_NAMESPACE,
         "spawn_agent",
-        &json!({ "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": "all" }).to_string(),
+        &json!({ "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": fork_turns })
+            .to_string(),
     );
     spawn["item"]["encrypted_function_args"] = json!([]);
     // The parent and child may request their final answers in either order.
@@ -1521,6 +1532,47 @@ async fn spawn_v2_child_and_capture_requests(
         .find(|request| request.header("thread-id") == Some(child_id.to_string()))
         .expect("request from the spawned child");
     Ok((parent_request, child_request))
+}
+
+#[test_case("all", 1; "forked history")]
+#[test_case("none", 0; "fresh context")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persistent_child_receives_budget_only_through_history(
+    fork_turns: &str,
+    inherited_budgets: usize,
+) -> Result<()> {
+    use codex_protocol::openai_models::PersistentTurnBudget;
+
+    skip_if_no_network!(Ok(()));
+
+    let builder = test_codex()
+        .with_model(V2_DEFAULT_MODEL)
+        .with_model_info_override(V2_DEFAULT_MODEL, |model| {
+            model.default_reasoning_level = Some(ReasoningEffort::Persistent);
+            let messages = model.model_messages.get_or_insert_default();
+            messages.persistent_turn_budget = Some(PersistentTurnBudget {
+                instructions: "Cross-check the figures.".into(),
+                deadline_template: "Finish by {{ deadline }}.".into(),
+                budget_seconds: 3600,
+                refresh_interval_seconds: None,
+            });
+        });
+    let (parent, child) = spawn_v2_child_with_fork_turns(builder, fork_turns).await?;
+    let budgets = |request: &ResponsesRequest| {
+        request
+            .input()
+            .into_iter()
+            .filter(|item| {
+                item["internal_chat_message_metadata_passthrough"]["content_item_kinds"][0]
+                    == "persistent_mode.turn_budget"
+            })
+            .map(|item| item["content"].clone())
+            .collect::<Vec<_>>()
+    };
+    let parent_budget = budgets(&parent);
+    assert_eq!(parent_budget.len(), 1);
+    assert_eq!(budgets(&child), parent_budget[..inherited_budgets]);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
