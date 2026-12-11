@@ -24,6 +24,7 @@ use crate::session::INITIAL_SUBMIT_ID;
 use crate::session::RequestEffortUsage;
 use crate::session::session::Session;
 use crate::session::turn::build_prompt;
+use crate::state::SessionState;
 use codex_features::Feature;
 use codex_otel::STARTUP_PREWARM_AGE_AT_FIRST_TURN_METRIC;
 use codex_otel::STARTUP_PREWARM_DURATION_METRIC;
@@ -49,6 +50,12 @@ impl PrewarmInput {
             Self::Restoring(_) => "restored_history",
         }
     }
+}
+
+/// Whether the session was eligible to prepare while idle.
+pub(crate) enum PrewarmEligibility {
+    Eligible,
+    Ineligible,
 }
 
 pub(crate) struct SessionStartupPrewarmHandle {
@@ -217,31 +224,41 @@ impl SessionStartupPrewarmHandle {
 }
 
 impl Session {
-    pub(crate) async fn schedule_startup_prewarm(self: &Arc<Self>, input: PrewarmInput) {
-        if crate::external_runtime::is_native_model(
-            self.state
-                .lock()
-                .await
-                .session_configuration
-                .step_settings
-                .collaboration_mode
-                .model(),
-        ) {
-            return;
-        }
+    pub(crate) async fn schedule_startup_prewarm(
+        self: &Arc<Self>,
+        input: PrewarmInput,
+    ) -> PrewarmEligibility {
         let websocket_connect_timeout = self.provider().await.websocket_connect_timeout();
         let mut state = self.state.lock().await;
-        if state.shutting_down {
-            return;
+        if state.shutting_down
+            || crate::external_runtime::is_native_model(
+                state
+                    .session_configuration
+                    .step_settings
+                    .collaboration_mode
+                    .model(),
+            )
+        {
+            return PrewarmEligibility::Ineligible;
         }
         // Publish the warmup before another turn can be admitted. No network work
         // or awaits occur while these guards are held.
         let Ok(active_turn) = self.active_turn.try_lock() else {
-            return;
+            return PrewarmEligibility::Ineligible;
         };
         if active_turn.is_some() {
-            return;
+            return PrewarmEligibility::Ineligible;
         }
+        self.schedule_model_startup_prewarm(&mut state, input, websocket_connect_timeout);
+        PrewarmEligibility::Eligible
+    }
+
+    fn schedule_model_startup_prewarm(
+        self: &Arc<Self>,
+        state: &mut SessionState,
+        input: PrewarmInput,
+        websocket_connect_timeout: Duration,
+    ) {
         if let Some(prewarm) = state.startup_prewarm.as_mut() {
             let Some(completed) = (&mut prewarm.task).now_or_never() else {
                 return;

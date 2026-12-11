@@ -1,4 +1,5 @@
 //! Retained state for TUI conversations.
+use super::agent_navigation::AgentPickerThreadVisibility;
 use super::*;
 use crate::backend_id::BackendId;
 use crate::backend_id::ThreadKey;
@@ -149,12 +150,18 @@ impl App {
     }
 }
 
+pub(super) struct ParkedSubscription {
+    pub(super) store: Arc<Mutex<ThreadEventStore>>,
+    /// Navigation is kept only while this task's replay store survives.
+    pub(super) agents: Option<AgentNavigationState>,
+}
+
 #[derive(Default)]
 pub(super) struct BackendThreads {
     pub(super) overview: agents_overview::OverviewThreads,
     pub(super) thread_event_channels: HashMap<ThreadId, ThreadEventChannel>,
     /// Stores of subscribed running turns whose root channels were reset by navigation.
-    pub(super) parked_stores: HashMap<ThreadKey, Arc<Mutex<ThreadEventStore>>>,
+    pub(super) parked_stores: HashMap<ThreadKey, ParkedSubscription>,
     // The active turn for each navigation-only marker, independent of bounded replay.
     pub(super) navigation_subscriptions: HashMap<ThreadKey, Option<String>>,
     pub(super) thread_event_listener_tasks: HashMap<ThreadId, JoinHandle<()>>,
@@ -200,8 +207,8 @@ impl BackendThreads {
     /// An outgoing Cloud probe can settle idle without another notification.
     pub(super) async fn prune_parked_stores(&mut self) {
         let mut idle = Vec::new();
-        for (key, store) in &self.parked_stores {
-            if !store.lock().await.has_parked_turn() {
+        for (key, parked) in &self.parked_stores {
+            if !parked.store.lock().await.has_parked_turn() {
                 idle.push(*key);
             }
         }
@@ -265,11 +272,74 @@ impl BackendThreads {
         else {
             return;
         };
+        for (key, parked) in &mut self.parked_stores {
+            if key.backend_id != owner {
+                continue;
+            }
+            let Some(agents) = &mut parked.agents else {
+                continue;
+            };
+            if let ServerNotification::ThreadStarted(started) = notification
+                && let Some(parent) =
+                    super::loaded_threads::thread_spawn_parent_thread_id(&started.thread.source)
+                && (parent == key.thread_id || agents.get(&parent).is_some())
+            {
+                let thread = &started.thread;
+                agents.upsert(
+                    id,
+                    thread.agent_nickname.clone(),
+                    thread.agent_role.clone(),
+                    /*is_closed*/ false,
+                );
+                agents.set_agent_path(
+                    id,
+                    crate::app_server_session::source_agent_path(&thread.source),
+                );
+                agents.set_model_settings(
+                    id,
+                    thread.model.clone(),
+                    thread.reasoning_effort.clone(),
+                );
+                if crate::app_server_session::thread_blocks_direct_input(thread) {
+                    agents.mark_parent_owned(id);
+                }
+                agents.set_running(
+                    id,
+                    matches!(
+                        thread.status,
+                        codex_app_server_protocol::ThreadStatus::Active { .. }
+                    ),
+                );
+            }
+            if key.thread_id != id && agents.get(&id).is_none() {
+                continue;
+            }
+            match notification {
+                ServerNotification::TurnStarted(_) => agents.mark_running(id),
+                ServerNotification::TurnCompleted(_) => agents.mark_stopped(id),
+                ServerNotification::ThreadClosed(_) => agents.mark_closed(id),
+                ServerNotification::ThreadArchived(_) => {
+                    agents.mark_stopped(id);
+                    agents.set_picker_thread_visibility(id, AgentPickerThreadVisibility::Hidden);
+                }
+                ServerNotification::ThreadUnarchived(_) => {
+                    agents.set_picker_thread_visibility(id, AgentPickerThreadVisibility::Visible);
+                }
+                ServerNotification::ThreadDeleted(_) => agents.remove(id),
+                _ => {
+                    if let Some(activity) =
+                        sub_agent_activity_item(notification).and_then(sub_agent_activity_display)
+                    {
+                        agents.record_sub_agent_activity(activity);
+                    }
+                }
+            }
+        }
         let key = owner.thread(id);
-        let Some(store) = self.parked_stores.get(&key) else {
+        let Some(parked) = self.parked_stores.get(&key) else {
             return;
         };
-        let mut store = store.lock().await;
+        let mut store = parked.store.lock().await;
         store.poll_cloud_turn();
         let ended = matches!(
             notification,

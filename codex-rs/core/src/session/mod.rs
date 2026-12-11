@@ -4858,6 +4858,7 @@ impl Session {
             .iter()
             .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
+        let mut pending_handoff = None;
         {
             let mut state = self.state.lock().await;
             let pending_orders = turn_context
@@ -4893,7 +4894,7 @@ impl Session {
                         });
                 }
             }
-            if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
+            if let Some(RealtimeRecord::Handoff(prepared)) = realtime {
                 let envelope = if let Some(cached) = &prepared.cached_envelope {
                     cached.clone()
                 } else {
@@ -4904,7 +4905,7 @@ impl Session {
                     };
                     envelope.clone()
                 };
-                let envelope = self
+                let (envelope, guard) = self
                     .record_realtime_handoff_input(
                         &mut state,
                         &turn_context.sub_id,
@@ -4914,6 +4915,7 @@ impl Session {
                         policy,
                     )
                     .await?;
+                pending_handoff = Some((prepared, guard));
                 response_items = vec![envelope.item.clone()];
                 items = vec![envelope];
             } else if matches!(&realtime, Some(RealtimeRecord::Chunk)) {
@@ -4971,8 +4973,9 @@ impl Session {
                     metadata: image,
                 });
         }
-        if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
-            self.finish_realtime_handoff(prepared, &items[0]).await;
+        if let Some((prepared, guard)) = pending_handoff {
+            self.finish_realtime_handoff(prepared, &items[0], guard)
+                .await;
         } else if !matches!(&realtime, Some(RealtimeRecord::Chunk)) {
             let settings_guard = if !prepare_before_recording
                 && has_user_turn_boundary

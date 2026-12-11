@@ -3550,23 +3550,28 @@ impl App {
                 self.open_agent_picker(app_server).await;
             }
             AppEvent::DiscoverSidebarAgents(root) => {
-                if self.primary_thread_id == Some(root) && !self.reconnect.offline {
-                    self.refresh_agent_picker_threads(app_server, root);
+                if root.backend_id == app_server.backend_id()
+                    && self.primary_thread_id == Some(root.thread_id)
+                    && !self.reconnect.offline
+                {
+                    self.refresh_agent_picker_threads(app_server, root.thread_id);
                     tui.frame_requester().schedule_frame();
                 }
             }
             AppEvent::AgentPickerThreadsLoaded {
-                primary_thread_id,
+                root,
                 request_id,
                 result,
             } => {
-                if let Some(link) = self.apply_agent_picker_thread_refresh(
-                    app_server,
-                    primary_thread_id,
-                    request_id,
-                    result,
-                )
-                    && self.sidebar_agent_link_root(tui, link.source) == Some(primary_thread_id)
+                if root.backend_id == app_server.backend_id()
+                    && self.primary_thread_id == Some(root.thread_id)
+                    && let Some(link) = self.apply_agent_picker_thread_refresh(
+                        app_server,
+                        root.thread_id,
+                        request_id,
+                        result,
+                    )
+                    && self.sidebar_agent_link_root(tui, link.source) == Some(root.thread_id)
                 {
                     Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(link.agent))).await?;
                 }

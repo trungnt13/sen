@@ -1256,6 +1256,7 @@ mod tests {
                     /*context_window*/ 10,
                 )
                 .into(),
+                output_tokens_per_second: None,
             });
         for notification in [error, entered, usage] {
             assert!(server_notification_requires_delivery(

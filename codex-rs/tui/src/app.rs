@@ -683,7 +683,6 @@ pub(crate) struct App {
     sidebar_press: Option<side_focus::SidebarPress>,
     primary_thread_id: Option<ThreadId>,
     last_subagent_backfill_attempt: Option<ThreadId>,
-    pending_primary_events: VecDeque<ThreadBufferedEvent>,
     dynamic_tool_status_updates:
         tokio::sync::broadcast::Sender<codex_app_server_protocol::ThreadStatusChangedNotification>,
     pending_startup_thread_start: bool,

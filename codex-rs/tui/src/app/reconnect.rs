@@ -625,7 +625,7 @@ impl App {
             }
             self.runtime_permission_profile_override = None;
         }
-        self.pending_primary_events.clear();
+        self.thread_views.current_mut().startup_events.clear();
         self.pending_plugin_enabled_writes.clear();
         self.pending_hook_enabled_writes.clear();
         self.threads

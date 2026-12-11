@@ -219,6 +219,8 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
     let completed = ThreadId::new();
     let mut completed_thread = thread.clone();
     completed_thread.id = completed.to_string();
+    app.app_server_backend_id = Some(server.backend_id());
+    app.bind_thread_view(Some(root));
     attach_thread(&mut app, root);
     app.primary_thread_id = Some(root);
     let failed = ThreadId::new();
@@ -263,7 +265,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
     ));
     assert!(
         std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(id) if id == root)
+            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(key) if key == server.backend_id().thread(root))
         }),
         "a live status update must start discovery even without chooser input"
     );
@@ -289,7 +291,7 @@ async fn discovery_updates_provisional_status_without_overwriting_newer_outcomes
     ));
     assert!(
         std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(id) if id == root)
+            matches!(event, crate::app_event::AppEvent::DiscoverSidebarAgents(key) if key == server.backend_id().thread(root))
         }),
         "a later active update must retry discovery for a running unconfirmed agent"
     );
@@ -513,6 +515,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         crate::app_server_session::ResumeModelSettings::RestoreFromThread,
     ))
     .await?;
+    app.app_server_backend_id = Some(server.backend_id());
     crate::boxed_future!(app.enqueue_primary_thread_session(started.session, started.turns))
         .await?;
     let mut tui = crate::tui::test_support::make_test_tui_with_size(Size::new(

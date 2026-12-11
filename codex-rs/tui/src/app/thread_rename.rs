@@ -158,7 +158,11 @@ impl App {
         self.saved_openings
             .observe(key.backend_id, id, channel, &update);
         let live = channel.map(|c| &c.store);
-        let parked = self.threads.parked_stores.get(&key);
+        let parked = self
+            .threads
+            .parked_stores
+            .get(&key)
+            .map(|parked| &parked.store);
         if let Some(store) = live.or(parked) {
             let mut store = store.lock().await;
             if let Some(session) = &mut store.session {

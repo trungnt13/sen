@@ -79,6 +79,12 @@ impl AsyncCleanupTasks {
         });
     }
 
+    pub(crate) async fn has_pending_tasks(&self) -> bool {
+        let mut tasks = self.tasks.lock().await;
+        while tasks.try_join_next().is_some() {}
+        !tasks.is_empty()
+    }
+
     pub(crate) async fn shutdown(&self) {
         let mut tasks = self.tasks.lock().await;
         self.permits.close();

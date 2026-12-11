@@ -11,5 +11,5 @@ expression: "normalize_snapshot_paths(format!(\"{}\\n{}\",\nlines_to_single_stri
                                                                            Main
 › Viewing sub-agent — direct input is disabled
 
-  sol62 def·/tmp/project
+  ast63 def·/tmp/project
   ? for shortcuts

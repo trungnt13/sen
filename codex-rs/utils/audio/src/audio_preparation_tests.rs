@@ -244,3 +244,67 @@ fn audio_data_url_encodes_all_padding_lengths_directly_into_the_url() {
         );
     }
 }
+
+fn pcm16_wav(rate: u32, frames: u32) -> Vec<u8> {
+    let data_len = 2 * frames;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data_len).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((2 * rate).to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(data_len.to_le_bytes());
+    wav.resize(44 + data_len as usize, /*value*/ 0);
+    wav
+}
+
+#[test]
+fn streamed_wav_uses_the_audio_frames_without_rewriting_the_header() {
+    let mut wav = pcm16_wav(/*rate*/ 24_000, /*frames*/ 120_000);
+    wav[4..8].fill(0xff);
+    wav[40..44].fill(0xff);
+    // FFmpeg can emit metadata before the audio. RIFF chunks have even padding.
+    drop(wav.splice(36..36, *b"LIST\x04\0\0\0INFOJUNK\x01\0\0\0x\0"));
+    let mut url = audio_data_url("audio/wav", &wav);
+    assert_eq!(prepare_and_measure_inline_audio(&mut url).unwrap(), 50);
+    assert_eq!(audio_sample_count(&url), Some(120_000));
+    assert_eq!(cached_audio_sample_count(&url), Some(120_000));
+    assert_eq!(estimate_audio_token_count(&url), 50);
+    assert_eq!(url, audio_data_url("audio/wav", &wav));
+}
+
+#[test]
+fn streamed_float16_wav_keeps_the_encoded_size_estimate() {
+    let mut wav = pcm16_wav(/*rate*/ 24_000, /*frames*/ 2_400);
+    wav[4..8].fill(0xff);
+    // Claim IEEE float while keeping a consistent 16-bit stride and byte rate.
+    wav[20..22].copy_from_slice(&3u16.to_le_bytes());
+    wav[40..44].fill(0xff);
+    let audio_url = audio_data_url("audio/wav", &wav);
+    let encoded_cost = approx_token_count(&audio_url);
+    let audio = AudioReference::Inline { audio_url };
+    assert_eq!(
+        estimate_tool_audio_tokens_without_cache(&audio),
+        encoded_cost
+    );
+    assert_eq!(estimate_tool_audio_tokens(&audio), encoded_cost);
+}
+
+#[test]
+fn streamed_wav_requires_consistent_frames() {
+    let mut wav = pcm16_wav(/*rate*/ 48_000, /*frames*/ 4_800);
+    wav[40..44].fill(0xff);
+    let samples = |bytes: &[u8]| audio_sample_count(&audio_data_url("audio/x-wav", bytes));
+    // A finite RIFF length inconsistent with the actual bytes must be rejected.
+    assert_eq!(samples(&wav), None);
+    wav[4..8].fill(0xff);
+    assert_eq!(samples(&wav), Some(2_400));
+    assert_eq!(samples(&wav[..wav.len() - 1]), None);
+    wav[32..34].copy_from_slice(&4u16.to_le_bytes());
+    assert_eq!(samples(&wav), None);
+}
