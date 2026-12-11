@@ -216,6 +216,7 @@ impl App {
                     tui,
                     &settings.local_settings,
                     settings.config.cwd.as_path(),
+                    self.draft_command_center(tui, name.as_deref()),
                 ));
                 (name, None, None)
             }
@@ -358,7 +359,7 @@ impl App {
                 cloud_start,
             )
             .map_err(|error| format!("Failed to start the new conversation: {error}"));
-        let Some(started) = if responsive_cloud_switch {
+        let Some((started, thread)) = if responsive_cloud_switch {
             let events = tui.event_stream();
             wait_for_cloud_switch(
                 self,
@@ -429,6 +430,7 @@ impl App {
             destination,
             PreparedFreshSession {
                 started,
+                thread,
                 config,
                 local_settings,
                 saved_cloud_environment: saved_environment.clone(),
@@ -686,9 +688,9 @@ impl App {
             // Release the serial worker before navigation, retaining matches for a failed open.
             if let Ok(mut state) = self.agents_overview.view_state.lock()
                 && let Some(search) = &mut state.history
-                && search.loading
             {
                 search.task = None;
+                search.starts.clear();
                 search.scan_id = uuid::Uuid::new_v4();
                 search.loading = false;
             }

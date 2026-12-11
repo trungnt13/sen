@@ -256,6 +256,10 @@ async fn build_and_install_compaction(
                 prefix_context,
                 initial_context,
                 window_ids,
+                window_prefix_ids: cutoff_world_state
+                    .window_prefix_ids()
+                    .chain(world_state.window_prefix_ids())
+                    .collect(),
                 reset_world_state_sections: world_state
                     .full_context_excluded_section_ids()
                     .chain(cutoff_world_state.full_context_excluded_section_ids())

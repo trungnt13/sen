@@ -12,6 +12,7 @@ use codex_extension_api::ThreadIdleCause;
 use codex_protocol::config_types::MultiAgentMode;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
+use codex_thread_store::ThreadHistoryHead;
 use std::borrow::Cow;
 use tokio::task::JoinSet;
 
@@ -642,6 +643,8 @@ async fn start_listener(
                             thread_id: conversation_id.to_string(),
                             turn_id: mcp_turn_id.clone(),
                             item_ids: std::mem::take(&mut mcp_result_ids),
+                            defer_images: false,
+                            defer_output: None,
                         })
                     } else {
                         None
@@ -1287,23 +1290,21 @@ async fn handle_pending_thread_resume_request(
         }
     }
 
-    let (turns_backwards_cursor, items_backwards_cursor) = if let Some(thread_store) =
-        pending.resume_cursor_store.as_ref()
-    {
-        match super::thread_processor::ThreadRequestProcessor::paginated_resume_backwards_cursors(
+    let history_head = if let Some(thread_store) = pending.resume_cursor_store.as_ref() {
+        match super::thread_processor::ThreadRequestProcessor::read_history_head(
             thread_store.as_ref(),
             conversation_id,
         )
         .await
         {
-            Ok(cursors) => cursors,
+            Ok(history_head) => history_head,
             Err(error) => {
                 outgoing.send_error(request_id, error).await;
                 return;
             }
         }
     } else {
-        (None, None)
+        ThreadHistoryHead::default()
     };
 
     let config_snapshot = pending.config_snapshot;
@@ -1362,8 +1363,9 @@ async fn handle_pending_thread_resume_request(
         collaboration_mode: Some(collaboration_mode),
         multi_agent_mode: MultiAgentMode::ExplicitRequestOnly,
         initial_turns_page,
-        turns_backwards_cursor,
-        items_backwards_cursor,
+        turns_backwards_cursor: history_head.turns_backwards_cursor,
+        items_backwards_cursor: history_head.items_backwards_cursor,
+        items_revision: history_head.items_revision,
     };
     // Retire the previous replay before the new response can reach this client.
     // The connection retains the receipt for any write already queued.
@@ -1602,6 +1604,8 @@ async fn read_evicted_items(
         thread_id: thread_id.to_string(),
         turn_id: turn_id.to_owned(),
         item_ids: ids.iter().map(|id| id.0.to_string()).collect(),
+        defer_images: false,
+        defer_output: None,
     };
     ThreadRequestProcessor::read_thread_items(store, params).await
 }

@@ -1,13 +1,19 @@
 //! Lay out prepared text, rows, and columns within a terminal viewport.
 
+mod allocate;
+mod cache;
 mod constraints;
 mod flex;
+mod output;
 mod prepare;
 mod text;
+#[cfg(test)]
+mod trace;
 
 use self::constraints::Constraints;
 use self::constraints::Height;
 use self::constraints::LayoutPass;
+use self::output::LayoutTree;
 use self::prepare::NodeKind;
 use self::prepare::PreparedNode;
 use self::text::Chunk;
@@ -21,25 +27,19 @@ use super::TextWeight;
 use super::UiNode;
 use super::UiTree;
 use super::theme::RenderTheme;
-use crate::terminal_hyperlinks::mark_hyperlink_cells;
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
 use ratatui::layout::Size;
 use ratatui::style::Modifier;
-use ratatui::style::Style;
 use std::borrow::Cow;
-use syntect::highlighting::Theme;
 use unicode_segmentation::UnicodeSegmentation;
 use vtparse::CollectingVTActor;
 use vtparse::VTAction;
 use vtparse::VTParser;
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct PreparedUiTree(Option<PreparedNode>);
+pub(crate) use cache::PreparedUiTree;
 
 impl UiTree {
     pub(crate) fn prepare(self) -> PreparedUiTree {
-        PreparedUiTree(
+        PreparedUiTree::new(
             self.0
                 .and_then(|node| PreparedNode::from_node(node, Paint::default())),
         )
@@ -49,7 +49,7 @@ impl UiTree {
 impl PreparedUiTree {
     pub(crate) fn with_suffix(&self, suffix: String) -> Self {
         let Some(suffix) = PreparedNode::from_node(UiNode::String(suffix), Paint::default()) else {
-            return Self(self.0.clone());
+            return self.clone();
         };
         if let Some(PreparedNode {
             kind:
@@ -59,7 +59,7 @@ impl PreparedUiTree {
                     paint,
                 },
             ..
-        }) = &self.0
+        }) = self.root.as_deref()
             && (props.justify == Some(RowJustify::Between)
                 || children
                     .iter()
@@ -77,14 +77,20 @@ impl PreparedUiTree {
                 );
                 preceding.iter().cloned().chain(trailing_group).collect()
             };
-            return Self(PreparedNode::row(
+            return Self::new(PreparedNode::row(
                 children,
                 props.clone(),
                 paint.gap.clone(),
             ));
         }
-        let children = self.0.clone().into_iter().chain([suffix]).collect();
-        Self(PreparedNode::row(
+        let children = self
+            .root
+            .as_deref()
+            .cloned()
+            .into_iter()
+            .chain([suffix])
+            .collect();
+        Self::new(PreparedNode::row(
             children,
             RowProps::default(),
             Paint::default(),
@@ -92,44 +98,21 @@ impl PreparedUiTree {
     }
 
     pub(crate) fn preferred_width(&self) -> u16 {
-        self.0.as_ref().map_or(0, |node| {
+        self.root.as_deref().map_or(0, |node| {
             u16::try_from(node.widths.preferred).unwrap_or(u16::MAX)
         })
     }
 
-    pub(crate) fn measure(&self, bounds: Size) -> Size {
-        layout(self.0.as_ref(), bounds, /*draw*/ None)
+    fn layout(&self, bounds: Size) -> LayoutTree {
+        self.layout_with_pass(bounds, &LayoutPass::default())
     }
 
-    /// A plain style paints the same layout with theme styling and hyperlinks suppressed.
-    pub(crate) fn render(
-        &self,
-        area: Rect,
-        theme: &Theme,
-        buf: &mut Buffer,
-        plain_style: Option<Style>,
-    ) {
-        let area = area.intersection(buf.area);
-        let mut theme = RenderTheme::new(theme);
-        layout(
-            self.0.as_ref(),
-            area.as_size(),
-            Some(&mut |row, col, text, cells, paint| {
-                let x = area.x + col as u16;
-                let y = area.y + row as u16;
-                buf.set_string(
-                    x,
-                    y,
-                    text,
-                    plain_style.unwrap_or_else(|| paint.style(&mut theme)),
-                );
-                if plain_style.is_none()
-                    && let Some(href) = &paint.href
-                {
-                    mark_hyperlink_cells(buf, Rect::new(x, y, cells as u16, 1), href);
-                }
-            }),
-        );
+    fn layout_with_pass(&self, bounds: Size, pass: &LayoutPass) -> LayoutTree {
+        let mut result = LayoutTree::default();
+        result.size = layout(self.root.as_deref(), bounds, &mut result, pass);
+        #[cfg(test)]
+        result.check_geometry(bounds);
+        result
     }
 }
 
@@ -283,9 +266,12 @@ struct Row<'a> {
     last_paint: Option<Cow<'a, Paint>>,
 }
 
-type Draw<'a> = dyn FnMut(usize, usize, &str, usize, &Paint) + 'a;
-
-fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<'_>>) -> Size {
+fn layout(
+    root: Option<&PreparedNode>,
+    bounds: Size,
+    result: &mut LayoutTree,
+    pass: &LayoutPass,
+) -> Size {
     let Some(root) = root else {
         return Size::default();
     };
@@ -295,9 +281,8 @@ fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<
         return Size::default();
     }
     let mut rows = Vec::<Row>::new();
-    let pass = LayoutPass::default();
     let available = Constraints {
-        pass: &pass,
+        pass,
         cells: width,
         visible: width,
         in_aligned_row: false,
@@ -325,12 +310,12 @@ fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<
             if start < width {
                 if row.width >= width {
                     row.edge = Some((start, fragment));
-                } else if let Some(draw) = draw.as_deref_mut() {
+                } else {
                     fragment.visit(
                         usize::MAX,
                         text::Cut::Viewport,
                         |offset, text, cells, paint| {
-                            draw(y, start + offset, text, cells, &paint);
+                            result.push(y, start + offset, text, cells, &paint, fragment);
                             row.last_paint = Some(paint);
                         },
                     );
@@ -347,9 +332,7 @@ fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<
         if clipped && width == 1 {
             end = 0;
             last_paint = None;
-        } else if let Some((start, edge)) = row.edge
-            && (clipped || draw.is_some())
-        {
+        } else if let Some((start, edge)) = row.edge {
             let limit = width - usize::from(clipped) - start;
             let cut = if clipped {
                 text::Cut::LineClamp {
@@ -360,18 +343,14 @@ fn layout(root: Option<&PreparedNode>, bounds: Size, mut draw: Option<&mut Draw<
             };
             end = start
                 + edge.visit(limit, cut, |offset, text, cells, paint| {
-                    if let Some(draw) = draw.as_deref_mut() {
-                        draw(y, start + offset, text, cells, &paint);
-                    }
+                    result.push(y, start + offset, text, cells, &paint, edge);
                     last_paint = Some(paint);
                 });
         }
         if clipped {
-            if let Some(draw) = draw.as_deref_mut() {
-                let mut paint = last_paint.map(Cow::into_owned).unwrap_or_default();
-                paint.href = None;
-                draw(y, end, "…", 1, &paint);
-            }
+            let mut paint = last_paint.map(Cow::into_owned).unwrap_or_default();
+            paint.href = None;
+            result.overflow(y, end, paint);
             end += 1;
         }
         measured.width = measured.width.max(end as u16);

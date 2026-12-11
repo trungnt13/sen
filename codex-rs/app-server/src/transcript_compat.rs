@@ -3,6 +3,9 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadItemRows;
+use codex_app_server_protocol::ThreadListItem;
+use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_app_server_protocol::Turn;
 
@@ -35,6 +38,16 @@ fn filter_thread(thread: &mut Thread) {
     thread.turns.iter_mut().for_each(filter_turn);
 }
 
+fn filter_item_rows(rows: &mut ThreadItemRows) {
+    match rows {
+        ThreadListRows::Original(entries) => entries.retain(|entry| supported(&entry.item)),
+        ThreadListRows::Projected(entries) => entries.retain(|entry| match &entry.entry.item {
+            ThreadListItem::Item(item) => supported(item),
+            ThreadListItem::Deferred { .. } => true,
+        }),
+    }
+}
+
 // Filter only the fork's display projection, never canonical/model-visible history.
 // Paging cursors continue to describe the consumed storage rows, including hidden rows.
 // An empty page with a next cursor is not the end of history.
@@ -59,17 +72,23 @@ pub(crate) fn filter(message: &mut OutgoingMessage) -> bool {
                     .iter_mut()
                     .for_each(|entry| filter_thread(&mut entry.thread));
             }
-            ClientResponsePayload::ThreadTurnsList(r) => {
-                r.data
-                    .iter_mut()
-                    .for_each(|entry| filter_turn(&mut entry.turn));
-            }
-            ClientResponsePayload::ThreadItemsList(r) => {
-                r.data.retain(|entry| supported(&entry.item))
-            }
-            ClientResponsePayload::ThreadItemsRead(r) => {
-                r.data.retain(|entry| supported(&entry.item))
-            }
+            ClientResponsePayload::ThreadTurnsList(r) => match &mut r.data {
+                ThreadListRows::Original(entries) => {
+                    entries
+                        .iter_mut()
+                        .for_each(|entry| filter_turn(&mut entry.turn));
+                }
+                ThreadListRows::Projected(entries) => {
+                    for entry in entries {
+                        entry.turn.items.retain(|item| match item {
+                            ThreadListItem::Item(item) => supported(item),
+                            ThreadListItem::Deferred { .. } => true,
+                        });
+                    }
+                }
+            },
+            ClientResponsePayload::ThreadItemsList(r) => filter_item_rows(&mut r.data),
+            ClientResponsePayload::ThreadItemsRead(r) => filter_item_rows(&mut r.data),
             ClientResponsePayload::ThreadTimelineList(r) => r.data.retain(supported_timeline),
             ClientResponsePayload::TurnStart(r) => filter_turn(&mut r.turn),
             ClientResponsePayload::ThreadQueueStart(r) => filter_turn(&mut r.turn),

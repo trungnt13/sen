@@ -86,13 +86,31 @@ pub(super) fn startup_config_cwd<'a>(
     }
 }
 
-pub(super) fn statusline_enabled(config: &codex_app_server_protocol::Config) -> bool {
-    config
+/// Resolve once for the initial server. A missing config response (Cloud or a failed
+/// optional resume/fork read) keeps the built-in footer.
+pub(super) fn statusline_enabled(
+    startup_config: Option<&crate::config_update::EffectiveConfig>,
+    cli_kv_overrides: &[(String, TomlValue)],
+) -> bool {
+    let Some(response) = startup_config else {
+        return false;
+    };
+    let feature = Feature::TuiExtensionsStatusLine;
+    match response
+        .config
         .additional
         .get("features")
-        .and_then(|features| features.get(Feature::TuiExtensionsStatusLine.key()))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
+        .and_then(|features| features.get(feature.key()))
+    {
+        Some(value) => value.as_bool() == Some(true),
+        // A remote server or an older daemon can omit the key even when the
+        // user explicitly passed --disable for this invocation.
+        None => codex_config::build_cli_overrides_layer(cli_kv_overrides)
+            .get("features")
+            .and_then(|features| features.get(feature.key()))
+            .and_then(TomlValue::as_bool)
+            .unwrap_or_else(|| feature.default_enabled()),
+    }
 }
 
 pub(super) fn prepare_fresh_startup_config(
@@ -442,9 +460,8 @@ impl App {
                 return shutdown_on_startup_error(app_server, &mut other_backends, err).await;
             }
         };
-        let statusline_feature_enabled = startup_config
-            .as_ref()
-            .is_some_and(|response| statusline_enabled(&response.config));
+        let statusline_feature_enabled =
+            statusline_enabled(startup_config.as_ref(), &cli_kv_overrides);
         let startup_defaults = match startup_config.as_ref() {
             Some(defaults) if fresh_start => prepare_fresh_startup_config(
                 &mut config,
@@ -1206,7 +1223,6 @@ See the Codex keymap documentation for supported actions and examples."
             sidebar_press: None,
             primary_thread_id: None,
             last_subagent_backfill_attempt: None,
-            primary_session_configured: None,
             pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates,
             pending_startup_thread_start,
@@ -1392,7 +1408,7 @@ See the Codex keymap documentation for supported actions and examples."
                 app.chat_widget.security_setup_request_id,
             );
         }
-        if app.chat_widget.should_prefetch_rate_limits() {
+        if app.rate_limit_source() == Some(RateLimitSource::Account) {
             let reset_hint_request_id = app.chat_widget.start_rate_limit_reset_startup_check();
             app.refresh_rate_limits(
                 &app_server,
@@ -1637,7 +1653,7 @@ See the Codex keymap documentation for supported actions and examples."
                         && has_pending_app_events))
                     .then_some(displayed_owner);
                 let initial_session_header_pending = waiting_for_initial_session_header
-                    && app.primary_session_configured.is_some()
+                    && app.primary_thread_id.is_some()
                     && has_pending_app_events;
                 let block_terminal_input_for_pending_startup_events =
                     (!matches!(app.app_server_target, AppServerTarget::Embedded)
@@ -1661,10 +1677,7 @@ See the Codex keymap documentation for supported actions and examples."
                         Some((size, Instant::now() + Duration::from_secs(/*secs*/ 15)));
                 }
                 last_screen_size = size;
-                let rate_limit_poll_deadline = app
-                    .chat_widget
-                    .rate_limit_refresh_interval()
-                    .and_then(|interval| app.rate_limit_refresh_state.poll_deadline(interval));
+                let rate_limit_poll_deadline = app.rate_limit_poll_deadline();
                 let cloud_owner = app
                     .visible_cloud_inventory_owner()
                     .filter(|&owner| backends.is_listening(owner));
@@ -1809,6 +1822,8 @@ See the Codex keymap documentation for supported actions and examples."
                         };
                         // A modal deferred behind a snapshot reset still needs its first frame
                         // and protected-input drain when replay completes.
+                        // The discard confirmation needs a first frame even over Command Center.
+                        let confirm_exit = matches!(event, AppEvent::ExitFromReconnect);
                         let had_visible_modal = app.chat_widget.has_active_modal()
                             && !app.awaiting_thread_switch_replay(tui);
                         match box_future(|| app.handle_event(tui, backends.session_at_mut(event_session), event)).await {
@@ -1816,7 +1831,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 if is_initial_session_header {
                                     waiting_for_initial_session_header = false;
                                 }
-                                if !had_visible_modal
+                                if (!had_visible_modal || confirm_exit)
                                     && app.chat_widget.has_active_modal()
                                     && let Err(err) = app.render_startup_frame(tui, &app_event_rx)
                                 {
@@ -1979,13 +1994,8 @@ See the Codex keymap documentation for supported actions and examples."
                                         app.chat_widget.restore_user_message_to_composer(message);
                                     }
                                 }
-                                app.reconnect.failed = true;
-                                let can_retry = app.can_retry_reconnect();
-                                app.chat_widget.reconnect_failed(can_retry);
+                                app.reconnect_failed();
                                 app.chat_widget.add_error_message(error.to_string());
-                                if let Ok(mut state) = app.agents_overview.view_state.lock() {
-                                    state.connection_notice = Some(app.offline_overview_notice());
-                                }
                             }
                         }
                         AppRunControl::Continue
@@ -2147,7 +2157,7 @@ See the Codex keymap documentation for supported actions and examples."
                 return Err(err.wrap_err(archive_warnings.join("\n")));
             }
         };
-        let mut info = app.exit_info(exit_reason);
+        let mut info = app.exit_info(exit_reason).await;
         info.archive_warnings = archive_warnings;
         // Once raw mode is disabled, a second Ctrl+C becomes a console event.
         // Subscribe before that handoff and keep the listener through the final write.

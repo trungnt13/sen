@@ -44,6 +44,7 @@ use crate::responses_retry::ResponsesStreamRequest;
 use crate::responses_retry::ResponsesStreamRetryState;
 use crate::responses_retry::handle_response_stream_error;
 use crate::responses_retry::is_terminal_sampling_outcome;
+use crate::responses_retry::terminal_error_event;
 use crate::rollout_budget::ResponseWork;
 use crate::rollout_budget::TurnWork;
 use crate::session::InputQueueEntry;
@@ -105,6 +106,7 @@ use codex_protocol::config_types::ServiceTier;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::error::UsageLimitReachedError;
 use codex_protocol::items::FunctionCallOutputItem;
 use codex_protocol::items::PlanItem;
 use codex_protocol::items::TurnItem;
@@ -311,7 +313,7 @@ pub(crate) async fn run_turn(
         };
         sess.send_event(
             turn_context.as_ref(),
-            EventMsg::Error(err.to_error_event(message_prefix)),
+            EventMsg::Error(terminal_error_event(&err, message_prefix)),
         )
         .await;
         error!("Failed to run pre-sampling compact");
@@ -531,9 +533,18 @@ pub(crate) async fn run_turn(
     let mut completion_hooks = TurnCompletionHooks::default();
     let mut stop_hook_active = false;
     // A steer can reopen sampling within the same turn. Keep its aggregate until the turn ends.
-    let turn_diff_tracker = turn_context
-        .extension_data
-        .get_or_init(|| tokio::sync::Mutex::new(TurnDiffTracker::new()));
+    let turn_diff_tracker = turn_context.extension_data.get_or_init(|| {
+        let subscribed = sess
+            .services
+            .live_thread
+            .as_ref()
+            .is_some_and(|thread| thread.file_edit_subscriber().is_some());
+        tokio::sync::Mutex::new(if subscribed {
+            TurnDiffTracker::with_file_edits()
+        } else {
+            TurnDiffTracker::new()
+        })
+    });
     turn_diff_tracker
         .lock()
         .await
@@ -657,6 +668,7 @@ pub(crate) async fn run_turn(
                 sess.as_ref(),
                 turn_context.as_ref(),
                 &window_id,
+                step_context.persistent_turn_budget(),
             )
             .await?;
 
@@ -1098,7 +1110,7 @@ pub(crate) async fn run_turn(
                 sess.emit_turn_error_lifecycle(turn_context.as_ref(), error.clone(), e.details())
                     .await;
                 sess.track_turn_codex_error(turn_context.as_ref(), &e);
-                let mut error_event = e.to_error_event(/*message_prefix*/ None);
+                let mut error_event = terminal_error_event(&e, /*message_prefix*/ None);
                 if crate::compact_audio::combined_limit(e.details()) {
                     error_event.message.push_str(
                         " Please shorten the recordings or send fewer recordings together.",
@@ -2387,10 +2399,14 @@ async fn run_sampling_request(
                     sess.set_total_tokens_full(&turn_context).await;
                     return Err(err);
                 }
-                CodexErrorDetails::UsageLimitReached(e) => {
-                    let rate_limits = e.rate_limits.clone();
-                    if let Some(rate_limits) = rate_limits {
-                        sess.update_rate_limits(&turn_context, *rate_limits).await;
+                CodexErrorDetails::UsageLimitReached(UsageLimitReachedError {
+                    rate_limits,
+                    ..
+                })
+                | CodexErrorDetails::GatewaySpendLimitExceeded { rate_limits, .. } => {
+                    if let Some(snapshot) = rate_limits.as_deref() {
+                        sess.update_rate_limits(&turn_context, snapshot.clone())
+                            .await;
                     }
                     return Err(err);
                 }
@@ -3362,7 +3378,7 @@ async fn try_run_sampling_request(
     let effort = sess
         .reasoning_effort_for_request(&step_context.settings, super::RequestEffortUsage::Sampling)
         .await;
-    let sampling_timing_guard = turn_context
+    let mut sampling_timing_guard = turn_context
         .turn_timing_state
         .begin_sampling(&step_context.session_telemetry);
     let mut answer_moderation: Option<codex_protocol::protocol::TargetedAnswerModeration> = None;
@@ -3924,6 +3940,7 @@ async fn try_run_sampling_request(
                 generation_duration_ms,
                 reasoning_removals,
                 end_turn,
+                engine_timing,
                 ..
             } => {
                 output_tokens_per_second = token_usage
@@ -3950,6 +3967,8 @@ async fn try_run_sampling_request(
                 }
                 sess.state.lock().await.last_sampling_cot_removed =
                     reasoning_removals.as_ref().map(|counts| !counts.is_empty());
+                sampling_timing_guard
+                    .set_engine_timing(engine_timing.and_then(|timing| timing.completed));
                 response_completed = true;
                 sess.services
                     .analytics_events_client

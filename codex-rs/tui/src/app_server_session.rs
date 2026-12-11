@@ -1173,7 +1173,16 @@ impl AppServerSession {
                 requirements,
             );
         }
-        if matches!(account.account, Some(Account::ApiKey {})) {
+        if matches!(account.account, Some(Account::ApiKey {}))
+            || config
+                .model_providers
+                .get(
+                    catalog_provider
+                        .as_deref()
+                        .unwrap_or(&config.model_provider_id),
+                )
+                .is_some_and(codex_model_provider_info::ModelProviderInfo::has_command_auth)
+        {
             available_models = self
                 .constrain_api_key_models(
                     config,
@@ -1327,8 +1336,10 @@ impl AppServerSession {
             CloudThreadStart::Project(None),
         )
         .await
+        .map(|(started, _)| started)
     }
 
+    /// Keep the server's task metadata available before the thread/started notification arrives.
     pub(crate) async fn start_thread_with_environment(
         &mut self,
         settings: crate::session_start::SessionStartConfig<'_>,
@@ -1337,7 +1348,7 @@ impl AppServerSession {
         remote_cwd_override: Option<&std::path::Path>,
         selected_profile: Option<&PermissionProfileSelection>,
         cloud_start: CloudThreadStart<'_>,
-    ) -> Result<AppServerStartedThread> {
+    ) -> Result<(AppServerStartedThread, Box<Thread>)> {
         if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Server
             && selected_profile.is_some()
         {
@@ -1467,7 +1478,7 @@ impl AppServerSession {
         let selected_permissions = selected_profile
             .map(|_| response.sandbox.permission_profile_for_cwd(&cwd))
             .transpose()?;
-        let mut started = started_thread_from_start_response(
+        let (mut started, thread) = started_thread_from_start_response(
             response,
             local_settings,
             config,
@@ -1486,7 +1497,7 @@ impl AppServerSession {
         if task_tools_available {
             self.remember_task_tool_thread(started.session.thread_id);
         }
-        Ok(started)
+        Ok((started, thread))
     }
 
     #[cfg(test)]
@@ -2409,6 +2420,22 @@ impl AppServerSession {
         }
     }
 
+    /// Retire pending reads and finish any automatic save before the first manual edit.
+    pub(crate) fn retire_automatic_name(
+        &mut self,
+        thread_id: ThreadId,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let gate = self
+            .automatic_name_writes
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&thread_id)?;
+        Some(tokio::spawn(async move {
+            let _permit = gate.acquire().await.ok();
+            gate.close();
+        }))
+    }
+
     pub(crate) async fn thread_set_name(
         &mut self,
         thread_id: ThreadId,
@@ -2810,7 +2837,7 @@ pub(crate) async fn start_thread_with_request_handle(
             })?;
     let convention = Platform::from_platform_os(request_handle.platform_os()).path_convention();
     let cwd = decode_thread_cwd(&response.cwd, convention)?;
-    let mut started = started_thread_from_start_response(
+    let (mut started, _) = started_thread_from_start_response(
         response,
         local_settings,
         &config,
@@ -3373,12 +3400,12 @@ fn thread_cwd_from_config(
 }
 
 async fn started_thread_from_start_response(
-    response: ThreadStartResponse,
+    mut response: ThreadStartResponse,
     local_settings: &LocalSettings,
     config: &Config,
     thread_params_mode: ThreadParamsMode,
     cwd: PathUri,
-) -> Result<AppServerStartedThread> {
+) -> Result<(AppServerStartedThread, Box<Thread>)> {
     let blocks_direct_input = thread_blocks_direct_input(&response.thread);
     let session = thread_session_state_from_thread_start_response(
         &response,
@@ -3389,12 +3416,13 @@ async fn started_thread_from_start_response(
     )
     .await
     .map_err(color_eyre::eyre::Report::msg)?;
-    Ok(AppServerStartedThread {
+    let started = AppServerStartedThread {
         session,
-        turns: response.thread.turns,
+        turns: std::mem::take(&mut response.thread.turns),
         blocks_direct_input,
         task_tools_available: false,
-    })
+    };
+    Ok((started, Box::new(response.thread)))
 }
 
 async fn started_thread_from_resume_response(
@@ -3793,7 +3821,6 @@ mod tests {
     use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_READ_ONLY;
     use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
     use codex_protocol::models::ManagedFileSystemPermissions;
-    use codex_protocol::openai_models::ModelAccessPrograms;
     use codex_protocol::openai_models::ModelServiceTier;
     use codex_protocol::openai_models::ReasoningEffort;
     use codex_protocol::permissions::FileSystemAccessMode;
@@ -3866,13 +3893,7 @@ mod tests {
         let mut config = build_config(&codex_home).await;
         let mut catalog = codex_models_manager::bundled_models_response()?;
         for model in &mut catalog.models {
-            model.available_access_programs = Some(ModelAccessPrograms {
-                daybreak_availability: Default::default(),
-                cyber: vec![
-                    CyberAccessProgram::Standard,
-                    CyberAccessProgram::DaybreakBlue,
-                ],
-            });
+            model.available_access_programs = Some(crate::test_support::DAYBREAK_PROGRAMS.clone());
         }
         config.model_catalog = Some(catalog);
         let mut app_server = crate::start_embedded_app_server_for_picker(&config).await?;
@@ -3955,6 +3976,32 @@ mod tests {
                 }
             }
             assert_eq!(api_key.available_models, expected);
+            // Command-backed tokens have no account/read identity but use the same
+            // server forwarding gate as API keys, even when the client flag is on.
+            let mut command_config = client_config.clone();
+            command_config.model_provider_id = "proxy".into();
+            command_config.model_provider =
+                toml::from_str(crate::test_support::COMMAND_AUTH_PROXY)?;
+            command_config
+                .model_providers
+                .insert("proxy".into(), command_config.model_provider.clone());
+            if cli_override.is_none() {
+                command_config
+                    .features
+                    .enable(Feature::ApiKeyCyberAccessPrograms)?;
+            }
+            let command_auth = app_server
+                .bootstrap_with_account(
+                    &command_config,
+                    GetAccountResponse {
+                        user_id: None,
+                        account: None,
+                        requires_openai_auth: false,
+                        workspace_routing: None,
+                    },
+                )
+                .await?;
+            assert_eq!(command_auth.available_models, expected);
             let thread = app_server.start_thread(&client_config).await?;
             let refreshed = app_server
                 .constrain_api_key_models(
@@ -5963,6 +6010,7 @@ mod tests {
             initial_turns_page: None,
             turns_backwards_cursor: None,
             items_backwards_cursor: None,
+            items_revision: None,
         };
 
         let started = started_thread_from_resume_response(

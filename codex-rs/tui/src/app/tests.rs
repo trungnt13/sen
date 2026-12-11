@@ -37,6 +37,8 @@ mod background_task_defaults_tests;
 mod browsing_pagination_tests;
 #[path = "tests/buffered_replay.rs"]
 mod buffered_replay;
+#[path = "tests/command_auth_daybreak_tests.rs"]
+mod command_auth_daybreak;
 #[path = "tests/connector_policy.rs"]
 mod connector_policy;
 #[path = "tests/disconnect_tests.rs"]
@@ -1187,7 +1189,7 @@ async fn active_thread_drain_yields_after_frame_deadline_without_dropping_events
     Ok(())
 }
 
-async fn drain_app_events(
+pub(super) async fn drain_app_events(
     app: &mut App,
     tui: &mut tui::Tui,
     server: &mut AppServerSession,
@@ -2973,6 +2975,9 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
         app.submit_active_thread_op(&mut app_server, Op::set_thread_name("Review changes".into()))
             .await?;
         let mut tui = crate::tui::test_support::make_test_tui()?;
+        // Resume hints use the saved name. Process its receipt before draining unrelated events.
+        let saved = super::agents_overview::tests::next_rename_result(&mut app_event_rx).await;
+        app.handle_event(&mut tui, &mut app_server, saved).await?;
         for (index, (child_thread_id, multi_agent_version)) in child_thread_ids
             .iter()
             .copied()
@@ -2993,7 +2998,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
             );
             let composer = normalize_snapshot_paths(render_bottom_popup(&app.chat_widget, /*width*/ 80));
             let exit = app
-                .exit_info(ExitReason::UserRequested)
+                .exit_info(ExitReason::UserRequested).await
                 .format_exit_messages(/*color_enabled*/ false)
                 .join("\n")
                 .replace(&root_thread_id.to_string(), "ROOT_ID")
@@ -3126,7 +3131,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
         )
         .await?;
         while app_event_rx.try_recv().is_ok() {}
-        assert_eq!(app.exit_info(ExitReason::UserRequested).resume_hint, None);
+        assert_eq!(app.exit_info(ExitReason::UserRequested).await.resume_hint, None);
         app.chat_widget
             .restore_user_message_to_composer("direct resume stays view-only".into());
         let draft = app.chat_widget.composer_text_with_pending();
@@ -3797,6 +3802,14 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         ))),
     )
     .await;
+    // The saved name has settled, but the earlier attachment has yet to install.
+    let edit = AppEvent::RenameAgentsOverviewThread {
+        thread_id: child,
+        name: "Edited while opening".into(),
+    };
+    app.handle_event(&mut tui, &mut server, edit).await?;
+    let saved = super::agents_overview::tests::next_rename_result(&mut events).await;
+    app.handle_event(&mut tui, &mut server, saved).await?;
     let notifications = [
         turn_started_notification(child, "during-open"),
         agent_message_delta_notification(child, "during-open", "live-item", "first"),
@@ -3827,6 +3840,10 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     {
         let store = app.threads.thread_event_channels[&child].store.lock().await;
         assert_eq!(store.active_turn_id(), Some("during-open"));
+        assert_eq!(
+            store.session.as_ref().unwrap().thread_name.as_deref(),
+            Some("Edited while opening")
+        );
         assert_eq!(store.session.as_ref().unwrap().approval_policy, live_policy);
         let deltas: Vec<_> = store
             .buffer
@@ -7465,7 +7482,6 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
 
     app.primary_thread_id = Some(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
-    app.primary_session_configured = Some(primary_session.clone());
     app.threads.thread_event_channels.insert(
         main_thread_id,
         ThreadEventChannel::new_with_session(
@@ -7592,7 +7608,6 @@ async fn inactive_thread_started_notification_preserves_primary_model_when_path_
 
     app.primary_thread_id = Some(main_thread_id);
     app.bind_thread_view(Some(main_thread_id));
-    app.primary_session_configured = Some(primary_session.clone());
     app.threads.thread_event_channels.insert(
         main_thread_id,
         ThreadEventChannel::new_with_session(
@@ -7724,7 +7739,15 @@ async fn thread_read_session_state_does_not_reuse_primary_permission_profile() {
         .await;
     assert!(cold_session.read_only_history);
 
-    app.primary_session_configured = Some(primary_session);
+    app.enqueue_primary_thread_session(primary_session, Vec::new())
+        .await
+        .unwrap();
+    app.chat_widget
+        .set_permission_profile_with_active_profile(
+            PermissionProfile::read_only(),
+            /*active_permission_profile*/ None,
+        )
+        .unwrap();
     let session = app
         .session_state_for_thread_read(read_thread_id, &thread, thread.cwd.to_inferred_path_uri())
         .await;
@@ -9146,7 +9169,6 @@ async fn make_test_app() -> Box<App> {
         sidebar_press: None,
         primary_thread_id: None,
         last_subagent_backfill_attempt: None,
-        primary_session_configured: None,
         pending_primary_events: VecDeque::new(),
         dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
         pending_startup_thread_start: false,
@@ -9260,7 +9282,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             sidebar_press: None,
             primary_thread_id: None,
             last_subagent_backfill_attempt: None,
-            primary_session_configured: None,
             pending_primary_events: VecDeque::new(),
             dynamic_tool_status_updates: tokio::sync::broadcast::channel(/*capacity*/ 64).0,
             pending_startup_thread_start: false,
@@ -12515,6 +12536,8 @@ async fn override_turn_context_sends_thread_settings_update() {
             crate::start_embedded_app_server_for_picker(app.chat_widget.config_ref())
                 .await
                 .expect("embedded app server");
+        app.app_server_backend_id = Some(app_server.backend_id());
+        app.backend_registry.connect(&app_server);
         let started = app_server
             .start_thread(app.chat_widget.config_ref())
             .await
@@ -12556,10 +12579,7 @@ async fn override_turn_context_sends_thread_settings_update() {
 
         assert_eq!(handled, true);
         assert_eq!(
-            app.primary_session_configured
-                .as_ref()
-                .expect("primary session")
-                .model,
+            app.root_session().await.expect("primary session").model,
             initial_model,
             "thread/settings/update response is only an ack; cached state changes on notification"
         );
@@ -12601,8 +12621,8 @@ async fn override_turn_context_sends_thread_settings_update() {
         )
         .await;
         let updated_session = app
-            .primary_session_configured
-            .as_ref()
+            .root_session()
+            .await
             .expect("primary session should be updated from notification");
         assert_eq!(updated_session.model, initial_model);
         assert_eq!(updated_session.reasoning_effort, initial_effort);
@@ -13098,7 +13118,6 @@ async fn inactive_thread_settings_notification_updates_cached_collaboration_mode
 
     app.primary_thread_id = Some(primary_thread_id);
     app.bind_thread_view(Some(primary_thread_id));
-    app.primary_session_configured = Some(primary_session.clone());
     app.threads.thread_event_channels.insert(
         primary_thread_id,
         ThreadEventChannel::new_with_session(
@@ -13241,7 +13260,7 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
     }) as Arc<dyn HistoryCell>];
     app.overlay = Some(Overlay::new_transcript(
         app.transcript_cells.clone(),
-        crate::keymap::RuntimeKeymap::defaults().pager,
+        crate::keymap::RuntimeKeymap::defaults().pager.clone(),
         /*copy_on_select*/ false,
         /*mouse_scroll_speed*/ 1.0,
         /*bidi_layout*/ false,

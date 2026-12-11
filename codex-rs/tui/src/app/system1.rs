@@ -93,15 +93,6 @@ impl App {
             blank.session.system1_error = error;
             blank.session.system1_failure_episode = failure_episode;
         }
-        if self.primary_thread_id == Some(thread_id)
-            && let Some(session) = self.primary_session_configured.as_mut()
-            && revision > session.system1_revision
-        {
-            session.system1_enabled = enabled;
-            session.system1_revision = revision;
-            session.system1_error = error;
-            session.system1_failure_episode = failure_episode;
-        }
         if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             let mut store = channel.store.lock().await;
             if enabled

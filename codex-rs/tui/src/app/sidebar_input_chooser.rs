@@ -300,7 +300,13 @@ impl App {
                     .visible_threads()
                     .iter()
                     .any(|(id, _)| id == agent)
-                    && let Err(error) = Box::pin(self.open_sidebar_agent(tui, server, *agent)).await
+                    && let Err(error) = Box::pin(self.open_sidebar_agent(
+                        tui,
+                        server,
+                        *agent,
+                        super::sidebar_visibility::AgentOpening::Manual,
+                    ))
+                    .await
                 {
                     self.chat_widget.add_error_message(error.to_string());
                 }

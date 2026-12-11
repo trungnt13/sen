@@ -190,6 +190,7 @@ use crate::app_event::AppEvent;
 use crate::app_event::ExitMode;
 use crate::app_event::PermissionProfileSelection;
 use crate::app_event::RateLimitRefreshOrigin;
+use crate::app_event::RateLimitSource;
 use crate::app_event_sender::AppEventSender;
 use crate::auto_review_denials;
 use crate::auto_review_denials::RecentAutoReviewDenials;
@@ -557,6 +558,8 @@ pub(crate) struct ChatWidget {
     has_codex_backend_auth: bool,
     model_catalog: Arc<ModelCatalog>,
     model_popup_request_id: Option<uuid::Uuid>,
+    /// The inherited or invalidated catalog needs a forwarding check before starting a turn.
+    pub(crate) daybreak_refresh_pending: bool,
     /// Cloud settings accepted for future turns. Serving model metadata comes from the session.
     pub(crate) cloud_picker_selection:
         Option<crate::app_server_session::user_message_submission::CloudModelSelection>,
@@ -594,8 +597,9 @@ pub(crate) struct ChatWidget {
     token_usage_pending: bool,
     // Cached display text; status-line refreshes do not recalculate throughput.
     output_tps: Option<String>,
-    // Status and polling use account usage reads; response streams may identify meters differently.
+    // ChatGPT limits are shared across chats. Gateway spend belongs to this widget’s thread.
     rate_limit_snapshots_by_limit_id: BTreeMap<String, RateLimitSnapshotDisplay>,
+    pub(crate) provider_usage_unavailable_for: Option<ThreadId>,
     inherited_quota_provider: Option<String>,
     // Only StatusView owns a report. Finishing a read after dismissal can still update the cache.
     active_status: std::sync::Weak<StatusReport>,
@@ -653,6 +657,8 @@ pub(crate) struct ChatWidget {
     unified_exec_wait_streak: Option<UnifiedExecWaitStreak>,
     turn_lifecycle: TurnLifecycleState,
     safety_recourse: Option<safety_recourse::PendingRecourse>,
+    /// A verified fork's follow-up must be submitted directly, before ordinary queued input.
+    pub(crate) pending_safety_rewrite: Option<(ThreadId, String)>,
     realtime_conversation: RealtimeConversationUiState,
     safety_buffering: SafetyBufferingState,
     task_complete_pending: bool,
@@ -1480,6 +1486,10 @@ impl ChatWidget {
 
     pub(crate) fn show_shutdown_in_progress(&mut self) {
         self.bottom_pane.show_shutdown_in_progress();
+    }
+
+    pub(crate) fn frame_requester(&self) -> FrameRequester {
+        self.frame_requester.clone()
     }
 
     pub(crate) fn request_redraw(&self) {

@@ -398,8 +398,9 @@ impl<'de> Deserialize<'de> for Thread {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct Turn {
+#[schemars(rename = "Turn")]
+#[ts(export_to = "v2/", concrete(Item = ThreadItem))]
+pub struct Turn<Item = ThreadItem> {
     /// Provider-reported token totals for this turn, including compaction, when available.
     #[serde(default)]
     pub token_usage: Option<TokenUsageBreakdown>,
@@ -412,7 +413,7 @@ pub struct Turn {
     /// May be null in older history or a `review/start` response.
     pub root_turn_id: Option<String>,
     /// Thread items currently included in this turn payload.
-    pub items: Vec<ThreadItem>,
+    pub items: Vec<Item>,
     /// Describes how much of `items` has been loaded for this turn.
     #[serde(default)]
     pub items_view: TurnItemsView,

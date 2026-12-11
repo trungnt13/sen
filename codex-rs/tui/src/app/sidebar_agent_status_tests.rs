@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use super::*;
+use crate::app::sidebar_visibility::AgentOpening;
+use crate::app::tests::drain_app_events;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ThreadClosedNotification;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
@@ -826,6 +828,8 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     }
     assert_eq!(app.current_displayed_thread_id(), Some(root));
     assert_eq!(app.docked_agent(), None);
+    assert!(!app.threads.side_companions.contains_key(&child));
+    assert_eq!(app.chooser_focus(), Some(PaneFocus::Main));
     let screen = side_frame(&mut app, &mut tui, Size::new(140, 20))?;
     assert!(screen.contains("Subagents  2"), "{screen}");
     let (row, column) = screen
@@ -853,6 +857,13 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
             .ids
             .contains(&crate::sidebar_tab_strip::SidebarTab::Subagents)
     );
+    assert_eq!(pane.choice, 0);
+    // The transcript link left the chooser's original selection intact.
+    app.sidebar_mut()
+        .show(SidebarContent::Chooser, PaneFocus::Sidebar);
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Down.into())))
+        .await?;
+    let pane = app.sidebar().unwrap();
     assert_eq!(
         pane.chat_tabs().agent(pane.choice).map(|agent| agent.id),
         Some(child)
@@ -899,6 +910,11 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         row,
         modifiers: KeyModifiers::CONTROL,
     };
+    app.transcript_view.begin_search();
+    app.transcript_view.paste_search("reviewer");
+    let reader = &mut app.threads.side_companions.get_mut(&child).unwrap().view;
+    reader.begin_search();
+    reader.paste_search("Review result");
     assert_eq!(app.current_displayed_thread_id(), Some(root));
     assert_eq!(app.sidebar_agent_link_root(&tui, child), Some(root));
     assert_eq!(
@@ -930,18 +946,70 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         let click = crate::app::owned_transcript::tests::mouse(kind, close.x, close.y);
         crate::boxed_future!(app.handle_tui_event(&mut tui, &mut server, click)).await?;
     }
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+
     assert_eq!(app.current_displayed_thread_id(), Some(root));
+    assert_eq!(app.docked_agent(), Some((root, child)));
+    assert!(app.transcript_view.is_search_editing());
+    assert!(!app.threads.side_companions.contains_key(&nested));
+    let reader = &mut app.threads.side_companions.get_mut(&child).unwrap().view;
+    assert!(reader.is_search_editing());
+    reader.cancel_search();
+    let restored = side_frame(&mut app, &mut tui, Size::new(140, 20))?;
+    assert!(restored.contains("Review result"), "{restored}");
+
+    app.hide_sidebar(&mut tui, &mut server).await?;
+    let nested_link = |source| crate::app_event::AppEvent::OpenSidebarAgent {
+        backend,
+        source,
+        agent: nested,
+    };
+    Box::pin(app.handle_event(&mut tui, &mut server, nested_link(root))).await?;
+    assert_eq!(app.docked_agent(), Some((root, nested)));
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
+        .await?;
+    assert!(app.sidebar_is_hidden());
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    assert!(app.transcript_view.is_search_editing());
+    app.transcript_view.cancel_search();
+    app.restore_sidebar(&mut tui, &mut server).await?;
+    assert_eq!(app.displayed_docked_agent(), Some((root, child)));
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+
+    // A link can replace the background agent even with a document in between.
+    let document = app.open_preview(&mut tui, &mut server, "guide.md").await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    Box::pin(app.handle_event(&mut tui, &mut server, nested_link(root))).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    assert_eq!(app.displayed_docked_agent(), Some((root, nested)));
+    app.close_sidebar_tab(&mut tui, &mut server, SidebarTab::Subagents)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    assert_eq!(app.visible_sidebar_tab(), Some(document));
+    app.close_sidebar_tab(&mut tui, &mut server, document)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    assert_eq!(app.displayed_docked_agent(), Some((root, child)));
+    let restored = side_frame(&mut app, &mut tui, Size::new(140, 20))?;
+    assert!(restored.contains("Review result"), "{restored}");
+
+    // Closing the shared tab behind a document also dismisses the earlier agent.
+    Box::pin(app.handle_event(&mut tui, &mut server, nested_link(child))).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    assert_eq!(app.displayed_docked_agent(), Some((root, nested)));
+    let document = app.open_preview(&mut tui, &mut server, "guide.md").await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
+    app.close_sidebar_tab(&mut tui, &mut server, SidebarTab::Subagents)
+        .await?;
+    app.close_sidebar_tab(&mut tui, &mut server, document)
+        .await?;
     assert_eq!(app.docked_agent(), None);
-    while let Ok(event) = rx.try_recv() {
-        crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
-    }
-    assert!(!app.threads.side_companions.contains_key(&child));
 
     // Closing a saved side chat can return to the last-used agent tab.
-    app.open_sidebar_agent(&mut tui, &mut server, child).await?;
-    while let Ok(event) = rx.try_recv() {
-        crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
-    }
+    app.open_sidebar_agent(&mut tui, &mut server, child, AgentOpening::Manual)
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     let started = server.start_thread(&config).await?;
     let side = started.session.thread_id;
     let channel = crate::app::ThreadEventChannel::new(/*capacity*/ 1);
@@ -977,6 +1045,17 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     .await?;
     assert_eq!(app.current_displayed_thread_id(), Some(root));
     assert!(app.sidebar().unwrap().agents.detail.is_none());
+    // Escape from a chooser-opened agent still returns to its row.
+    app.open_sidebar_agent(&mut tui, &mut server, child, AgentOpening::Manual)
+        .await?;
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
+        .await?;
+    assert_eq!(app.chooser_focus(), Some(PaneFocus::Sidebar));
+    let pane = app.sidebar().unwrap();
+    assert_eq!(
+        pane.chat_tabs().agent(pane.choice).map(|agent| agent.id),
+        Some(child)
+    );
     server.shutdown().await?;
     Ok(())
 }

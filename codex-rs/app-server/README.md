@@ -88,6 +88,11 @@ Each entry contains `turnId`, a nullable `sourceItemId`, `firstSeenOrdinal`
 and a typed `record`. One item can produce several entries across pages.
 Use `thread/items/read` with the source item ID for details.
 
+A `fileEdits` record carries one patch's ordered paths and preceding command
+working directory. Only a file's last occurrence carries its net added and
+removed lines. Both counts are null for a full revert. Missing or ambiguous
+counts and records larger than their source require the original turn items.
+
 ## Listing records and continuing a summary
 
 Call `thread/metadata/list` with `threadId` to page through turns from newest
@@ -213,6 +218,40 @@ ignore irrelevant thread IDs or suppress the method with `optOutNotificationMeth
 Revisions are equality tokens, not clocks: never compare or merge them across
 threads or hosts. When concurrent responses disagree, refresh with `thread/read`.
 Refresh the list after reconnecting to recover changes missed while disconnected.
+
+# Deferred images (experimental)
+
+Clients with `experimentalApi` can set `deferImages: true` on `thread/items/list`,
+`thread/items/read`, or paginated `thread/turns/list` summaries. An `imageRef`
+can replace an inline `url` or `result`. Images stay inline on NFS.
+Omitting the flag or sending `false` keeps the usual inline response.
+File IDs, remote URLs and local paths stay unchanged.
+
+For example, a user image at content index 1 can appear as
+
+```json
+{
+  "type": "image",
+  "imageRef": {
+    "turnId": "T1",
+    "itemId": "I1",
+    "index": 1,
+    "width": 384,
+    "height": 256,
+    "sourceKey": "M1:0"
+  }
+}
+```
+
+Use `width` and `height`, when present, to reserve space for the image.
+The read `index` counts all content entries. For uploads, `sourceKey` combines
+`clientUserMessageId` and the zero-based image position, including file IDs,
+remote URLs and local images. Here `M1:0` identifies the first image in message
+`M1`. Generated images and messages without a client ID have a null key.
+
+On a cache miss, call `thread/images/read` with the thread ID, `turnId`, `itemId`,
+`index` and, when present, `sourceKey`. It returns the original `url` for an
+upload or `result` for a generated image (index 0).
 
 # Guardian circuit-breaker errors
 
@@ -757,6 +796,9 @@ server's startup attempt, even when notifications arrive together. It is null
 when there is no new measurement, including for reused connections, `starting`
 and `cancelled`. Older servers omit the field.
 
+Remote control skips these notifications for the ChatGPT iOS and Android
+clients. They can still request `mcpServerStatus/list`.
+
 # MCP server status
 
 For HTTP servers, `mcpServerStatus/list` returns the full configured endpoint in
@@ -1026,6 +1068,15 @@ whether the cap has been reached. Both rolling windows stay null.
 ChatGPT spend controls also carry `unit` (`"credit"` or `"usd"`). When an
 older server omits it, clients should assume `"credit"`.
 
+# Gateway spend-limit errors
+
+When a gateway rejects inference with HTTP 429, `error.type: "usage_limit_reached"`
+and `error.code: "spend_limit_reached"`, the turn fails without retrying.
+The `error` notification and the failed turn both carry
+`codexErrorInfo: "gatewaySpendLimitExceeded"`. Display the supplied `TurnError.message`
+as plain text so users see the gateway's instructions. Codex supplies a default
+message when the gateway omits its message or sends only whitespace.
+
 # Item history anchors
 
 Live notifications and turn history return the same `ThreadItem`. Each item has
@@ -1048,7 +1099,8 @@ pages with the returned opaque string `nextCursor`; response fields and
 `backwardsCursor` semantics are unchanged.
 
 Experimental clients can request `"deferOutput": {"commandExecution": true, "mcpToolCall": true}`
-with a `turnId`. Each option applies independently to items with a recorded
+on `thread/items/list` with a `turnId` or on `thread/items/read`. These options
+can be combined with `deferImages`. Each applies independently to items with a recorded
 completion time and defaults to false. The server ignores unknown options.
 
 - `commandExecution` returns `item.aggregatedOutput: null` for a successful command with
@@ -1061,9 +1113,10 @@ completion time and defaults to false. The server ignores unknown options.
   The built-in `codex_app` server also keeps its results inline because Desktop
   renders those calls as native tools, including terminal reads.
 
-Both forms set `outputDeferred: true`. Use `thread/items/read` with the turn
-and item ID to retrieve the saved output. For MCP results over the 64 KiB
-history limit, this returns the bounded preview saved at completion.
+Both forms set `outputDeferred: true`. To retrieve the saved output, call
+`thread/items/read` with the turn and item IDs and omit `deferOutput`.
+For MCP results over the 64 KiB history limit, this returns the bounded
+preview saved at completion.
 
 ## Workspace switching (experimental)
 

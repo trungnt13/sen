@@ -317,6 +317,7 @@ async fn decode_gemini_stream(
             usage_metadata: None,
             request_duration_ms: Some(i64::try_from(completion_ms).unwrap_or(i64::MAX)),
             generation_duration_ms: None,
+            engine_timing: None,
             reasoning_removals: None,
             end_turn: Some(end_turn),
         }))

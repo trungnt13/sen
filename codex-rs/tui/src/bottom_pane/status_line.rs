@@ -11,9 +11,6 @@ use ratatui::layout::Size;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use std::borrow::Cow;
-use std::cell::Ref;
-use std::cell::RefCell;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatusLineFocus {
@@ -27,66 +24,19 @@ pub(crate) struct StatusLine(StatusContent);
 
 #[derive(Clone, Debug, PartialEq)]
 enum StatusContent {
-    Native(CachedLayout<Box<HyperlinkLine>, Option<Vec<HyperlinkLine>>>),
-    Extension(CachedLayout<Arc<PreparedUiTree>, u16>),
-}
-
-#[derive(Debug)]
-struct CachedLayout<C, L> {
-    content: C,
-    layout: RefCell<Option<(Size, L)>>,
-}
-
-impl<C, L> CachedLayout<C, L> {
-    fn new(content: C) -> Self {
-        Self {
-            content,
-            layout: RefCell::default(),
-        }
-    }
-
-    fn get(&self, bounds: Size, compute: impl FnOnce(&C) -> L) -> Ref<'_, L> {
-        if self
-            .layout
-            .borrow()
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != bounds)
-        {
-            self.layout.replace(Some((bounds, compute(&self.content))));
-        }
-        Ref::map(self.layout.borrow(), |entry| {
-            let Some((_, layout)) = entry else {
-                unreachable!("layout cache was populated");
-            };
-            layout
-        })
-    }
-}
-
-// Cached geometry belongs to the current surface. Clones and comparisons use only the content.
-impl<C: Clone, L> Clone for CachedLayout<C, L> {
-    fn clone(&self) -> Self {
-        Self::new(self.content.clone())
-    }
-}
-
-impl<C: PartialEq, L> PartialEq for CachedLayout<C, L> {
-    fn eq(&self, other: &Self) -> bool {
-        self.content == other.content
-    }
+    Native(Box<HyperlinkLine>),
+    Extension(PreparedUiTree),
 }
 
 impl From<UiTree> for StatusLine {
     fn from(tree: UiTree) -> Self {
-        Self(StatusContent::Extension(CachedLayout::new(Arc::new(
-            tree.prepare(),
-        ))))
+        Self(StatusContent::Extension(tree.prepare()))
     }
 }
 
 impl From<HyperlinkLine> for StatusLine {
     fn from(line: HyperlinkLine) -> Self {
-        Self(StatusContent::Native(CachedLayout::new(Box::new(line))))
+        Self(StatusContent::Native(Box::new(line)))
     }
 }
 
@@ -106,16 +56,14 @@ impl StatusLine {
     pub(crate) fn with_extension_suffix(&self, suffix: &str, separator: &str) -> Self {
         match &self.0 {
             StatusContent::Extension(extension) => {
-                let separator = if extension.content.preferred_width() > 0 {
+                let separator = if extension.preferred_width() > 0 {
                     separator
                 } else {
                     ""
                 };
-                Self(StatusContent::Extension(CachedLayout::new(Arc::new(
-                    extension
-                        .content
-                        .with_suffix(format!("{separator}{suffix}")),
-                ))))
+                Self(StatusContent::Extension(
+                    extension.with_suffix(format!("{separator}{suffix}")),
+                ))
             }
             StatusContent::Native(_) => self.clone(),
         }
@@ -123,7 +71,7 @@ impl StatusLine {
 
     pub(crate) fn as_native(&self) -> Option<&HyperlinkLine> {
         match &self.0 {
-            StatusContent::Native(native) => Some(&native.content),
+            StatusContent::Native(native) => Some(native),
             StatusContent::Extension(_) => None,
         }
     }
@@ -134,10 +82,8 @@ impl StatusLine {
             return 0;
         }
         match &self.0 {
-            StatusContent::Native(native) => u16::from(native.content.width() > 0),
-            StatusContent::Extension(extension) => {
-                *extension.get(bounds, |tree| tree.measure(bounds).height)
-            }
+            StatusContent::Native(native) => u16::from(native.width() > 0),
+            StatusContent::Extension(extension) => extension.measure(bounds).height,
         }
     }
 
@@ -148,12 +94,12 @@ impl StatusLine {
         }
         match &self.0 {
             StatusContent::Native(native) => {
-                render_status_row(&native.content, Rect { height: 1, ..area }, buf, focus);
+                render_status_row(native, Rect { height: 1, ..area }, buf, focus);
             }
             StatusContent::Extension(extension) => {
                 let plain_style =
                     (focus == StatusLineFocus::Unfocused).then(|| Style::reset().dim());
-                with_syntax_theme(|theme| extension.content.render(area, theme, buf, plain_style));
+                with_syntax_theme(|theme| extension.render(area, theme, buf, plain_style));
             }
         }
     }

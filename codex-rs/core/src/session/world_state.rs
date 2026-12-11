@@ -28,11 +28,13 @@ use crate::context::world_state::NamespaceFormat;
 use crate::context::world_state::PermissionDescription;
 use crate::context::world_state::PermissionsState;
 use crate::context::world_state::PersistentModeState;
+use crate::context::world_state::PersistentTurnBudgetState;
 use crate::context::world_state::PluginsInstructionsState;
 use crate::context::world_state::RealtimeState;
 use crate::context::world_state::ToolsState;
 use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
+use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::format_agent_paths;
 use crate::mcp_tool_call::allows_mcp_elicitation;
@@ -129,7 +131,17 @@ impl Session {
         state.history.has_tool_declarations()
     }
 
-    #[tracing::instrument(name = "world_state.build", level = "info", skip_all)]
+    #[tracing::instrument(
+        name = "world_state.build",
+        level = "info",
+        skip_all,
+        fields(
+            thread_id = %self.thread_id,
+            turn_id = %step_context.turn.sub_id,
+            preparation_id = step_context.extension_data.get::<super::PreparationId>()
+                .map(|id| tracing::field::display(id.0))
+        )
+    )]
     pub(crate) async fn build_world_state_for_step(
         &self,
         step_context: &StepContext,
@@ -273,7 +285,11 @@ impl Session {
                 model_messages.incremental_tools(),
                 definitions,
                 Some(Arc::clone(&extension_metrics)),
-            )?;
+            )?
+            .with_tool_router(
+                Arc::clone(&step_context.tool_router),
+                turn_context.code_mode_available,
+            );
             if let Some(entries) = step_context.tool_router.exec_definitions() {
                 top_level = top_level.with_incremental_exec_tools(Some(entries));
             }
@@ -693,6 +709,23 @@ impl Session {
                     .additional_developer_instructions
                     .as_ref(),
             ));
+        }
+        // A child can see the root's budget through forked history.
+        if !turn_context.root_capabilities_restricted {
+            if let Some(budget) = step_context.persistent_turn_budget()
+                && let Some(deadline) = self.persistent_deadline(turn_context, budget).await?
+            {
+                world_state.add_section(PersistentTurnBudgetState::new(
+                    &turn_context.sub_id,
+                    budget,
+                    &deadline,
+                ));
+            } else if previous_world_state
+                .as_ref()
+                .is_some_and(|previous| previous.state.contains_key(PersistentTurnBudgetState::ID))
+            {
+                world_state.add_section(PersistentTurnBudgetState::default());
+            }
         }
         Ok(world_state)
     }

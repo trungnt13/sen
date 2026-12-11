@@ -656,7 +656,7 @@ async fn responses_websocket_resume_prewarm_reuses_and_repairs_connection(
         })
         .with_extensions(Arc::new(extensions.build()))
         .with_user_instructions_provider(instructions.clone())
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     test.submit_text_turn("hello").await?;
     ThreadIdle::wait(&test.codex).await;
@@ -1597,6 +1597,13 @@ async fn responses_websocket_includes_timing_metrics_header_when_runtime_metrics
         serde_json::json!({
             "type": "responsesapi.websocket_timing",
             "timing_metrics": {
+                "response_id": "resp-1",
+                "critical_path": {"scope": "response", "num_engine_calls": 1,
+                    "coverage": "missing_harness_boundary",
+                    "engine_iapi_total_ms": 80, "sampling_and_stream_total_ms": 60},
+                "pre_visible_inference": {"version": 1, "complete": true,
+                    "boundary": "first_output_text_or_refusal", "num_engine_calls": 1,
+                    "engine_service_ttft_ms": 100, "engine_service_sampling_ms": 700},
                 "responses_duration_excl_engine_and_client_tool_time_ms": 120,
                 "engine_service_total_ms": 450,
                 "engine_iapi_ttft_total_ms": 310,
@@ -1615,7 +1622,50 @@ async fn responses_websocket_includes_timing_metrics_header_when_runtime_metrics
     let mut client_session = harness.client.new_session();
     let prompt = prompt_with_input(vec![message_item("hello")]);
 
-    stream_until_complete(&mut client_session, &harness, &prompt).await;
+    let responses_metadata = turn_metadata(&harness, /*turn_id*/ None);
+    let mut stream = client_session
+        .stream(
+            &prompt,
+            &harness.model_info,
+            &harness.session_telemetry,
+            harness.effort.clone(),
+            harness.summary,
+            /*service_tier*/ None,
+            &responses_metadata,
+            &codex_rollout_trace::InferenceTraceContext::disabled(),
+        )
+        .await
+        .expect("stream");
+    let (response_id, engine_timing) = loop {
+        if let ResponseEvent::Completed {
+            response_id,
+            engine_timing,
+            ..
+        } = stream.next().await.expect("completion").expect("event")
+        {
+            break (response_id, engine_timing);
+        }
+    };
+    assert_eq!(response_id, "resp-1");
+    assert_eq!(
+        engine_timing,
+        Some(codex_api::ResponseEngineTiming {
+            response_id: "resp-1".into(),
+            completed: Some(codex_api::ResponseEngineDurations {
+                ttft: Duration::from_millis(20),
+                generation: Duration::from_millis(60),
+            }),
+            pre_visible: Some(codex_protocol::protocol::EngineTiming {
+                version: 1,
+                complete: true,
+                boundary:
+                    codex_protocol::protocol::InferenceTimingBoundary::FirstOutputTextOrRefusal,
+                num_engine_calls: 1,
+                engine_service_ttft_ms: Some(100.0),
+                engine_service_sampling_ms: Some(700.0),
+            }),
+        })
+    );
     tokio::time::sleep(Duration::from_millis(10)).await;
 
     let handshake = server.single_handshake();
@@ -1623,7 +1673,6 @@ async fn responses_websocket_includes_timing_metrics_header_when_runtime_metrics
         handshake.header(X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER),
         Some("true".to_string())
     );
-
     let summary = harness
         .session_telemetry
         .runtime_metrics_summary()
@@ -1848,7 +1897,7 @@ async fn responses_websocket_usage_limit_error_emits_rate_limit_event() {
         config.model_provider.stream_max_retries = Some(0);
     });
     let test = builder
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await
         .expect("build websocket codex");
 
@@ -1939,7 +1988,7 @@ async fn responses_websocket_invalid_request_error_with_status_is_forwarded() {
         config.model_provider.stream_max_retries = Some(0);
     });
     let test = builder
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await
         .expect("build websocket codex");
 
@@ -3052,7 +3101,7 @@ async fn responses_websocket_restored_history_metric(fork: bool) -> anyhow::Resu
     let warmup = vec![ev_response_created("warmup"), ev_completed("warmup")];
     let turn = vec![ev_response_created("turn"), ev_completed("turn")];
     let server = start_websocket_server(vec![vec![warmup, turn]; 2]).await;
-    let mut initial = test_codex().build_with_websocket_server(&server).await?;
+    let mut initial = test_codex().build_with_prewarmed_websocket(&server).await?;
     initial.submit_text_turn("original history marker").await?;
     let rollout_path = initial.codex.rollout_path().expect("persisted history");
     initial.codex.shutdown_and_wait().await?;
@@ -3071,6 +3120,7 @@ async fn responses_websocket_restored_history_metric(fork: bool) -> anyhow::Resu
         manager.start_thread(options).await?
     };
     initial.codex = restored.thread;
+    server.wait_for_warmup(/*connection_index*/ 1).await?;
     initial.submit_text_turn("continue").await?;
     let snapshot = initial.codex.session_telemetry().snapshot_metrics()?;
     assert_counter(
@@ -3304,7 +3354,7 @@ async fn aggregate_audio_budget_restores_incremental_sampling_after_tool_audio(
                 .input_modalities
                 .push(codex_protocol::openai_models::InputModality::Audio);
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     let minutes = if provider_rejection { 1 } else { 12 };
     let audio = super::audio_truncation::pcm_wav_data_url_at_rate(

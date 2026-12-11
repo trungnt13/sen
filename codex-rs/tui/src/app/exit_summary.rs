@@ -43,34 +43,23 @@ impl App {
         warnings
     }
 
-    pub(super) fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
+    pub(super) async fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
         let displayed_thread_id = self.chat_widget.thread_id();
         let displayed = displayed_thread_id.or(self.primary_thread_id);
         let (thread_id, thread_name, rollout_path) =
             if matches!(self.app_server_target, AppServerTarget::Embedded)
                 && displayed.is_some_and(|id| self.threads.agent_navigation.is_parent_owned(id))
             {
-                // The thread store sees renames after startup. Fall back to the initial session
-                // if the store is busy during shutdown.
-                let store = self
-                    .primary_thread_id
-                    .and_then(|id| self.threads.thread_event_channels.get(&id))
-                    .and_then(|channel| channel.store.try_lock().ok());
-                let primary = store
-                    .as_ref()
-                    .and_then(|store| store.session.as_ref())
-                    .or(self.primary_session_configured.as_ref())
-                    .filter(|session| {
-                        !self
-                            .threads
-                            .agent_navigation
-                            .is_parent_owned(session.thread_id)
-                    });
-                (
-                    self.primary_thread_id.or(displayed),
-                    primary.and_then(|session| session.thread_name.clone()),
-                    primary.and_then(|session| session.rollout_path.clone()),
-                )
+                let root = self.root_session().await.filter(|session| {
+                    !self
+                        .threads
+                        .agent_navigation
+                        .is_parent_owned(session.thread_id)
+                });
+                let (name, path) = root
+                    .map(|session| (session.thread_name, session.rollout_path))
+                    .unwrap_or_default();
+                (self.primary_thread_id.or(displayed), name, path)
             } else {
                 (
                     displayed,

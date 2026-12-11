@@ -667,7 +667,8 @@ pub enum TrustLevel {
 
 /// Controls whether the TUI uses the terminal's alternate screen buffer.
 ///
-/// - `auto` (default): Use alternate screen mode.
+/// - `auto` (default): Use the alternate screen unless the SSH terminal needs
+///   native scrollback for text selection and copying.
 /// - `always`: Always use alternate screen mode.
 /// - `never`: Never use alternate screen mode. Runs in inline mode, preserving scrollback.
 ///
@@ -678,7 +679,8 @@ pub enum TrustLevel {
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub enum AltScreenMode {
-    /// Use alternate screen mode.
+    /// Use the alternate screen unless the SSH terminal needs native scrollback
+    /// for text selection and copying.
     #[default]
     Auto,
     /// Always use alternate screen mode.

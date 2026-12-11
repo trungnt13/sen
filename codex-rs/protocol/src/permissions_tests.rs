@@ -1356,6 +1356,22 @@ fn tmpdir_special_path_preserves_symlinked_tmpdir() {
             .read_only_subpaths
             .contains(&expected_codex)
     );
+
+    // Seatbelt must also exclude this root from wider process scratch grants
+    // if a metadata link cannot be resolved.
+    fs::remove_dir(&codex_dir).unwrap();
+    let mut link = codex_dir;
+    for i in 0..41 {
+        let next = real_tmpdir.join(format!("hop-{i}"));
+        symlink_dir(&next, &link).unwrap();
+        link = next;
+    }
+    let resolved = policy
+        .resolve_for_enforcement(cwd.path(), FileSystemPolicyProjection::PreserveMutableRoots)
+        .unwrap();
+    assert_eq!(resolved.writable_roots.len(), 1);
+    let grant = &resolved.writable_roots[0];
+    assert!(grant.read_only_subpaths.contains(&grant.root));
 }
 
 #[test]
@@ -1595,6 +1611,44 @@ fn root_deny_does_not_materialize_as_unreadable_root() {
         vec![expected_docs]
     );
     assert!(policy.get_unreadable_roots_with_cwd(cwd.path()).is_empty());
+}
+
+#[test]
+fn explicit_readable_roots_are_available_under_full_disk_read() -> io::Result<()> {
+    let temp = TempDir::new()?;
+    let cwd = AbsolutePathBuf::from_absolute_path(canonicalize_preserving_symlinks(temp.path())?)?;
+    let docs = cwd.join("docs");
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        docs.clone().into(),
+        FileSystemAccessMode::Read,
+    ));
+
+    assert!(policy.get_readable_roots_with_cwd(&cwd).is_empty());
+    assert!(
+        policy
+            .get_configured_readable_roots_with_cwd(&cwd)
+            .contains(&docs)
+    );
+    Ok(())
+}
+
+#[test]
+fn root_deny_covers_windows_drives_but_not_the_reverse() {
+    let root = FileSystemPath::Special {
+        value: FileSystemSpecialPath::Root,
+    };
+    let drive = PathUri::parse("file:///C:/").expect("drive root");
+    let repo = drive.join("repo").expect("repo on drive");
+    assert!(!grants_root_write(&[
+        FileSystemSandboxEntry::new(drive.clone().into(), FileSystemAccessMode::Write),
+        FileSystemSandboxEntry::new(repo.into(), FileSystemAccessMode::Write),
+        FileSystemSandboxEntry::new(root.clone(), FileSystemAccessMode::Deny),
+    ]));
+    assert!(grants_root_write(&[
+        FileSystemSandboxEntry::new(root, FileSystemAccessMode::Write),
+        FileSystemSandboxEntry::new(drive.into(), FileSystemAccessMode::Deny),
+    ]));
 }
 
 #[test]

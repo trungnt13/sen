@@ -660,7 +660,7 @@ mod tests {
                 StatuslineProviderActions::Hidden,
                 preview,
                 AppEventSender::new(tx),
-                crate::keymap::RuntimeKeymap::defaults().list,
+                crate::keymap::RuntimeKeymap::default_list(),
             );
             let output = render_lines(&view, /*width*/ 80);
             assert!(output.contains(&crate::terminal_hyperlinks::osc8_hyperlink(url, "P")));
@@ -702,7 +702,7 @@ mod tests {
                 ),
             ]),
             AppEventSender::new(tx_raw),
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
 
         assert_snapshot!(render_lines(&view, /*width*/ 72));
@@ -735,7 +735,7 @@ mod tests {
                 ),
             ]),
             AppEventSender::new(tx_raw),
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
 
         assert_snapshot!(render_lines(&view, /*width*/ 100));
@@ -762,7 +762,7 @@ mod tests {
                 ),
             ]),
             AppEventSender::new(tx_raw),
-            crate::keymap::RuntimeKeymap::defaults().list,
+            crate::keymap::RuntimeKeymap::default_list(),
         );
 
         assert_snapshot!(

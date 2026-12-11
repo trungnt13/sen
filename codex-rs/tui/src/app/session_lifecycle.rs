@@ -24,6 +24,7 @@ use crate::chatwidget::ThreadInputStateRestoreMode;
 use crate::chatwidget::UserMessage;
 use crate::startup_draft::StartupDraftPump;
 use codex_app_server_protocol::SkillScope;
+use codex_app_server_protocol::ThreadNameUpdatedNotification;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use std::collections::HashSet;
@@ -55,6 +56,7 @@ pub(super) enum FreshSessionStart {
 
 pub(super) struct PreparedFreshSession {
     pub(super) started: AppServerStartedThread,
+    pub(super) thread: Box<codex_app_server_protocol::Thread>,
     pub(super) config: Config,
     pub(super) local_settings: crate::local_settings::LocalSettings,
     pub(super) saved_cloud_environment: Option<(
@@ -608,9 +610,6 @@ impl App {
         if let Some(name) = incoming.and_then(|updates| updates.name.as_ref()) {
             session.thread_name.clone_from(name);
         }
-        if live_attached && self.primary_thread_id == Some(thread_id) {
-            self.primary_session_configured = Some(session.clone());
-        }
         let channel = self.ensure_thread_channel(thread_id);
         if live_attached {
             channel.mark_live();
@@ -883,9 +882,6 @@ impl App {
                 }
                 store.session = Some(session.clone());
                 store.inferred_session = snapshot.inferred_session;
-                if !is_replay_only && self.primary_thread_id == Some(thread_id) {
-                    self.primary_session_configured = Some(session.clone());
-                }
             }
             store.recap_progress()
         };
@@ -1111,7 +1107,6 @@ impl App {
         self.thread_views.detach();
         self.primary_thread_id = None;
         self.last_subagent_backfill_attempt = None;
-        self.primary_session_configured = None;
         self.pending_primary_events.clear();
         if voice_owner.is_none() {
             let side_thread_ids: Vec<_> = self.threads.side_threads.keys().copied().collect();
@@ -1360,6 +1355,7 @@ impl App {
                     tui,
                     &self.local_settings,
                     self.chat_widget.config_ref().cwd.as_path(),
+                    self.draft_command_center(tui, new_thread_name.as_deref()),
                 )),
             ),
             FreshSessionStart::PreserveCurrentView(source) => (source, None),
@@ -1502,7 +1498,7 @@ impl App {
             Some((_, environment)) => CloudThreadStart::Saved(environment.id.clone()),
             None => CloudThreadStart::Project(self.backend_preference_context.local_cwd.as_deref()),
         };
-        let started = crate::boxed_future!(app_server.start_thread_with_environment(
+        let (started, thread) = crate::boxed_future!(app_server.start_thread_with_environment(
             crate::session_start::SessionStartConfig {
                 local_settings: &local_settings,
                 config: &config,
@@ -1519,6 +1515,7 @@ impl App {
         })?;
         Ok(PreparedFreshSession {
             started,
+            thread,
             config,
             local_settings,
             saved_cloud_environment,
@@ -1603,6 +1600,7 @@ impl App {
     ) {
         let PreparedFreshSession {
             mut started,
+            mut thread,
             config,
             local_settings,
             saved_cloud_environment,
@@ -1637,7 +1635,16 @@ impl App {
                 .await
             {
                 Ok(()) => {
+                    thread.name = Some(name.clone());
                     started.session.thread_name = Some(name);
+                    // A concurrent overview read may still return the unnamed thread.
+                    // Replay the acknowledgement just like a subsequent rename.
+                    self.track_agents_overview_notification(
+                        &ServerNotification::ThreadNameUpdated(ThreadNameUpdatedNotification {
+                            thread_id: started.session.thread_id.to_string(),
+                            thread_name: thread.name.clone(),
+                        }),
+                    );
                     None
                 }
                 Err(err) => Some(format!("Failed to name the new session: {err}")),
@@ -1689,6 +1696,7 @@ impl App {
                     .draft_cloud_environments
                     .insert(thread_id, environment);
             }
+            self.show_started_task(thread_id, *thread);
             if let Some(err) = name_error {
                 self.chat_widget.add_error_message(err);
             }
@@ -1838,9 +1846,9 @@ impl App {
             let account = app_server.read_thread_account(&started.session).await;
             self.apply_session_account(&mut init, account.unwrap_or_default());
         }
-        self.replace_chat_widget_for_provider(
+        self.replace_chat_widget_for_session(
             ChatWidget::new_with_app_event(init),
-            Some(&started.session.model_provider_id),
+            Some(&started.session),
             /*thread_id*/ None,
         );
         if matches!(
@@ -2323,7 +2331,7 @@ impl App {
                     }
                 }
                 if switched_backend && view.is_interactive() {
-                    self.reconcile_local_permissions();
+                    self.reconcile_local_permissions().await;
                 }
                 view.apply(self, resumed_thread_id);
                 self.finish_selected_search(resumed_thread_id);

@@ -108,6 +108,18 @@ impl App {
         {
             let pane = SideCompanion::capture(view);
             self.threads.side_companions.insert(key.thread_id, pane);
+        } else if let Some(origin) = self
+            .threads
+            .sidebars
+            .get_mut(&self.primary_thread_id)
+            .and_then(|pane| {
+                pane.link_history
+                    .iter_mut()
+                    .rev()
+                    .find(|origin| origin.agent == Some(pair))
+            })
+        {
+            origin.reader = Some(Box::new(SideCompanion::capture(view)));
         }
         owner.set_parked_key(/*key*/ None);
         self.thread_views.remove(key);

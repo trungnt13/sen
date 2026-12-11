@@ -156,7 +156,7 @@ fn normalize_image_details(item: &mut ResponseItem, model_info: &ModelInfo) {
     }
 }
 
-fn normalize_image_detail(detail: &mut Option<ImageDetail>, model_info: &ModelInfo) {
+pub(crate) fn normalize_image_detail(detail: &mut Option<ImageDetail>, model_info: &ModelInfo) {
     *detail = normalized_image_detail(*detail, model_info);
 }
 

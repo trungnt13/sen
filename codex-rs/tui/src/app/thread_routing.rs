@@ -912,20 +912,12 @@ impl App {
                 Ok(true)
             }
             AppCommand::SetThreadName { name } => {
-                let name = name.to_string();
-                self.cancel_thread_title_generation(thread_id);
-                self.forget_automatic_thread_title(thread_id)?;
-                if let Err(error) = app_server.thread_set_name(thread_id, name.clone()).await {
-                    self.chat_widget
-                        .add_error_message(format!("Failed to rename thread: {error}"));
-                    return Ok(true);
-                }
-                if let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
-                    && let Some(session) = &mut channel.store.lock().await.session
-                {
-                    session.thread_name = Some(name.clone());
-                }
-                self.chat_widget.display_thread_name(thread_id, name);
+                self.rename_thread(
+                    app_server,
+                    thread_id,
+                    name.clone(),
+                    super::RenameOrigin::Chat,
+                );
                 Ok(true)
             }
             AppCommand::Review { target } => {
@@ -1448,6 +1440,15 @@ impl App {
             self.threads.agent_navigation.mark_stopped(thread_id);
         }
 
+        // Apply metadata in receive order so a queued title cannot overwrite a later edit.
+        if let Some(ServerNotification::ThreadNameUpdated(update)) = &notification
+            && focused
+            && self.chat_widget.thread_id() == Some(thread_id)
+        {
+            self.chat_widget
+                .on_thread_name_updated(thread_id, update.thread_name.clone());
+            notification = None;
+        }
         // Settings snapshots do not belong in the transcript queue: apply them in receive order.
         if let Some(ServerNotification::System1Updated(mode)) = notification.as_ref()
             && self.active_thread_id() == Some(thread_id)
@@ -1487,7 +1488,7 @@ impl App {
             } else if self.primary_thread_id == Some(thread_id)
                 && !self.chat_widget.is_read_only_view()
             {
-                self.reconcile_local_permissions();
+                self.reconcile_local_permissions().await;
             }
             notification = None;
         }
@@ -1582,7 +1583,10 @@ impl App {
         } else {
             None
         };
-        let mut session = parent_session.or_else(|| self.primary_session_configured.clone())?;
+        let mut session = match parent_session {
+            Some(session) => session,
+            None => self.root_session().await?,
+        };
         session.thread_settings_confirmed = false;
         session.confirmed_permissions = None;
         session.default_environment_cwd = crate::session_state::default_environment_cwd(
@@ -1720,7 +1724,7 @@ impl App {
 
     // A live blank skips thread/resume, and a subscribed thread may ignore its
     // overrides. A delayed settings notification can also supersede them after attach.
-    pub(super) fn reconcile_local_permissions(&mut self) {
+    pub(super) async fn reconcile_local_permissions(&mut self) {
         if self.app_server_target.uses_remote_workspace()
             || (self.runtime_permission_profile_override.is_none()
                 && self.runtime_approval_policy_override.is_none()
@@ -1759,8 +1763,8 @@ impl App {
             self.runtime_permission_profile_override = None;
         }
         // Keep App's own constraints when saving the next backend snapshot.
-        if let Some(session) = &self.primary_session_configured {
-            Self::sync_session_permissions(&mut self.config, session);
+        if let Some(session) = self.root_session().await {
+            Self::sync_session_permissions(&mut self.config, &session);
         }
     }
 
@@ -1806,7 +1810,6 @@ impl App {
         }
         self.threads.overview.hidden_threads.remove(&thread_id);
         self.threads.overview.threads.entry(thread_id).or_default();
-        self.primary_session_configured = Some(session.clone());
         self.upsert_agent_picker_thread(
             thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
             /*is_closed*/ false,
@@ -1900,6 +1903,7 @@ impl App {
             retained_assistant_captions,
         );
         self.restore_voice_owner_after_replay();
+        self.restore_thread_rename();
         self.finish_primary_session(thread_id).await
     }
 
@@ -2237,6 +2241,7 @@ impl App {
             retained_assistant_captions,
         );
         self.restore_voice_owner_after_replay();
+        self.restore_thread_rename();
         self.chat_widget
             .restore_reasoning_state(snapshot.reasoning_state, snapshot.latest_turn_id);
         self.chat_widget

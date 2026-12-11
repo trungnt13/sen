@@ -1,4 +1,6 @@
 use crate::McpRefreshReason;
+use crate::SleepFuture;
+use crate::SleepRequest;
 use crate::agent::LocalAgentControl;
 use codex_mcp::McpServerKey;
 use codex_protocol::ContextWindowId;
@@ -19,6 +21,9 @@ mod notification_tests;
 
 #[path = "patch_approval_tests.rs"]
 mod patch_approval_tests;
+
+#[path = "step_preparation_tests.rs"]
+mod step_preparation_tests;
 
 use super::mcp_refresh::McpRefresh;
 #[path = "turn_start_mcp_tests.rs"]
@@ -2049,6 +2054,7 @@ async fn refresh_runtime_config_refreshes_hooks() -> anyhow::Result<()> {
                     r#async: false,
                     status_message: None,
                     on_failure: None,
+                    include_workspace_roots: false,
                     additional_context_limit: None,
                 }],
             },
@@ -9321,6 +9327,7 @@ async fn refresh_mcp_servers_uses_latest_state_for_existing_turns() {
     let rematerialized_old = session
         .mcp_runtime_for_step(
             &turn_context,
+            &turn_context.model_info().slug,
             &[],
             /*captured_executor_discovery_v2*/ None,
             /*required_servers*/ &[],
@@ -10502,6 +10509,7 @@ impl codex_extension_api::ContextContributor for PromptExtensionTestContributor 
         &'a self,
         _session_store: &'a codex_extension_api::ExtensionData,
         thread_store: &'a codex_extension_api::ExtensionData,
+        _step_store: &'a codex_extension_api::ExtensionData,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Vec<codex_extension_api::PromptFragment>> + Send + 'a>,
     > {
@@ -11765,6 +11773,7 @@ async fn remote_compaction_v2_retains_only_the_selected_step(first_attempt: Firs
         .capture_step_context(primary_turn, &CancellationToken::new())
         .await
         .expect("capture primary step");
+    let (capture, _guard) = step_preparation_tests::capture_preparation_logs().unwrap();
     let fallback = session
         .capture_speculative_step_context(turn, &CancellationToken::new())
         .await
@@ -11834,6 +11843,42 @@ async fn remote_compaction_v2_retains_only_the_selected_step(first_attempt: Firs
             .map(Arc::as_ptr),
         Some(Arc::as_ptr(expected)),
     );
+    if matches!(first_attempt, FirstAttempt::Retries) {
+        assert!(
+            fallback
+                .extension_data
+                .get::<super::PendingPreparation>()
+                .is_none()
+        );
+        // Retaining the same candidate again must not log it twice.
+        session.set_last_known_step_context(&fallback).await;
+    }
+    let logs = std::fs::read_to_string(capture.path()).unwrap();
+    let summaries = logs
+        .lines()
+        .filter(|line| line.contains("step_preparation_us"))
+        .collect::<Vec<_>>();
+    match first_attempt {
+        FirstAttempt::Succeeds => assert!(summaries.is_empty()),
+        FirstAttempt::Retries => {
+            assert_eq!(summaries.len(), 1);
+            assert!(summaries[0].contains("retained=true"));
+            assert!(summaries[0].contains("deferred_us="));
+            assert!(summaries[0].contains(&format!("thread_id={}", session.thread_id)));
+            assert!(summaries[0].contains(&format!("turn_id={}", fallback.turn.sub_id)));
+            let id = fallback
+                .extension_data
+                .get::<super::PreparationId>()
+                .unwrap()
+                .0;
+            let key = format!("preparation_id={id}");
+            assert!(summaries[0].contains(&key));
+            assert!(
+                logs.lines()
+                    .any(|line| line.contains("world_state.build") && line.contains(&key))
+            );
+        }
+    }
     assert_eq!(
         requests
             .requests()

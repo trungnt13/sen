@@ -9,6 +9,10 @@ use core_test_support::responses::WebSocketTestServer;
 use core_test_support::responses::start_websocket_server_with_headers;
 use pretty_assertions::assert_eq;
 
+fn continuation_snapshot_body(request: &responses::WebSocketRequest) -> serde_json::Value {
+    request.body_json()
+}
+
 fn image_input(id: &str) -> UserInput {
     UserInput::Image {
         image: ImageReference::File { file_id: id.into() },
@@ -45,7 +49,7 @@ async fn saved_image_thread(
                 .enable(Feature::RestoredHistoryPrewarm)
                 .expect("enable restored history prewarm");
         })
-        .build_with_websocket_server(server)
+        .build_with_prewarmed_websocket(server)
         .await?;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(
@@ -83,10 +87,11 @@ async fn text_history_uses_base_warmup_and_sends_history_once() -> anyhow::Resul
                 .enable(Feature::RestoredHistoryPrewarm)
                 .expect("enable restored history prewarm");
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     test.submit_text_turn("saved text marker").await?;
     reopen(&mut test, /*base_url*/ None).await?;
+    server.wait_for_warmup(/*connection_index*/ 1).await?;
     test.submit_text_turn("continue").await?;
 
     let connections = server.connections();
@@ -152,6 +157,7 @@ async fn base_continuation_sends_interrupted_and_injected_images() -> anyhow::Re
             .into(),
         ])
         .await?;
+    server.wait_for_warmup(/*connection_index*/ 2).await?;
     test.submit_text_turn("continue").await?;
 
     let connections = server.connections();
@@ -190,7 +196,7 @@ async fn base_continuation_sends_interrupted_and_injected_images() -> anyhow::Re
     let bodies: Vec<_> = connections
         .iter()
         .flatten()
-        .map(responses::WebSocketRequest::body_json)
+        .map(continuation_snapshot_body)
         .collect();
     let labels = [
         "initial warm-up",
@@ -246,7 +252,9 @@ async fn upgrade_required_falls_back_to_http_generation_with_saved_image() -> an
     assert_ne!(body["generate"], false);
     assert!(body["input"].to_string().contains("file_prior"));
     let resolve_count = store.resolves.lock().expect("resolve counts lock")["file_prior"];
-    assert_eq!(resolve_count, 1);
+    // Parallel warm-up may start a check before the server declines the WebSocket.
+    let max_resolves = 1;
+    assert!((1..=max_resolves).contains(&resolve_count));
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())
@@ -275,7 +283,7 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
                 .enable(Feature::RestoredHistoryPrewarm)
                 .expect("enable restored history prewarm");
         })
-        .build_with_websocket_server(&server)
+        .build_with_prewarmed_websocket(&server)
         .await?;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![image_input(
@@ -285,6 +293,7 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
     wait_for_event(&test.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
     test.config.model = Some("gpt-5.5".into());
     reopen(&mut test, /*base_url*/ None).await?;
+    server.wait_for_warmup(/*connection_index*/ 1).await?;
     test.submit_text_turn("Describe the image.").await?;
     test.submit_text_turn("continue").await?;
 
@@ -292,7 +301,7 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
     let bodies: Vec<_> = connections
         .iter()
         .flatten()
-        .map(responses::WebSocketRequest::body_json)
+        .map(continuation_snapshot_body)
         .collect();
     assert_eq!(connections.len(), 2);
     assert_eq!(connections[1].len(), 3);

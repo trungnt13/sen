@@ -1489,7 +1489,7 @@ async fn intercepted_patch_hook_cancellation_reports_execution_outcome(
             encrypted_function_args: None,
             native_call: None,
         },
-        ToolCallSource::Direct,
+        crate::tools::context::ToolCallSource::Direct,
         token.clone(),
         Arc::clone(&state),
     );

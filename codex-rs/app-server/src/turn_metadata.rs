@@ -16,7 +16,7 @@ mod schema;
 mod worker;
 
 // Old facts and cursor indices cannot represent grouped searches and the new record types.
-const CACHE_FILE: &str = "asm_turn_metadata_3.sqlite";
+const CACHE_FILE: &str = "asm_turn_metadata_4.sqlite";
 
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,
@@ -93,10 +93,26 @@ impl TurnCache {
         items: Vec<TurnItem>,
         completion: Option<(i64, Option<i64>)>,
     ) -> Result<()> {
-        let first_batch = turn.count == items.len() as i64;
-        let contributions = worker::extract_item_metadata(items).await?;
+        let first_batch = turn.count == (items.len() + turn.patches.len()) as i64;
+        let mut contributions = worker::extract_item_metadata(items).await?;
         // History ordinals are nonnegative. A private row never matches a read.
         let (position, answer) = completion.unwrap_or((-1, None));
+        if completion.is_some() && !turn.patches.is_empty() {
+            anyhow::ensure!(turn.counts_ready, "missing final file counts");
+            for patch in &turn.patches {
+                let records = serde_json::to_string(&[&patch.record])?;
+                // SQLite stores the record without the two array brackets.
+                anyhow::ensure!(
+                    records.len() - 2 < patch.budget,
+                    "patch metadata exceeds source"
+                );
+                contributions.push(Contribution {
+                    ordinal: patch.ordinal,
+                    item_id: patch.item_id.clone(),
+                    records,
+                });
+            }
+        }
         let mut tx = self.writer().await?.begin_immediate().await?;
         let rollout = rollout.to_string();
         let write = if first_batch {

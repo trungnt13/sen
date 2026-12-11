@@ -2,6 +2,7 @@ use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::*;
 use crate::error_code::method_not_found;
+use chrono::Utc;
 use codex_app_server_protocol::ImageReference as V2ImageReference;
 use codex_app_server_protocol::ThreadEnvironmentAttachParams;
 use codex_app_server_protocol::ThreadEnvironmentAttachResponse;
@@ -28,6 +29,7 @@ use codex_protocol::turn_input::InjectedResponseItem;
 use codex_protocol::turn_input::ItemRetention;
 use codex_protocol::turn_input::ResponseItemAnnotations;
 use codex_utils_path_uri::PathUri;
+use tokio::sync::Semaphore;
 
 use crate::image_url::REMOTE_IMAGE_URL_ERROR;
 use crate::image_url::is_remote_image_url;
@@ -101,6 +103,7 @@ pub(crate) struct TurnRequestProcessor {
     pending_thread_unloads: PendingThreadUnloads,
     thread_state_manager: ThreadStateManager,
     thread_watch_manager: ThreadWatchManager,
+    steer_recency_writer: Arc<Semaphore>,
     skills_watcher: Arc<SkillsWatcher>,
     turn_cost_worker: Option<crate::turn_cost_worker::TurnCostWorkerHandle>,
 }
@@ -172,6 +175,7 @@ impl TurnRequestProcessor {
             pending_thread_unloads,
             thread_state_manager,
             thread_watch_manager,
+            steer_recency_writer: Arc::new(Semaphore::new(/*permits*/ 1)),
             skills_watcher,
             turn_cost_worker,
         }
@@ -344,9 +348,10 @@ impl TurnRequestProcessor {
         &self,
         request_id: &ConnectionRequestId,
         params: TurnSteerParams,
+        background_tasks: &TaskTracker,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         validate_user_input_image_urls(&params.input)?;
-        self.turn_steer_inner(request_id, params)
+        self.turn_steer_inner(request_id, params, background_tasks)
             .await
             .map(|response| Some(response.into()))
     }
@@ -1367,13 +1372,14 @@ impl TurnRequestProcessor {
         &self,
         request_id: &ConnectionRequestId,
         params: TurnSteerParams,
+        background_tasks: &TaskTracker,
     ) -> Result<TurnSteerResponse, JSONRPCErrorError> {
-        let (_, thread) = self
-            .load_thread(&params.thread_id)
-            .await
-            .inspect_err(|error| {
-                self.track_error_response(request_id, error, /*error_type*/ None);
-            })?;
+        let (thread_id, thread) =
+            self.load_thread(&params.thread_id)
+                .await
+                .inspect_err(|error| {
+                    self.track_error_response(request_id, error, /*error_type*/ None);
+                })?;
         self.ensure_direct_input_allowed(request_id, thread.as_ref())
             .await?;
         self.config_manager
@@ -1505,6 +1511,32 @@ impl TurnRequestProcessor {
                 return Err(error);
             }
         };
+        // A steer has no turn-start event. Reserve its place in the list now,
+        // before the background write can be overtaken by another action.
+        if let Some(db) = thread.state_db() {
+            let recency_at = db.allocate_thread_recency_at(Utc::now());
+            let writer = Arc::clone(&self.steer_recency_writer);
+            let thread = Arc::downgrade(&thread);
+            let record_recency = async move {
+                let recency_at = recency_at?;
+                // Leave a connection for interrupt handling even in a two-connection pool.
+                let _permit = writer.acquire().await?;
+                let touch = || db.apply_allocated_thread_recency_at(thread_id, recency_at);
+                if !touch().await?
+                    && let Some(thread) = thread.upgrade()
+                {
+                    // An early steer can precede the first thread index write.
+                    thread.flush_rollout().await?;
+                    touch().await?;
+                }
+                anyhow::Ok(())
+            };
+            background_tasks.spawn(async move {
+                if let Err(err) = record_recency.await {
+                    warn!(%thread_id, %err, "failed to record steer recency");
+                }
+            });
+        }
         Ok(TurnSteerResponse { turn_id })
     }
 
