@@ -363,6 +363,7 @@ export type { NetworkRequirements } from "./NetworkRequirements";
 export type { NetworkUnixSocketPermission } from "./NetworkUnixSocketPermission";
 export type { NewThreadModelDefaults } from "./NewThreadModelDefaults";
 export type { NonSteerableTurnKind } from "./NonSteerableTurnKind";
+export type { OpenaiBillingMode } from "./OpenaiBillingMode";
 export type { OtelExporter } from "./OtelExporter";
 export type { OtelHttpProtocol } from "./OtelHttpProtocol";
 export type { OtelRequirements } from "./OtelRequirements";

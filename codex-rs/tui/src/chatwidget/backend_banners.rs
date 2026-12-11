@@ -70,7 +70,7 @@ impl ChatWidget {
         self.backend_banner_state.ordinary_usage_recovered = false;
     }
 
-    pub(super) fn waiting_for_luna_reserve(&self) -> bool {
+    pub(crate) fn waiting_for_luna_reserve(&self) -> bool {
         self.current_model() != LUNA_RESERVE_MODEL
             && self
                 .backend_banner_state

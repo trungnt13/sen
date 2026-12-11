@@ -180,6 +180,16 @@ Keep these two seams in mind when mixing custom providers with the default OpenA
 
 ## Provider implementation rules
 
+### Same-thread OpenAI billing
+
+With `OPENAI_API_KEY` in the app-server environment, a ChatGPT user thread on the default OpenAI endpoint starts in **Automatic**: subscription → credits → API. ChatGPT handles plan usage and credits. The first API request in each loaded thread shows a separate-billing warning and continues without confirmation. Without the key, billing stays on ChatGPT.
+
+Use `/model` → **OpenAI billing…** while idle to switch to **API only** or **ChatGPT only**, or return to **Automatic**. The setting applies to inference and compaction in this thread, not children or auxiliary services. It lasts until unload, not just until client disconnect. It does not change the model, thread ID, login or saved defaults.
+
+Only an ordinary usage-limit rejection before accepted output triggers fallback. Retry the rejected sampling step, not completed tools. Do not switch on percentages, throttling, overload, authentication or spend-control errors. Keep the model instead of switching to Reserve. Return at reset or confirmed recovery; without a reset time, try ChatGPT again next turn.
+
+Keep credential-specific connections and reasoning replay separate within the loaded thread. Do not rewrite saved history or block switching just because an item is encrypted. Pass existing opaque checkpoints through unchanged; the receiving organization may reject them. Use text summaries for new compactions while API routing is enabled. Version 1 of `thread/openaiBilling` reads the setting when `mode` is omitted.
+
 ### Catalog-bound model providers
 
 - Bundled external entries supplement custom `model_catalog_json`. Exact IDs already in the custom JSON retain their metadata.

@@ -329,6 +329,7 @@ mod model_command;
 mod model_popup_state;
 mod model_popups;
 mod notifications;
+mod openai_billing;
 pub(crate) mod quick_dials;
 mod session_model_selection;
 use self::notifications::Notification;

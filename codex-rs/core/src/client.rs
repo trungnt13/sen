@@ -33,6 +33,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+mod billing;
 mod fireworks;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
@@ -435,6 +436,8 @@ impl RequestRouteTelemetry {
 pub struct ModelClient {
     usage_attribution_policy: UsageAttributionPolicy,
     state: Arc<ModelClientState>,
+    billing: Arc<StdMutex<billing::Billing>>,
+    api_billing: bool,
     external_models: Arc<ExternalModels>,
     agent_identity_policy: AgentIdentityAuthPolicy,
     prompt_cache_key_policy: PromptCacheKey,
@@ -856,6 +859,8 @@ impl ModelClient {
                 cached_api_transport: StdMutex::new(None),
                 last_inference_tools: StdMutex::new(None),
             }),
+            billing: Arc::default(),
+            api_billing: false,
             external_models: Arc::default(),
             agent_identity_policy,
             prompt_cache_key_policy: PromptCacheKey::default(),
@@ -1472,6 +1477,20 @@ impl ModelClient {
                 }
             });
         }
+        {
+            let billing = self.billing();
+            if self.api_billing || !billing.reasoning_ids.is_empty() {
+                input.retain(|item| match item.as_ref() {
+                    ResponseItem::Reasoning { id, .. } => {
+                        let from_api = id
+                            .as_ref()
+                            .is_some_and(|id| billing.reasoning_ids.contains(id));
+                        from_api == self.api_billing
+                    }
+                    _ => true,
+                });
+            }
+        }
         let is_openai = self.state.provider.info().is_openai();
         let request_ids = self.state.context_ids.request_ids(self.state.thread_id);
         let mut prefix = Vec::new();
@@ -1507,15 +1526,21 @@ impl ModelClient {
         input.splice(0..0, prefix);
         // Edit only request copies; unchanged items stay shared with the prompt and retries.
         let captures_result_bodies = self.captures_result_bodies();
+        let replay_private = is_openai && !self.api_billing;
         for item in &mut input {
-            if !request_copy_needs_edit(item, is_openai, include_internal, captures_result_bodies) {
+            if !request_copy_needs_edit(
+                item,
+                replay_private,
+                include_internal,
+                captures_result_bodies,
+            ) {
                 continue;
             }
             let item = Arc::make_mut(item);
             // Responses Lite selection does not prove deployed endpoints accept per-content
             // attribution. Omit only this field until support is established; retain local metadata.
             item.clear_content_item_metadata();
-            if !is_openai {
+            if !replay_private {
                 item.clear_internal_chat_message_metadata_passthrough();
                 if !matches!(
                     item,
@@ -1525,10 +1550,11 @@ impl ModelClient {
                 ) {
                     item.clear_encrypted_content();
                 }
-                if let ResponseItem::FunctionCall {
-                    encrypted_function_args,
-                    ..
-                } = item
+                if !is_openai
+                    && let ResponseItem::FunctionCall {
+                        encrypted_function_args,
+                        ..
+                    } = item
                 {
                     *encrypted_function_args = None;
                 }
@@ -1548,7 +1574,7 @@ impl ModelClient {
             reasoning_summary_delivery: codex_api::ReasoningSummaryDelivery::SequentialCutoff,
         });
         let mut include = vec!["reasoning.encrypted_content".to_string()];
-        if self.state.output_token_replay_enabled && is_openai {
+        if self.state.output_token_replay_enabled && replay_private {
             include.push("output.encrypted_content".to_string());
         }
         let verbosity = if model_info.support_verbosity {

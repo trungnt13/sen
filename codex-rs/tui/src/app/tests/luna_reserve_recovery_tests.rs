@@ -153,11 +153,18 @@ async fn luna_reserve_entry_dispatches_an_already_queued_turn_with_accepted_sett
         app.handle_event(&mut tui, &mut server, pending).await?;
         let sent = requests.lock().unwrap().clone();
         let methods: Vec<_> = sent.iter().map(|request| request.method.as_str()).collect();
-        assert_eq!(methods, ["thread/settings/update", "turn/start"]);
+        assert_eq!(
+            methods,
+            [
+                "thread/openaiBilling",
+                "thread/settings/update",
+                "turn/start"
+            ]
+        );
         let settings: ThreadSettingsUpdateParams =
-            serde_json::from_value(sent[0].params.clone().unwrap())?;
-        let turn: codex_app_server_protocol::TurnStartParams =
             serde_json::from_value(sent[1].params.clone().unwrap())?;
+        let turn: codex_app_server_protocol::TurnStartParams =
+            serde_json::from_value(sent[2].params.clone().unwrap())?;
         assert_eq!(
             (
                 turn.model,
@@ -268,9 +275,17 @@ async fn luna_reserve_recovery_restores_task_and_pending_turn_after_fresh_backen
         if model == "gpt-5.5" && effort == original_mode.reasoning_effort()
             && collaboration_mode == Some(original_mode.clone()));
         let sent = requests.lock().unwrap().clone();
-        assert_eq!(sent.len(), 2);
+        let methods: Vec<_> = sent.iter().map(|request| request.method.as_str()).collect();
+        assert_eq!(
+            methods,
+            [
+                "thread/openaiBilling",
+                "thread/settings/update",
+                "thread/settings/update"
+            ]
+        );
         let restored: ThreadSettingsUpdateParams =
-            serde_json::from_value(sent[1].params.clone().unwrap())?;
+            serde_json::from_value(sent[2].params.clone().unwrap())?;
         assert_eq!(
             restored,
             ThreadSettingsUpdateParams {

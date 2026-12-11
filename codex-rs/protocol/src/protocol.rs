@@ -2945,6 +2945,17 @@ pub struct CreditsSnapshot {
     pub balance: Option<String>,
 }
 
+/// Explicit, in-memory billing choice for a loaded ChatGPT thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/", rename_all = "camelCase")]
+pub enum OpenaiBillingMode {
+    #[default]
+    Subscription,
+    Api,
+    Auto,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/", rename_all = "camelCase")]

@@ -252,6 +252,35 @@ impl TurnRequestProcessor {
         Ok(Some(ThreadPrepareApprovedPlanResponse { prompt }.into()))
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn thread_openai_billing(
+        &self,
+        request_id: &ConnectionRequestId,
+        params: codex_app_server_protocol::ThreadOpenaiBillingParams,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        if params.version != 1 {
+            return Err(invalid_params(
+                "unsupported OpenAI billing version; expected 1",
+            ));
+        }
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
+        self.ensure_direct_input_allowed(request_id, thread.as_ref())
+            .await?;
+        let (mode, api_available, using_api) = thread
+            .openai_billing(params.mode)
+            .await
+            .map_err(invalid_request)?;
+        Ok(Some(
+            codex_app_server_protocol::ThreadOpenaiBillingResponse {
+                version: 1,
+                mode,
+                api_available,
+                using_api,
+            }
+            .into(),
+        ))
+    }
+
     pub(crate) async fn thread_settings_update(
         &self,
         request_id: &ConnectionRequestId,

@@ -1043,7 +1043,7 @@ impl AccountRequestProcessor {
         &self,
         params: GetAccountRateLimitsParams,
     ) -> Result<GetAccountRateLimitsResponse, JSONRPCErrorError> {
-        if let Some(thread_id) = params.thread_id.as_deref() {
+        let billing_thread = if let Some(thread_id) = params.thread_id.as_deref() {
             let thread_id = ThreadId::from_string(thread_id)
                 .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
             let thread = self
@@ -1067,7 +1067,10 @@ impl AccountRequestProcessor {
                 error.data = Some(serde_json::json!({ "reason": "usageUnavailable" }));
                 return Err(error);
             }
-        }
+            Some(thread)
+        } else {
+            None
+        };
 
         // Thread overrides select the provider, but must not redirect ChatGPT account credentials.
         let config = self
@@ -1161,6 +1164,19 @@ impl AccountRequestProcessor {
                 && response.user_id.is_some()
                 && response.user_id == auth.get_chatgpt_user_id()
         });
+        if matches_active_account
+            && response.ordinary_usage_allowed == Some(true)
+            && response.rate_limit_upsell.is_none()
+            && rate_limits
+                .limit_id
+                .as_deref()
+                .is_none_or(|id| id == "codex")
+            && rate_limits.rate_limit_reached_type.is_none()
+            && rate_limits.spend_control_reached != Some(true)
+            && let Some(thread) = billing_thread
+        {
+            thread.chatgpt_usage_recovered();
+        }
         let rate_limit_upsell = response
             .rate_limit_upsell
             .filter(|_| matches_active_account);

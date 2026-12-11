@@ -46,7 +46,7 @@ pub(super) fn enabled(sess: &Session, turn_context: &TurnContext) -> bool {
         && !(features.enabled(Feature::AsyncCompactionRootOnly)
             && turn_context.session_source.is_non_root_agent())
         && matches!(
-            turn_context.provider.capabilities().remote_compaction,
+            sess.remote_compaction(turn_context),
             RemoteCompactionSupport::V2
         )
 }

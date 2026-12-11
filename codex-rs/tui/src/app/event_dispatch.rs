@@ -2775,6 +2775,23 @@ impl App {
             AppEvent::OpenAllModelsPopup => {
                 self.chat_widget.open_all_models_popup();
             }
+            AppEvent::OpenaiBilling { thread_id, mode } => {
+                if self.active_thread_id() == Some(thread_id)
+                    && self.chat_widget.openai_billing_thread() == Some(thread_id)
+                {
+                    match app_server.thread_openai_billing(thread_id, mode).await {
+                        Ok(response) => {
+                            let bypassed_reserve = self.chat_widget.waiting_for_luna_reserve()
+                                && self.chat_widget.skip_model_fallback_for_openai_billing(&response);
+                            self.chat_widget.on_openai_billing(thread_id, mode, response);
+                            if bypassed_reserve && !self.rate_limit_refresh_state.has_pending_recovery() {
+                                self.chat_widget.finish_rate_limit_recovery();
+                            }
+                        }
+                        Err(error) => self.chat_widget.add_error_message(format!("OpenAI billing: {error}")),
+                    }
+                }
+            }
             AppEvent::OpenFullAccessConfirmation {
                 preset,
                 return_to_permissions,

@@ -3303,6 +3303,12 @@ class NullableGetAccountTokenUsageParams(RootModel[GetAccountTokenUsageParams | 
     ]
 
 
+class OpenaiBillingMode(Enum):
+    subscription = "subscription"
+    api = "api"
+    auto = "auto"
+
+
 class OtelExporterValue(Enum):
     none = "none"
     statsig = "statsig"

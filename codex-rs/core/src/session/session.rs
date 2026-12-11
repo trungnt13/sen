@@ -2052,8 +2052,8 @@ impl Session {
                 );
             let reasoning_effort_override_enabled =
                 config.features.enabled(Feature::ReasoningEffortOverride) && !title_request;
-            let model_client = ModelClient::new(
-                Arc::clone(&session_configuration.provider),
+            let make_client = |provider, attestation| ModelClient::new(
+                provider,
                 if config.features.enabled(Feature::UseAgentIdentity) {
                     AgentIdentityAuthPolicy::ChatGptAuth
                 } else {
@@ -2075,10 +2075,14 @@ impl Session {
                     .features
                     .enabled(Feature::ConcurrentReasoningSummaries),
                 config.features.enabled(Feature::OutputTokenReplay),
-                attestation_provider.clone(),
+                attestation,
                 config.http_client_factory(),
                 workspace_routing.as_ref().clone(),
                 extensions.model_request_contributors().to_vec(),
+            );
+            let model_client = make_client(
+                Arc::clone(&session_configuration.provider),
+                attestation_provider.clone(),
             )
             .with_budget_policy(budget_policy.clone())
             .with_executed_tool_calls(executed_tool_calls.clone())
@@ -2099,6 +2103,13 @@ impl Session {
                 required_cyber_access_programs,
                 Arc::clone(&config.external_models),
             );
+            if !session_configuration.session_source.is_non_root_agent()
+                && matches!(session_configuration.thread_source, None | Some(ThreadSource::User))
+            {
+                model_client.configure_openai_billing(&config.model_provider_id, |provider| {
+                    make_client(provider, /*attestation*/ None)
+                });
+            }
             // Once tracing starts, startup cleanup must own the session before the next await.
             let rollout_thread_trace = if !config.diagnostic_log_capture {
                 Ok(ThreadTraceContext::disabled())

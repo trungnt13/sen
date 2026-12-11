@@ -5,6 +5,7 @@ use super::model_popups::ALL_MODELS_SELECTION_VIEW_ID;
 use super::model_popups::MODEL_LOADING_VIEW_ID;
 use super::model_popups::MODEL_OPTIONS_VIEW_ID;
 use super::model_popups::MODEL_SELECTION_VIEW_ID;
+use super::openai_billing::OPENAI_BILLING_VIEW_ID;
 use super::*;
 
 impl ChatWidget {
@@ -41,6 +42,7 @@ impl ChatWidget {
         for id in [
             MODEL_LOADING_VIEW_ID,
             MODEL_OPTIONS_VIEW_ID,
+            OPENAI_BILLING_VIEW_ID,
             ALL_MODELS_SELECTION_VIEW_ID,
             MODEL_SELECTION_VIEW_ID,
         ] {
@@ -169,9 +171,19 @@ impl ChatWidget {
 
     pub(super) fn show_model_selection_view(
         &mut self,
-        model_ids: Vec<String>,
+        mut model_ids: Vec<String>,
         mut params: SelectionViewParams,
     ) {
+        if let Some(thread_id) = self.openai_billing_thread() {
+            let name = "OpenAI billing…".to_string();
+            model_ids.push(name.clone());
+            params.items.push(SelectionItem {
+                name,
+                actions: vec![self.billing_action(thread_id, /*mode*/ None)],
+                dismiss_parent_on_child_accept: true,
+                ..Default::default()
+            });
+        }
         let selected_index = params
             .view_id
             .and_then(|view_id| self.bottom_pane.selected_index_for_present_view(view_id));

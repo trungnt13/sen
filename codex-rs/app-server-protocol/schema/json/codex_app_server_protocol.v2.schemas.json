@@ -13069,6 +13069,15 @@
       ],
       "title": "Nullable_GetAccountTokenUsageParams"
     },
+    "OpenaiBillingMode": {
+      "description": "Explicit, in-memory billing choice for a loaded ChatGPT thread.",
+      "enum": [
+        "subscription",
+        "api",
+        "auto"
+      ],
+      "type": "string"
+    },
     "OtelExporter": {
       "oneOf": [
         {
