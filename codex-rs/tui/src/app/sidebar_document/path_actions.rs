@@ -7,6 +7,7 @@ use crate::footer_hint::Hint;
 use crate::footer_hint::HintFocus;
 use crate::key_hint::plain;
 use crate::keymap::ListAction;
+use crate::markdown_render::SourceLocation;
 use crate::sidebar_chooser;
 use crate::tui::FrameRequester;
 use crate::tui::Tui;
@@ -18,6 +19,18 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use std::time::Duration;
 use std::time::Instant;
+
+pub(super) fn path_with_location(path: &PathUri, location: Option<SourceLocation>) -> String {
+    let path = path.inferred_native_path_string();
+    let Some(SourceLocation { start, .. }) = location else {
+        return path;
+    };
+    let line = start.line;
+    match start.column {
+        Some(column) => format!("{path}:{line}:{column}"),
+        None => format!("{path}:{line}"),
+    }
+}
 
 #[derive(Default)]
 pub(in crate::app) struct PathActions {
@@ -37,13 +50,19 @@ enum CopyFeedback {
 }
 
 impl PathActions {
-    pub(super) fn handle_key(&mut self, key: KeyEvent, path: &PathUri, tui: &mut Tui) -> bool {
+    pub(super) fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        path: &PathUri,
+        location: Option<SourceLocation>,
+        tui: &mut Tui,
+    ) -> bool {
         if key.kind != KeyEventKind::Press {
             return false;
         }
         if plain(KeyCode::Char('c')).is_press(key) {
             let result = tui.copy_transcript_selection(
-                &path.inferred_native_path_string(),
+                &path_with_location(path, location),
                 CopyFormat::PlainText,
             );
             self.copy_result(&result);
@@ -107,11 +126,17 @@ impl PathActions {
         });
     }
 
-    pub(super) fn scroll_path(&mut self, area: Rect, path: &PathUri, action: ListAction) {
+    pub(super) fn scroll_path(
+        &mut self,
+        area: Rect,
+        path: &PathUri,
+        location: Option<SourceLocation>,
+        action: ListAction,
+    ) {
         if let Some(top) = &mut self.scroll {
             *top = sidebar_chooser::scroll_file_path(
                 sidebar_chooser::file_path_areas(area)[0],
-                &path.inferred_native_path_string(),
+                &path_with_location(path, location),
                 *top,
                 action,
             );

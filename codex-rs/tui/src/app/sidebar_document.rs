@@ -459,7 +459,7 @@ impl Document {
             line.render(footer, buf);
             crate::sidebar_chooser::paint_file_path(
                 path_body,
-                &self.path.inferred_native_path_string(),
+                &path_actions::path_with_location(&self.path, self.location),
                 top,
                 buf,
             );
@@ -954,11 +954,14 @@ impl App {
                     let list = &self.keymap.list;
                     if escape || list.cancel.is_pressed(*key) {
                         doc.path_actions.dismiss();
-                    } else if !doc.path_actions.handle_key(*key, &doc.path, tui)
+                    } else if !doc
+                        .path_actions
+                        .handle_key(*key, &doc.path, doc.location, tui)
                         && let Some(panel) = panel
                         && let Some(action) = list.vertical_action_for(*key)
                     {
-                        doc.path_actions.scroll_path(panel, &doc.path, action);
+                        doc.path_actions
+                            .scroll_path(panel, &doc.path, doc.location, action);
                     }
                     tui.frame_requester().schedule_frame();
                     return true;
@@ -1026,7 +1029,8 @@ impl App {
                     {
                         view.document_link(cells, index).map(ViewAction::from)
                     } else if path_actions_available {
-                        doc.path_actions.handle_key(*key, &doc.path, tui);
+                        doc.path_actions
+                            .handle_key(*key, &doc.path, doc.location, tui);
                         None
                     } else {
                         doc.link = None;
@@ -1041,7 +1045,8 @@ impl App {
                     }
                 } else {
                     if path_actions_available {
-                        doc.path_actions.handle_key(*key, &doc.path, tui);
+                        doc.path_actions
+                            .handle_key(*key, &doc.path, doc.location, tui);
                     }
                     None
                 }
@@ -1088,7 +1093,8 @@ impl App {
                         _ => None,
                     };
                     if let (Some(panel), Some(action)) = (panel, action) {
-                        doc.path_actions.scroll_path(panel, &doc.path, action);
+                        doc.path_actions
+                            .scroll_path(panel, &doc.path, doc.location, action);
                     }
                     None
                 } else if let State::Ready { view, cells, .. } = &mut doc.state {
