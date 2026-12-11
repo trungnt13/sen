@@ -77,9 +77,7 @@ Settings:
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-05:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-06:message/user:
+05:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -87,26 +85,26 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
     </environment_context>
-07:message/developer:
+06:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-08:message/user:
+07:message/user:
     Plan the release.
 -- request 2 (turn; Unchanged policy A) --
-09:message/assistant:
+08:message/assistant:
     Plan ready.
-10:message/user:
+09:message/user:
     Check the plan.
 -- request 3 (turn; Policy B appends to existing history) --
-11:message/assistant:
+10:message/assistant:
     Plan checked.
-12:message/developer:
+11:message/developer:
     <scenario_instructions>scenario_prefix: B</scenario_instructions>
-13:message/user:
+12:message/user:
     Update the plan.
 -- request 4 (compaction; Compaction request) --
-14:message/assistant:
+13:message/assistant:
     Plan updated.
-15:message/user:
+14:message/user:
     You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
     Include:
@@ -186,9 +184,7 @@ Settings: unavailable (items only)
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-07:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-08:message/user:
+07:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -196,11 +192,11 @@ Settings: unavailable (items only)
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
     </environment_context>
-09:message/developer:
+08:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-10:message/user:
+09:message/user:
     Update the plan.
-11:message/user:
+10:message/user:
     Another language model started to solve this problem and produced a summary of its thinking process. You...ion in this summary to assist with your own analysis: [hash=b8ce9f267277728e]
     The user is planning a release.
 
@@ -272,9 +268,7 @@ Settings: same as window 1
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-07:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-08:message/user:
+07:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -282,12 +276,12 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
     </environment_context>
-09:message/developer:
+08:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-10:message/user:
+09:message/user:
     Update the plan.
-11:message/user:
+10:message/user:
     Another language model started to solve this problem and produced a summary of its thinking process. You...ion in this summary to assist with your own analysis: [hash=b8ce9f267277728e]
     The user is planning a release.
-12:message/user:
+11:message/user:
     Continue with the release.

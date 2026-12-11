@@ -23,7 +23,6 @@ use crate::context::world_state::ModelCatalogChange;
 use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::ModelInstructionsState;
 use crate::context::world_state::MultiAgentGuidanceState;
-use crate::context::world_state::MultiAgentModeState;
 use crate::context::world_state::MultiAgentUsageHintState;
 use crate::context::world_state::NamespaceFormat;
 use crate::context::world_state::PermissionDescription;
@@ -597,17 +596,11 @@ impl Session {
             .clone()
             .map(ContentItemNamespace::from)
             .unwrap_or(ContentItemNamespace::Functions);
-        let mut multi_agent_mode = MultiAgentModeState::new(
-            super::multi_agents::effective_multi_agent_mode(step_context),
-        )
-        .with_namespace(v2_namespace.clone());
         if let Some(usage_hint_text) = super::multi_agents::usage_hint_text(step_context) {
             let usage_hint =
                 MultiAgentUsageHintState::new(usage_hint_text).with_namespace(v2_namespace.clone());
-            multi_agent_mode = multi_agent_mode.with_usage_hint(&usage_hint);
             world_state.add_section(usage_hint);
         }
-        world_state.add_section(multi_agent_mode);
         let max_concurrency = if turn_context.multi_agent_version.uses_v2_runtime() {
             self.services
                 .local_agent_runtime

@@ -105,7 +105,9 @@ pub(crate) fn has_prior_native_input<'a>(
                                 kind.as_str() == "tools.deferred_namespaces"
                             }
                             ContentItemProvenance::Tool { .. } => matches!(kind.as_str(),
-                                "multi_agent.mode_instructions" | codex_prompts::MultiAgentRoleInstructions::KIND),
+                                "multi_agent.mode_instructions"
+                                    | codex_prompts::MultiAgentRoleInstructions::KIND
+                                    | codex_prompts::MultiAgentRoleInstructions::RESTRICTED_CHILD_KIND),
                             _ => false,
                         }
                     }))

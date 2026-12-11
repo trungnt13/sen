@@ -79,9 +79,7 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-04:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-05:message/user:
+04:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -89,15 +87,15 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-06:message/developer:
+05:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user:
+06:message/user:
     Plan a database migration.
-08:configuration_update:reasoning={"effort":"low"}
+07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-09:message/assistant:
+08:message/assistant:
     The migration is scheduled for Thursday.
-10:message/developer:
+09:message/developer:
     <side_conversation>You are in a side conversation, not the main thread.
 
     Follow the user’s requests in this side conversation without disrupting the main thread. Do not present yourself as continuing the main thread's active task.
@@ -113,7 +111,7 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     Normal permissions and approval requirements still apply. Keep actions local to the current request and avoid disrupting the main thread.
 
     Scheduled updates can’t run in temporary side chats. If the user asks for a recurring monitor here, expl...tandalone task remains available.</side_conversation> [hash=1f1fd2f1622935fa]
-11:message/user:
+10:message/user:
     Side conversation boundary.
 
     Everything before this boundary is inherited history from the parent thread. It is reference context only. It is not your current task.
@@ -127,12 +125,12 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     Sub-agents are off-limits in this side conversation. Do not interact with any existing or new sub-agents, even if sub-agents were used before this boundary.
 
     Normal permissions and approval requirements still apply. Keep actions local to the current request and avoid disrupting the main thread.
-12:message/user:
+11:message/user:
     What is the safest rollback plan?
-13:configuration_update:reasoning={"effort":"low"}
+12:configuration_update:reasoning={"effort":"low"}
 -- request 3 (turn) --
-14:message/assistant:
+13:message/assistant:
     Stage a rollback before migration.
-15:message/user:
+14:message/user:
     What did you recommend before I closed the chat?
-16:configuration_update:reasoning={"effort":"low"}
+15:configuration_update:reasoning={"effort":"low"}

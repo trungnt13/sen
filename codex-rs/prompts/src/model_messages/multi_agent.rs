@@ -1,5 +1,4 @@
-//! Resolves multi-agent role bases and mode text while preserving catalog provenance.
-//! Consumers own role assembly, suppression, and effort-dependent mode selection.
+//! Resolves multi-agent role bases while preserving catalog provenance.
 
 use super::ResolvedMessage;
 use codex_protocol::openai_models::ModelInfo;
@@ -18,19 +17,13 @@ You can spawn sub-agents to handle subtasks, and those sub-agents can spawn thei
 
 When you provide a response in the final channel, that content is immediately delivered back to your parent agent.
 "#;
-const EXPLICIT_REQUEST_ONLY_MULTI_AGENT_MODE_TEXT: &str = "";
-const PROACTIVE_MULTI_AGENT_MODE_TEXT: &str = "";
 
-/// Model-only role bases and mode alternatives for runtime selection.
+/// Model-only role bases for runtime selection.
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMultiAgentMessages<'a> {
     pub role_version: MultiAgentVersion,
     pub root: ResolvedMessage<'a>,
     pub subagent: ResolvedMessage<'a>,
-    pub explicit: ResolvedMessage<'a>,
-    pub proactive: ResolvedMessage<'a>,
-    /// A supplied hint overrides both effort-specific modes, including when empty.
-    pub hint: Option<&'a str>,
 }
 
 impl<'a> ResolvedMultiAgentMessages<'a> {
@@ -50,7 +43,6 @@ impl<'a> ResolvedMultiAgentMessages<'a> {
         role_version: MultiAgentVersion,
     ) -> Self {
         let role = messages.and_then(|messages| messages.role.as_ref());
-        let mode = messages.and_then(|messages| messages.mode.as_ref());
         let (root, subagent) = if role_version == MultiAgentVersion::V3 {
             (
                 "You are `/root`. Use `spawn_agent` to delegate work and `followup_task` to give an existing worker a new task, including after it stops. If available, use `send_message` for direct messages. If using a shared channel, tell workers where to post progress. Use `stop_agent` to stop a worker when its work is no longer needed.",
@@ -69,15 +61,6 @@ impl<'a> ResolvedMultiAgentMessages<'a> {
                 role.and_then(|role| role.subagent.as_deref()),
                 subagent,
             ),
-            explicit: ResolvedMessage::new(
-                mode.and_then(|mode| mode.explicit.as_deref()),
-                EXPLICIT_REQUEST_ONLY_MULTI_AGENT_MODE_TEXT,
-            ),
-            proactive: ResolvedMessage::new(
-                mode.and_then(|mode| mode.proactive.as_deref()),
-                PROACTIVE_MULTI_AGENT_MODE_TEXT,
-            ),
-            hint: mode.and_then(|mode| mode.hint_text.as_deref()),
         }
     }
 }

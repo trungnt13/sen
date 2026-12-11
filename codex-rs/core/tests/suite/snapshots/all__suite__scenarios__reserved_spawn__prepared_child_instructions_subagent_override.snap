@@ -48,13 +48,7 @@ Settings:
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <multi_agent_mode>
-    Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-ag...k for sub-agents, delegation, or parallel agent work. [hash=6e1e1baf5a87faf5]
-
-    Before calling any multi-agent tool, read the full multi-agent skill using its listed package locator. S...context. If the read fails, make note of the blocker. [hash=104096cdd6a881da]
-    </multi_agent_mode>
-04:message/user:
+03:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -62,14 +56,14 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+05:message/user:
     Prepare a worker with my instructions.
-07:configuration_update:reasoning={"effort":"low"}
+06:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:function_call/host_spawn:{}
-09:function_call_output:Done.
+07:function_call/host_spawn:{}
+08:function_call_output:Done.
 
 ## Window 2 (after request 2: input diverged at item 00)
 Settings: relative to window 1
@@ -106,13 +100,7 @@ Settings: relative to window 1
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <multi_agent_mode>
-    Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-ag...k for sub-agents, delegation, or parallel agent work. [hash=6e1e1baf5a87faf5]
-
-    Before calling any multi-agent tool, read the full multi-agent skill using its listed package locator. S...context. If the read fails, make note of the blocker. [hash=104096cdd6a881da]
-    </multi_agent_mode>
-04:message/user:
+03:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -120,7 +108,7 @@ Settings: relative to window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+05:message/user:
     Report your findings.

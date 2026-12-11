@@ -10,9 +10,7 @@ use codex_protocol::models::input_text;
 const DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT: &str = "Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.";
 const DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT: &str =
     "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
-const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Use `spawn_agent` to start workers, `list_agents` to check their status, `wait_agent` (when enabled) to wait for updates, and `interrupt_agent` to interrupt a running turn. These tools do not require direct messaging.
-
-Before using `spawn_agent` to create a new worker, use `list_agents` and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task.
+const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task. Use `interrupt_agent` to interrupt a running turn.
 
 If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
 
@@ -29,6 +27,8 @@ All agents share the same directory. In detail:
 pub enum MultiAgentRoleInstructions {
     /// Complete role body.
     Configured(String),
+    /// Role for a child whose tools cannot delegate further.
+    RestrictedChild,
     /// Selected catalog or bundled text, composed with captured runtime guidance.
     Composed {
         version: codex_protocol::protocol::MultiAgentVersion,
@@ -42,11 +42,19 @@ pub enum MultiAgentRoleInstructions {
 impl MultiAgentRoleInstructions {
     /// Content classification shared by role producers and inherited-history filtering.
     pub const KIND: &str = "multi_agent.role_instructions";
+    /// Kept separate so restricted children can drop inherited collaboration roles.
+    pub const RESTRICTED_CHILD_KIND: &str = "multi_agent.restricted_child";
 }
 
 impl ContextualUserFragment for MultiAgentRoleInstructions {
     fn content_kind(&self) -> ContentItemKind {
-        ContentItemKind(Self::KIND.to_string())
+        ContentItemKind(
+            match self {
+                Self::RestrictedChild => Self::RESTRICTED_CHILD_KIND,
+                Self::Configured(_) | Self::Composed { .. } => Self::KIND,
+            }
+            .to_string(),
+        )
     }
 
     fn role(&self) -> &'static str {
@@ -56,7 +64,9 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
     fn markers(&self) -> (&'static str, &'static str) {
         match self {
             Self::Configured(text) if Self::matches_text(text) => ("", ""),
-            Self::Configured(_) | Self::Composed { .. } => Self::type_markers(),
+            Self::Configured(_) | Self::Composed { .. } | Self::RestrictedChild => {
+                Self::type_markers()
+            }
         }
     }
 
@@ -67,6 +77,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
     fn body(&self) -> ContentItem {
         input_text(match self {
             Self::Configured(text) => text.clone(),
+            Self::RestrictedChild => "Collaboration tools are unavailable to this subagent. Finish the task yourself. Your final response goes to your parent agent.".to_string(),
             Self::Composed {
                 version,
                 base,

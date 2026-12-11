@@ -92,9 +92,7 @@ Settings:
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-04:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-05:message/user:
+04:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -102,37 +100,37 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
     </environment_context>
-06:message/developer:
+05:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user:
+06:message/user:
     Inspect the available skills.
-08:configuration_update:reasoning={"effort":"low"}
+07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-09:message/developer:
+08:message/developer:
     <skills_instructions>
     ## Host skills update
     ### Added or updated skills:
     - release-notes: Draft release notes grouped by feature and bug fix. (file: r0/release-notes/SKILL.md)
     </skills_instructions>
-10:message/user:
+09:message/user:
     Check the release-notes skill.
 -- request 3 (turn) --
-11:message/developer:
+10:message/developer:
     <skills_instructions>
     ## Host skills update
     ### Added or updated skills:
     - incident-summary: Summarize incidents and follow-up actions. (file: r0/incident-summary/SKILL.md)
     </skills_instructions>
-12:message/user:
+11:message/user:
     Check the incident-summary skill.
 -- request 4 (turn) --
-13:message/user:
+12:message/user:
     List the available skills after removing browser-testing.
 -- request 5 (turn) --
-14:message/user:
+13:message/user:
     Continue with the same skills.
 -- request 6 (turn) --
-15:message/user:
+14:message/user:
     <environment_context>
       <cwd><CWD 2></cwd>
       <shell><HOST_SHELL></shell>
@@ -140,11 +138,11 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 2></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=46e2a5c52f0891de]
     </environment_context>
-16:message/user:
+15:message/user:
     Resume with the same skills.
-17:configuration_update:reasoning={"effort":"low"}
+16:configuration_update:reasoning={"effort":"low"}
 -- request 7 (compaction) --
-18:compaction_trigger
+17:compaction_trigger
 
 ## Window 2 (after request 7: input diverged at item 02)
 Settings: same as window 1
@@ -235,9 +233,7 @@ Settings: same as window 1
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-09:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-10:message/user:
+09:message/user:
     <environment_context>
       <cwd><CWD 2></cwd>
       <shell><HOST_SHELL></shell>
@@ -245,15 +241,15 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 2></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=46e2a5c52f0891de]
     </environment_context>
-11:message/developer:
+10:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-12:message/user:
+11:message/user:
     Resume with the same skills.
-13:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
-14:message/user:
+12:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
+13:message/user:
     Continue after compaction.
 -- request 9 (turn) --
-15:message/user:
+14:message/user:
     <environment_context>
       <cwd><CWD 3></cwd>
       <shell><HOST_SHELL></shell>
@@ -261,14 +257,14 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 3></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=84b040355e543755]
     </environment_context>
-16:message/user:
+15:message/user:
     Continue with a smaller skills list budget.
-17:configuration_update:reasoning={"effort":"low"}
+16:configuration_update:reasoning={"effort":"low"}
 -- request 10 (turn) --
-18:message/user:
+17:message/user:
     Check the translation skill.
 -- request 11 (compaction) --
-19:compaction_trigger
+18:compaction_trigger
 
 ## Window 3 (after request 11: input diverged at item 07)
 Settings: same as window 1
@@ -365,9 +361,7 @@ Settings: same as window 1
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-12:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-13:message/user:
+12:message/user:
     <environment_context>
       <cwd><CWD 3></cwd>
       <shell><HOST_SHELL></shell>
@@ -375,30 +369,30 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 3></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=84b040355e543755]
     </environment_context>
-14:message/developer:
+13:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-15:message/user:
+14:message/user:
     Check the translation skill.
-16:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
-17:message/user:
+15:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
+16:message/user:
     Continue after compacting the smaller skills list.
 -- request 13 (turn) --
-18:message/user:
+17:message/user:
     Continue after editing translation.
 -- request 14 (turn) --
-19:message/user:
+18:message/user:
     Continue after removing translation.
 -- request 15 (turn) --
-20:message/user:
+19:message/user:
     Check the updated code-review skill.
 -- request 16 (turn) --
-21:message/user:
+20:message/user:
     Continue after removing more skills.
 -- request 17 (turn) --
-22:message/user:
+21:message/user:
     Check the documentation skill.
 -- request 18 (compaction) --
-23:compaction_trigger
+22:compaction_trigger
 
 ## Window 4 (after request 18: input diverged at item 10)
 Settings: same as window 1
@@ -505,9 +499,7 @@ Settings: same as window 1
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-18:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-19:message/user:
+18:message/user:
     <environment_context>
       <cwd><CWD 3></cwd>
       <shell><HOST_SHELL></shell>
@@ -515,10 +507,10 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 3></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=84b040355e543755]
     </environment_context>
-20:message/developer:
+19:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-21:message/user:
+20:message/user:
     Check the documentation skill.
-22:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
-23:message/user:
+21:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
+22:message/user:
     Continue with the rebuilt skills catalog.

@@ -19,7 +19,6 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::openai_models::default_input_modalities;
-use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use codex_protocol::protocol::MultiAgentVersion;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_completed;
@@ -790,7 +789,6 @@ async fn multi_agent_v2_cold_resume_refreshes_legacy_usage_hints_once(
     initial.codex.shutdown_and_wait().await?;
 
     let mut removed_recorded_usage_hint = false;
-    let mut removed_usage_hint_presence = false;
     let legacy_rollout = std::fs::read_to_string(&rollout_path)?
         .replace(&tagged_legacy_hint, legacy_root_agent_usage_hint_text)
         .lines()
@@ -801,12 +799,6 @@ async fn multi_agent_v2_cold_resume_refreshes_legacy_usage_hints_once(
             if let RolloutItem::WorldState(world_state) = &mut line.item {
                 let state = &mut world_state.state;
                 removed_recorded_usage_hint |= state.remove("multi_agent_usage_hint").is_some();
-                if let Some(mode) = state
-                    .get_mut("multi_agent_mode")
-                    .and_then(Value::as_object_mut)
-                {
-                    removed_usage_hint_presence |= mode.remove("usage_hint_hash").is_some();
-                }
             }
             serde_json::to_string(&line)
         })
@@ -815,10 +807,6 @@ async fn multi_agent_v2_cold_resume_refreshes_legacy_usage_hints_once(
     assert!(
         removed_recorded_usage_hint,
         "initial rollout should contain a usage-hint world-state section"
-    );
-    assert!(
-        removed_usage_hint_presence,
-        "initial rollout should record usage-hint presence on its active mode"
     );
     std::fs::write(&rollout_path, format!("{legacy_rollout}\n"))?;
 
@@ -864,18 +852,6 @@ async fn multi_agent_v2_cold_resume_refreshes_legacy_usage_hints_once(
             "current usage hint should appear exactly once as a standalone developer message: \
              {developer_messages:?}"
         );
-        let active_mode_position = developer_messages
-            .iter()
-            .rposition(|group| {
-                group
-                    .iter()
-                    .any(|message| message.contains(MULTI_AGENT_MODE_OPEN_TAG))
-            })
-            .expect("resumed context should include an active multi-agent mode");
-        assert!(
-            current_usage_hint_positions[0] < active_mode_position,
-            "active mode must follow the current usage hint: {developer_messages:?}"
-        );
         let wait_guidance_count = developer_messages
             .iter()
             .flatten()
@@ -904,7 +880,6 @@ async fn multi_agent_v2_cold_resume_refreshes_legacy_usage_hints_once(
 }
 
 /// Resuming after wait-tool availability changes must refresh stale usage guidance once.
-/// The active multi-agent mode must remain after the updated instructions.
 #[test_case(true, false; "disabled wait agent invalidates prior guidance")]
 #[test_case(false, true; "enabled wait agent adds current guidance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1009,18 +984,6 @@ async fn multi_agent_v2_resume_refreshes_changed_wait_guidance(
         assert_eq!(
             current_usage_message.contains(wait_guidance),
             resumed_wait_agent_enabled
-        );
-        let active_mode_position = developer_messages
-            .iter()
-            .rposition(|group| {
-                group
-                    .iter()
-                    .any(|message| message.contains(MULTI_AGENT_MODE_OPEN_TAG))
-            })
-            .expect("resumed context should include an active multi-agent mode");
-        assert!(
-            current_usage_hint_position < active_mode_position,
-            "active mode must follow updated usage instructions: {developer_messages:?}"
         );
 
         assert_eq!(

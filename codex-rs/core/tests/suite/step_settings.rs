@@ -48,7 +48,6 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelTokenBudgetConfig;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::MultiAgentMessages;
-use codex_protocol::openai_models::MultiAgentModeMessages;
 use codex_protocol::openai_models::MultiAgentRoleMessages;
 use codex_protocol::openai_models::MultiAgentToolMessages;
 use codex_protocol::openai_models::ReasoningEffort;
@@ -1143,11 +1142,7 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
                         root: Some(format!("Root role for {slug}.").into()),
                         subagent: None,
                     }),
-                    mode: Some(MultiAgentModeMessages {
-                        explicit: Some(format!("Delegation policy for {slug}.").into()),
-                        proactive: None,
-                        hint_text: None,
-                    }),
+                    mode: None,
                 });
                 messages.approvals = Some(ApprovalMessages {
                     on_request: Some(format!("Approval instructions for {slug}.").into()),
@@ -1230,12 +1225,7 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
     let initial_instructions = format!("Instructions for {MODEL_A}.");
     assert_eq!(requests[0].instructions_text(), initial_instructions);
     assert!(!requests[0].body_contains_text("<model_switch>"));
-    for text in [
-        format!("Root role for {MODEL_A}."),
-        format!("Delegation policy for {MODEL_A}."),
-    ] {
-        assert!(requests[0].body_contains_text(&text));
-    }
+    assert!(requests[0].body_contains_text(&format!("Root role for {MODEL_A}.")));
     for pair in requests.windows(/*size*/ 2) {
         assert!(
             pair[1].input().starts_with(&pair[0].input()),
@@ -1264,7 +1254,6 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
             format!("Plan collaboration for {MODEL_B}."),
             format!("Approval instructions for {MODEL_B}."),
             format!("Root role for {MODEL_B}."),
-            format!("Delegation policy for {MODEL_B}."),
         ] {
             assert_eq!(
                 developer_texts

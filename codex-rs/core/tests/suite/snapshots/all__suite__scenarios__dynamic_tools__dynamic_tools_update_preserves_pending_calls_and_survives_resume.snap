@@ -46,12 +46,10 @@ Settings:
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-05:message/user:
+04:message/user:
     Check the release and deployment.
-06:configuration_update:reasoning={"effort":"low"}
+05:configuration_update:reasoning={"effort":"low"}
 
 ## Window 2 (after request 1)
 Settings: relative to window 1
@@ -70,23 +68,21 @@ Settings: relative to window 1
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-05:message/user:
+04:message/user:
     Check the release and deployment.
-06:configuration_update:reasoning={"effort":"low"}
-07:function_call/release:{}
-08:function_call_output:Release ready.
+05:configuration_update:reasoning={"effort":"low"}
+06:function_call/release:{}
+07:function_call_output:Release ready.
 -- request 3 (turn) --
-09:function_call/deployment:{}
-10:function_call_output:Deployment ready.
+08:function_call/deployment:{}
+09:function_call_output:Deployment ready.
 -- request 4 (turn) --
-11:message/assistant:
+10:message/assistant:
     Both checks passed.
-12:message/user:
+11:message/user:
     Which check is available now?
-13:configuration_update:reasoning={"effort":"low"}
+12:configuration_update:reasoning={"effort":"low"}
 
 ## Window 3 (after request 4)
 Settings: relative to window 2
@@ -104,23 +100,21 @@ Settings: relative to window 2
 02:message/developer:
     <MULTI_AGENT_ROLE>
 03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-05:message/user:
+04:message/user:
     Check the release and deployment.
-06:configuration_update:reasoning={"effort":"low"}
-07:function_call/release:{}
-08:function_call_output:Release ready.
-09:function_call/deployment:{}
-10:function_call_output:Deployment ready.
-11:message/assistant:
+05:configuration_update:reasoning={"effort":"low"}
+06:function_call/release:{}
+07:function_call_output:Release ready.
+08:function_call/deployment:{}
+09:function_call_output:Deployment ready.
+10:message/assistant:
     Both checks passed.
-12:message/user:
+11:message/user:
     Which check is available now?
-13:configuration_update:reasoning={"effort":"low"}
-14:message/assistant:
+12:configuration_update:reasoning={"effort":"low"}
+13:message/assistant:
     The deployment tool is available.
-15:message/user:
+14:message/user:
     Summarize the checks.
-16:configuration_update:reasoning={"effort":"low"}
+15:configuration_update:reasoning={"effort":"low"}

@@ -13,16 +13,14 @@ Scenario: Agent follow-ups interrupt at a reasoning boundary, preserve encrypted
     <PERMISSIONS_INSTRUCTIONS>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
+04:agent_message
 05:agent_message
-06:agent_message
 -- request 2 (request) --
-07:reasoning:summary=Checking the task:encrypted=true
-08:agent_message
+06:reasoning:summary=Checking the task:encrypted=true
+07:agent_message
 -- request 3 (request) --
-09:message/assistant:
+08:message/assistant:
     The first task is finished.
-10:agent_message
+09:agent_message

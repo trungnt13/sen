@@ -711,6 +711,8 @@ Before effort validation and runtime selection, resolve the model: explicit spaw
 
 Use Worker for investigation and implementation. Let the assignment define whether to edit files. Keep the default role and configured roles unchanged.
 
+Do not emit `<multi_agent_mode>`, even when catalog or config text is set. Omit legacy blocks from SEN-managed model requests without rewriting saved rollouts or native transcripts. Keep role and concurrency guidance, agent tools, and the shared config, catalog, and wire formats.
+
 ### Subagent global instructions
 
 At startup and cold reload, use `$CODEX_HOME/SUBAGENTS.md` instead of global `AGENTS.md` and `AGENTS.override.md` for fresh and full-history children. Empty clears global instructions. Missing keeps inheritance. Other read errors stop startup. Keep project and host instructions, root, and internal workers unchanged. Append normal updates to full history without rewriting it.

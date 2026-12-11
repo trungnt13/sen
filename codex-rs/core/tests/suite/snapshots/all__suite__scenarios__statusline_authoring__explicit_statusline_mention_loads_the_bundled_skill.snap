@@ -31,15 +31,13 @@ Scenario: A user requests the bundled statusline skill by name.
         </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/developer:
+05:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user:
+06:message/user:
     Use $create-statusline to make a footer showing my current model.
-08:message/user:
+07:message/user:
     <skill>
     <name>create-statusline</name>
     <path><SKILLS_ROOT>/.system/create-statusline/SKILL.md</path>
@@ -57,4 +55,4 @@ Scenario: A user requests the bundled statusline skill by name.
     Exercise `tools/list` and `resources/read` with a representative snapshot. After adding the server, star... file, restart its stdio process to load the changes. [hash=303220aff844fc0c]
 
     </skill>
-09:configuration_update:reasoning={"effort":"low"}
+08:configuration_update:reasoning={"effort":"low"}

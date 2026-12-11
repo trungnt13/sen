@@ -17,21 +17,19 @@ Scenario: A child posts through the HTTP MCP executable; its restarted parent di
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-05:agent_message
-06:message/assistant:
+04:agent_message
+05:message/assistant:
     Done.
-07:message/user:
+06:message/user:
     Find the board tools and post your decision.
 -- request 2 (request) --
-08:tool_search_call
-09:tool_search_output
+07:tool_search_call
+08:tool_search_output
 -- request 3 (request) --
-10:function_call/mcp__codex_message_board.post:{"new_channel_name":"design","text":"Worker's durable decision."}
-11:function_call_output:Wall time: <DURATION> seconds
+09:function_call/mcp__codex_message_board.post:{"new_channel_name":"design","text":"Worker's durable decision."}
+10:function_call_output:Wall time: <DURATION> seconds
     Output:
     {"author":"/root/worker","channel_name":"design","created_at":"<TIMESTAMP>","message_id":"<UUID 1>","thread_id":"<UUID 1>"}
 
@@ -48,25 +46,23 @@ Scenario: A child posts through the HTTP MCP executable; its restarted parent di
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
+03:message/user:
+    <ENVIRONMENT_CONTEXT>
 04:message/user:
-    <ENVIRONMENT_CONTEXT>
-05:message/user:
     Spawn a worker and finish your turn.
-06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Say ready.","task_name":"worker"}
-07:function_call_output:{"task_name":"/root/worker"}
-08:message/assistant:
+05:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Say ready.","task_name":"worker"}
+06:function_call_output:{"task_name":"/root/worker"}
+07:message/assistant:
     Done.
-09:message/user:
+08:message/user:
     <ENVIRONMENT_CONTEXT>
-10:message/user:
+09:message/user:
     Find the board tools and read the worker's decision.
 -- request 5 (request) --
-11:tool_search_call
-12:tool_search_output
+10:tool_search_call
+11:tool_search_output
 -- request 6 (request) --
-13:function_call/mcp__codex_message_board.search_posts:{"channel_name":"design"}
-14:function_call_output:Wall time: <DURATION> seconds
+12:function_call/mcp__codex_message_board.search_posts:{"channel_name":"design"}
+13:function_call_output:Wall time: <DURATION> seconds
     Output:
     {"has_more":false,"n_returned":1,"next_cursor":null,"results":[{"author":"/root/worker","channel_name":"...ecision.","thread_id":"<UUID 1>","truncated":false}]} [hash=0322071c1fb9baa5]

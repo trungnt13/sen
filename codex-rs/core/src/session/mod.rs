@@ -162,7 +162,6 @@ use codex_protocol::protocol::HasLegacyEvent;
 use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ItemStartedEvent;
-use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::PrivateSessionEvent;
 use codex_protocol::protocol::PrivateSessionEventPayload;
@@ -6123,8 +6122,6 @@ impl Session {
         // Keep the initial-context grouping within each fragment run, but never across an item.
         loop {
             let mut next_item = None;
-            // Render the active mode after the usage hint so it can override that hint.
-            let mut initial_multi_agent_mode = None;
             let mut managed_developer_instructions = None;
             for update in context.by_ref() {
                 let fragment = match update.content.into_fragment() {
@@ -6140,9 +6137,6 @@ impl Session {
                     {
                         // New-model instructions must precede the rest of the developer context.
                         developer_sections.insert(0, fragment.render_fragment());
-                    }
-                    "developer" if fragment.markers().0 == MULTI_AGENT_MODE_OPEN_TAG => {
-                        initial_multi_agent_mode = Some(fragment);
                     }
                     "developer"
                         if fragment.markers().0
@@ -6186,16 +6180,8 @@ impl Session {
                 items.push(developer_message);
             }
             items.append(&mut standalone_items);
-            if let Some(initial_multi_agent_mode) = initial_multi_agent_mode
-                && let Some(message) =
-                    crate::context_manager::updates::build_rendered_message(vec![
-                        initial_multi_agent_mode.render_fragment(),
-                    ])
-            {
-                items.push(message);
-            }
-            // Keep the concurrency guidance next to mode instructions, ahead of user context.
-            let guidance_follows_mode = matches!(
+            // Keep the multi-agent concurrency guidance ahead of user context.
+            let next_item_is_agent_guidance = matches!(
                 &next_item,
                 Some(ResponseItem::Message {
                     internal_chat_message_metadata_passthrough: Some(metadata),
@@ -6204,7 +6190,7 @@ impl Session {
                     matches!(kinds, [kind] if kind.as_str() == MultiAgentGuidanceState::KIND)
                 })
             );
-            if guidance_follows_mode {
+            if next_item_is_agent_guidance {
                 items.extend(next_item.take());
             }
             if let Some(contextual_user_message) =
@@ -6225,7 +6211,7 @@ impl Session {
 
             if let Some(item) = next_item {
                 items.push(item);
-            } else if !guidance_follows_mode {
+            } else if !next_item_is_agent_guidance {
                 break;
             }
         }
