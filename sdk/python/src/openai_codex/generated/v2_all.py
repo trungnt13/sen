@@ -3306,7 +3306,7 @@ class NullableGetAccountTokenUsageParams(RootModel[GetAccountTokenUsageParams | 
 class OpenaiBillingMode(Enum):
     subscription = "subscription"
     api = "api"
-    after_credits = "afterCredits"
+    auto = "auto"
 
 
 class OtelExporterValue(Enum):

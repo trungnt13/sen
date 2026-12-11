@@ -62,7 +62,7 @@ impl ChatWidget {
 
         use OpenaiBillingMode::*;
         let items = [
-            (AfterCredits, "Automatic", "Subscription → credits → API"),
+            (Auto, "Automatic", "Subscription → credits → API"),
             (Subscription, "ChatGPT only", "Never use the API key"),
             (Api, "API only", "Use the API key immediately"),
         ]

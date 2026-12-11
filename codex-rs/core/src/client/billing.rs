@@ -57,7 +57,7 @@ impl Billing {
         match self.mode {
             OpenaiBillingMode::Subscription => false,
             OpenaiBillingMode::Api => true,
-            OpenaiBillingMode::AfterCredits => {
+            OpenaiBillingMode::Auto => {
                 self.blocked_until
                     .is_some_and(|reset| reset > Utc::now().timestamp())
                     || (turn.is_some() && self.blocked_turn.as_deref() == turn)
@@ -131,7 +131,7 @@ impl ModelClient {
         );
         let mut billing = self.billing();
         billing.api = Some(make_client(provider).state);
-        billing.mode = OpenaiBillingMode::AfterCredits;
+        billing.mode = OpenaiBillingMode::Auto;
     }
 
     pub(super) fn billing(&self) -> std::sync::MutexGuard<'_, Billing> {
@@ -189,7 +189,7 @@ impl Session {
             };
             if let Some(limit) = rejection {
                 if session.client.api_billing
-                    || billing.mode != OpenaiBillingMode::AfterCredits
+                    || billing.mode != OpenaiBillingMode::Auto
                     || !matches!(
                         limit.rate_limit_reached_type,
                         None | Some(RateLimitReachedType::RateLimitReached)

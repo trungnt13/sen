@@ -2953,7 +2953,7 @@ pub enum OpenaiBillingMode {
     #[default]
     Subscription,
     Api,
-    AfterCredits,
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]

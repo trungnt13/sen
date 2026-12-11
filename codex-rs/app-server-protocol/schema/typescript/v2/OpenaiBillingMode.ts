@@ -5,4 +5,4 @@
 /**
  * Explicit, in-memory billing choice for a loaded ChatGPT thread.
  */
-export type OpenaiBillingMode = "subscription" | "api" | "afterCredits";
+export type OpenaiBillingMode = "subscription" | "api" | "auto";

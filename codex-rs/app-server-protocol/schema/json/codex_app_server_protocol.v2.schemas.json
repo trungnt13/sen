@@ -13074,7 +13074,7 @@
       "enum": [
         "subscription",
         "api",
-        "afterCredits"
+        "auto"
       ],
       "type": "string"
     },
