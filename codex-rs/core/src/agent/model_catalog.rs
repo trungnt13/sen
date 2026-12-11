@@ -7,8 +7,10 @@ use crate::config::SubagentModelRoute;
 use codex_features::Feature;
 use codex_models_manager::bundled_model;
 use codex_models_manager::manager::ModelsManager;
+use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::ModelServiceTier;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::MultiAgentVersion;
 use std::collections::HashMap;
@@ -166,6 +168,21 @@ fn configured_window(config: &Config, model: &str) -> Option<i64> {
 
 pub(crate) fn model_catalog_details<'a>(details: &'a HashMap<String, String>, id: &str) -> &'a str {
     details.get(id).map_or("Context: unknown.", String::as_str)
+}
+
+pub(crate) fn append_service_tiers(line: &mut String, tiers: &[ModelServiceTier]) {
+    if tiers.is_empty() {
+        return;
+    }
+    line.push_str(" Service tiers: ");
+    line.push_str(SERVICE_TIER_DEFAULT_REQUEST_VALUE);
+    for tier in tiers {
+        if tier.id != SERVICE_TIER_DEFAULT_REQUEST_VALUE {
+            line.push_str(", ");
+            line.push_str(&tier.id);
+        }
+    }
+    line.push('.');
 }
 
 fn resolved_context_window_label(
