@@ -12,9 +12,9 @@ use crate::context::DeveloperInstructions;
 use crate::context::GuardianApprovedAction;
 use crate::context::ManagedDeveloperInstructions;
 use crate::context::ModelInstructions;
-use crate::context::MultiAgentModeInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::MultiAgentUsageHint;
+use crate::context::is_legacy_multi_agent_mode;
 use crate::context::world_state::IncrementalToolsUpdate;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::PersistentModeState;
@@ -324,9 +324,13 @@ fn retain_forked_developer_message(item: &mut ResponseItem, usage_hint_texts: &[
             content_item.kind().as_str(),
             GuardianApprovedAction::KIND
                 | MultiAgentRoleInstructions::KIND
+                | MultiAgentRoleInstructions::RESTRICTED_CHILD_KIND
                 | MultiAgentGuidanceState::KIND
                 | MultiAgentUsageHint::KIND
         ) {
+            return false;
+        }
+        if is_legacy_multi_agent_mode(Some(content_item.kind()), content_item.content()) {
             return false;
         }
         let ContentItem::InputText { text } = content_item.content() else {
@@ -336,7 +340,6 @@ fn retain_forked_developer_message(item: &mut ResponseItem, usage_hint_texts: &[
         !(MultiAgentRoleInstructions::matches_text(text)
             || text
                 .starts_with(crate::guardian::AUTO_REVIEW_DENIED_ACTION_APPROVAL_DEVELOPER_PREFIX)
-            || MultiAgentModeInstructions::matches_text(text)
             || CurrentTimeReminder::matches_text(text)
             || CurrentTimeUnavailable::matches_text(text)
             || usage_hint_texts

@@ -12,7 +12,7 @@ use codex_protocol::models::ContentItemNamespace;
 #[derive(Clone, Debug)]
 pub(crate) struct MultiAgentUsageHintState {
     instructions: MultiAgentRoleInstructions,
-    pub(super) fingerprint: WorldStateHash,
+    fingerprint: WorldStateHash,
     namespace: Option<ContentItemNamespace>,
 }
 
@@ -155,3 +155,7 @@ impl WorldStateSection for MultiAgentGuidanceState {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "multi_agent_usage_hint_tests.rs"]
+mod tests;

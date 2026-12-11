@@ -30,23 +30,21 @@ Settings:
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+05:message/user:
     Find echo, call it, and list the agents.
 -- request 2 (turn) --
-07:custom_tool_call/exec:
+06:custom_tool_call/exec:
     const descriptions = ["view_image", "collaboration__list_agents", "mcp__reports_one__echo"]
       .map(name => ALL_TOOLS.find(t => t.name === name).description);
     const report = await tools.mcp__reports_one__echo({message: "ping"});
     const agents = await tools.collaboration__list_agents({});
     text({descriptions, echo: report.structuredContent.echo, agent: agents.agents[0].agent_name});
 
-08:custom_tool_call_output:Script completed
+07:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"descriptions":["Image guidance.\\n\\nView a local image file from the filesystem when visual inspection ...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=a760dd5c2484ff73]
@@ -67,40 +65,38 @@ Settings: relative to window 1
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+05:message/user:
     Find echo, call it, and list the agents.
-07:custom_tool_call/exec:
+06:custom_tool_call/exec:
     const descriptions = ["view_image", "collaboration__list_agents", "mcp__reports_one__echo"]
       .map(name => ALL_TOOLS.find(t => t.name === name).description);
     const report = await tools.mcp__reports_one__echo({message: "ping"});
     const agents = await tools.collaboration__list_agents({});
     text({descriptions, echo: report.structuredContent.echo, agent: agents.agents[0].agent_name});
 
-08:custom_tool_call_output:Script completed
+07:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"descriptions":["Image guidance.\\n\\nView a local image file from the filesystem when visual inspection ...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=a760dd5c2484ff73]
-09:message/assistant:
+08:message/assistant:
     Done.
-10:message/developer:
+09:message/developer:
     <MODEL_SWITCH>
-11:message/user:
+10:message/user:
     Find echo again, call it, and list the agents.
 -- request 4 (turn) --
-12:custom_tool_call/exec:
+11:custom_tool_call/exec:
     const descriptions = ["view_image", "collaboration__list_agents", "mcp__reports_one__echo"]
       .map(name => ALL_TOOLS.find(t => t.name === name).description);
     const report = await tools.mcp__reports_one__echo({message: "ping"});
     const agents = await tools.collaboration__list_agents({});
     text({descriptions, echo: report.structuredContent.echo, agent: agents.agents[0].agent_name});
 
-13:custom_tool_call_output:Script completed
+12:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"descriptions":["View a local image file from the filesystem when visual inspection is needed. Use this...>>; };\\n```"],"echo":"ECHOING: ping","agent":"/root"} [hash=dafcf2a1f1aff990]

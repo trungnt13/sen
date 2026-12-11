@@ -30,9 +30,7 @@ use codex_protocol::openai_models::MultiAgentRoleMessages;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::protocol::AgentStatus;
-use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
 use codex_protocol::protocol::SubAgentActivityKind;
@@ -115,14 +113,9 @@ const V2_REQUESTED_MODEL: &str = "gpt-5.6-sol";
 const V2_REQUESTED_REASONING_EFFORT: ReasoningEffort = ReasoningEffort::Low;
 const ROLE_MODEL: &str = "gpt-5.5";
 const ROLE_REASONING_EFFORT: ReasoningEffort = ReasoningEffort::High;
-const FULL_HISTORY_MULTI_AGENT_MODE_HINT: &str = "Delegate independent work to another agent.";
 const FULL_HISTORY_SUBAGENT_DEVELOPER_INSTRUCTIONS: &str =
     "Child-only developer instructions preserve their classification.";
 const FULL_HISTORY_SHARED_USAGE_HINT: &str = "Shared delegation guidance.";
-const FULL_HISTORY_PROACTIVE_PROMPT: &str = "switch to proactive delegation";
-const FULL_HISTORY_EXPLICIT_PROMPT: &str = "restore explicit-only delegation";
-const FULL_HISTORY_PROACTIVE_POLICY: &str = "Proactive multi-agent delegation is active.";
-const FULL_HISTORY_EXPLICIT_POLICY: &str = "Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask";
 
 fn body_contains(req: &wiremock::Request, text: &str) -> bool {
     decoded_body(req)
@@ -898,8 +891,7 @@ enum FullHistoryV2ModelSelection {
     ConfiguredDefault,
     ExplicitOverride(&'static str),
     CurrentTimeReminders,
-    MultiAgentModeInstructions,
-    MultiAgentModeTransitions,
+    SharedUsageHint,
     ReasoningEffortUpdates,
 }
 
@@ -908,8 +900,7 @@ enum FullHistoryV2ModelSelection {
 #[test_case(FullHistoryV2ModelSelection::ExplicitOverride("1"); "legacy one turn forks full history with explicit override")]
 #[test_case(FullHistoryV2ModelSelection::ExplicitOverride("3"); "legacy three turns forks full history with explicit override")]
 #[test_case(FullHistoryV2ModelSelection::CurrentTimeReminders; "full fork appends current-time reminders after inherited notices")]
-#[test_case(FullHistoryV2ModelSelection::MultiAgentModeInstructions; "full fork appends child multi-agent mode instructions")]
-#[test_case(FullHistoryV2ModelSelection::MultiAgentModeTransitions; "full fork retains explicit policy after proactive transition")]
+#[test_case(FullHistoryV2ModelSelection::SharedUsageHint; "full fork appends child usage hint even when parent uses the same text")]
 #[test_case(FullHistoryV2ModelSelection::ReasoningEffortUpdates; "filtered parent steps coalesce effort updates")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_context(
@@ -935,8 +926,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     let (spawn_args, expected_model, expected_reasoning_effort) = match selection {
         FullHistoryV2ModelSelection::ConfiguredDefault
         | FullHistoryV2ModelSelection::CurrentTimeReminders
-        | FullHistoryV2ModelSelection::MultiAgentModeInstructions
-        | FullHistoryV2ModelSelection::MultiAgentModeTransitions
+        | FullHistoryV2ModelSelection::SharedUsageHint
         | FullHistoryV2ModelSelection::ReasoningEffortUpdates => (
             json!({
                 "message": CHILD_PROMPT,
@@ -963,35 +953,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     arguments.entry("task_name").or_insert(json!("child"));
     arguments.entry("fork_turns").or_insert(json!("none"));
     let spawn_args = serde_json::to_string(&spawn_args)?;
-    let mode_transition_turns = if matches!(
-        selection,
-        FullHistoryV2ModelSelection::MultiAgentModeTransitions
-    ) {
-        Some((
-            mount_sse_once_match(
-                &server,
-                |req: &wiremock::Request| body_contains(req, FULL_HISTORY_PROACTIVE_PROMPT),
-                sse(vec![
-                    ev_response_created("resp-proactive-1"),
-                    ev_assistant_message("msg-proactive-1", "proactive done"),
-                    ev_completed("resp-proactive-1"),
-                ]),
-            )
-            .await,
-            mount_sse_once_match(
-                &server,
-                |req: &wiremock::Request| body_contains(req, FULL_HISTORY_EXPLICIT_PROMPT),
-                sse(vec![
-                    ev_response_created("resp-explicit-1"),
-                    ev_assistant_message("msg-explicit-1", "explicit done"),
-                    ev_completed("resp-explicit-1"),
-                ]),
-            )
-            .await,
-        ))
-    } else {
-        None
-    };
     let spawn_turn = mount_sse_once_match(
         &server,
         |req: &wiremock::Request| body_contains(req, TURN_1_PROMPT),
@@ -1074,18 +1035,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
                 root: Some(format!("{model} root role.").into()),
                 subagent: Some(format!("{model} subagent role.").into()),
             });
-            if matches!(
-                selection,
-                FullHistoryV2ModelSelection::MultiAgentModeTransitions
-            ) && model == INHERITED_MODEL
-            {
-                model_info
-                    .supported_reasoning_levels
-                    .push(ReasoningEffortPreset {
-                        effort: ReasoningEffort::Ultra,
-                        description: "Ultra".to_string(),
-                    });
-            }
         }
         if matches!(selection, FullHistoryV2ModelSelection::ConfiguredDefault) {
             config.developer_instructions = None;
@@ -1108,17 +1057,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
                 ..CurrentTimeReminderConfig::default()
             });
         }
-        if matches!(
-            selection,
-            FullHistoryV2ModelSelection::MultiAgentModeInstructions
-        ) {
-            config.multi_agent_v2.multi_agent_mode_hint_text =
-                Some(FULL_HISTORY_MULTI_AGENT_MODE_HINT.to_string());
-        }
-        if matches!(
-            selection,
-            FullHistoryV2ModelSelection::MultiAgentModeTransitions
-        ) {
+        if matches!(selection, FullHistoryV2ModelSelection::SharedUsageHint) {
             config.multi_agent_v2.root_agent_usage_hint_text =
                 Some(FULL_HISTORY_SHARED_USAGE_HINT.to_string());
             config.multi_agent_v2.subagent_usage_hint_text =
@@ -1198,53 +1137,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         test.submit_turn(TURN_0_FORK_PROMPT).await?;
         let _ = seed_turn.single_request();
     }
-    if let Some((proactive_turn, explicit_turn)) = mode_transition_turns {
-        for (prompt, effort, approval_policy) in [
-            (
-                FULL_HISTORY_PROACTIVE_PROMPT,
-                ReasoningEffort::Ultra,
-                Some(AskForApproval::OnRequest),
-            ),
-            (FULL_HISTORY_EXPLICIT_PROMPT, ReasoningEffort::High, None),
-        ] {
-            test.codex
-                .start_or_steer_turn(
-                    TurnInputRequest::user_input(vec![UserInput::Text {
-                        text: prompt.to_string(),
-                        text_elements: Vec::new(),
-                    }])
-                    .with_thread_settings(ThreadSettingsOverrides {
-                        effort: Some(Some(effort)),
-                        approval_policy,
-                        ..Default::default()
-                    }),
-                )
-                .await?;
-            wait_for_event(&test.codex, |event| {
-                matches!(event, EventMsg::TurnComplete(_))
-            })
-            .await;
-        }
-        let proactive_request = proactive_turn.single_request();
-        let proactive_developer_messages = proactive_request.message_input_text_groups("developer");
-        assert!(
-            proactive_developer_messages.iter().any(|message| {
-                message.len() > 1
-                    && message
-                        .iter()
-                        .any(|text| text.contains(FULL_HISTORY_PROACTIVE_POLICY))
-            }),
-            "proactive policy should share a developer message with unrelated context: {proactive_developer_messages:?}"
-        );
-        let explicit_request = explicit_turn.single_request();
-        assert!(
-            explicit_request
-                .message_input_texts("developer")
-                .iter()
-                .any(|text| text.contains(FULL_HISTORY_EXPLICIT_POLICY)),
-            "restored parent policy should require an explicit delegation request"
-        );
-    }
     if reasoning_effort_updates {
         test.submit_text_turn(TURN_1_PROMPT).await?;
     } else {
@@ -1305,10 +1197,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
             (false, true, 1)
         );
     }
-    if !matches!(
-        selection,
-        FullHistoryV2ModelSelection::MultiAgentModeTransitions
-    ) {
+    if !matches!(selection, FullHistoryV2ModelSelection::SharedUsageHint) {
         assert!(child_request.has_content_kinds(&["multi_agent.role_instructions"]));
         assert_eq!(
             child_developer_messages
@@ -1322,56 +1211,13 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         message.contains(&format!("{INHERITED_MODEL} root role."))
             || message.contains(&format!("{INHERITED_MODEL} subagent role."))
     }));
-    if matches!(
-        selection,
-        FullHistoryV2ModelSelection::MultiAgentModeInstructions
-    ) {
-        let mode_instruction_count = |messages: &[String]| {
-            messages
+    if matches!(selection, FullHistoryV2ModelSelection::SharedUsageHint) {
+        assert_eq!(
+            child_developer_messages
                 .iter()
-                .filter(|text| text.starts_with(MULTI_AGENT_MODE_OPEN_TAG))
-                .count()
-        };
-        assert_eq!(
-            (
-                mode_instruction_count(&parent_request.message_input_texts("developer")),
-                mode_instruction_count(&child_developer_messages),
-            ),
-            (1, 1)
-        );
-    }
-    if matches!(
-        selection,
-        FullHistoryV2ModelSelection::MultiAgentModeTransitions
-    ) {
-        let latest_child_policy = child_request
-            .message_input_texts("developer")
-            .into_iter()
-            .rfind(|message| message.starts_with(MULTI_AGENT_MODE_OPEN_TAG))
-            .expect("inherited delegation policy");
-        assert!(latest_child_policy.contains(FULL_HISTORY_EXPLICIT_POLICY));
-        assert!(!latest_child_policy.contains(FULL_HISTORY_PROACTIVE_POLICY));
-        // The current policy is already inherited, so only the child's usage hint is appended.
-        assert_eq!(
-            (
-                child_developer_messages
-                    .iter()
-                    .filter(|message| message.starts_with(MULTI_AGENT_MODE_OPEN_TAG))
-                    .count(),
-                child_developer_messages
-                    .iter()
-                    .filter(|message| message.contains(FULL_HISTORY_EXPLICIT_POLICY))
-                    .count(),
-                child_developer_messages
-                    .iter()
-                    .filter(|message| message.contains(FULL_HISTORY_PROACTIVE_POLICY))
-                    .count(),
-                child_developer_messages
-                    .iter()
-                    .filter(|message| message.contains(FULL_HISTORY_SHARED_USAGE_HINT))
-                    .count(),
-            ),
-            (0, 0, 0, 1)
+                .filter(|message| message.contains(FULL_HISTORY_SHARED_USAGE_HINT))
+                .count(),
+            1
         );
     }
     if matches!(selection, FullHistoryV2ModelSelection::CurrentTimeReminders) {

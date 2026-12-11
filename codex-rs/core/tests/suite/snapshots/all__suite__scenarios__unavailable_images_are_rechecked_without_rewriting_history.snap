@@ -30,21 +30,19 @@ Scenario: Available file references pass through. A later request replaces missi
         </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/developer:
+05:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user[5]:
+06:message/user[5]:
     [01] Compare these images.
     [02] <input_image:file_id>
     [03] <input_image:file_id>
     [04] <input_image:file_id>
     [05] <input_image:file_id>
-08:configuration_update:reasoning={"effort":"low"}
+07:configuration_update:reasoning={"effort":"low"}
 
-## Window 2 (after request 1: input diverged at item 07)
+## Window 2 (after request 1: input diverged at item 06)
 -- request 2 (turn) --
 00:additional_tools/developer (3; hash=01e930a9dc37fa49):
         - namespace/functions; hash=bbd0938788e4a2de
@@ -70,20 +68,18 @@ Scenario: Available file references pass through. A later request replaces missi
         </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/developer:
+05:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user[5]:
+06:message/user[5]:
     [01] Compare these images.
     [02] [image unavailable]
     [03] <input_image:file_id>
     [04] [image unavailable]
     [05] <input_image:file_id>
-08:configuration_update:reasoning={"effort":"low"}
-09:message/assistant:
+07:configuration_update:reasoning={"effort":"low"}
+08:message/assistant:
     The images are available.
-10:message/user:
+09:message/user:
     Compare them again.

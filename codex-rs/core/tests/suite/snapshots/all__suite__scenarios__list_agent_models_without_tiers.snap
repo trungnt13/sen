@@ -11,14 +11,12 @@ Scenario: The agent looks up spawn choices before and after a mid-turn refresh r
 01:message/developer:
     <MULTI_AGENT_ROLE>
 02:message/developer:
-    <MULTI_AGENT_MODE>
-03:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-04:message/user:
+03:message/user:
     Which models and reasoning efforts can the worker use?
 -- request 2 (turn) --
-05:function_call/list_agent_models:{}
-06:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+04:function_call/list_agent_models:{}
+05:function_call_output:Available model overrides (optional; inherited parent model is preferred):
     Context windows in tokens, before role overrides.
     - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high. Context: 258400.
     - `claude-code/claude-fable-5-2`: Most capable for your hardest and longest-running tasks Reasoning effo...-managed. `fork_turns="all"` unsupported; use `none`. [hash=bb6965b96d8dc3df]
@@ -26,8 +24,8 @@ Scenario: The agent looks up spawn choices before and after a mid-turn refresh r
     - `cursor-agent/claude-opus-5-5`: Runs through the Cursor SDK with SEN tools and permissions. Reasoning ...-managed. `fork_turns="all"` unsupported; use `none`. [hash=ca0284cf9239f0ec]
     Additional model choices omitted.
 -- request 3 (turn) --
-07:function_call/list_agent_models:{}
-08:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+06:function_call/list_agent_models:{}
+07:function_call_output:Available model overrides (optional; inherited parent model is preferred):
     Context windows in tokens, before role overrides.
     - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high. Context: 258400.
     - `claude-code/claude-fable-5-2`: Most capable for your hardest and longest-running tasks Reasoning effo...-managed. `fork_turns="all"` unsupported; use `none`. [hash=bb6965b96d8dc3df]
@@ -35,8 +33,8 @@ Scenario: The agent looks up spawn choices before and after a mid-turn refresh r
     - `cursor-agent/claude-opus-5-5`: Runs through the Cursor SDK with SEN tools and permissions. Reasoning ...-managed. `fork_turns="all"` unsupported; use `none`. [hash=ca0284cf9239f0ec]
     Additional model choices omitted.
 -- request 4 (turn) --
-09:function_call/list_agent_models:{}
-10:function_call_output:Available model overrides (optional; inherited parent model is preferred):
+08:function_call/list_agent_models:{}
+09:function_call_output:Available model overrides (optional; inherited parent model is preferred):
     Context windows in tokens, before role overrides.
     - `visible-model`: Fast and capable Reasoning efforts: low, medium (default), high. Context: 258400.
     - `claude-code/claude-fable-5-2`: Most capable for your hardest and longest-running tasks Reasoning effo...-managed. `fork_turns="all"` unsupported; use `none`. [hash=bb6965b96d8dc3df]

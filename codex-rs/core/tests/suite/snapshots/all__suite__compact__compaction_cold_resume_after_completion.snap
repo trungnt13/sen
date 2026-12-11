@@ -17,9 +17,7 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+03:message/user:
     function call limit push
 
 ## Window 2 (after request 1: settings changed (parallel_tool_calls, tools))
@@ -35,16 +33,14 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+03:message/user:
     function call limit push
-05:function_call/request_user_input:{"questions":[{"header":"Next","id":"next","options":[{"description":"Continue.","label":"Yes"},{"description":"Stop.","label":"No"}],"question":"Continue?"}]}
-06:function_call_output:{"answers":{"next":{"answers":["Yes"]}}}
-07:message/user:
+04:function_call/request_user_input:{"questions":[{"header":"Next","id":"next","options":[{"description":"Continue.","label":"Yes"},{"description":"Stop.","label":"No"}],"question":"Continue?"}]}
+05:function_call_output:{"answers":{"next":{"answers":["Yes"]}}}
+06:message/user:
     <SUMMARIZATION_PROMPT>
 
-## Window 3 (after request 2: input diverged at item 05, settings changed (parallel_tool_calls, tools))
+## Window 3 (after request 2: input diverged at item 04, settings changed (parallel_tool_calls, tools))
 -- request 3 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -57,15 +53,13 @@ Scenario: Real paginated mid-turn compaction and cold resume from the bounded su
         </tools>
 02:message/developer:
     <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+03:message/user:
     function call limit push
-05:message/user:
+04:message/user:
     <COMPACTION_SUMMARY>
     AUTO_SUMMARY
 -- request 4 (turn) --
-06:message/assistant:
+05:message/assistant:
     continued
-07:message/user:
+06:message/user:
     continue after cold resume

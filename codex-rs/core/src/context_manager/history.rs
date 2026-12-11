@@ -1355,6 +1355,7 @@ impl ContextManager {
         // Paired outputs must have a corresponding call; named external outputs stand alone.
         normalize::remove_orphan_outputs(items);
 
+        normalize::strip_legacy_multi_agent_mode(items);
         normalize::strip_unsupported_media(input_modalities, items);
 
         self.last_model_output_item_count = items

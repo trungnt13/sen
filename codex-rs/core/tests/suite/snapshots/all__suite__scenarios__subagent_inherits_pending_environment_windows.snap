@@ -34,9 +34,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
 02:message/developer:
     You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-04:message/user:
+03:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -47,13 +45,13 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+05:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
 -- request 2 (request; parent waits for the worker) --
-07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
-08:function_call_output:{"task_name":"/root/worker"}
+06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
+07:function_call_output:{"task_name":"/root/worker"}
 
 ## Window 2 (after request 2: input diverged at item 02, settings changed (tools))
 -- request 3 (request; child sees the inherited starting environment) --
@@ -85,9 +83,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
 02:message/developer:
     You are an agent in a team of agents collaborating to complete a task.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-04:message/user:
+03:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -98,9 +94,9 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:agent_message
+05:agent_message
 
 ## Window 3 (after request 3: settings changed (tools))
 -- request 4 (request; child receives the ready result and updated environment) --
@@ -132,9 +128,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
 02:message/developer:
     You are an agent in a team of agents collaborating to complete a task.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-04:message/user:
+03:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -145,12 +139,12 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:agent_message
-07:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
-08:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
-09:message/user:
+05:agent_message
+06:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
+07:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
+08:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -189,9 +183,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
 02:message/developer:
     You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-04:message/user:
+03:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -202,16 +194,16 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+05:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
-07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
-08:function_call_output:{"task_name":"/root/worker"}
-09:function_call/collaboration.wait_agent:{"timeout_ms":10000}
-10:function_call_output:{"message":"Wait completed.","timed_out":false}
-11:agent_message
-12:message/user:
+06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
+07:function_call_output:{"task_name":"/root/worker"}
+08:function_call/collaboration.wait_agent:{"timeout_ms":10000}
+09:function_call_output:{"message":"Wait completed.","timed_out":false}
+10:agent_message
+11:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>

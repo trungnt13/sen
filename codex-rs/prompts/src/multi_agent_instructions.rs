@@ -27,6 +27,8 @@ All agents share the same directory. In detail:
 pub enum MultiAgentRoleInstructions {
     /// Complete role body.
     Configured(String),
+    /// Role for a child whose tools cannot delegate further.
+    RestrictedChild,
     /// Selected catalog or bundled text, composed with captured runtime guidance.
     Composed {
         version: codex_protocol::protocol::MultiAgentVersion,
@@ -40,11 +42,19 @@ pub enum MultiAgentRoleInstructions {
 impl MultiAgentRoleInstructions {
     /// Content classification shared by role producers and inherited-history filtering.
     pub const KIND: &str = "multi_agent.role_instructions";
+    /// Kept separate so restricted children can drop inherited collaboration roles.
+    pub const RESTRICTED_CHILD_KIND: &str = "multi_agent.restricted_child";
 }
 
 impl ContextualUserFragment for MultiAgentRoleInstructions {
     fn content_kind(&self) -> ContentItemKind {
-        ContentItemKind(Self::KIND.to_string())
+        ContentItemKind(
+            match self {
+                Self::RestrictedChild => Self::RESTRICTED_CHILD_KIND,
+                Self::Configured(_) | Self::Composed { .. } => Self::KIND,
+            }
+            .to_string(),
+        )
     }
 
     fn role(&self) -> &'static str {
@@ -54,7 +64,9 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
     fn markers(&self) -> (&'static str, &'static str) {
         match self {
             Self::Configured(text) if Self::matches_text(text) => ("", ""),
-            Self::Configured(_) | Self::Composed { .. } => Self::type_markers(),
+            Self::Configured(_) | Self::Composed { .. } | Self::RestrictedChild => {
+                Self::type_markers()
+            }
         }
     }
 
@@ -65,6 +77,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
     fn body(&self) -> ContentItem {
         input_text(match self {
             Self::Configured(text) => text.clone(),
+            Self::RestrictedChild => "Collaboration tools are unavailable to this subagent. Finish the task yourself. Your final response goes to your parent agent.".to_string(),
             Self::Composed {
                 version,
                 base,

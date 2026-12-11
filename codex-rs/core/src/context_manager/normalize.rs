@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::context::ContextualUserFragment;
 use crate::context::UnsupportedMedia;
+use crate::context::is_legacy_multi_agent_mode;
 use crate::util::error_or_panic;
 use tracing::info;
 
@@ -259,6 +260,40 @@ where
     if let Some(pos) = items.iter().position(|envelope| predicate(&envelope.item)) {
         items.remove(pos);
     }
+}
+
+/// Drop retired mode text from the request copy without changing the saved transcript.
+pub(crate) fn strip_legacy_multi_agent_mode(items: &mut Vec<ResponseItemEnvelope>) {
+    items.retain_mut(|envelope| {
+        let ResponseItem::Message {
+            role,
+            content,
+            internal_chat_message_metadata_passthrough,
+            ..
+        } = envelope.item.as_ref()
+        else {
+            return true;
+        };
+        let kinds = internal_chat_message_metadata_passthrough
+            .as_ref()
+            .and_then(|metadata| metadata.content_item_kinds.as_deref())
+            .unwrap_or_default();
+        if role != "developer"
+            || !content
+                .iter()
+                .enumerate()
+                .any(|(index, part)| is_legacy_multi_agent_mode(kinds.get(index), part))
+        {
+            return true;
+        }
+        let item = Arc::make_mut(&mut envelope.item);
+        let Some(mut parts) = to_annotated_content(item) else {
+            return true;
+        };
+        parts.retain(|part| !is_legacy_multi_agent_mode(Some(part.kind()), part.content()));
+        item.set_id(None);
+        !parts.is_empty() && set_annotated_content(item, parts).is_some()
+    });
 }
 
 /// Replace unsupported media in place, keeping message annotations aligned with their content.
