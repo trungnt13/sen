@@ -268,6 +268,12 @@ impl ToolRouter {
             })
     }
 
+    pub(crate) fn deferred_tools(&self) -> impl Iterator<Item = &RegisteredTool> {
+        self.registry
+            .entries()
+            .filter(|tool| tool.exposure.is_deferred())
+    }
+
     pub(crate) fn deferred_tool_namespaces(&self) -> BTreeMap<String, String> {
         self.registry.deferred_tool_namespaces()
     }

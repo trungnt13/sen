@@ -914,6 +914,12 @@ pub(crate) enum AppEvent {
     /// Release input and drawing after the destination snapshot's queued history edits.
     SideReplayFinished(ThreadId),
 
+    /// A restored passive agent needs its transcript before focus returns to the parent.
+    FocusParentAfterAgentReplay {
+        parent: ThreadId,
+        agent: ThreadId,
+    },
+
     /// Deliver the original pointer press after the target conversation's replay finishes.
     SidePanePressAfterReplay {
         peer: ThreadId,
@@ -980,6 +986,12 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         nth_user_message: usize,
     },
+
+    /// Start another bounded attempt to reconnect to the current app server.
+    RetryReconnect,
+
+    /// Ask for confirmation before exiting from the timeout picker.
+    ExitFromReconnect,
 
     /// Request to exit the application.
     ///

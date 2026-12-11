@@ -368,7 +368,13 @@ impl App {
             && (thread_id == owner || thread_id == agent)
         {
             Some(agent)
-        } else if self.threads.side_threads.contains_key(&thread_id) {
+        } else if self.threads.side_threads.contains_key(&thread_id)
+            || self.sidebar().is_some_and(|pane| {
+                pane.link_history
+                    .iter()
+                    .any(|entry| entry.agent == Some(thread_id))
+            })
+        {
             Some(thread_id)
         } else {
             self.side_thread_for_parent(thread_id)

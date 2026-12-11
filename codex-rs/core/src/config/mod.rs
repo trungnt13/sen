@@ -143,6 +143,7 @@ use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::PermissionProfile;
 pub use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ProfileWorkspaceRoot;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::permissions::DenyReadValidator;
@@ -855,6 +856,8 @@ pub struct Config {
 
     /// Optional token budget override for the available-skills catalog.
     pub skill_max_context_tokens: Option<NonZeroUsize>,
+    /// Explicit override for the model's skills catalog layout.
+    pub skill_catalog_layout: Option<codex_config::SkillCatalogLayout>,
 
     /// Whether cloud skills are discovered and exposed to the model.
     pub cloud_skill_enabled: bool,
@@ -2108,6 +2111,13 @@ impl Config {
         } else {
             factory
         }
+    }
+
+    pub(crate) fn uses_grouped_skill_catalog(&self, model: &ModelInfo) -> bool {
+        self.skill_catalog_layout
+            .or(model.skill_catalog_layout)
+            .unwrap_or_default()
+            .is_grouped()
     }
 
     /// Build the plugin-manager input from the effective config.
@@ -4715,6 +4725,7 @@ impl Config {
             .as_ref()
             .and_then(|skills| skills.include_instructions)
             .unwrap_or(true);
+        let skill_catalog_layout = cfg.skills.as_ref().and_then(|skills| skills.catalog_layout);
         let skill_max_context_tokens = cfg
             .skills
             .as_ref()
@@ -5107,6 +5118,7 @@ impl Config {
                 .unwrap_or(true),
             include_skill_instructions,
             skill_max_context_tokens,
+            skill_catalog_layout,
             cloud_skill_enabled,
             orchestrator_mcp_enabled,
             include_environment_context,

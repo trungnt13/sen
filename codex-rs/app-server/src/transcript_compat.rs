@@ -3,6 +3,7 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
+use codex_app_server_protocol::ThreadItemRows;
 use codex_app_server_protocol::ThreadListItem;
 use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadTimelineEntry;
@@ -35,6 +36,16 @@ fn filter_turn(turn: &mut Turn) {
 
 fn filter_thread(thread: &mut Thread) {
     thread.turns.iter_mut().for_each(filter_turn);
+}
+
+fn filter_item_rows(rows: &mut ThreadItemRows) {
+    match rows {
+        ThreadListRows::Original(entries) => entries.retain(|entry| supported(&entry.item)),
+        ThreadListRows::Projected(entries) => entries.retain(|entry| match &entry.entry.item {
+            ThreadListItem::Item(item) => supported(item),
+            ThreadListItem::Deferred { .. } => true,
+        }),
+    }
 }
 
 // Filter only the fork's display projection, never canonical/model-visible history.
@@ -76,18 +87,8 @@ pub(crate) fn filter(message: &mut OutgoingMessage) -> bool {
                     }
                 }
             },
-            ClientResponsePayload::ThreadItemsList(r) => match &mut r.data {
-                ThreadListRows::Original(entries) => entries.retain(|entry| supported(&entry.item)),
-                ThreadListRows::Projected(entries) => {
-                    entries.retain(|entry| match &entry.entry.item {
-                        ThreadListItem::Item(item) => supported(item),
-                        ThreadListItem::Deferred { .. } => true,
-                    })
-                }
-            },
-            ClientResponsePayload::ThreadItemsRead(r) => {
-                r.data.retain(|entry| supported(&entry.item))
-            }
+            ClientResponsePayload::ThreadItemsList(r) => filter_item_rows(&mut r.data),
+            ClientResponsePayload::ThreadItemsRead(r) => filter_item_rows(&mut r.data),
             ClientResponsePayload::ThreadTimelineList(r) => r.data.retain(supported_timeline),
             ClientResponsePayload::TurnStart(r) => filter_turn(&mut r.turn),
             ClientResponsePayload::ThreadQueueStart(r) => filter_turn(&mut r.turn),

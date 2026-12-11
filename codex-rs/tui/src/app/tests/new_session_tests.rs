@@ -7,6 +7,7 @@ use crate::app_server_session::AppServerSessionEvent;
 use codex_app_server_protocol::SkillMetadata;
 use codex_app_server_protocol::SkillScope;
 use codex_app_server_protocol::SkillsListEntry;
+use codex_app_server_protocol::ThreadStatus;
 use codex_config::types::HistoryPersistence;
 use codex_utils_path_uri::PathUri;
 use core_test_support::context_snapshot;
@@ -343,6 +344,12 @@ async fn cloud_fresh_session_refreshes_account_without_project_config() -> Resul
         let mut session = test_thread_session(id, app.config.cwd.to_path_buf());
         session.model_provider_id = provider.into();
         let prepared = PreparedFreshSession {
+            thread: Box::new(crate::app::agents_overview::tests::overview_thread(
+                id,
+                /*parent_thread_id*/ None,
+                "",
+                ThreadStatus::Idle,
+            )),
             started: AppServerStartedThread {
                 session,
                 turns: Vec::new(),
@@ -720,7 +727,7 @@ async fn new_sessions_preserve_yolo_launch_and_later_permission_choices() -> Res
             /*new_thread_name*/ None,
         )
         .await;
-        let cached = app.primary_session_configured.as_ref().unwrap().clone();
+        let cached = app.root_session().await.unwrap();
         let mut resumed = cached.clone();
         resumed.approval_policy = AskForApproval::OnRequest;
         resumed.permission_profile = PermissionProfile::read_only();
@@ -1055,10 +1062,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
         }
         assert!(starts[0]["approvalsReviewer"].is_null(), "{explicit}");
         if explicit == "other_provider" {
-            let session = app
-                .primary_session_configured
-                .as_ref()
-                .expect("started thread");
+            let session = app.root_session().await.expect("started thread");
             assert_eq!(
                 (
                     session.model_provider_id.as_str(),
@@ -2661,6 +2665,12 @@ async fn fresh_session_saves_input_restored_by_a_queued_interrupt() -> Result<()
     let mut session = test_thread_session(ThreadId::new(), cwd);
     session.model_provider_id = app.chat_widget.quota_provider_id().to_owned();
     let prepared = PreparedFreshSession {
+        thread: Box::new(crate::app::agents_overview::tests::overview_thread(
+            session.thread_id,
+            /*parent_thread_id*/ None,
+            "",
+            ThreadStatus::Idle,
+        )),
         started: AppServerStartedThread {
             session,
             turns: Vec::new(),
@@ -2882,10 +2892,7 @@ async fn provider_continuation_starts_current_provider_and_drafts_saved_referenc
             assert!(!app.chat_widget.has_provider_error());
             assert_eq!(app.chat_widget.current_model(), "current-model");
             assert_eq!(
-                app.primary_session_configured
-                    .as_ref()
-                    .unwrap()
-                    .model_provider_id,
+                app.root_session().await.unwrap().model_provider_id,
                 "openai"
             );
             let mut submissions = Vec::new();

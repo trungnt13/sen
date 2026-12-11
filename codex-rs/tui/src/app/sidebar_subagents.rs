@@ -1,10 +1,12 @@
 //! Sidebar subagents follow the primary conversation's spawn tree and retain observed outcomes.
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
+use super::sidebar_visibility::AgentOpening;
 use super::*;
 use crate::backend_id::BackendId;
 use crate::keymap::ListAction;
 use crate::sidebar_chooser::AgentRow;
+use crate::sidebar_tab_strip::SidebarTab;
 use codex_app_server_protocol::CollabAgentStatus;
 use codex_app_server_protocol::CollabAgentTool;
 use codex_app_server_protocol::ThreadStatus;
@@ -129,6 +131,14 @@ impl App {
         {
             return false;
         }
+        if self.has_sidebar_link_history() {
+            if let Err(error) =
+                Box::pin(self.close_sidebar_tab(tui, server, SidebarTab::Subagents)).await
+            {
+                self.chat_widget.add_error_message(error.to_string());
+            }
+            return true;
+        }
         if let Err(error) = Box::pin(self.select_agent_thread(tui, server, root)).await {
             self.chat_widget.add_error_message(error.to_string());
         }
@@ -163,6 +173,7 @@ impl App {
         tui: &mut tui::Tui,
         server: &mut AppServerSession,
         agent: ThreadId,
+        opening: AgentOpening,
     ) -> Result<()> {
         let Some(parent) = self.primary_thread_id else {
             return Ok(());
@@ -176,7 +187,10 @@ impl App {
         let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         let previous_content = pane.visible_content();
         let previous_agent = pane.agents.detail.replace(agent);
-        pane.show(SidebarContent::Subagents, PaneFocus::Sidebar);
+        if matches!(opening, AgentOpening::Manual) {
+            pane.link_history.clear();
+        }
+        pane.restore_content(SidebarContent::Subagents, PaneFocus::Sidebar);
         let result = Box::pin(self.select_agent_thread(tui, server, agent)).await;
         if self.current_displayed_thread_id() != Some(agent) {
             let pane = self.threads.sidebars.entry(Some(parent)).or_default();
@@ -184,12 +198,21 @@ impl App {
                 pane.close_agents();
             }
             pane.agents.detail = previous_agent;
-            pane.show(
+            pane.restore_content(
                 previous_content.unwrap_or(SidebarContent::Chooser),
                 PaneFocus::Sidebar,
             );
         } else if let Some(previous) = previous_agent.filter(|previous| *previous != agent) {
-            self.threads.side_companions.remove(&previous);
+            let reader = self.threads.side_companions.remove(&previous);
+            let pane = self.threads.sidebars.entry(Some(parent)).or_default();
+            if let Some(origin) = pane
+                .link_history
+                .iter_mut()
+                .rev()
+                .find(|origin| origin.agent == Some(previous))
+            {
+                origin.reader = reader.map(Box::new);
+            }
         }
         tui.frame_requester().schedule_frame();
         result

@@ -42,9 +42,12 @@ impl App {
             .reasoning_effort
             .as_ref()
             .or_else(|| preset.map(|preset| &preset.default_reasoning_effort));
-        let inherited_tier = self
-            .primary_session_configured
+        let root = self
+            .root_channel()
+            .and_then(|channel| channel.store.try_lock().ok());
+        let inherited_tier = root
             .as_ref()
+            .and_then(|store| store.session.as_ref())
             .map(|session| session.service_tier.as_deref())
             .unwrap_or_else(|| self.config.service_tier.as_deref());
         let selected_tier = if is_primary {

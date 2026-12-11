@@ -231,7 +231,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `3ce49efb2151da65cd03d45b6ba46441b7edcfcd`, 2026-12-10. Subject: Enable the experimental Cloud backend in the Windows TUI (#66867).
+Last incorporated commit: `74e84832e5111a34b32212a3d458b3228bd45004`, 2026-12-11. Subject: Keep visible Cloud threads subscribed across navigation (#67268).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

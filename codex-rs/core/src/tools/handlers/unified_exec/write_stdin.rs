@@ -22,6 +22,7 @@ use codex_tools::WaitReason;
 use codex_tools::WaitReminder;
 use serde::Deserialize;
 
+use super::super::shell_spec::ShellToolContext;
 use super::super::shell_spec::create_write_stdin_tool;
 use super::post_unified_exec_tool_use_payload;
 
@@ -63,7 +64,7 @@ impl ToolExecutor<ToolInvocation> for WriteStdinHandler {
     }
 
     fn spec(&self) -> ToolSpec {
-        create_write_stdin_tool(self.bounds)
+        create_write_stdin_tool(self.bounds, ShellToolContext::Direct)
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
@@ -173,6 +174,13 @@ impl WriteStdinHandler {
 }
 
 impl CoreToolRuntime for WriteStdinHandler {
+    fn code_mode_spec(&self) -> Option<ToolSpec> {
+        Some(create_write_stdin_tool(
+            self.bounds,
+            ShellToolContext::CodeMode,
+        ))
+    }
+
     fn live_environment_resolver(&self) -> Option<LiveEnvironmentResolver> {
         Some(super::terminal_session_for_input)
     }

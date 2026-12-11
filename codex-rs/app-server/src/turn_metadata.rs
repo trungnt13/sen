@@ -16,7 +16,7 @@ mod schema;
 mod worker;
 
 // Old facts and cursor indices cannot represent grouped searches and the new record types.
-const CACHE_FILE: &str = "asm_turn_metadata_3.sqlite";
+const CACHE_FILE: &str = "asm_turn_metadata_4.sqlite";
 
 pub(crate) struct TurnCache {
     sqlite: SqliteConfig,

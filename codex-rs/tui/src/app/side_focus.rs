@@ -4,6 +4,7 @@
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar_close::Action::CloseTab;
+use super::sidebar_visibility::AgentOpening;
 use super::*;
 use crate::activation_key_guard::ActivationKeySuppression;
 use crate::sidebar_chooser::Discovery;
@@ -130,7 +131,8 @@ impl App {
     ) -> Result<()> {
         if tab == SidebarTab::Subagents {
             if let Some(agent) = self.sidebar().and_then(|pane| pane.agents.detail) {
-                return Box::pin(self.open_sidebar_agent(tui, server, agent)).await;
+                return Box::pin(self.open_sidebar_agent(tui, server, agent, AgentOpening::Manual))
+                    .await;
             }
             return Ok(());
         }
@@ -182,6 +184,7 @@ impl App {
         match tab {
             SidebarTab::Chat(id) => sidebar_close::request(self, tui, server, id, CloseTab).await,
             SidebarTab::Document(_) | SidebarTab::Subagents => {
+                let closing_focus = self.focused_pane();
                 if tab == SidebarTab::Subagents
                     && let Some((parent, agent)) = self.docked_agent()
                     && self.current_displayed_thread_id() == Some(agent)
@@ -190,7 +193,12 @@ impl App {
                     if self.current_displayed_thread_id() != Some(parent) {
                         return Ok(());
                     }
-                    self.focus_returned_parent_composer(parent).await?;
+                    if self.has_sidebar_link_history() {
+                        self.surface_pending_inactive_thread_interactive_requests()
+                            .await?;
+                    } else {
+                        self.focus_returned_parent_composer(parent).await?;
+                    }
                 }
                 if tab == SidebarTab::Subagents
                     && let Some(agent) = self.sidebar().and_then(|pane| pane.agents.detail)
@@ -204,10 +212,22 @@ impl App {
                         pane.remove_document(id);
                         active
                     }
-                    SidebarTab::Subagents => pane.close_agents(),
+                    SidebarTab::Subagents => {
+                        let active = pane.close_agents();
+                        if !active {
+                            // A background close dismisses all readers of the shared tab.
+                            pane.link_history.retain(|entry| entry.agent.is_none());
+                        }
+                        active
+                    }
                     SidebarTab::Chat(_) => unreachable!(),
                 };
-                if active {
+                if active
+                    && !self
+                        .return_from_sidebar_link(tui, server, closing_focus)
+                        .await?
+                {
+                    let pane = self.sidebar_mut();
                     if let Some(previous) = pane.recent_tab(/*excluding*/ None) {
                         self.zoomed_thread = None;
                         self.sidebar_mut()

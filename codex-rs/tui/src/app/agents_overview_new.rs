@@ -59,6 +59,7 @@ impl App {
                     StartupDraftSessionAction::NewWhileRunning,
                 ))
             });
+        draft.command_center = self.draft_command_center(tui, /*name*/ None);
         draft.apply_settings(
             &self.local_settings,
             cwd.as_deref()
@@ -83,7 +84,11 @@ impl App {
             self.chat_widget.restore_startup_draft(draft.take_draft());
         } else {
             // Retain edits if setup fails so retrying `n` does not lose the draft.
+            if let Some(center) = &mut draft.command_center {
+                center.cancel_start();
+            }
             draft.flush_pending_events(tui).await?;
+            draft.command_center = None;
             self.agents_overview.new_session_draft = Some(draft);
         }
         tui.frame_requester().schedule_frame();
@@ -181,7 +186,7 @@ impl App {
             )),
         )
         .await;
-        let started = match result {
+        let (started, thread) = match result {
             Ok(started) => started,
             Err(error) => {
                 let (title, message) = if matches!(
@@ -268,7 +273,7 @@ impl App {
             }
         } else if self.agents_overview.workspace.is_open() {
             self.focus_workspace_composer(tui);
-            self.repaint_agents_overview();
+            self.show_started_task(thread_id, *thread);
         }
         Ok(control)
     }

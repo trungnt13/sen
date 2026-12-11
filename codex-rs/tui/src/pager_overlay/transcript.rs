@@ -23,6 +23,8 @@ pub(crate) struct TranscriptOverlay {
     pub(super) highlight_cell: Option<usize>,
     pending_highlight: Option<usize>,
     content_area: Rect,
+    // Keep the last painted mouse target even when the next scroll needs a fresh layout.
+    scroll_layout_current: bool,
     cursor: Option<(u16, u16)>,
     notice: Option<String>,
     pending_notice_id: Option<u64>,
@@ -50,6 +52,8 @@ impl TranscriptOverlay {
 
     pub(crate) fn restore_bookmark(&mut self, bookmark: TranscriptBookmark) {
         self.browsing_footer = None;
+        // Following the latest reply uses the viewport height to locate its first row.
+        self.scroll_layout_current = false;
         self.set_highlight_cell(/*cell*/ None);
         self.view.restore_bookmark(bookmark);
     }
@@ -73,6 +77,7 @@ impl TranscriptOverlay {
             highlight_cell: None,
             pending_highlight: None,
             content_area: Rect::default(),
+            scroll_layout_current: false,
             cursor: None,
             notice: None,
             pending_notice_id: None,
@@ -102,6 +107,7 @@ impl TranscriptOverlay {
             body.height = area.height.saturating_sub(if browsing { 2 } else { 5 });
         }
         self.content_area = body;
+        self.scroll_layout_current = !browsing && !self.has_active_interaction();
         self.view.render(self.content_area, buf, &self.cells);
         if self.pending_select_mode {
             self.pending_select_mode = false;
@@ -200,6 +206,29 @@ impl TranscriptOverlay {
         Ok(())
     }
 
+    pub(crate) fn can_scroll_without_refresh(
+        &self,
+        event: &TuiEvent,
+        live_key: Option<ActiveCellTranscriptKey>,
+    ) -> bool {
+        // Page and half-page distances depend on the current footer and sticky prompt header.
+        let down = match event {
+            TuiEvent::Key(key) if self.keymap.scroll_up.is_pressed(*key) => false,
+            TuiEvent::Key(key) if self.keymap.scroll_down.is_pressed(*key) => true,
+            TuiEvent::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollUp => false,
+            TuiEvent::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollDown => true,
+            _ => return false,
+        };
+        self.scroll_layout_current
+            && self.browsing_footer.is_none()
+            && !self.has_active_interaction()
+            && self.pending_highlight.is_none()
+            && self.pending_follow_close.is_none()
+            && live_key.is_none_or(|key| key.cacheable)
+            && self.view.can_scroll_without_refresh(&self.cells, live_key)
+            && !(down && self.view.prompt_header_height_changed(&self.cells))
+    }
+
     pub(crate) fn handle_event(
         &mut self,
         tui: &mut tui::Tui,
@@ -240,6 +269,7 @@ impl TranscriptOverlay {
     }
 
     pub(crate) fn handle_input(&mut self, tui: &mut tui::Tui, event: TuiEvent) {
+        let was_following = self.view.is_following();
         let action = match event {
             TuiEvent::Key(key) => self.handle_key(key),
             TuiEvent::Mouse(mut mouse) => {
@@ -270,6 +300,10 @@ impl TranscriptOverlay {
         };
         if let Some(action) = action {
             self.apply_action(tui, action);
+            // Returning to the latest reply can add or remove the sticky prompt header.
+            if !was_following && self.view.is_following() {
+                self.scroll_layout_current = false;
+            }
             tui.frame_requester().schedule_frame();
         }
     }
@@ -380,6 +414,8 @@ impl TranscriptOverlay {
 
     pub(crate) fn insert_history_page(&mut self, index: usize, cells: Vec<Arc<dyn HistoryCell>>) {
         let added = cells.len();
+        // Older history can supply a sticky prompt without changing the tail.
+        self.scroll_layout_current = false;
         self.cells.splice(index..index, cells);
         for highlight in [&mut self.highlight_cell, &mut self.pending_highlight] {
             if let Some(highlight) = highlight.as_mut().filter(|highlight| **highlight >= index) {
@@ -392,6 +428,7 @@ impl TranscriptOverlay {
 
     pub(crate) fn replace_cells(&mut self, cells: Vec<Arc<dyn HistoryCell>>) {
         self.view.restart_search();
+        self.scroll_layout_current = false;
         self.cells = cells;
         self.view.history_loaded(&self.cells, 0..0);
         self.highlight_cell = self
@@ -459,6 +496,7 @@ impl TranscriptOverlay {
                 }
             });
         }
+        self.scroll_layout_current = false;
         self.cells.splice(start..end, [consolidated]);
         self.view.set_highlight(self.highlight_cell);
     }

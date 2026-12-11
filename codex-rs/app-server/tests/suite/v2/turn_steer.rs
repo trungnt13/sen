@@ -21,10 +21,13 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnSteerParams;
 use codex_app_server_protocol::UserInput as V2UserInput;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
+use codex_state::SqlitePoolWriteExt;
+use codex_utils_absolute_path::test_support::PathExt;
 use core_test_support::skip_if_remote;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
@@ -104,20 +107,34 @@ async fn turn_steer_rejects_oversized_text_input() -> Result<()> {
     )
     .await??;
 
+    let sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.abs());
+    let pool = sqlite.open_read_write_pool(&sqlite.state_db_path()).await?;
+    // Rollback mode can defer indexing a new thread until its first flush.
+    let recency = || {
+        sqlx::query_scalar::<_, i64>("SELECT recency_at_ms FROM threads WHERE id = ?")
+            .bind(&thread.id)
+            .fetch_optional(&pool)
+    };
+    let before = recency().await?;
+    sqlx::query(
+        "CREATE TRIGGER protect_tokens BEFORE UPDATE OF tokens_used ON threads \
+         WHEN NEW.recency_at_ms != OLD.recency_at_ms \
+         BEGIN SELECT RAISE(ABORT, 'recency update rewrote token usage'); END",
+    )
+    .execute(&pool)
+    .await?;
+    let steer = |text| TurnSteerParams {
+        thread_id: thread.id.clone(),
+        expected_turn_id: turn.id.clone(),
+        input: vec![V2UserInput::Text {
+            text,
+            text_elements: Vec::new(),
+        }],
+        ..Default::default()
+    };
     let oversized_input = "x".repeat(MAX_USER_INPUT_TEXT_CHARS + 1);
     let steer_req = mcp
-        .send_turn_steer_request(TurnSteerParams {
-            thread_id: thread.id.clone(),
-            client_user_message_id: None,
-            input: vec![V2UserInput::Text {
-                text: oversized_input.clone(),
-                text_elements: Vec::new(),
-            }],
-            responsesapi_client_metadata: None,
-            responsesapi_client_metadata_patch: None,
-            additional_context: None,
-            expected_turn_id: turn.id.clone(),
-        })
+        .send_turn_steer_request(steer(oversized_input.clone()))
         .await?;
     let steer_err: JSONRPCError = timeout(
         DEFAULT_READ_TIMEOUT,
@@ -137,6 +154,36 @@ async fn turn_steer_rejects_oversized_text_input() -> Result<()> {
     assert_eq!(data["input_error_code"], INPUT_TOO_LARGE_ERROR_CODE);
     assert_eq!(data["max_chars"], MAX_USER_INPUT_TEXT_CHARS);
     assert_eq!(data["actual_chars"], oversized_input.chars().count());
+
+    assert_eq!(recency().await?, before);
+
+    // A burst of steers must leave a connection for the metadata read before TurnAborted.
+    let writer = pool.begin_immediate().await?;
+    timeout(Duration::from_secs(2), async {
+        // Five writes would exhaust the local WAL pool. Rollback mode has only two connections.
+        for _ in 0..5 {
+            let id = mcp.send_turn_steer_request(steer("steer".into())).await?;
+            let accepted: TurnSteerResponse = mcp.read_response(id).await?;
+            assert_eq!(accepted.turn_id, turn.id);
+        }
+        let id = mcp
+            .send_raw_request(
+                "thread/list",
+                Some(serde_json::json!({"useStateDbOnly": true})),
+            )
+            .await?;
+        mcp.read_response::<ThreadListResponse>(id).await
+    })
+    .await
+    .context("steer or thread list blocked by the SQLite writer")??;
+    writer.rollback().await?;
+    timeout(DEFAULT_READ_TIMEOUT, async {
+        while recency().await? <= before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
 
     mcp.interrupt_turn_and_wait_for_aborted(thread.id, turn.id, DEFAULT_READ_TIMEOUT)
         .await?;

@@ -2622,6 +2622,8 @@ async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result
         /*failed_thread_name*/ None,
     )
     .await?;
+    app.app_server_backend_id = Some(server.backend_id());
+    app.backend_registry.connect(&server);
     let started = server.start_thread(&app.config).await?;
     let parent = started.session.thread_id;
     app.enqueue_primary_thread_session(started.session, started.turns)
@@ -3542,8 +3544,8 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
         /*new_thread_name*/ None,
     )
     .await;
-    let fresh = app.primary_session_configured.as_ref().unwrap();
-    assert_eq!(permissions(fresh), defaults);
+    let fresh = app.root_session().await.unwrap();
+    assert_eq!(permissions(&fresh), defaults);
     let other = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "other")?;
     let other = server
         .resume_thread(&local, app.config.clone(), other, model.clone())
@@ -7783,7 +7785,7 @@ async fn change_directory_scenario() -> Result<()> {
     let base = meta.meta.history_base;
     assert!(copied.contains("saved history") || base.is_some_and(|h| h.thread_id == original));
     assert_eq!(app.config.cwd, trusted.clone().abs());
-    let configured = app.primary_session_configured.as_ref().expect("session");
+    let configured = app.root_session().await.expect("session");
     let source = codex_utils_path_uri::PathUri::from_abs_path(&agents.abs());
     assert!(configured.instruction_source_paths.contains(&source));
     assert_eq!(configured.approvals_reviewer, ApprovalsReviewer::AutoReview);

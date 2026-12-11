@@ -125,7 +125,9 @@ impl App {
         if self.reconnect.offline
             && !matches!(
                 &event,
-                AppEvent::OpenDaemonMenu
+                AppEvent::RetryReconnect
+                    | AppEvent::ExitFromReconnect
+                    | AppEvent::OpenDaemonMenu
                     | AppEvent::OpenWarnings
                     | AppEvent::StatusLineSetup { .. }
                     | AppEvent::OpenStatuslinePicker(_)
@@ -313,6 +315,16 @@ impl App {
             AppEvent::ThreadViewEvent { .. } | AppEvent::BackendCompletion { .. } => {}
             AppEvent::ThreadInterruptFailed(failure) => {
                 self.report_interrupt_failure(failure);
+            }
+            AppEvent::RetryReconnect => {
+                if self.can_retry_reconnect() {
+                    self.retry_reconnect();
+                }
+            }
+            AppEvent::ExitFromReconnect => {
+                if self.can_retry_reconnect() {
+                    self.confirm_reconnect_exit();
+                }
             }
             AppEvent::OpenDaemonMenu => {
                 let policy_error = if codex_install_context::BUILT_IN_UPDATES_ENABLED
@@ -1159,9 +1171,6 @@ impl App {
                     .store.lock().await.session.clone()
                     .ok_or_else(|| color_eyre::eyre::eyre!("reverted thread has no session"))?;
                 session.rollout_path = reverted.thread.path.clone();
-                if self.primary_thread_id == Some(thread_id) {
-                    self.primary_session_configured = Some(session.clone());
-                }
                 self.threads.thread_event_channels.remove(&thread_id);
                 self.thread_views.detach();
                 self.recap.reset_for_new_thread(Instant::now());
@@ -1253,6 +1262,13 @@ impl App {
                 {
                     self.refresh_sidebar_files(app_server, id).await;
                     tui.frame_requester().schedule_frame();
+                }
+            }
+            AppEvent::FocusParentAfterAgentReplay { parent, agent } => {
+                if self.pending_thread_switch_resets == 0 && self.displayed_docked_agent() == Some((parent, agent)) {
+                    // Keep sidebar navigation futures out of the dispatcher's stack frame.
+                    // The same poll frame also drives stack-sensitive /side transitions.
+                    Box::pin(self.select_agent_thread(tui, app_server, parent)).await?;
                 }
             }
             AppEvent::SidePanePressAfterReplay { peer, thread_id, area, mut press, draft_cursor } => {
@@ -3552,7 +3568,7 @@ impl App {
                 )
                     && self.sidebar_agent_link_root(tui, link.source) == Some(primary_thread_id)
                 {
-                    self.open_sidebar_agent(tui, app_server, link.agent).await?;
+                    Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(link.agent))).await?;
                 }
             }
             AppEvent::SelectAgentThread(thread_id) => {
@@ -3633,7 +3649,7 @@ impl App {
                     && let Some(root) = self.sidebar_agent_link_root(tui, source)
                 {
                     if self.is_confirmed_sidebar_agent(root, agent) {
-                        self.open_sidebar_agent(tui, app_server, agent).await?;
+                        Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(agent))).await?;
                     } else if self.threads.agent_navigation.picker_refresh.as_ref().is_some_and(|refresh| refresh.root == root) {
                         // Resume can paint a link before its owning thread list returns.
                         self.sidebar_mut().agents.pending_link = Some(sidebar_subagents::PendingLink { backend, source, agent });

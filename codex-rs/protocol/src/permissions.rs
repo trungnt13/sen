@@ -325,6 +325,15 @@ struct ResolvedFileSystemEntry {
     access: FileSystemAccessMode,
 }
 
+impl ResolvedFileSystemEntry {
+    fn matches_write_access(&self, matching: &LocalFileSystemPolicyMatcher<'_>) -> bool {
+        self.access.can_write()
+            == matching
+                .can_write_path(&PathUri::from_abs_path(&self.path))
+                .unwrap_or(false)
+    }
+}
+
 struct PreparedFileSystemEntry<'a> {
     entry: &'a ResolvedFileSystemEntry,
     effective_path: AbsolutePathBuf,
@@ -1600,6 +1609,28 @@ impl FileSystemSandboxPolicy {
                 .any(|(path, access)| access.can_write() && self.can_write_path(&path, context))
     }
 
+    /// Return local writable paths for display, without resolving metadata carveouts.
+    /// Launchers must still resolve and protect metadata targets before execution.
+    pub fn configured_writable_roots_with_cwd(&self, cwd: &Path) -> Vec<AbsolutePathBuf> {
+        if self.has_full_disk_write_access() {
+            return Vec::new();
+        }
+        let Some(context) = LocalPolicyContext::new(cwd) else {
+            return Vec::new();
+        };
+        let Ok(matching) = self.prepare_local_matching(&context.as_context()) else {
+            return Vec::new();
+        };
+        dedup_absolute_paths(
+            self.resolved_entries_with_cwd(cwd)
+                .into_iter()
+                .filter(|entry| entry.access.can_write() && entry.matches_write_access(&matching))
+                .map(|entry| entry.path)
+                .collect(),
+            /*normalize_effective_paths*/ true,
+        )
+    }
+
     /// Returns writable roots without following attacker-mutable path components.
     ///
     /// Trusted top-level aliases such as `/tmp -> /private/tmp` are still
@@ -1648,12 +1679,7 @@ impl FileSystemSandboxPolicy {
         // that work for every writable root while collecting its read-only carveouts.
         let effective_entries: Vec<&ResolvedFileSystemEntry> = resolved_entries
             .iter()
-            .filter(|entry| {
-                entry.access.can_write()
-                    == matching
-                        .can_write_path(&PathUri::from_abs_path(&entry.path))
-                        .unwrap_or(false)
-            })
+            .filter(|entry| entry.matches_write_access(matching))
             .collect();
         if !effective_entries
             .iter()
