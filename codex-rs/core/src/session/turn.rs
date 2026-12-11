@@ -307,7 +307,11 @@ pub(crate) async fn run_turn(
             .await;
         // Publish the failure only after prompt hooks finish, so clients cannot react to
         // an error by steering follow-up input into a turn still preserving its prompt.
-        let message_prefix = match turn_context.provider.capabilities().remote_compaction {
+        let message_prefix = match sess
+            .services
+            .model_client
+            .billing_compaction(turn_context.provider.capabilities().remote_compaction)
+        {
             RemoteCompactionSupport::V2 => Some("Error running remote compact task".to_string()),
             RemoteCompactionSupport::Unsupported => None,
         };
@@ -2009,7 +2013,11 @@ async fn run_auto_compact(
         conversation.id = %sess.thread_id,
         turn.id = %turn_context.sub_id,
     );
-    match turn_context.provider.capabilities().remote_compaction {
+    match sess
+        .services
+        .model_client
+        .billing_compaction(turn_context.provider.capabilities().remote_compaction)
+    {
         RemoteCompactionSupport::V2 => {
             let has_candidate = candidate.is_some();
             if !has_candidate {
@@ -2249,6 +2257,8 @@ async fn run_sampling_request(
         &step_context.session_telemetry,
         incremental_tools,
     );
+    sess.route_openai_request(&turn_context, client_session, /*rejection*/ None)
+        .await?;
     let mut retry_state = ResponsesStreamRetryState::default();
     let mut initial_input = Some(input);
     let mut audio_recovery = crate::compact_audio::Recovery::default();
@@ -2404,9 +2414,22 @@ async fn run_sampling_request(
                     ..
                 })
                 | CodexErrorDetails::GatewaySpendLimitExceeded { rate_limits, .. } => {
-                    if let Some(snapshot) = rate_limits.as_deref() {
+                    if !client_session.using_api_billing()
+                        && let Some(snapshot) = rate_limits.as_deref()
+                    {
                         sess.update_rate_limits(&turn_context, snapshot.clone())
                             .await;
+                    }
+                    if let CodexErrorDetails::UsageLimitReached(limit) = err.details()
+                        && !audio_recovery.output_started()
+                        && !preempt.is_cancelled()
+                        && !cancellation_token.is_cancelled()
+                        && !draining_for_mailbox
+                        && sess
+                            .route_openai_request(&turn_context, client_session, Some(limit))
+                            .await?
+                    {
+                        continue;
                     }
                     return Err(err);
                 }
@@ -3632,6 +3655,7 @@ async fn try_run_sampling_request(
                 }
             }
             ResponseEvent::OutputItemDone(item) => {
+                client_session.observe_api_reasoning(&item);
                 between_items = true;
                 sess.reserve_assistant_message_order(&turn_context, &item)
                     .await;
@@ -3923,6 +3947,10 @@ async fn try_run_sampling_request(
             ResponseEvent::RateLimits(snapshot) => {
                 // Update internal state with latest rate limits, but defer sending until
                 // token usage is available to avoid duplicate TokenCount events.
+                if client_session.using_api_billing() {
+                    continue;
+                }
+                sess.services.model_client.observe_allowance(&snapshot);
                 sess.record_rate_limits_info(snapshot).await;
                 should_emit_token_count = true;
             }

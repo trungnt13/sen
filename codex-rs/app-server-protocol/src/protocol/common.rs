@@ -773,6 +773,12 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadEnvironmentAttachResponse,
     },
+    #[experimental("thread/openaiBilling")]
+    ThreadOpenaiBilling => "thread/openaiBilling" {
+        params: v2::ThreadOpenaiBillingParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadOpenaiBillingResponse,
+    },
     #[experimental("thread/settings/update")]
     ThreadSettingsUpdate => "thread/settings/update" {
         params: v2::ThreadSettingsUpdateParams,

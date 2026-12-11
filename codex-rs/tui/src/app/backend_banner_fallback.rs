@@ -56,7 +56,22 @@ impl App {
         if Some(thread_id) != self.chat_widget.thread_id() {
             return;
         }
-        let Some(switch) = self.chat_widget.backend_banner_fallback() else {
+        let switch = self.chat_widget.backend_banner_fallback();
+        if (self.chat_widget.waiting_for_luna_reserve()
+            || switch
+                .as_ref()
+                .is_some_and(|switch| switch.reason == AutomaticModelSwitchReason::UsageLimit))
+            && self.chat_widget.openai_billing_thread() == Some(thread_id)
+            && let Ok(response) = app_server
+                .thread_openai_billing(thread_id, /*mode*/ None)
+                .await
+            && self
+                .chat_widget
+                .skip_model_fallback_for_openai_billing(&response)
+        {
+            return;
+        }
+        let Some(switch) = switch else {
             return;
         };
         let target = switch.model;

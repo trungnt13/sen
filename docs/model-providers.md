@@ -180,6 +180,19 @@ Keep these two seams in mind when mixing custom providers with the default OpenA
 
 ## Provider implementation rules
 
+### Same-thread OpenAI billing
+
+In a loaded ChatGPT thread on the default OpenAI endpoint, use `/model` → **OpenAI billing…** while idle. The model, thread ID, tools, login and saved defaults stay unchanged. Set `OPENAI_API_KEY` in the app-server environment. Only an explicit choice can charge that key. The choice applies to this thread’s inference and compaction, not children, other chats or auxiliary services. Unloading the thread clears the choice. A client reconnect to a still-loaded thread does not.
+
+- **Subscription** (default): ChatGPT decides when to use included allowance and purchased credits.
+- **API**: use the key directly, with separate API pricing, model access and data handling.
+- **API after credits**: switch on an ordinary ChatGPT usage-limit rejection, not on throttling, overload, authentication or spend-control errors.
+- **API before credits**: also switch when a reported Codex allowance window reaches 100% and has a future reset time. Reporting can lag; this cannot guarantee zero credit use.
+
+Automatic modes retry the rejected sampling step only before accepted output. Return to ChatGPT at the reported reset or when a matching account refresh confirms recovery. Without a reset time, try ChatGPT again next turn. Never restart the turn or replay completed tools. Keep the selected model instead of switching to Reserve or another fallback model while an API choice is active.
+
+Keep credential-specific connections separate. Send conversation and tool history, not ChatGPT reasoning or encrypted replay tokens, to the API. Do not rewrite saved history. Block switching when active context requires an opaque checkpoint, encrypted message, encrypted tool arguments or results, or account-bound file audio. Use text-summary compaction while API spending is enabled. Only version 1 of the experimental `thread/openaiBilling` request reads or changes this policy; omitting `mode` reads it.
+
 ### Catalog-bound model providers
 
 - Bundled external entries supplement custom `model_catalog_json`. Exact IDs already in the custom JSON retain their metadata.

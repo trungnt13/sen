@@ -98,9 +98,9 @@ async fn backend_banner_fallback_updates_task_settings_and_keeps_notice() -> Res
         assert_eq!(app.chat_widget.current_service_tier(), None);
         let sent = requests.lock().unwrap().clone();
         let methods: Vec<_> = sent.iter().map(|request| request.method.as_str()).collect();
-        assert_eq!(methods, ["thread/settings/update"]);
+        assert_eq!(methods, ["thread/openaiBilling", "thread/settings/update"]);
         assert_eq!(
-            serde_json::from_value::<ThreadSettingsUpdateParams>(sent[0].params.clone().unwrap())?,
+            serde_json::from_value::<ThreadSettingsUpdateParams>(sent[1].params.clone().unwrap())?,
             ThreadSettingsUpdateParams {
                 thread_id: thread_id.to_string(),
                 model: Some("gpt-5.6-terra".into()),
@@ -151,7 +151,7 @@ async fn backend_banner_fallback_updates_task_settings_and_keeps_notice() -> Res
         app.chat_widget.update_backend_banner(&healthy);
         app.apply_backend_banner_fallback(&mut server).await;
         assert_eq!(app.chat_widget.current_model(), "gpt-5.6-terra");
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 2);
         assert!(
             !std::iter::from_fn(|| events.try_recv().ok())
                 .any(|event| matches!(event, AppEvent::InsertHistoryCell(_)))
@@ -219,9 +219,10 @@ async fn backend_banner_fallback_uses_current_task_and_accepted_generation() -> 
         }
     }
     let sent = requests.lock().unwrap().clone();
-    assert_eq!(sent.len(), 1);
+    let methods: Vec<_> = sent.iter().map(|request| request.method.as_str()).collect();
+    assert_eq!(methods, ["thread/openaiBilling", "thread/settings/update"]);
     assert_eq!(
-        sent[0].params.as_ref().unwrap()["threadId"],
+        sent[1].params.as_ref().unwrap()["threadId"],
         active_id.to_string()
     );
     assert_eq!(app.chat_widget.current_model(), "gpt-5.6-terra");
@@ -309,6 +310,8 @@ async fn backend_banner_fallback_handles_settings_failure_and_queued_manual_sele
                 }
                 let response = if request["method"] == "initialize" {
                     json!({"id": request["id"], "result": {"userAgent": "test", "codexHome": codex_home}})
+                } else if request["method"] == "thread/openaiBilling" {
+                    json!({"id": request["id"], "error": {"code": -32601, "message": "billing unavailable"}})
                 } else {
                     assert_eq!(request["method"], "thread/settings/update");
                     settings_requests += 1;

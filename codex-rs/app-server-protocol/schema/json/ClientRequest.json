@@ -2346,6 +2346,16 @@
       ],
       "type": "string"
     },
+    "OpenaiBillingMode": {
+      "description": "Explicit, in-memory billing choice for a loaded ChatGPT thread.",
+      "enum": [
+        "subscription",
+        "api",
+        "afterCredits",
+        "beforeCredits"
+      ],
+      "type": "string"
+    },
     "PermissionProfileListParams": {
       "properties": {
         "cursor": {

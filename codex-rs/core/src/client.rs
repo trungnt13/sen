@@ -33,6 +33,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+mod billing;
 mod fireworks;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
@@ -237,6 +238,7 @@ struct ModelClientState {
     attestation_provider: Option<Arc<dyn AttestationProvider>>,
     disable_websockets: AtomicBool,
     agent_identity_session_fallback: AgentIdentitySessionFallback,
+    billing: StdMutex<billing::Billing>,
     cached_websocket_session: StdMutex<WebsocketSession>,
     cached_api_transport: StdMutex<Option<CachedApiTransport>>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
@@ -435,6 +437,7 @@ impl RequestRouteTelemetry {
 pub struct ModelClient {
     usage_attribution_policy: UsageAttributionPolicy,
     state: Arc<ModelClientState>,
+    api_billing: bool,
     external_models: Arc<ExternalModels>,
     agent_identity_policy: AgentIdentityAuthPolicy,
     prompt_cache_key_policy: PromptCacheKey,
@@ -852,10 +855,12 @@ impl ModelClient {
                 attestation_provider,
                 disable_websockets: AtomicBool::new(false),
                 agent_identity_session_fallback: AgentIdentitySessionFallback::default(),
+                billing: StdMutex::default(),
                 cached_websocket_session: StdMutex::new(WebsocketSession::default()),
                 cached_api_transport: StdMutex::new(None),
                 last_inference_tools: StdMutex::new(None),
             }),
+            api_billing: false,
             external_models: Arc::default(),
             agent_identity_policy,
             prompt_cache_key_policy: PromptCacheKey::default(),
@@ -1472,6 +1477,16 @@ impl ModelClient {
                 }
             });
         }
+        if self.api_billing {
+            billing::check_api_history(input.iter().map(Arc::as_ref))?;
+            let billing = self.state.billing.lock().expect("billing lock");
+            input.retain(|item| match item.as_ref() {
+                ResponseItem::Reasoning { id, .. } => id
+                    .as_ref()
+                    .is_some_and(|id| billing.reasoning_ids.contains(id)),
+                _ => true,
+            });
+        }
         let is_openai = self.state.provider.info().is_openai();
         let request_ids = self.state.context_ids.request_ids(self.state.thread_id);
         let mut prefix = Vec::new();
@@ -1507,15 +1522,21 @@ impl ModelClient {
         input.splice(0..0, prefix);
         // Edit only request copies; unchanged items stay shared with the prompt and retries.
         let captures_result_bodies = self.captures_result_bodies();
+        let replay_private = is_openai && !self.api_billing;
         for item in &mut input {
-            if !request_copy_needs_edit(item, is_openai, include_internal, captures_result_bodies) {
+            if !request_copy_needs_edit(
+                item,
+                replay_private,
+                include_internal,
+                captures_result_bodies,
+            ) {
                 continue;
             }
             let item = Arc::make_mut(item);
             // Responses Lite selection does not prove deployed endpoints accept per-content
             // attribution. Omit only this field until support is established; retain local metadata.
             item.clear_content_item_metadata();
-            if !is_openai {
+            if !replay_private {
                 item.clear_internal_chat_message_metadata_passthrough();
                 if !matches!(
                     item,
@@ -1547,8 +1568,11 @@ impl ModelClient {
         .then_some(StreamOptions {
             reasoning_summary_delivery: codex_api::ReasoningSummaryDelivery::SequentialCutoff,
         });
-        let mut include = vec!["reasoning.encrypted_content".to_string()];
-        if self.state.output_token_replay_enabled && is_openai {
+        let mut include = Vec::new();
+        if !self.api_billing {
+            include.push("reasoning.encrypted_content".to_string());
+        }
+        if self.state.output_token_replay_enabled && replay_private {
             include.push("output.encrypted_content".to_string());
         }
         let verbosity = if model_info.support_verbosity {

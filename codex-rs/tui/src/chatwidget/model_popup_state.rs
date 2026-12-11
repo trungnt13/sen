@@ -5,6 +5,7 @@ use super::model_popups::ALL_MODELS_SELECTION_VIEW_ID;
 use super::model_popups::MODEL_LOADING_VIEW_ID;
 use super::model_popups::MODEL_OPTIONS_VIEW_ID;
 use super::model_popups::MODEL_SELECTION_VIEW_ID;
+use super::openai_billing::OPENAI_BILLING_VIEW_ID;
 use super::*;
 
 impl ChatWidget {
@@ -41,6 +42,7 @@ impl ChatWidget {
         for id in [
             MODEL_LOADING_VIEW_ID,
             MODEL_OPTIONS_VIEW_ID,
+            OPENAI_BILLING_VIEW_ID,
             ALL_MODELS_SELECTION_VIEW_ID,
             MODEL_SELECTION_VIEW_ID,
         ] {

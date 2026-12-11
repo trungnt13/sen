@@ -48,7 +48,11 @@ impl SessionTask for CompactTask {
                 .build_world_state_for_step(&step_context, /*new_window*/ true)
                 .await?,
         );
-        let result = match ctx.provider.capabilities().remote_compaction {
+        let result = match session
+            .services
+            .model_client
+            .billing_compaction(ctx.provider.capabilities().remote_compaction)
+        {
             RemoteCompactionSupport::V2 => {
                 emit_compact_metric(
                     &session.services.session_telemetry,

@@ -10,8 +10,12 @@ use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ModelListParams;
 use codex_app_server_protocol::ModelListResponse;
+use codex_app_server_protocol::OpenaiBillingMode;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ThreadOpenaiBillingParams;
+use codex_app_server_protocol::ThreadOpenaiBillingResponse;
 use codex_models_manager::ExternalModels;
+use codex_protocol::ThreadId;
 use codex_protocol::config_types::ExternalModelRoute;
 use codex_protocol::openai_models::ModelPreset;
 use serde::Deserialize;
@@ -98,6 +102,33 @@ async fn startup_catalog_provider(
 }
 
 impl AppServerSession {
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn thread_openai_billing(
+        &mut self,
+        thread_id: ThreadId,
+        mode: Option<OpenaiBillingMode>,
+    ) -> color_eyre::Result<ThreadOpenaiBillingResponse> {
+        let request = ClientRequest::ThreadOpenaiBilling {
+            request_id: self.next_request_id(),
+            params: ThreadOpenaiBillingParams {
+                version: 1,
+                thread_id: thread_id.to_string(),
+                mode,
+            },
+        };
+        let method = request.method_name();
+        match self.request_handle.request_typed(request).await {
+            Ok(response @ ThreadOpenaiBillingResponse { version: 1, .. }) => Ok(response),
+            Err(TypedRequestError::Server { source, .. })
+                if super::is_method_unsupported(&source, method) =>
+            {
+                color_eyre::eyre::bail!("unavailable on this server");
+            }
+            Ok(_) => Err(color_eyre::eyre::eyre!("unsupported response version")),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(crate) fn external_model_routes(
         &self,
         config: Option<&codex_app_server_protocol::Config>,

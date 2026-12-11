@@ -1080,6 +1080,7 @@ impl MessageProcessor {
             | ClientRequest::ThreadFork { .. }
             | ClientRequest::ThreadResume { .. }
             | ClientRequest::ThreadRevert { .. }
+            | ClientRequest::ThreadOpenaiBilling { .. }
             | ClientRequest::ThreadSettingsUpdate { .. }
             | ClientRequest::ThreadEnvironmentAttach { .. }
             | ClientRequest::TurnSettingsUpdate { .. }
@@ -1679,6 +1680,11 @@ impl MessageProcessor {
                 }
                 self.turn_processor
                     .thread_environment_attach(&request_id, params)
+                    .await
+            }
+            ClientRequest::ThreadOpenaiBilling { params, .. } => {
+                self.turn_processor
+                    .thread_openai_billing(&request_id, params)
                     .await
             }
             ClientRequest::ThreadSettingsUpdate { params, .. } => {

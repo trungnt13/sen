@@ -324,6 +324,8 @@ async fn run_compact_task_inner_impl(
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
+    sess.route_openai_request(&turn_context, &mut client_session, /*rejection*/ None)
+        .await?;
     let compaction_response = 'rebuild: loop {
         let mut turn_input = history
             .clone()
@@ -376,6 +378,15 @@ async fn run_compact_task_inner_impl(
                 compaction_metadata.phase(),
             )
             .await;
+            if let Err(error) = &result
+                && let CodexErrorDetails::UsageLimitReached(limit) = error.details()
+                && !step_context.turn_cancellation.is_cancelled()
+                && sess
+                    .route_openai_request(&turn_context, &mut client_session, Some(limit))
+                    .await?
+            {
+                continue;
+            }
             if budget_audio
                 && let Err(error) = &result
                 && crate::compact_audio::retry_compaction(
@@ -981,12 +992,18 @@ async fn drain_to_completed(
         };
         match event {
             // Keep each attempt isolated until the response completes successfully.
-            Ok(ResponseEvent::OutputItemDone(item)) => output.push(item),
+            Ok(ResponseEvent::OutputItemDone(item)) => {
+                client_session.observe_api_reasoning(&item);
+                output.push(item);
+            }
             Ok(ResponseEvent::ServerReasoningIncluded(included)) => {
                 includes_reasoning = included;
             }
             Ok(ResponseEvent::RateLimits(snapshot)) => {
-                sess.update_rate_limits(turn_context, snapshot).await;
+                if !client_session.using_api_billing() {
+                    sess.services.model_client.observe_allowance(&snapshot);
+                    sess.update_rate_limits(turn_context, snapshot).await;
+                }
             }
             Ok(ResponseEvent::Completed {
                 response_id,
