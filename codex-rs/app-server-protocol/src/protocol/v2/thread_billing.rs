@@ -10,7 +10,7 @@ use serde::Serialize;
 pub struct ThreadOpenaiBillingParams {
     pub version: u32,
     pub thread_id: String,
-    /// Omit to inspect the loaded thread. Only an explicit selection can enable API spending.
+    /// Omit to inspect the loaded thread. With OPENAI_API_KEY, fallback follows ChatGPT credits.
     #[ts(optional = nullable)]
     pub mode: Option<OpenaiBillingMode>,
 }

@@ -238,7 +238,6 @@ struct ModelClientState {
     attestation_provider: Option<Arc<dyn AttestationProvider>>,
     disable_websockets: AtomicBool,
     agent_identity_session_fallback: AgentIdentitySessionFallback,
-    billing: StdMutex<billing::Billing>,
     cached_websocket_session: StdMutex<WebsocketSession>,
     cached_api_transport: StdMutex<Option<CachedApiTransport>>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
@@ -437,6 +436,7 @@ impl RequestRouteTelemetry {
 pub struct ModelClient {
     usage_attribution_policy: UsageAttributionPolicy,
     state: Arc<ModelClientState>,
+    billing: Arc<StdMutex<billing::Billing>>,
     api_billing: bool,
     external_models: Arc<ExternalModels>,
     agent_identity_policy: AgentIdentityAuthPolicy,
@@ -855,11 +855,11 @@ impl ModelClient {
                 attestation_provider,
                 disable_websockets: AtomicBool::new(false),
                 agent_identity_session_fallback: AgentIdentitySessionFallback::default(),
-                billing: StdMutex::default(),
                 cached_websocket_session: StdMutex::new(WebsocketSession::default()),
                 cached_api_transport: StdMutex::new(None),
                 last_inference_tools: StdMutex::new(None),
             }),
+            billing: Arc::default(),
             api_billing: false,
             external_models: Arc::default(),
             agent_identity_policy,
@@ -1477,15 +1477,19 @@ impl ModelClient {
                 }
             });
         }
-        if self.api_billing {
-            billing::check_api_history(input.iter().map(Arc::as_ref))?;
+        {
             let billing = self.billing();
-            input.retain(|item| match item.as_ref() {
-                ResponseItem::Reasoning { id, .. } => id
-                    .as_ref()
-                    .is_some_and(|id| billing.reasoning_ids.contains(id)),
-                _ => true,
-            });
+            if self.api_billing || !billing.reasoning_ids.is_empty() {
+                input.retain(|item| match item.as_ref() {
+                    ResponseItem::Reasoning { id, .. } => {
+                        let from_api = id
+                            .as_ref()
+                            .is_some_and(|id| billing.reasoning_ids.contains(id));
+                        from_api == self.api_billing
+                    }
+                    _ => true,
+                });
+            }
         }
         let is_openai = self.state.provider.info().is_openai();
         let request_ids = self.state.context_ids.request_ids(self.state.thread_id);
@@ -1546,10 +1550,11 @@ impl ModelClient {
                 ) {
                     item.clear_encrypted_content();
                 }
-                if let ResponseItem::FunctionCall {
-                    encrypted_function_args,
-                    ..
-                } = item
+                if !is_openai
+                    && let ResponseItem::FunctionCall {
+                        encrypted_function_args,
+                        ..
+                    } = item
                 {
                     *encrypted_function_args = None;
                 }
@@ -1568,10 +1573,7 @@ impl ModelClient {
         .then_some(StreamOptions {
             reasoning_summary_delivery: codex_api::ReasoningSummaryDelivery::SequentialCutoff,
         });
-        let mut include = Vec::new();
-        if !self.api_billing {
-            include.push("reasoning.encrypted_content".to_string());
-        }
+        let mut include = vec!["reasoning.encrypted_content".to_string()];
         if self.state.output_token_replay_enabled && replay_private {
             include.push("output.encrypted_content".to_string());
         }

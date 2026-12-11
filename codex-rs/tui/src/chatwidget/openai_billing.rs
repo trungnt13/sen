@@ -26,7 +26,7 @@ impl ChatWidget {
         &mut self,
         response: &ThreadOpenaiBillingResponse,
     ) -> bool {
-        if response.mode == OpenaiBillingMode::Subscription {
+        if !response.api_available || response.mode == OpenaiBillingMode::Subscription {
             return false;
         }
         // Leaving the banner pending would hold queued input for a model switch that won't occur.
@@ -72,9 +72,8 @@ impl ChatWidget {
             description: Some(description.into()),
             is_current: response.mode == mode,
             disabled_reason: (mode != Subscription && !response.api_available)
-                .then(|| "Requires OPENAI_API_KEY and portable thread history".into()),
+                .then(|| "Requires OPENAI_API_KEY and a supported model".into()),
             actions: vec![self.billing_action(thread_id, Some(mode))],
-            require_explicit_confirmation: mode != Subscription,
             dismiss_on_select: true,
             ..Default::default()
         })

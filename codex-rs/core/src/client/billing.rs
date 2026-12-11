@@ -11,25 +11,48 @@ use codex_model_provider::RemoteCompactionSupport;
 use codex_model_provider::create_model_provider;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_protocol::error::UsageLimitReachedError;
-use codex_protocol::models::AgentMessageInputContent;
-use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::openai_models::is_native_runtime_model;
 use codex_protocol::protocol::OpenaiBillingMode;
 use codex_protocol::protocol::RateLimitReachedType;
 use codex_protocol::protocol::WarningEvent;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Billing {
     mode: OpenaiBillingMode,
-    api: Option<(AuthOwner, Arc<ModelClientState>)>,
+    api: Option<Arc<ModelClientState>>,
+    owner: Option<AuthOwner>,
     blocked_until: Option<i64>,
     blocked_turn: Option<String>,
     using_api: bool,
-    // Only the API transport records these. Never infer origin from the wire ID prefix.
+    warned: bool,
+    // Only replay reasoning on the route that produced it.
     pub(super) reasoning_ids: std::collections::HashSet<ResponseItemId>,
 }
 
 impl Billing {
+    // Login can complete or change after thread/start. A new account has its own quota.
+    fn api_for(&mut self, client: &ModelClient, model: &str) -> Option<Arc<ModelClientState>> {
+        let api = self.api.as_ref()?;
+        if model == "gpt-reserve" || is_native_runtime_model(model) {
+            return None;
+        }
+        if self.owner.as_ref().is_none_or(|owner| !owner.is_current()) {
+            let manager = client.auth_manager()?;
+            let auth = manager.auth_cached()?;
+            if !matches!(
+                auth.api_auth_mode(),
+                AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens
+            ) || auth.is_fedramp_account()
+            {
+                return None;
+            }
+            self.owner = Some(manager.auth_owner_for(&auth)?);
+            self.blocked_until = None;
+            self.blocked_turn = None;
+        }
+        Some(Arc::clone(api))
+    }
+
     fn needs_api(&self, turn: Option<&str>) -> bool {
         match self.mode {
             OpenaiBillingMode::Subscription => false,
@@ -62,66 +85,12 @@ impl CodexThread {
             return Err("Wait for the turn to finish before changing billing.".into());
         }
         let client = &self.session.services.model_client;
-        let (config, model) = self.config_and_model().await;
-        let Some(auth) = client.auth_manager().filter(|manager| {
-            matches!(
-                manager.get_api_auth_mode(),
-                Some(AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens)
-            ) && config.model_provider_id == OPENAI_PROVIDER_ID
-                && client.state.provider.info().base_url.is_none()
-                && !is_native_runtime_model(&model)
-        }) else {
-            return Err(
-                "OpenAI billing requires a ChatGPT thread on the default OpenAI endpoint.".into(),
-            );
-        };
-        let history = self.session.clone_history().await;
-        let key = read_openai_api_key_from_env();
-        let portable = check_api_history(history.raw_items());
-        let api_available = key.is_some() && portable.is_ok() && model != "gpt-reserve";
+        let (_, model) = self.config_and_model().await;
         let mut billing = client.billing();
+        let api_available = billing.api_for(client, &model).is_some();
         if let Some(mode) = mode {
-            if mode == OpenaiBillingMode::Subscription {
-                *billing = Billing::default();
-                return Ok((mode, api_available, billing.using_api));
-            }
-            portable.map_err(|err| err.to_string())?;
-            if model == "gpt-reserve" {
-                return Err("Reserve cannot use API billing.".into());
-            }
-            let key = key.ok_or("Set OPENAI_API_KEY in the app-server environment.")?;
-            let owner = auth.auth_owner();
-            if billing.api.as_ref().map(|(owner, _)| owner) != Some(&owner) {
-                let credentials = AuthManager::from_api_key(&key, auth.runtime_config());
-                let provider = create_model_provider(
-                    ModelProviderInfo::create_openai_provider(/*base_url*/ None),
-                    Some(credentials),
-                );
-                let state = &client.state;
-                let api = ModelClient::new(
-                    provider,
-                    client.agent_identity_policy,
-                    state.thread_id,
-                    state.context_ids.clone(),
-                    state.session_source.clone(),
-                    state.originator.clone(),
-                    state.model_verbosity,
-                    state.content_item_kinds_enabled,
-                    state.reasoning_effort_override_enabled,
-                    state.enable_request_compression,
-                    state.include_timing_metrics,
-                    state.beta_features_header.clone(),
-                    state.concurrent_reasoning_summaries_enabled,
-                    /*output_token_replay_enabled*/ false,
-                    /*attestation_provider*/ None,
-                    client.http_client_factory.clone(),
-                    state.workspace_routing.clone(),
-                    client.request_contributors.clone(),
-                );
-                *billing = Billing {
-                    api: Some((owner, api.state)),
-                    ..Billing::default()
-                };
+            if mode != OpenaiBillingMode::Subscription && !api_available {
+                return Err("API billing requires a ChatGPT thread on the default OpenAI endpoint with OPENAI_API_KEY.".into());
             }
             billing.mode = mode;
             billing.using_api = billing.needs_api(None);
@@ -131,13 +100,42 @@ impl CodexThread {
         } else {
             billing.needs_api(None)
         };
-        Ok((billing.mode, api_available, using_api))
+        let mode = if api_available {
+            billing.mode
+        } else {
+            OpenaiBillingMode::Subscription
+        };
+        Ok((mode, api_available, api_available && using_api))
     }
 }
 
 impl ModelClient {
+    // Build both transports with the same session settings, never with a custom provider URL.
+    pub(crate) fn configure_openai_billing(
+        &self,
+        provider_id: &str,
+        make_client: impl FnOnce(SharedModelProvider) -> Self,
+    ) {
+        if provider_id != OPENAI_PROVIDER_ID || self.state.provider.info().base_url.is_some() {
+            return;
+        }
+        let Some(auth) = self.auth_manager() else {
+            return;
+        };
+        let Some(key) = read_openai_api_key_from_env() else {
+            return;
+        };
+        let provider = create_model_provider(
+            ModelProviderInfo::create_openai_provider(/*base_url*/ None),
+            Some(AuthManager::from_api_key(&key, auth.runtime_config())),
+        );
+        let mut billing = self.billing();
+        billing.api = Some(make_client(provider).state);
+        billing.mode = OpenaiBillingMode::AfterCredits;
+    }
+
     pub(super) fn billing(&self) -> std::sync::MutexGuard<'_, Billing> {
-        self.state.billing.lock().expect("billing lock")
+        self.billing.lock().expect("billing lock")
     }
 }
 
@@ -156,9 +154,13 @@ impl ModelClientSession {
 }
 
 impl Session {
-    // Remote checkpoints cannot cross credentials. Use text summaries after opt-in.
+    // Text summaries remain readable across organizations.
     pub(crate) fn remote_compaction(&self, turn: &TurnContext) -> RemoteCompactionSupport {
-        if self.services.model_client.billing().api.is_some() {
+        let client = &self.services.model_client;
+        let mut billing = client.billing();
+        if billing.mode != OpenaiBillingMode::Subscription
+            && billing.api_for(client, &turn.model_info().slug).is_some()
+        {
             RemoteCompactionSupport::Unsupported
         } else {
             turn.provider.capabilities().remote_compaction
@@ -175,16 +177,16 @@ impl Session {
         rejection: Option<&UsageLimitReachedError>,
     ) -> Result<bool> {
         let client = &self.services.model_client;
-        let notice = {
+        let warn = {
             let mut billing = client.billing();
-            let Some((owner, api)) = billing.api.clone() else {
+            let Some(api) = billing.api_for(client, &turn.model_info().slug) else {
+                if billing.mode == OpenaiBillingMode::Api || session.using_api_billing() {
+                    return Err(CodexErr::InvalidRequest(
+                        "API billing is unavailable for this account or model.".into(),
+                    ));
+                }
                 return Ok(false);
             };
-            if !owner.is_current() || turn.model_info().slug == "gpt-reserve" {
-                return Err(CodexErr::InvalidRequest(
-                    "OpenAI account or model changed. Select billing again in /model.".into(),
-                ));
-            }
             if let Some(limit) = rejection {
                 if session.client.api_billing
                     || billing.mode != OpenaiBillingMode::AfterCredits
@@ -206,11 +208,8 @@ impl Session {
                 billing.blocked_turn = billing.blocked_until.is_none().then(|| turn.sub_id.clone());
             }
             let using_api = rejection.is_some() || billing.needs_api(Some(&turn.sub_id));
-            let notice = (billing.using_api != using_api).then_some(if using_api {
-                "ChatGPT usage limit reached. Continuing this thread with separately billed OpenAI API usage."
-            } else {
-                "Returning to ChatGPT after usage recovery or reset."
-            });
+            let warn = using_api && !billing.warned;
+            billing.warned |= using_api;
             billing.using_api = using_api;
             if session.using_api_billing() != using_api {
                 let mut routed = client.clone();
@@ -220,53 +219,17 @@ impl Session {
                 }
                 *session = routed.new_session();
             }
-            notice
+            warn
         };
-        if let Some(message) = notice {
+        if warn {
             self.send_event(
                 turn,
                 EventMsg::Warning(WarningEvent {
-                    message: message.into(),
+                    message: "Using OPENAI_API_KEY for this thread. API usage is billed separately. Change billing in /model.".into(),
                 }),
             )
             .await;
         }
         Ok(rejection.is_some())
     }
-}
-
-// The public history remains intact. Never silently drop a checkpoint, a private
-// message, or a tool result whose only readable form belongs to the old account.
-pub(super) fn check_api_history<'a>(
-    mut items: impl Iterator<Item = &'a ResponseItem>,
-) -> Result<()> {
-    if items.any(|item| {
-        item.file_audio_ids().next().is_some()
-            || match item {
-                ResponseItem::FunctionCall {
-                    encrypted_function_args: Some(fields),
-                    ..
-                } => !fields.is_empty(),
-                ResponseItem::Compaction { .. }
-                | ResponseItem::ContextCompaction {
-                    encrypted_content: Some(_),
-                    ..
-                } => true,
-                ResponseItem::AgentMessage { content, .. } => content
-                    .iter()
-                    .any(|part| matches!(part, AgentMessageInputContent::EncryptedContent { .. })),
-                ResponseItem::FunctionCallOutput { output, .. }
-                | ResponseItem::CustomToolCallOutput { output, .. } => {
-                    output.content_items().is_some_and(|parts| {
-                        parts.iter().any(|part| {
-                            matches!(part, FunctionCallOutputContentItem::EncryptedContent { .. })
-                        })
-                    })
-                }
-                _ => false,
-            }
-    }) {
-        return Err(CodexErr::InvalidRequest("Cannot switch to API billing with a private compaction checkpoint, encrypted messages, encrypted tool data or file audio in context.".into()));
-    }
-    Ok(())
 }

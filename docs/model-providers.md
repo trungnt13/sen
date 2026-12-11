@@ -182,13 +182,13 @@ Keep these two seams in mind when mixing custom providers with the default OpenA
 
 ### Same-thread OpenAI billing
 
-In a loaded ChatGPT thread on the default OpenAI endpoint, use `/model` → **OpenAI billing…** while idle. The model, thread ID, tools, login and saved defaults stay unchanged. Set `OPENAI_API_KEY` in the app-server environment. Only an explicit choice can charge that key. The choice applies to this thread’s inference and compaction, not children, other chats or auxiliary services. Unloading the thread clears the choice. A client reconnect to a still-loaded thread does not.
+With `OPENAI_API_KEY` in the app-server environment, a ChatGPT user thread on the default OpenAI endpoint starts in **Automatic**: subscription → credits → API. ChatGPT handles plan usage and credits. The first API request in each loaded thread shows a separate-billing warning and continues without confirmation. Without the key, billing stays on ChatGPT.
 
-**Automatic** has one fixed order: subscription → credits → API. ChatGPT handles plan usage and credits. Switch only on an ordinary usage-limit rejection, never on an allowance percentage, throttling, overload, authentication or spend-control errors. **ChatGPT only** keeps API spending off until the user opts in. **API only** switches directly to the key.
+Use `/model` → **OpenAI billing…** while idle to switch to **API only** or **ChatGPT only**, or return to **Automatic**. The setting applies to inference and compaction in this thread, not children or auxiliary services. It lasts until unload, not just until client disconnect. It does not change the model, thread ID, login or saved defaults.
 
-Retry the rejected sampling step only before accepted output. Return to ChatGPT at the reported reset or when a matching account refresh confirms recovery. Without a reset time, try ChatGPT again next turn. Never restart the turn or replay completed tools. Keep the selected model instead of switching to Reserve or another fallback model while an API choice is active.
+Only an ordinary usage-limit rejection before accepted output triggers fallback. Retry the rejected sampling step, not completed tools. Do not switch on percentages, throttling, overload, authentication or spend-control errors. Keep the model instead of switching to Reserve. Return at reset or confirmed recovery; without a reset time, try ChatGPT again next turn.
 
-Keep credential-specific connections separate. Send conversation and tool history, not ChatGPT reasoning or encrypted replay tokens, to the API. Do not rewrite saved history. Block switching when active context requires an opaque checkpoint, encrypted message, encrypted tool arguments or results, or account-bound file audio. Use text-summary compaction while API spending is enabled. Only version 1 of the experimental `thread/openaiBilling` request reads or changes this policy; omitting `mode` reads it.
+Keep credential-specific connections and reasoning replay separate within the loaded thread. Do not rewrite saved history or block switching just because an item is encrypted. Pass existing opaque checkpoints through unchanged; the receiving organization may reject them. Use text summaries for new compactions while API routing is enabled. Version 1 of `thread/openaiBilling` reads the setting when `mode` is omitted.
 
 ### Catalog-bound model providers
 
