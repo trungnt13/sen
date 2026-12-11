@@ -10,9 +10,7 @@ use codex_protocol::models::input_text;
 const DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT: &str = "Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.";
 const DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT: &str =
     "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
-const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Use `spawn_agent` to start workers, `list_agents` to check their status, `wait_agent` (when enabled) to wait for updates, and `interrupt_agent` to interrupt a running turn. These tools do not require direct messaging.
-
-Before using `spawn_agent` to create a new worker, use `list_agents` and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task.
+const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task. Use `interrupt_agent` to interrupt a running turn.
 
 If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
 
