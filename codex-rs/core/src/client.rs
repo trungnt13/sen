@@ -1479,7 +1479,7 @@ impl ModelClient {
         }
         if self.api_billing {
             billing::check_api_history(input.iter().map(Arc::as_ref))?;
-            let billing = self.state.billing.lock().expect("billing lock");
+            let billing = self.billing();
             input.retain(|item| match item.as_ref() {
                 ResponseItem::Reasoning { id, .. } => id
                     .as_ref()

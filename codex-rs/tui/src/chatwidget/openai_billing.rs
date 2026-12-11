@@ -1,15 +1,11 @@
 //! Select a billing policy without changing the thread's model or saved defaults.
 
-use super::ChatWidget;
+use super::*;
 use crate::ThreadParamsMode;
-use crate::app_event::AppEvent;
-use crate::bottom_pane::SelectionItem;
-use crate::bottom_pane::SelectionViewParams;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
 use codex_app_server_protocol::OpenaiBillingMode;
 use codex_app_server_protocol::ThreadOpenaiBillingResponse;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
-use codex_protocol::ThreadId;
 use codex_protocol::openai_models::is_native_runtime_model;
 
 pub(super) const OPENAI_BILLING_VIEW_ID: &str = "openai-billing";
@@ -40,21 +36,13 @@ impl ChatWidget {
         true
     }
 
-    pub(super) fn openai_billing_item(&self) -> Option<SelectionItem> {
-        let thread_id = self.openai_billing_thread()?;
+    pub(super) fn billing_action(
+        &self,
+        thread_id: ThreadId,
+        mode: Option<OpenaiBillingMode>,
+    ) -> SelectionAction {
         let scoped = self.scope_model_picker_event();
-        Some(SelectionItem {
-            name: "OpenAI billing…".into(),
-            description: Some("Choose how this thread uses ChatGPT or the OpenAI API".into()),
-            actions: vec![Box::new(move |tx| {
-                tx.send(scoped(AppEvent::OpenaiBilling {
-                    thread_id,
-                    mode: None,
-                }));
-            })],
-            dismiss_parent_on_child_accept: true,
-            ..Default::default()
-        })
+        Box::new(move |tx| tx.send(scoped(AppEvent::OpenaiBilling { thread_id, mode })))
     }
 
     pub(crate) fn on_openai_billing(
@@ -65,40 +53,30 @@ impl ChatWidget {
     ) {
         let route = if response.using_api { "API" } else { "ChatGPT" };
         if requested.is_some() {
-            let (label, _) = billing_option(response.mode);
             self.add_info_message(
-                format!("OpenAI billing: {label} (current route: {route})"),
+                format!("OpenAI billing updated. Current route: {route}"),
                 /*hint*/ None,
             );
             return;
         }
 
+        use OpenaiBillingMode::*;
         let items = [
-            OpenaiBillingMode::AfterCredits,
-            OpenaiBillingMode::Subscription,
-            OpenaiBillingMode::Api,
+            (AfterCredits, "Automatic", "Subscription → credits → API"),
+            (Subscription, "ChatGPT only", "Never use the API key"),
+            (Api, "API only", "Use the API key immediately"),
         ]
         .into_iter()
-        .map(|mode| {
-            let (label, description) = billing_option(mode);
-            let scoped = self.scope_model_picker_event();
-            SelectionItem {
-                name: label.into(),
-                description: Some(description.into()),
-                is_current: response.mode == mode,
-                disabled_reason: (mode != OpenaiBillingMode::Subscription
-                    && !response.api_available)
-                    .then(|| "Requires OPENAI_API_KEY and portable thread history".into()),
-                actions: vec![Box::new(move |tx| {
-                    tx.send(scoped(AppEvent::OpenaiBilling {
-                        thread_id,
-                        mode: Some(mode),
-                    }));
-                })],
-                require_explicit_confirmation: mode != OpenaiBillingMode::Subscription,
-                dismiss_on_select: true,
-                ..Default::default()
-            }
+        .map(|(mode, label, description)| SelectionItem {
+            name: label.into(),
+            description: Some(description.into()),
+            is_current: response.mode == mode,
+            disabled_reason: (mode != Subscription && !response.api_available)
+                .then(|| "Requires OPENAI_API_KEY and portable thread history".into()),
+            actions: vec![self.billing_action(thread_id, Some(mode))],
+            require_explicit_confirmation: mode != Subscription,
+            dismiss_on_select: true,
+            ..Default::default()
         })
         .collect();
         self.bottom_pane.show_selection_view(SelectionViewParams {
@@ -110,16 +88,5 @@ impl ChatWidget {
             items,
             ..SelectionViewParams::picker()
         });
-    }
-}
-
-fn billing_option(mode: OpenaiBillingMode) -> (&'static str, &'static str) {
-    match mode {
-        OpenaiBillingMode::AfterCredits => (
-            "Automatic",
-            "Use ChatGPT plan usage, then credits, then the API",
-        ),
-        OpenaiBillingMode::Subscription => ("ChatGPT only", "Never use the API key"),
-        OpenaiBillingMode::Api => ("API only", "Use the API key immediately"),
     }
 }

@@ -1,33 +1,22 @@
 //! OpenAI inference billing is local to a loaded thread. Each credential has its own
 //! transport, continuation and auth owner. The thread's login and model never change.
 
-use super::ModelClient;
-use super::ModelClientSession;
-use super::ModelClientState;
+use super::*;
 use crate::CodexThread;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use chrono::Utc;
-use codex_login::AuthManager;
-use codex_login::AuthOwner;
 use codex_login::read_openai_api_key_from_env;
 use codex_model_provider::RemoteCompactionSupport;
 use codex_model_provider::create_model_provider;
-use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
-use codex_protocol::auth::AuthMode;
-use codex_protocol::error::CodexErr;
-use codex_protocol::error::Result;
 use codex_protocol::error::UsageLimitReachedError;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::FunctionCallOutputContentItem;
-use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::is_native_runtime_model;
-use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::OpenaiBillingMode;
 use codex_protocol::protocol::RateLimitReachedType;
 use codex_protocol::protocol::WarningEvent;
-use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Billing {
@@ -37,7 +26,7 @@ pub(super) struct Billing {
     blocked_turn: Option<String>,
     using_api: bool,
     // Only the API transport records these. Never infer origin from the wire ID prefix.
-    pub(super) reasoning_ids: std::collections::HashSet<codex_protocol::ResponseItemId>,
+    pub(super) reasoning_ids: std::collections::HashSet<ResponseItemId>,
 }
 
 impl Billing {
@@ -57,8 +46,7 @@ impl Billing {
 impl CodexThread {
     /// A verified account refresh can restore ChatGPT before the reported reset.
     pub fn chatgpt_usage_recovered(&self) {
-        let client = &self.session.services.model_client;
-        let mut billing = client.state.billing.lock().expect("billing lock");
+        let mut billing = self.session.services.model_client.billing();
         billing.blocked_turn = None;
         billing.blocked_until = None;
     }
@@ -87,28 +75,23 @@ impl CodexThread {
                 "OpenAI billing requires a ChatGPT thread on the default OpenAI endpoint.".into(),
             );
         };
-        let key = read_openai_api_key_from_env();
         let history = self.session.clone_history().await;
+        let key = read_openai_api_key_from_env();
         let portable = check_api_history(history.raw_items());
         let api_available = key.is_some() && portable.is_ok() && model != "gpt-reserve";
-        let mut billing = client.state.billing.lock().expect("billing lock");
+        let mut billing = client.billing();
         if let Some(mode) = mode {
-            if billing
-                .api
-                .as_ref()
-                .is_some_and(|(owner, _)| !owner.is_current())
-            {
-                *billing = Billing::default();
-            }
             if mode == OpenaiBillingMode::Subscription {
-                billing.api = None;
-            } else {
-                portable.map_err(|err| err.to_string())?;
-                if model == "gpt-reserve" {
-                    return Err("Reserve cannot use API billing.".into());
-                }
-                let key = key.ok_or("Set OPENAI_API_KEY in the app-server environment.")?;
-                let owner = auth.auth_owner();
+                *billing = Billing::default();
+                return Ok((mode, api_available, billing.using_api));
+            }
+            portable.map_err(|err| err.to_string())?;
+            if model == "gpt-reserve" {
+                return Err("Reserve cannot use API billing.".into());
+            }
+            let key = key.ok_or("Set OPENAI_API_KEY in the app-server environment.")?;
+            let owner = auth.auth_owner();
+            if billing.api.as_ref().map(|(owner, _)| owner) != Some(&owner) {
                 let credentials = AuthManager::from_api_key(&key, auth.runtime_config());
                 let provider = create_model_provider(
                     ModelProviderInfo::create_openai_provider(/*base_url*/ None),
@@ -135,40 +118,26 @@ impl CodexThread {
                     state.workspace_routing.clone(),
                     client.request_contributors.clone(),
                 );
-                billing.api = Some((owner, api.state));
+                *billing = Billing {
+                    api: Some((owner, api.state)),
+                    ..Billing::default()
+                };
             }
             billing.mode = mode;
-            billing.blocked_turn = None;
             billing.using_api = billing.needs_api(None);
         }
-        let route = if active.is_some() {
+        let using_api = if active.is_some() {
             billing.using_api
         } else {
             billing.needs_api(None)
         };
-        Ok((billing.mode, api_available, route))
+        Ok((billing.mode, api_available, using_api))
     }
 }
 
 impl ModelClient {
-    // Remote checkpoints are bound to one credential. Use the existing plaintext
-    // summarizer while switching is enabled, including before automatic fallback.
-    pub(crate) fn billing_compaction(
-        &self,
-        support: RemoteCompactionSupport,
-    ) -> RemoteCompactionSupport {
-        if self
-            .state
-            .billing
-            .lock()
-            .expect("billing lock")
-            .api
-            .is_some()
-        {
-            RemoteCompactionSupport::Unsupported
-        } else {
-            support
-        }
+    pub(super) fn billing(&self) -> std::sync::MutexGuard<'_, Billing> {
+        self.state.billing.lock().expect("billing lock")
     }
 }
 
@@ -177,13 +146,7 @@ impl ModelClientSession {
         if self.using_api_billing()
             && let ResponseItem::Reasoning { id: Some(id), .. } = item
         {
-            self.client
-                .state
-                .billing
-                .lock()
-                .expect("billing lock")
-                .reasoning_ids
-                .insert(id.clone());
+            self.client.billing().reasoning_ids.insert(id.clone());
         }
     }
 
@@ -193,6 +156,15 @@ impl ModelClientSession {
 }
 
 impl Session {
+    // Remote checkpoints cannot cross credentials. Use text summaries after opt-in.
+    pub(crate) fn remote_compaction(&self, turn: &TurnContext) -> RemoteCompactionSupport {
+        if self.services.model_client.billing().api.is_some() {
+            RemoteCompactionSupport::Unsupported
+        } else {
+            turn.provider.capabilities().remote_compaction
+        }
+    }
+
     /// Select at a sampling boundary, never in the middle of a response. A rejection
     /// without a reset time buys only the rest of this turn, not indefinite API use.
     #[tracing::instrument(level = "trace", skip_all)]
@@ -203,8 +175,8 @@ impl Session {
         rejection: Option<&UsageLimitReachedError>,
     ) -> Result<bool> {
         let client = &self.services.model_client;
-        let (destination, notice) = {
-            let mut billing = client.state.billing.lock().expect("billing lock");
+        let notice = {
+            let mut billing = client.billing();
             let Some((owner, api)) = billing.api.clone() else {
                 return Ok(false);
             };
@@ -240,22 +212,16 @@ impl Session {
                 "Returning to ChatGPT after usage recovery or reset."
             });
             billing.using_api = using_api;
-            let destination = if using_api {
-                api
-            } else {
-                Arc::clone(&client.state)
-            };
-            (destination, notice)
+            if session.using_api_billing() != using_api {
+                let mut routed = client.clone();
+                if using_api {
+                    routed.state = api;
+                    routed.api_billing = true;
+                }
+                *session = routed.new_session();
+            }
+            notice
         };
-        if !Arc::ptr_eq(&destination, &session.client.state) {
-            let routed = ModelClient {
-                api_billing: !Arc::ptr_eq(&destination, &client.state),
-                state: destination,
-                ..client.clone()
-            };
-            *session = routed.new_session();
-            session.discard_websocket_continuation("billing_change");
-        }
         if let Some(message) = notice {
             self.send_event(
                 turn,

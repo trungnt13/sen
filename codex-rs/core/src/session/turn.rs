@@ -307,11 +307,7 @@ pub(crate) async fn run_turn(
             .await;
         // Publish the failure only after prompt hooks finish, so clients cannot react to
         // an error by steering follow-up input into a turn still preserving its prompt.
-        let message_prefix = match sess
-            .services
-            .model_client
-            .billing_compaction(turn_context.provider.capabilities().remote_compaction)
-        {
+        let message_prefix = match sess.remote_compaction(&turn_context) {
             RemoteCompactionSupport::V2 => Some("Error running remote compact task".to_string()),
             RemoteCompactionSupport::Unsupported => None,
         };
@@ -2013,11 +2009,7 @@ async fn run_auto_compact(
         conversation.id = %sess.thread_id,
         turn.id = %turn_context.sub_id,
     );
-    match sess
-        .services
-        .model_client
-        .billing_compaction(turn_context.provider.capabilities().remote_compaction)
-    {
+    match sess.remote_compaction(turn_context) {
         RemoteCompactionSupport::V2 => {
             let has_candidate = candidate.is_some();
             if !has_candidate {

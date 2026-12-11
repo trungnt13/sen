@@ -116,17 +116,10 @@ impl AppServerSession {
                 mode,
             },
         };
-        let method = request.method_name();
-        match self.request_handle.request_typed(request).await {
-            Ok(response @ ThreadOpenaiBillingResponse { version: 1, .. }) => Ok(response),
-            Err(TypedRequestError::Server { source, .. })
-                if super::is_method_unsupported(&source, method) =>
-            {
-                color_eyre::eyre::bail!("unavailable on this server");
-            }
-            Ok(_) => Err(color_eyre::eyre::eyre!("unsupported response version")),
-            Err(error) => Err(error.into()),
-        }
+        let response: ThreadOpenaiBillingResponse =
+            self.request_handle.request_typed(request).await?;
+        color_eyre::eyre::ensure!(response.version == 1, "unsupported OpenAI billing version");
+        Ok(response)
     }
 
     pub(crate) fn external_model_routes(

@@ -220,11 +220,6 @@ impl ChatWidget {
             });
         }
 
-        if let Some(item) = self.openai_billing_item() {
-            model_ids.push(item.name.clone());
-            items.push(item);
-        }
-
         let header = self.model_menu_header(
             "Select Model",
             "Pick a quick auto mode or browse all models.",
@@ -280,8 +275,17 @@ impl ChatWidget {
         presets: Vec<ModelPreset>,
         view_id: &'static str,
     ) {
+        if presets.is_empty() && self.openai_billing_thread().is_none() {
+            self.bottom_pane.dismiss_view_by_id(view_id);
+            self.add_info_message(
+                "No additional models are available right now.".to_string(),
+                /*hint*/ None,
+            );
+            return;
+        }
+
         let mut items: Vec<SelectionItem> = Vec::new();
-        let mut model_ids: Vec<_> = presets.iter().map(|preset| preset.model.clone()).collect();
+        let model_ids = presets.iter().map(|preset| preset.model.clone()).collect();
         for preset in presets.into_iter() {
             let is_current = preset.model.as_str() == self.current_model();
             let direct_effort = match preset.supported_reasoning_efforts.as_slice() {
@@ -311,19 +315,6 @@ impl ChatWidget {
                 dismiss_parent_on_child_accept: !single_supported_effort,
                 ..Default::default()
             });
-        }
-
-        if let Some(item) = self.openai_billing_item() {
-            model_ids.push(item.name.clone());
-            items.push(item);
-        }
-        if items.is_empty() {
-            self.bottom_pane.dismiss_view_by_id(view_id);
-            self.add_info_message(
-                "No additional models are available right now.".to_string(),
-                /*hint*/ None,
-            );
-            return;
         }
 
         let header = self.model_menu_header("Select Model and Effort", "");
