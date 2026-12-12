@@ -62,11 +62,11 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::WarningEvent;
 use tokio_util::sync::CancellationToken;
 
-use crate::hook_runtime::record_pending_input;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::session::Session;
+use crate::session::turn::record_pending_input;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTaskResult;
@@ -992,7 +992,6 @@ async fn run_conversation(
                 turn,
                 &settings.model_info,
                 item,
-                Vec::new(),
                 codex_thread_store::PersistContext::TurnStart,
             )
             .await?;

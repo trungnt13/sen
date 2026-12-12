@@ -68,6 +68,7 @@ mod tests {
                             command_windows: None,
                             timeout_sec: None,
                             r#async: false,
+                            include_workspace_roots: false,
                             status_message: None,
                             on_failure: None,
                             additional_context_limit: None,

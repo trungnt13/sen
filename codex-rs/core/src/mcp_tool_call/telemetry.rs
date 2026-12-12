@@ -57,7 +57,6 @@ impl McpCallMetricOutcome {
             approval_source: Some(match source {
                 Some(ApprovalResolutionSource::Guardian) => "guardian",
                 Some(ApprovalResolutionSource::User) => "user",
-                Some(ApprovalResolutionSource::Hook) => "hook",
                 None => "unknown",
             }),
         }

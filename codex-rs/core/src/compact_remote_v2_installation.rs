@@ -133,11 +133,7 @@ async fn build_and_install_compaction(
             )),
         )
     } else {
-        let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
-            codex_hooks::SamplingKind::ForegroundCompaction,
-        );
         let attempt = run_remote_compact_v2_attempt(
-            &mut request,
             sess,
             step_context,
             &compaction_trace,
@@ -163,7 +159,6 @@ async fn build_and_install_compaction(
                         fallback_turn_context.provider.info().name.as_str(),
                     );
                 let fallback_result = run_remote_compact_v2_attempt(
-                    &mut request,
                     sess,
                     replacement_step_context,
                     &fallback_compaction_trace,

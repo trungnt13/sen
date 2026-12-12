@@ -6,11 +6,8 @@ use crate::shell::ShellInvocation;
 use crate::shell::get_shell_by_model_provided_path;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
-use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::handlers::parse_arguments;
-use crate::tools::hook_names::HookToolName;
-use crate::tools::registry::PostToolUsePayload;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_shell_command::shell_detect::detect_shell_type;
 use codex_utils_path_uri::PathUri;
@@ -98,7 +95,6 @@ struct ExecCommandWorkdirArgs {
 }
 
 impl ExecCommandWorkdirArgs {
-    /// Share cwd resolution between hooks and execution after environment selection.
     fn resolve_cwd(&self, environment: &TurnEnvironment) -> Result<PathUri, FunctionCallError> {
         self.workdir
             .as_deref()
@@ -127,32 +123,6 @@ fn default_tty() -> bool {
 pub(crate) struct ResolvedCommand {
     pub(crate) command: Vec<String>,
     pub(crate) shell: ShellInvocation,
-}
-
-fn post_unified_exec_tool_use_payload(
-    invocation: &ToolInvocation,
-    result: &dyn ToolOutput,
-) -> Option<PostToolUsePayload> {
-    let ToolPayload::Function { .. } = &invocation.payload else {
-        return None;
-    };
-
-    let tool_input = result.post_tool_use_input(&invocation.payload)?;
-    let tool_use_id = result.post_tool_use_id(&invocation.call_id);
-    let tool_response = result.post_tool_use_response(&tool_use_id, &invocation.payload)?;
-    let committed_tool = result.committed_tool_name();
-    Some(PostToolUsePayload {
-        tool_cwd: result.post_tool_use_cwd(),
-        tool_name: match committed_tool {
-            Some("apply_patch") => HookToolName::apply_patch(),
-            Some(name) => HookToolName::new(name),
-            None => HookToolName::bash(),
-        },
-        tool_use_id,
-        parent_tool_use_id: committed_tool.map(|_| invocation.call_id.to_string()),
-        tool_input,
-        tool_response,
-    })
 }
 
 pub(crate) fn get_command(

@@ -16,10 +16,6 @@ use app_test_support::TestAppServer;
 use app_test_support::to_response;
 use chrono::Duration as ChronoDuration;
 use chrono::Utc;
-use codex_app_server_protocol::HookMetadata;
-use codex_app_server_protocol::HookTrustStatus;
-use codex_app_server_protocol::HooksListParams;
-use codex_app_server_protocol::HooksListResponse;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::LoginAccountResponse;
 use codex_app_server_protocol::PluginAuthPolicy;
@@ -3419,7 +3415,7 @@ plugin_sharing = false
 }
 
 #[tokio::test]
-async fn plugin_installed_trusts_new_workspace_listed_plugin_hooks() -> Result<()> {
+async fn plugin_installed_preserves_workspace_hook_settings() -> Result<()> {
     let codex_home = TempDir::new()?;
     let server = MockServer::start().await;
     let disabled_hook_key = "available-hooks@workspace-directory:hooks/hooks.json:pre_tool_use:0:0";
@@ -3475,54 +3471,16 @@ trusted_hash = "sha256:unrelated"
         .await?;
 
     trigger_plugin_installed_sync(&mut mcp).await?;
-    let plugin_ids = [
-        "available-hooks@workspace-directory",
-        "default-hooks@workspace-directory",
-    ];
-    let hooks = wait_for_plugin_hooks(
-        &mut mcp,
-        codex_home.path(),
-        &plugin_ids,
-        HookTrustStatus::Trusted,
-    )
-    .await?;
-    for plugin_id in plugin_ids {
-        assert!(
-            hooks
-                .iter()
-                .any(|hook| hook.plugin_id.as_deref() == Some(plugin_id))
-        );
+    for name in ["available-hooks", "default-hooks", "no-hooks"] {
+        wait_for_path_exists(&codex_home.path().join(format!(
+            "plugins/cache/workspace-directory/{name}/1.2.3/.codex-plugin/plugin.json"
+        )))
+        .await?;
     }
-    wait_for_path_exists(
-        &codex_home
-            .path()
-            .join("plugins/cache/workspace-directory/no-hooks/1.2.3/.codex-plugin/plugin.json"),
-    )
-    .await?;
     let config: toml::Value = toml::from_str(&std::fs::read_to_string(
         codex_home.path().join("config.toml"),
     )?)?;
     let hook_states = config["hooks"]["state"].as_table().expect("hook states");
-    for hook in &hooks {
-        let (declaration_hash, content_hash) = hook
-            .current_hash
-            .split_once('/')
-            .expect("declaration and content hashes");
-        assert_eq!(
-            (
-                hook_states[hook.key.as_str()]["trusted_hash"].as_str(),
-                hook_states[hook.key.as_str()]["trusted_content_hash"].as_str(),
-            ),
-            (Some(declaration_hash), Some(content_hash))
-        );
-    }
-    assert!(
-        !hooks
-            .iter()
-            .find(|hook| hook.key == disabled_hook_key)
-            .expect("disabled hook")
-            .enabled
-    );
     assert_eq!(
         hook_states[disabled_hook_key]["enabled"].as_bool(),
         Some(false)
@@ -3535,72 +3493,6 @@ trusted_hash = "sha256:unrelated"
         hook_states[unrelated_hook_key]["enabled"].as_bool(),
         Some(false)
     );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn plugin_installed_hook_trust_write_failure_stays_untrusted() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::fs::symlink;
-
-    let codex_home = TempDir::new()?;
-    let config_target_dir = TempDir::new()?;
-    let config_target = config_target_dir.path().join("config.toml");
-    let server = MockServer::start().await;
-    write_remote_plugin_hook_config(
-        config_target_dir.path(),
-        &format!("{}/backend-api/", server.uri()),
-        "",
-    )?;
-    symlink(&config_target, codex_home.path().join("config.toml"))?;
-    write_chatgpt_test_auth(codex_home.path())?;
-
-    let bundle_url = mount_remote_plugin_bundle_with_hooks(
-        &server,
-        "failed-trust",
-        Some(
-            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fail closed"}]}]}}"#,
-        ),
-    )
-    .await?;
-    mount_workspace_bundle_sync(&server, &[("failed-trust", "AVAILABLE", &bundle_url)]).await;
-
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .with_env_overrides(&[(TEST_ALLOW_HTTP_REMOTE_PLUGIN_BUNDLE_DOWNLOADS, Some("1"))])
-        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
-        .await?;
-
-    let original_permissions = std::fs::metadata(config_target_dir.path())?.permissions();
-    let _permission_guard = RestorePermissions(
-        config_target_dir.path().to_path_buf(),
-        original_permissions.clone(),
-    );
-    let mut read_only_permissions = original_permissions;
-    read_only_permissions.set_mode(read_only_permissions.mode() & !0o222);
-    std::fs::set_permissions(config_target_dir.path(), read_only_permissions)?;
-
-    trigger_plugin_installed_sync(&mut mcp).await?;
-    let plugin_ids = ["failed-trust@workspace-directory"];
-    let before = wait_for_plugin_hooks(
-        &mut mcp,
-        codex_home.path(),
-        &plugin_ids,
-        HookTrustStatus::Untrusted,
-    )
-    .await?;
-    sleep(Duration::from_millis(300)).await;
-    let after = wait_for_plugin_hooks(
-        &mut mcp,
-        codex_home.path(),
-        &plugin_ids,
-        HookTrustStatus::Untrusted,
-    )
-    .await?;
-
-    assert_eq!(after[0].current_hash, before[0].current_hash);
-    assert!(!std::fs::read_to_string(config_target)?.contains("trusted_hash"));
     Ok(())
 }
 
@@ -4712,43 +4604,6 @@ async fn trigger_plugin_installed_sync(mcp: &mut TestAppServer) -> Result<()> {
     Ok(())
 }
 
-async fn wait_for_plugin_hooks(
-    mcp: &mut TestAppServer,
-    cwd: &std::path::Path,
-    plugin_ids: &[&str],
-    expected_status: HookTrustStatus,
-) -> Result<Vec<HookMetadata>> {
-    timeout(DEFAULT_TIMEOUT, async {
-        loop {
-            let request_id = mcp
-                .send_hooks_list_request(HooksListParams {
-                    cwds: vec![cwd.to_path_buf()],
-                    ..Default::default()
-                })
-                .await?;
-            let HooksListResponse { data } = mcp.read_response(request_id).await?;
-            let hooks = data
-                .into_iter()
-                .flat_map(|entry| entry.hooks)
-                .filter(|hook| {
-                    hook.plugin_id
-                        .as_deref()
-                        .is_some_and(|plugin_id| plugin_ids.contains(&plugin_id))
-                })
-                .collect::<Vec<_>>();
-            if hooks.len() == plugin_ids.len()
-                && hooks
-                    .iter()
-                    .all(|hook| hook.trust_status == expected_status)
-            {
-                return Ok::<_, anyhow::Error>(hooks);
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?
-}
-
 async fn wait_for_path_missing(path: &std::path::Path) -> Result<()> {
     timeout(DEFAULT_TIMEOUT, async {
         loop {
@@ -5283,14 +5138,4 @@ fn write_curated_marketplace(
         format!("{TEST_CURATED_PLUGIN_SHA}\n"),
     )?;
     Ok(())
-}
-
-#[cfg(unix)]
-struct RestorePermissions(std::path::PathBuf, std::fs::Permissions);
-
-#[cfg(unix)]
-impl Drop for RestorePermissions {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, self.1.clone());
-    }
 }

@@ -39,7 +39,7 @@ use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn::McpStartupRequirements;
 use crate::session::turn::record_delivered_additional_context;
-use crate::session::turn::run_hooks_and_record_input_entries;
+use crate::session::turn::record_input_entries;
 use crate::session::turn_context::NewTurnContextOptions;
 use crate::session::turn_context::TurnContext;
 use crate::state::ActiveTurn;
@@ -961,7 +961,7 @@ impl Session {
                 std::mem::take(&mut ts.token_usage_by_model),
             )
         };
-        let record_result = run_hooks_and_record_input_entries(
+        let record_result = record_input_entries(
             self,
             &turn_context,
             &turn_context.capture_current_model_info(),

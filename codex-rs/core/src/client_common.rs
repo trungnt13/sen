@@ -182,19 +182,12 @@ pub(crate) enum ChargePosting {
     PostedTurnExhausted,
 }
 
-/// Carries the hook price and the response producer's billing state.
-#[derive(Debug, Default)]
-pub(crate) struct SamplingCharge {
-    pub(crate) hooks: codex_hooks::ModelRequestHookOutcome,
-    pub(crate) posting: ChargePosting,
-}
-
-/// Core consumes a terminal event and its hook output together. Other readers
-/// of the public response stream still see the provider's unmodified event.
+/// Core consumes a terminal event and its accounting status together. Other
+/// readers of the public response stream see the provider's unmodified event.
 #[derive(Debug)]
 pub(crate) struct SamplingEvent {
     pub(crate) event: Result<ResponseEvent>,
-    pub(crate) hook_output: SamplingCharge,
+    pub(crate) posting: ChargePosting,
 }
 
 pub(crate) enum SamplingOutput {
@@ -236,12 +229,11 @@ pub(crate) fn sampling_output(event: &ResponseEvent) -> SamplingOutput {
     }
 }
 
-/// The provider's usage and the hook's contribution describe the same
-/// response. Keeping them separate preserves the provider's original numbers.
+/// Provider usage with the producer's accounting status.
 #[derive(Debug)]
 pub(crate) struct SamplingUsage {
     pub(crate) provider: Option<codex_protocol::protocol::TokenUsage>,
-    pub(crate) charge: SamplingCharge,
+    pub(crate) posting: ChargePosting,
 }
 
 #[cfg(test)]
@@ -249,7 +241,7 @@ impl From<codex_protocol::protocol::TokenUsage> for SamplingUsage {
     fn from(provider: codex_protocol::protocol::TokenUsage) -> Self {
         Self {
             provider: Some(provider),
-            charge: Default::default(),
+            posting: ChargePosting::Unposted,
         }
     }
 }
@@ -258,12 +250,11 @@ impl From<Result<ResponseEvent>> for SamplingEvent {
     fn from(event: Result<ResponseEvent>) -> Self {
         Self {
             event,
-            hook_output: Default::default(),
+            posting: ChargePosting::Unposted,
         }
     }
 }
 
-/// A sampling consumer receives the hook outcome with the provider event it settles.
 pub(crate) struct SamplingStream {
     pub(crate) upstream_request_id: Option<String>,
     pub(crate) routing_affinity: Option<codex_http_client::ChatGptRoutingAffinity>,
@@ -316,7 +307,7 @@ impl Drop for SamplingStream {
     }
 }
 
-/// Response events for low-level client requests that do not run sampling hooks.
+/// Provider response events without turn-level accounting.
 pub struct ResponseStream(pub(crate) SamplingStream);
 
 impl Stream for ResponseStream {

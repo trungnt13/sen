@@ -3,24 +3,19 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::function_tool::FunctionCallError;
-use crate::mcp_tool_call::CompletedMcpToolCall;
 use crate::mcp_tool_call::handle_mcp_tool_call;
 use crate::original_image_detail::can_request_original_image_detail;
 use crate::session::session::Session;
 use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::McpToolOutput;
 use crate::tools::context::ToolCallSource;
-use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::flat_tool_name;
-use crate::tools::hook_names::HookToolName;
 use crate::tools::lifecycle::notify_tool_start;
 use crate::tools::registry::CoreToolRuntime;
-use crate::tools::registry::PostToolUsePayload;
-use crate::tools::registry::PreToolUsePayload;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::ToolTelemetryTags;
 use codex_extension_api::McpToolContext;
@@ -38,11 +33,8 @@ use codex_tools::mcp_tool_to_responses_api_tool;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_string::take_bytes_at_char_boundary;
 use futures::future::BoxFuture;
-use serde_json::Map;
 use serde_json::Value;
 
-const LEGACY_MCP_TOOL_NAME_PREFIX: &str = "mcp__";
-const MCP_TOOL_NAME_DELIMITER: &str = "__";
 const MAX_AGENT_PLUGIN_MCP_NAMESPACE_DESCRIPTION_BYTES: usize = 1_000;
 const MAX_MCP_NAMESPACE_DESCRIPTION_BYTES: usize = 512 * 1024;
 
@@ -141,34 +133,6 @@ impl McpHandler {
 
     pub(crate) fn model_spec_bytes(&self) -> Result<usize, serde_json::Error> {
         serde_json::to_vec(&self.definition.spec).map(|spec| spec.len())
-    }
-
-    fn hook_tool_name(&self) -> HookToolName {
-        Self::hook_tool_name_for(self.tool_info())
-    }
-
-    pub(crate) fn hook_tool_name_for(tool_info: &ToolInfo) -> HookToolName {
-        let name = tool_info.canonical_tool_name();
-        HookToolName::new(ensure_mcp_prefix(&join_tool_name(&name)))
-    }
-}
-
-fn join_tool_name(tool_name: &ToolName) -> String {
-    match tool_name.namespace.as_deref() {
-        Some(namespace) => {
-            let namespace = namespace.trim_end_matches('_');
-            let name = tool_name.name.trim_start_matches('_');
-            format!("{namespace}{MCP_TOOL_NAME_DELIMITER}{name}")
-        }
-        None => tool_name.name.clone(),
-    }
-}
-
-fn ensure_mcp_prefix(name: &str) -> String {
-    if name.starts_with(LEGACY_MCP_TOOL_NAME_PREFIX) {
-        name.to_string()
-    } else {
-        format!("{LEGACY_MCP_TOOL_NAME_PREFIX}{name}")
     }
 }
 
@@ -303,12 +267,12 @@ impl McpHandler {
                 .as_ref()
                 .and_then(|meta| meta.0.get("asm/interruptibleWait"))
                 == Some(&Value::Bool(true));
-        let (reason, wait_input) = if owned_wait {
+        let reason = if owned_wait {
             let args: Value = serde_json::from_str(&payload)
                 .map_err(|error| FunctionCallError::RespondToModel(error.to_string()))?;
-            (Some(super::tui_wait::reason(&args)?), args)
+            Some(super::tui_wait::reason(&args)?)
         } else {
-            (None, Value::Null)
+            None
         };
         let observation_cancel = if reason.is_some() {
             cancellation_token.child_token()
@@ -336,7 +300,6 @@ impl McpHandler {
             originating_call,
             &self.definition.tool_info,
             prepared_mcp_call,
-            self.hook_tool_name(),
             tool_name,
             &source,
             payload,
@@ -361,7 +324,7 @@ impl McpHandler {
             .await
             {
                 Some(Ok(mut result)) => {
-                    for content in &mut result.result.content {
+                    for content in &mut result.content {
                         if let Some(text) = content
                             .get("text")
                             .and_then(Value::as_str)
@@ -379,17 +342,16 @@ impl McpHandler {
                     Ok(result)
                 }
                 Some(Err(error)) => Err(error),
-                None if !cancellation_token.is_cancelled() => Ok(CompletedMcpToolCall {
-                    result: codex_protocol::mcp::CallToolResult {
+                None if !cancellation_token.is_cancelled() => {
+                    Ok(codex_protocol::mcp::CallToolResult {
                         content: vec![
                             serde_json::json!({"type": "text", "text": super::tui_wait::interrupted(reason, &wait_tool).to_string()}),
                         ],
                         structured_content: None,
                         is_error: Some(false),
                         meta: None,
-                    },
-                    tool_input: wait_input,
-                }),
+                    })
+                }
                 None => {
                     return Err(FunctionCallError::RespondToModel(
                         "wait_threads cancelled".to_string(),
@@ -400,8 +362,8 @@ impl McpHandler {
             result.await
         };
 
-        let (result, tool_input) = match result {
-            Ok(CompletedMcpToolCall { result, tool_input }) => (result, tool_input),
+        let result = match result {
+            Ok(result) => result,
             Err(FunctionCallError::RespondToModel(message)) => {
                 return Ok(boxed_tool_output(AbortedToolOutput { message }));
             }
@@ -409,7 +371,6 @@ impl McpHandler {
         };
         Ok(boxed_tool_output(McpToolOutput {
             result,
-            tool_input,
             result_metadata_capture_allowed,
             result_capture,
             wall_time: started.elapsed(),
@@ -422,21 +383,6 @@ impl McpHandler {
 }
 
 impl CoreToolRuntime for McpHandler {
-    fn environments_for_input(
-        &self,
-        invocation: &ToolInvocation,
-    ) -> Result<ToolEnvironments, FunctionCallError> {
-        let server = self.tool_info().server_name();
-        Ok(ToolEnvironments::Mcp {
-            server: Some(server.to_owned()),
-            owner: invocation
-                .step_context
-                .mcp
-                .server_environment_id(self.tool_info().server_key())
-                .map(str::to_owned),
-        })
-    }
-
     fn immutable_spec(&self) -> Option<&Arc<ToolSpec>> {
         Some(&self.definition.spec)
     }
@@ -499,59 +445,6 @@ impl CoreToolRuntime for McpHandler {
         }
         tags
     }
-
-    fn pre_tool_use_payload(&self, invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
-        let ToolPayload::Function { arguments } = &invocation.payload else {
-            return None;
-        };
-
-        Some(PreToolUsePayload {
-            tool_name: self.hook_tool_name(),
-            tool_input: mcp_hook_tool_input(arguments),
-        })
-    }
-
-    fn with_updated_hook_input(
-        &self,
-        invocation: &ToolInvocation,
-        updated_input: Value,
-    ) -> Result<ToolPayload, FunctionCallError> {
-        Ok(match &invocation.payload {
-            ToolPayload::Function { .. } => ToolPayload::Function {
-                arguments: serde_json::to_string(&updated_input).map_err(|err| {
-                    FunctionCallError::RespondToModel(format!(
-                        "failed to serialize rewritten MCP arguments: {err}"
-                    ))
-                })?,
-            },
-            payload => {
-                return Err(FunctionCallError::RespondToModel(format!(
-                    "tool {} does not support hook input rewriting for payload {payload:?}",
-                    self.tool_name()
-                )));
-            }
-        })
-    }
-    fn post_tool_use_payload(
-        &self,
-        invocation: &ToolInvocation,
-        result: &dyn crate::tools::context::ToolOutput,
-    ) -> Option<PostToolUsePayload> {
-        let ToolPayload::Function { .. } = &invocation.payload else {
-            return None;
-        };
-
-        let tool_response =
-            result.post_tool_use_response(&invocation.call_id, &invocation.payload)?;
-        Some(PostToolUsePayload {
-            tool_cwd: result.post_tool_use_cwd(),
-            tool_name: self.hook_tool_name(),
-            tool_use_id: invocation.call_id.to_string(),
-            parent_tool_use_id: None,
-            tool_input: result.post_tool_use_input(&invocation.payload)?,
-            tool_response,
-        })
-    }
 }
 
 fn create_tool_spec(
@@ -597,14 +490,6 @@ fn effective_namespace_description(tool_info: &ToolInfo, agent_plugin: bool) -> 
     } else {
         description
     })
-}
-
-fn mcp_hook_tool_input(raw_arguments: &str) -> Value {
-    if raw_arguments.trim().is_empty() {
-        return Value::Object(Map::new());
-    }
-
-    serde_json::from_str(raw_arguments).unwrap_or_else(|_| Value::String(raw_arguments.to_string()))
 }
 
 fn build_mcp_search_text(info: &ToolInfo, agent_plugin: bool) -> String {
@@ -666,9 +551,6 @@ mod tests {
     use crate::session::step_context::StepContext;
     use crate::session::tests::make_session_and_context;
     use crate::tools::context::ToolCallSource;
-    use crate::tools::hook_names::HookToolName;
-    use crate::tools::registry::PostToolUsePayload;
-    use crate::tools::registry::PreToolUsePayload;
     use crate::turn_diff_tracker::TurnDiffTracker;
     use codex_features::Feature;
     use pretty_assertions::assert_eq;
@@ -677,114 +559,7 @@ mod tests {
     use tokio::sync::Mutex;
 
     #[tokio::test]
-    async fn mcp_pre_tool_use_payload_uses_prefixed_tool_name_and_raw_args() {
-        let payload = ToolPayload::Function {
-            arguments: json!({
-                "entities": [{
-                    "name": "Ada",
-                    "entityType": "person"
-                }]
-            })
-            .to_string(),
-        };
-        let (session, turn) = make_session_and_context().await;
-        let turn = Arc::new(turn);
-        let handler = McpHandler::new(tool_info("memory", "memory", "create_entities"))
-            .expect("MCP tool spec should build");
-        assert_eq!(
-            handler.pre_tool_use_payload(&ToolInvocation {
-                session: session.into(),
-                step_context: StepContext::for_test(Arc::clone(&turn)),
-                turn,
-                cancellation_token: tokio_util::sync::CancellationToken::new(),
-                tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
-                call_id: "call-mcp-pre".into(),
-                tool_name: codex_tools::ToolName::namespaced("memory", "create_entities"),
-                source: ToolCallSource::Direct,
-                payload,
-                native_call: None,
-                environments: Default::default(),
-            }),
-            Some(PreToolUsePayload {
-                tool_name: HookToolName::new("mcp__memory__create_entities"),
-                tool_input: json!({
-                    "entities": [{
-                        "name": "Ada",
-                        "entityType": "person"
-                    }]
-                }),
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn mcp_pre_tool_use_payload_keeps_builtin_like_tool_names_namespaced() {
-        let payload = ToolPayload::Function {
-            arguments: json!({ "message": "hello" }).to_string(),
-        };
-        let (session, turn) = make_session_and_context().await;
-        let turn = Arc::new(turn);
-        let handler = McpHandler::new(tool_info("foo", "mcp__foo", "exec_command"))
-            .expect("MCP tool spec should build");
-
-        assert_eq!(
-            handler.pre_tool_use_payload(&ToolInvocation {
-                session: session.into(),
-                step_context: StepContext::for_test(Arc::clone(&turn)),
-                turn,
-                cancellation_token: tokio_util::sync::CancellationToken::new(),
-                tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
-                call_id: "call-mcp-pre-builtin-like".into(),
-                tool_name: codex_tools::ToolName::namespaced("mcp__foo", "exec_command"),
-                source: ToolCallSource::Direct,
-                payload,
-                native_call: None,
-                environments: Default::default(),
-            }),
-            Some(PreToolUsePayload {
-                tool_name: HookToolName::new("mcp__foo__exec_command"),
-                tool_input: json!({ "message": "hello" }),
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn mcp_updated_input_rewrites_builtin_like_tool_names_as_mcp() {
-        let payload = ToolPayload::Function {
-            arguments: json!({ "message": "hello" }).to_string(),
-        };
-        let (session, turn) = make_session_and_context().await;
-        let turn = Arc::new(turn);
-        let handler = McpHandler::new(tool_info("foo", "mcp__foo", "exec_command"))
-            .expect("MCP tool spec should build");
-
-        let payload = handler
-            .with_updated_hook_input(
-                &ToolInvocation {
-                    session: session.into(),
-                    step_context: StepContext::for_test(Arc::clone(&turn)),
-                    turn,
-                    cancellation_token: tokio_util::sync::CancellationToken::new(),
-                    tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
-                    call_id: "call-mcp-rewrite-builtin-like".into(),
-                    tool_name: codex_tools::ToolName::namespaced("mcp__foo", "exec_command"),
-                    source: ToolCallSource::Direct,
-                    payload,
-                    native_call: None,
-                    environments: Default::default(),
-                },
-                json!({ "message": "rewritten" }),
-            )
-            .expect("MCP rewrite should succeed");
-
-        let ToolPayload::Function { arguments } = payload else {
-            panic!("builtin-like MCP tool should stay function-shaped");
-        };
-        assert_eq!(arguments, json!({ "message": "rewritten" }).to_string());
-    }
-
-    #[tokio::test]
-    async fn mcp_post_tool_use_payload_uses_prefixed_tool_name_args_and_result() {
+    async fn mcp_result_metadata_reaches_owning_code_mode_cell() {
         let payload = ToolPayload::Function {
             arguments: json!({ "path": "/tmp/notes.txt" }).to_string(),
         };
@@ -798,11 +573,6 @@ mod tests {
                 is_error: None,
                 meta: None,
             },
-            tool_input: json!({
-                "path": {
-                    "file_id": "file_123"
-                }
-            }),
             result_metadata_capture_allowed: false,
             result_capture: Default::default(),
             wall_time: Duration::from_millis(42),
@@ -837,28 +607,6 @@ mod tests {
             native_call: None,
             environments: Default::default(),
         };
-        assert_eq!(
-            handler.post_tool_use_payload(&invocation, &output),
-            Some(PostToolUsePayload {
-                tool_cwd: None,
-                tool_name: HookToolName::new("mcp__filesystem__read_file"),
-                tool_use_id: "call-mcp-post".to_string(),
-                parent_tool_use_id: None,
-                tool_input: json!({
-                    "path": {
-                        "file_id": "file_123"
-                    }
-                }),
-                tool_response: json!({
-                    "content": [{
-                        "type": "text",
-                        "text": "notes"
-                    }],
-                    "structuredContent": { "bytes": 5 }
-                }),
-            })
-        );
-
         // Nested MCP result metadata still reaches the owning Code Mode cell.
         let cell_id = codex_code_mode::CellId::new("mcp-cell".to_string());
         recorder.start_cell(&cell_id, "exec-mcp-post");
@@ -871,7 +619,6 @@ mod tests {
         output.result.meta = Some(json!({ "provider/custom": { "items": [1, null] } }));
         output.result_metadata_capture_allowed = true;
         recorder.record_tool_call(
-            &invocation.session,
             &crate::tools::router::ToolCall {
                 tool_name: invocation.tool_name.clone(),
                 call_id: invocation.call_id.clone(),

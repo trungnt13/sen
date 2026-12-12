@@ -1729,16 +1729,6 @@ impl CodexThread {
             .managed_inference_allowlist_active()
     }
 
-    /// List the thread's current hook declarations, including its selected, ready environments.
-    pub fn list_hooks(&self) -> codex_hooks::HookListOutcome {
-        let environments = self.session.services.turn_environments.snapshot_now();
-        let sources = crate::hook_environment_executor::environment_hook_sources(
-            &environments,
-            /*target_environments*/ &[],
-        );
-        self.session.hooks().list_with_environment_hooks(sources)
-    }
-
     /// Rebuilds the MCP projection on the next regular turn, after turn start and before
     /// tools are bound. Repeated requests coalesce without starting a background refresh.
     pub fn reproject_mcp_on_next_turn(&self) {

@@ -11,18 +11,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::host::AgentTurnAdmission;
 use crate::agent::host::AgentTurnAdmissionRequest;
-use crate::hook_environment_executor::with_environment_hooks;
-use crate::hook_runtime::record_pending_input;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn::record_delivered_additional_context;
+use crate::session::turn::record_input_entries;
+use crate::session::turn::record_pending_input;
 use crate::session::turn::recordable_inputs;
-use crate::session::turn::run_hooks_and_record_input_entries;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::state::TurnState;
-use codex_protocol::protocol::HookEventName;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_thread_store::PersistContext;
 use tokio::sync::Mutex;
@@ -100,7 +98,7 @@ impl Session {
             .await;
         let model_info = context.capture_current_model_info();
         if abort_reason != Some(&TurnAbortReason::Interrupted) {
-            run_hooks_and_record_input_entries(
+            record_input_entries(
                 self,
                 context,
                 &model_info,
@@ -114,7 +112,7 @@ impl Session {
 
         let mut input_error = None;
         if input.is_empty() {
-            run_hooks_and_record_input_entries(
+            record_input_entries(
                 self,
                 context,
                 &model_info,
@@ -134,23 +132,6 @@ impl Session {
             initial_context.as_deref(),
         ) {
             let (item, additional_context) = item?;
-            // The user must resubmit a prompt that still needs a submit hook.
-            if matches!(item.as_ref(), TurnInput::UserInput { .. })
-                && with_environment_hooks(
-                    self,
-                    context,
-                    &context.initial_environments.refresh_readiness(),
-                )
-                .execution_mode_for_event(HookEventName::UserPromptSubmit)
-                .is_some()
-            {
-                if let TurnInput::UserInput { metadata, .. } = item.as_ref()
-                    && let Some(uuid) = metadata.realtime_handoff_id
-                {
-                    self.reject_realtime_handoff(uuid).await;
-                }
-                continue;
-            }
             if let Some(additional_context) = additional_context {
                 record_delivered_additional_context(self, context, &model_info, additional_context)
                     .await;
@@ -160,7 +141,6 @@ impl Session {
                 context,
                 &model_info,
                 item.into_owned(),
-                Vec::new(),
                 PersistContext::Standard,
             )
             .await

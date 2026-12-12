@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use codex_analytics::CompactionTrigger;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
 use codex_history::ResponseItemEnvelope;
@@ -25,10 +24,6 @@ use crate::compact_remote_v2::media_range;
 use crate::context_manager::ContextManager;
 use crate::context_manager::rejected_audio::retain_referenced_audio_transcripts;
 use crate::context_manager::sampled_through;
-use crate::hook_runtime::PostCompactHookOutcome;
-use crate::hook_runtime::PreCompactHookOutcome;
-use crate::hook_runtime::run_post_compact_hooks;
-use crate::hook_runtime::run_pre_compact_hooks;
 use crate::session::CompactedHistoryInstallation;
 use crate::session::FileAudioDurations;
 use crate::session::session::Session;
@@ -269,9 +264,7 @@ impl AudioTrim {
         sess: &Arc<Session>,
         step: &StepContext,
         history: &ContextManager,
-        ran_pre_compact: &mut bool,
     ) -> CodexResult<bool> {
-        let turn = &step.turn;
         if !sess.allows_auto_compaction() {
             return Err(CodexErr::new(CodexErrorDetails::InvalidAudioInput {
                 message:
@@ -280,25 +273,9 @@ impl AudioTrim {
                 kind: AudioInputErrorKind::CombinedTooLarge,
             }));
         }
-        if !*ran_pre_compact {
-            if let PreCompactHookOutcome::Stopped =
-                run_pre_compact_hooks(sess, turn, CompactionTrigger::Auto).await
-            {
-                return Err(CodexErr::TurnAborted);
-            }
-            *ran_pre_compact = true;
-        }
         let mut items = history.annotated_items().to_vec();
         apply_edits(&mut items, self.edits);
-        if !install_checkpoint(sess, step, history, items).await {
-            return Ok(false);
-        }
-        if let PostCompactHookOutcome::Stopped =
-            run_post_compact_hooks(sess, turn, CompactionTrigger::Auto).await
-        {
-            return Err(CodexErr::TurnAborted);
-        }
-        Ok(true)
+        Ok(install_checkpoint(sess, step, history, items).await)
     }
 }
 

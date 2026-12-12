@@ -67,7 +67,6 @@ pub(crate) struct NetworkApprovalSpec {
     pub trigger: GuardianNetworkAccessTrigger,
     /// Preserve the typed identity independently of Guardian's display-name payload.
     pub tool_name: ToolName,
-    pub command: String,
     pub environment_id: String,
     pub permission_profile: PermissionProfile,
     pub network_policy: Option<EnvironmentNetworkPolicy>,
@@ -292,7 +291,6 @@ struct ActiveNetworkApprovalCall {
     root_turn_id: Option<String>,
     trigger: GuardianNetworkAccessTrigger,
     tool_name: ToolName,
-    command: String,
     environment_id: String,
     permission_profile: PermissionProfile,
     environments: TurnEnvironmentSnapshot,
@@ -881,14 +879,7 @@ impl NetworkApprovalService {
             protocol,
         };
         let guardian_approval_id = Self::approval_id_for_key(&key);
-        let hook_run_id_suffix = owner_call.as_ref().map_or_else(
-            || guardian_approval_id.clone(),
-            |call| format!("{guardian_approval_id}#{}", call.registration_id),
-        );
         let prompt_command = vec!["network-access".to_string(), target.clone()];
-        let command = owner_call
-            .as_ref()
-            .map_or_else(|| prompt_command.join(" "), |call| call.command.clone());
         let cwd = if let Some(cwd) = owner_call
             .as_ref()
             .and_then(|owner_call| owner_call.trigger.cwd.to_abs_path().ok())
@@ -922,8 +913,6 @@ impl NetworkApprovalService {
             protocol,
             port: key.port,
             trigger: owner_call.as_ref().map(|call| call.trigger.clone()),
-            hook_command: command,
-            hook_run_id: hook_run_id_suffix,
             command: prompt_command,
             cwd,
         };
@@ -1210,7 +1199,6 @@ pub(crate) async fn begin_network_approval(
         network,
         trigger,
         tool_name,
-        command,
         environment_id,
         permission_profile,
         network_policy,
@@ -1260,7 +1248,6 @@ pub(crate) async fn begin_network_approval(
             root_turn_id: turn.turn_metadata_state.root_turn_id(),
             trigger,
             tool_name,
-            command,
             environment_id,
             permission_profile,
             environments: environments.clone(),

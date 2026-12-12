@@ -185,13 +185,13 @@ async fn read_tool_reads_memory_file() {
         .expect("read should succeed");
 
     assert_eq!(
-        output.post_tool_use_response("call-1", &payload),
-        Some(json!({
+        output.code_mode_result(&payload).into_json(),
+        json!({
             "path": "MEMORY.md",
             "content": "second needle line\n",
             "start_line_number": 2,
             "truncated": true
-        }))
+        })
     );
 }
 
@@ -304,8 +304,8 @@ async fn search_tool_accepts_multiple_queries() {
         .expect("search should succeed");
 
     assert_eq!(
-        output.post_tool_use_response("call-1", &payload),
-        Some(json!({
+        output.code_mode_result(&payload).into_json(),
+        json!({
             "queries": ["alpha", "needle"],
             "match_mode": {
                 "type": "any"
@@ -336,7 +336,7 @@ async fn search_tool_accepts_multiple_queries() {
             ],
             "next_cursor": null,
             "truncated": false
-        }))
+        })
     );
 }
 
@@ -382,8 +382,8 @@ async fn search_tool_accepts_windowed_all_match_mode() {
         .expect("search should succeed");
 
     assert_eq!(
-        output.post_tool_use_response("call-1", &payload),
-        Some(json!({
+        output.code_mode_result(&payload).into_json(),
+        json!({
             "queries": ["alpha", "needle"],
             "match_mode": {
                 "type": "all_within_lines",
@@ -401,7 +401,7 @@ async fn search_tool_accepts_windowed_all_match_mode() {
             ],
             "next_cursor": null,
             "truncated": false
-        }))
+        })
     );
 }
 

@@ -1,8 +1,5 @@
 //! Multi-turn Astra scenarios snapshot the model-visible request history of shipped features.
 
-#[path = "scenarios_bundled_app_hooks.rs"]
-mod bundled_app_hooks;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn executor_discovery_v2_refreshes_inventory_and_reuses_it_across_turns() -> anyhow::Result<()>
 {
@@ -629,59 +626,6 @@ async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
         &requests,
         &ContextSnapshotOptions::default().rewrite_known_segments(),
     ));
-    Ok(())
-}
-
-#[tokio::test]
-async fn hook_failure_blocks_completion_until_recovery() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = start_mock_server().await;
-    let responses = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_assistant_message("draft", "initial draft"),
-                ev_completed("resp-1"),
-            ]),
-            sse(vec![
-                ev_assistant_message("final", "reviewed draft"),
-                ev_completed("resp-2"),
-            ]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_pre_build_hook(|home| {
-            super::hooks::write_stop_hook(home, &["failed check"], Some("block"))
-                .expect("write failing stop hook");
-        })
-        .with_config(core_test_support::hooks::trust_discovered_hooks)
-        // Command hooks execute on the host and need a host-native working directory.
-        .build(&server)
-        .await?;
-    test.submit_turn("write a draft").await?;
-    let requests = responses.requests();
-    assert_eq!(requests.len(), 2);
-    let mut bodies = requests
-        .iter()
-        .map(core_test_support::responses::ResponsesRequest::body_json)
-        .collect::<Vec<_>>();
-    for body in &mut bodies {
-        // Normalize the hook run's temporary path before snapshot truncation and hashing.
-        body["input"] = serde_json::from_str(&body["input"].to_string().replace(
-            test.codex_home_path().to_string_lossy().as_ref(),
-            "<CODEX_HOME>",
-        ))?;
-    }
-    let entries = bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(
-        "hook_failure_blocks_completion_until_recovery",
-        context_snapshot::format_context_snapshot(
-            "A Stop hook fails once with onFailure:block; completion resumes only after a subsequent hook run succeeds.",
-            &entries,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 

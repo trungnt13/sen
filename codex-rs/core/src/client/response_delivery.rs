@@ -5,10 +5,7 @@ use crate::client_common::ResponseEvent;
 use crate::client_common::SamplingEvent;
 use crate::client_common::SamplingOutput;
 use crate::client_common::sampling_output;
-use crate::hook_runtime::sampling::SamplingAttempt;
 use codex_api::ApiError;
-use codex_hooks::ModelRequestHookEvent;
-use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result;
 use std::sync::Arc;
@@ -20,7 +17,6 @@ const MAX_BUFFERED_EVENTS: usize = 65_535;
 
 #[derive(Default)]
 pub(super) struct ResponseDelivery {
-    attempt: Option<SamplingAttempt>,
     held: Vec<ResponseEvent>,
     wait_for_output: bool,
     pub(super) settlement_started: Arc<AtomicBool>,
@@ -32,7 +28,6 @@ pub(super) struct ResponseDelivery {
 
 impl ResponseDelivery {
     pub(super) fn new(
-        attempt: &mut Option<SamplingAttempt>,
         settlement: Option<(
             Arc<crate::session::session::Session>,
             Arc<crate::session::turn_context::TurnContext>,
@@ -40,7 +35,6 @@ impl ResponseDelivery {
         wait_for_output: bool,
     ) -> Self {
         Self {
-            attempt: attempt.take(),
             held: Vec::new(),
             wait_for_output,
             settlement_started: Default::default(),
@@ -74,56 +68,23 @@ impl ResponseDelivery {
         event: Result<ResponseEvent>,
         tx: &mpsc::Sender<SamplingEvent>,
     ) -> bool {
-        let passthrough =
-            self.attempt.is_none() && self.settlement.is_none() && !self.wait_for_output;
-        if passthrough {
-            return tx.send(event.into()).await.is_ok();
-        }
-        let report = match &event {
-            Ok(ResponseEvent::Completed {
-                response_id,
-                token_usage,
-                ..
-            }) => ModelRequestHookEvent::completed(response_id, token_usage.as_ref()),
-            Err(error) => ModelRequestHookEvent::failed(error),
-            Ok(item) if self.holds(item) => {
-                if let Ok(item) = event {
-                    self.held.push(item);
-                }
+        let terminal = match event {
+            Ok(ResponseEvent::Completed { .. }) | Err(_) => event.into(),
+            Ok(item) if self.holds(&item) => {
+                self.held.push(item);
                 return true;
             }
             Ok(item) => {
-                if self.wait_for_output && matches!(sampling_output(item), SamplingOutput::Accepted)
+                if self.wait_for_output
+                    && matches!(sampling_output(&item), SamplingOutput::Accepted)
                 {
                     self.wait_for_output = false;
                     if !self.release_held(tx).await {
                         return false;
                     }
                 }
-                return tx.send(event.into()).await.is_ok();
+                return tx.send(Ok(item).into()).await.is_ok();
             }
-        };
-        let hooks = self.attempt.as_mut().and_then(|attempt| {
-            let owner = attempt.owner_cancellation.clone();
-            attempt.start_post_hooks(report).map(|hooks| (owner, hooks))
-        });
-        let hook_output = if let Some((owner, hooks)) = hooks {
-            tokio::select! {
-                biased;
-                () = tx.closed() => return false,
-                () = owner.cancelled() => return false,
-                output = hooks => output,
-            }
-        } else {
-            Default::default()
-        };
-        self.attempt = None;
-        let terminal = SamplingEvent {
-            event,
-            hook_output: crate::client_common::SamplingCharge {
-                hooks: hook_output,
-                ..Default::default()
-            },
         };
         let released = self.release(terminal, tx).await;
         match released {
@@ -137,19 +98,15 @@ impl ResponseDelivery {
         mut terminal: SamplingEvent,
         tx: &mpsc::Sender<SamplingEvent>,
     ) -> Result<bool> {
-        if self.settlement.is_some()
-            && matches!(terminal.event, Ok(ResponseEvent::Completed { .. }))
-        {
-            self.settlement_started.store(true, Ordering::Release);
-        }
         if let Some((session, turn)) = &self.settlement
             && let Ok(ResponseEvent::Completed { token_usage, .. }) = &terminal.event
         {
-            let mut usage = crate::client_common::SamplingUsage {
+            self.settlement_started.store(true, Ordering::Release);
+            let usage = crate::client_common::SamplingUsage {
                 provider: token_usage.clone(),
-                charge: std::mem::take(&mut terminal.hook_output),
+                posting: ChargePosting::Unposted,
             };
-            usage.charge.posting = match session
+            terminal.posting = match session
                 .record_rollout_budget_usage(&turn.sub_id, &usage)
                 .await
             {
@@ -161,7 +118,6 @@ impl ResponseDelivery {
                 }
                 Err(error) => return Err(error),
             };
-            terminal.hook_output = usage.charge;
         }
         if terminal.event.is_ok() && !self.release_held(tx).await {
             return Ok(false);
@@ -176,22 +132,5 @@ impl ResponseDelivery {
             }
         }
         true
-    }
-
-    pub(super) async fn finish_eof(&mut self, tx: &mpsc::Sender<SamplingEvent>) {
-        let Some(mut attempt) = self.attempt.take() else {
-            return;
-        };
-        let owner = attempt.owner_cancellation.clone();
-        if let Some(hooks) = attempt.start_post_hooks(ModelRequestHookEvent::failed(
-            &CodexErr::Stream("stream closed before response.completed".into()),
-        )) {
-            tokio::select! {
-                biased;
-                () = tx.closed() => {}
-                () = owner.cancelled() => {}
-                _ = hooks => {}
-            }
-        }
     }
 }

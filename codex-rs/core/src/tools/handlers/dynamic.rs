@@ -288,13 +288,6 @@ impl ToolOutput for DynamicToolOutput {
         }
     }
 
-    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<Value> {
-        match self {
-            Self::ContentItems(_) => None,
-            Self::StructuredContent(value) => Some(value.clone()),
-        }
-    }
-
     fn code_mode_result(&self, payload: &ToolPayload) -> CodeModeToolResult {
         match self {
             Self::ContentItems(output) => output.code_mode_result(payload),

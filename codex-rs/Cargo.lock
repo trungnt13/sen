@@ -1432,7 +1432,6 @@ dependencies = [
  "codex-goal-extension",
  "codex-history-notes-extension",
  "codex-home",
- "codex-hooks",
  "codex-http-client",
  "codex-image-generation-extension",
  "codex-login",
@@ -3024,7 +3023,6 @@ name = "codex-hooks"
 version = "0.179.1-alpha.1.1"
 dependencies = [
  "anyhow",
- "async-channel",
  "chrono",
  "codex-config",
  "codex-plugin",
@@ -3040,7 +3038,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -5064,7 +5061,6 @@ dependencies = [
  "codex-features",
  "codex-guardian-context",
  "codex-home",
- "codex-hooks",
  "codex-http-client",
  "codex-login",
  "codex-model-provider-info",

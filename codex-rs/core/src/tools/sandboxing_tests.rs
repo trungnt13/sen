@@ -1,6 +1,5 @@
 use super::*;
 use crate::sandboxing::SandboxPermissions;
-use crate::tools::hook_names::HookToolName;
 use codex_network_proxy::ManagedNetworkSandboxContext;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
@@ -15,43 +14,7 @@ use codex_sandboxing::SandboxType;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
-use serde_json::json;
 use std::collections::HashMap;
-
-#[test]
-fn bash_permission_request_payload_omits_missing_description() {
-    assert_eq!(
-        PermissionRequestPayload::bash(
-            "echo hi".to_string(),
-            /*description*/ None,
-            PathUri::parse("file:///repo-B").unwrap()
-        ),
-        PermissionRequestPayload {
-            tool_name: HookToolName::bash(),
-            tool_cwd: Some(PathUri::parse("file:///repo-B").unwrap()),
-            tool_input: json!({ "command": "echo hi" }),
-        }
-    );
-}
-
-#[test]
-fn bash_permission_request_payload_includes_description_when_present() {
-    assert_eq!(
-        PermissionRequestPayload::bash(
-            "echo hi".to_string(),
-            Some("network-access example.com".to_string()),
-            PathUri::parse("file:///repo-B").unwrap(),
-        ),
-        PermissionRequestPayload {
-            tool_name: HookToolName::bash(),
-            tool_cwd: Some(PathUri::parse("file:///repo-B").unwrap()),
-            tool_input: json!({
-                "command": "echo hi",
-                "description": "network-access example.com",
-            }),
-        }
-    );
-}
 
 #[test]
 fn external_sandbox_skips_exec_approval_on_request() {

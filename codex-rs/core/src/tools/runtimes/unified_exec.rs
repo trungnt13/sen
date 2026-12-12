@@ -218,7 +218,6 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 justification: prepared.justification.clone(),
                 tty: Some(prepared.tty),
             },
-            command: prepared.hook_command.clone(),
             environment_id: prepared.turn_environment.selection.environment_id.clone(),
             permission_profile: prepared.turn_environment.permission_profile().clone(),
             network_policy: prepared.turn_environment.config().network_policy.clone(),
@@ -334,11 +333,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                     .remote_policy_decider(launch.proxy.allow_local_binding)
                     .is_some()
                 {
-                    let timeout = ctx
-                        .session
-                        .hooks()
-                        .max_permission_request_timeout()
-                        .saturating_add(GUARDIAN_REVIEW_TIMEOUT)
+                    let timeout = GUARDIAN_REVIEW_TIMEOUT
                         .saturating_add(REMOTE_NETWORK_POLICY_DECISION_MARGIN);
                     launch.policy_decision_timeout_ms =
                         Some(u64::try_from(timeout.as_millis()).map_err(|_| {
@@ -457,17 +452,16 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         // Restore the executor's PATH directories inside the shell so nested commands can
         // still find bundled tools even if login startup clears the inherited PATH.
         // `base_command` already carries the requested login mode; keep it if setup is unavailable.
-        // `hook_command` is the raw script the helper needs to prepend setup inside that same shell.
+        // `raw_command` is the raw script the helper needs to prepend setup inside that same shell.
         let mut command = base_command.to_vec();
         if ctx.session.enabled(Feature::LoginShellPackagePath)
             && prepared.resolved.shell.is_posix_login()
             && !explicit_env_overrides.contains_key("PATH")
             && let Ok(info) = prepared.turn_environment.environment().info().await
-            && let Some(command_with_path_prepends) =
-                prepared.resolved.shell.derive_exec_args_with_path_prepends(
-                    &prepared.hook_command,
-                    &info.prepend_path_dirs,
-                )
+            && let Some(command_with_path_prepends) = prepared
+                .resolved
+                .shell
+                .derive_exec_args_with_path_prepends(&prepared.raw_command, &info.prepend_path_dirs)
         {
             command = command_with_path_prepends;
         }
@@ -861,7 +855,7 @@ mod tests {
                     use_login_shell: false,
                 },
             },
-            hook_command: "echo hi".to_string(),
+            raw_command: "echo hi".to_string(),
             turn_environment: test_turn_environment(cwd.clone().into()),
             cwd: cwd.into(),
             permissions: EffectiveAdditionalPermissions {

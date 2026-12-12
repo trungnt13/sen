@@ -225,7 +225,7 @@ fn serialize_function_output_caps_read_resource_payload() {
         FunctionToolOutput::from_text(expected, Some(true)).to_response_item("read", &args)
     );
     assert_eq!(
-        output.post_tool_use_response("read", &args),
-        Some(Value::String(serialized))
+        output.code_mode_result(&args),
+        CodeModeToolResult::Json(Value::String(serialized))
     );
 }

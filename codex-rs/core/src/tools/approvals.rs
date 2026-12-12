@@ -1,5 +1,5 @@
 //! Central approval policy-stage execution and reviewer routing.
-//! Managed human checkpoints cannot be satisfied by hooks, automated review, or reusable approvals.
+//! Managed human checkpoints cannot be satisfied by automated review or reusable approvals.
 
 use crate::command_canonicalization::canonicalize_command_for_approval;
 use crate::exec_policy::prompt_is_rejected_by_policy;
@@ -9,23 +9,19 @@ use crate::guardian::GuardianReviewOptions;
 use crate::guardian::decide_approval;
 use crate::guardian::new_guardian_review_id;
 use crate::guardian::spawn_approval_decision;
-use crate::hook_runtime::run_permission_request_hooks;
 use crate::mcp_tool_call::request_mcp_tool_user_approval;
 use crate::sandboxing::SandboxPermissions;
 use crate::session::NetworkApprovalTurn;
 use crate::session::command_approval::CommandApproval;
 use crate::session::session::Session;
-use crate::tools::hook_names::HookToolName;
 use crate::tools::runtimes::apply_patch::ApplyPatchApprovalKey;
 use crate::tools::runtimes::unified_exec::UnifiedExecApprovalKey;
 use crate::tools::sandboxing::ApprovalRequestReasons;
 use crate::tools::sandboxing::ExecApprovalRequirement;
-use crate::tools::sandboxing::PermissionRequestPayload;
 use crate::tools::sandboxing::ToolError;
 use crate::tools::sandboxing::with_cached_approval;
 use codex_analytics::GuardianApprovalRequestSource;
 use codex_config::types::AppToolApproval;
-use codex_hooks::PermissionRequestDecision;
 use codex_otel::ToolDecisionSource;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::approvals::ExecApprovalKind;
@@ -84,8 +80,6 @@ pub(crate) enum ApprovalAction {
         id: String,
         environment_id: String,
         command: Vec<String>,
-        #[serde(skip_serializing)]
-        hook_command: String,
         cwd: PathUri,
         sandbox_permissions: SandboxPermissions,
         additional_permissions: Option<AdditionalPermissionProfile>,
@@ -132,8 +126,6 @@ pub(crate) enum ApprovalAction {
         tool_title: Option<String>,
         tool_description: Option<String>,
         annotations: Option<crate::guardian::GuardianMcpAnnotations>,
-        #[serde(skip_serializing)]
-        hook_tool_name: HookToolName,
         approval_policy: AskForApproval,
         reviewer: ApprovalsReviewer,
         approval_mode: AppToolApproval,
@@ -151,10 +143,6 @@ pub(crate) enum ApprovalAction {
         protocol: NetworkApprovalProtocol,
         port: u16,
         trigger: Option<GuardianNetworkAccessTrigger>,
-        #[serde(skip_serializing)]
-        hook_command: String,
-        #[serde(skip_serializing)]
-        hook_run_id: String,
         command: Vec<String>,
         cwd: AbsolutePathBuf,
     },
@@ -175,113 +163,6 @@ pub(crate) enum ApprovalCacheKey {
 }
 
 impl ApprovalAction {
-    fn hook_environment_id(&self) -> &str {
-        match self {
-            Self::ExecCommand { environment_id, .. }
-            | Self::WriteStdin { environment_id, .. }
-            | Self::ApplyPatch { environment_id, .. }
-            | Self::McpToolCall { environment_id, .. }
-            | Self::NetworkAccess { environment_id, .. }
-            | Self::RequestPermissions { environment_id, .. } => environment_id,
-        }
-    }
-
-    pub(crate) fn permission_request_payload(&self) -> PermissionRequestPayload {
-        let mut payload = match self {
-            Self::ExecCommand {
-                hook_command,
-                justification,
-                cwd,
-                ..
-            } => PermissionRequestPayload::bash(
-                hook_command.clone(),
-                justification.clone(),
-                cwd.clone(),
-            ),
-            Self::WriteStdin {
-                id,
-                approval_id,
-                environment_id,
-                process_id,
-                original_command: _,
-                input,
-                cwd,
-                tty,
-                sandbox_permissions,
-                additional_permissions,
-                additional_permissions_preapproved: _,
-            } => PermissionRequestPayload {
-                tool_name: HookToolName::new("write_stdin"),
-                tool_cwd: Some(cwd.clone()),
-                tool_input: serde_json::json!({
-                    "session_id": process_id,
-                    "chars": input,
-                    "parent_call_id": id,
-                    "approval_id": approval_id,
-                    "environment_id": environment_id,
-                    "cwd": cwd,
-                    "tty": tty,
-                    "sandbox_permissions": sandbox_permissions,
-                    "additional_permissions": additional_permissions,
-                }),
-            },
-            Self::ApplyPatch { patch, .. } => PermissionRequestPayload {
-                tool_name: HookToolName::apply_patch(),
-                tool_cwd: None,
-                tool_input: serde_json::json!({ "command": patch }),
-            },
-            Self::McpToolCall {
-                hook_tool_name,
-                arguments,
-                ..
-            } => PermissionRequestPayload {
-                tool_name: hook_tool_name.clone(),
-                tool_cwd: None,
-                tool_input: arguments
-                    .clone()
-                    .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new())),
-            },
-            Self::NetworkAccess {
-                hook_command,
-                target,
-                cwd,
-                trigger,
-                ..
-            } => PermissionRequestPayload::bash(
-                hook_command.clone(),
-                Some(format!("network-access {target}")),
-                trigger.as_ref().map_or_else(
-                    || PathUri::from_abs_path(cwd),
-                    |trigger| trigger.cwd.clone(),
-                ),
-            ),
-            Self::RequestPermissions {
-                reason,
-                permissions,
-                ..
-            } => PermissionRequestPayload {
-                tool_name: HookToolName::new("request_permissions"),
-                tool_cwd: None,
-                tool_input: serde_json::json!({
-                    "reason": reason,
-                    "permissions": permissions,
-                }),
-            },
-        };
-        // Command hooks run on the host. Keep remote paths in the action's
-        // original tool input, but never use them as the hook's top-level cwd.
-        if matches!(
-            self,
-            Self::ExecCommand { environment_id, .. }
-                | Self::WriteStdin { environment_id, .. }
-                | Self::NetworkAccess { environment_id, .. }
-                if environment_id != codex_exec_server::LOCAL_ENVIRONMENT_ID
-        ) {
-            payload.tool_cwd = None;
-        }
-        payload
-    }
-
     pub(crate) fn cache_keys(&self) -> Vec<ApprovalCacheKey> {
         match self {
             Self::ExecCommand {
@@ -459,7 +340,6 @@ impl ApprovalAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApprovalResolutionSource {
-    Hook,
     Guardian,
     User,
 }
@@ -502,7 +382,6 @@ impl ApprovalResolution {
                 network_policy_amendment,
             } if network_policy_amendment.action == NetworkPolicyRuleAction::Deny => {
                 let rejection = match source {
-                    ApprovalResolutionSource::Hook => "rejected by configuration",
                     ApprovalResolutionSource::Guardian => {
                         "automatic approval review denied the action"
                     }
@@ -593,40 +472,9 @@ impl Session {
         }
         let is_mcp_tool_call = matches!(action, ApprovalAction::McpToolCall { .. });
         let is_network_approval = matches!(action, ApprovalAction::NetworkAccess { .. });
-        let permission_request_run_id = match action {
-            ApprovalAction::NetworkAccess { hook_run_id, .. } => hook_run_id.clone(),
-            _ if ctx.retry_reason.is_some() => format!("{}:retry", ctx.call_id),
-            _ => ctx.call_id.clone(),
-        };
-
-        // Hook denials always win. Managed checkpoints require a person even
-        // when a hook allows the action or the session uses automatic review.
-        let mut resolution = match run_permission_request_hooks(
-            self,
-            &ctx.review_context,
-            &permission_request_run_id,
-            action.permission_request_payload(),
-            action.hook_environment_id(),
-        )
-        .await
-        {
-            Some(PermissionRequestDecision::Allow) if !ctx.requires_human_approval() => {
-                ApprovalResolution {
-                    decision: ReviewDecision::Approved,
-                    source: ApprovalResolutionSource::Hook,
-                    cancellation_reason: None,
-                }
-            }
-            Some(PermissionRequestDecision::Deny { message }) => ApprovalResolution {
-                decision: ReviewDecision::denied(message),
-                source: ApprovalResolutionSource::Hook,
-                cancellation_reason: None,
-            },
-            Some(PermissionRequestDecision::Allow) | None => {
-                self.request_reviewer_approval(action, ctx, user_prompt)
-                    .await
-            }
-        };
+        let mut resolution = self
+            .request_reviewer_approval(action, ctx, user_prompt)
+            .await;
         if resolution.decision == ReviewDecision::Approved {
             if let Err(ToolError::Rejected(reason)) = self.check_approval_requirement(ctx).await {
                 resolution.decision = ReviewDecision::denied(reason);
@@ -993,7 +841,6 @@ impl Session {
 
 fn record_resolution(ctx: &ApprovalContext, resolution: &ApprovalResolution) {
     let source = match resolution.source {
-        ApprovalResolutionSource::Hook => ToolDecisionSource::Config,
         ApprovalResolutionSource::Guardian => ToolDecisionSource::AutomatedReviewer,
         ApprovalResolutionSource::User => ToolDecisionSource::User,
     };

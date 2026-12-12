@@ -2,7 +2,6 @@ use super::*;
 use crate::model_catalog::ModelCatalog;
 use codex_config::ConfigPathContext;
 use codex_core::config::permission_profile_catalog;
-use codex_hooks::HookListEntryHandler;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
@@ -64,45 +63,6 @@ fn skills_to_info(
                 scope: skill.scope.into(),
                 enabled,
                 plugin_id: skill.plugin_id.clone(),
-            }
-        })
-        .collect()
-}
-
-fn hooks_to_info(hooks: &[codex_hooks::HookListEntry]) -> Vec<HookMetadata> {
-    hooks
-        .iter()
-        .filter(|hook| !hook.builtin)
-        .map(|hook| {
-            let handler = match &hook.handler {
-                HookListEntryHandler::Command { command, r#async } => {
-                    HookHandlerMetadata::Command {
-                        command: command.clone(),
-                        r#async: *r#async,
-                    }
-                }
-                HookListEntryHandler::McpTool { server, tool } => HookHandlerMetadata::McpTool {
-                    server: server.clone(),
-                    tool: tool.clone(),
-                },
-            };
-            HookMetadata {
-                key: hook.key.clone(),
-                event_name: hook.event_name.into(),
-                handler,
-                matcher: hook.matcher.clone(),
-                timeout_sec: hook.timeout_sec,
-                status_message: hook.status_message.clone(),
-                additional_context_limit: hook.additional_context_limit,
-                source_path: hook.source_path.clone(),
-                source: hook.source.into(),
-                plugin_id: hook.plugin_id.clone(),
-                environment_id: hook.environment_id.clone(),
-                display_order: hook.display_order,
-                enabled: hook.enabled,
-                is_managed: hook.is_managed,
-                current_hash: hook.current_hash.clone(),
-                trust_status: hook.trust_status.into(),
             }
         })
         .collect()
@@ -655,7 +615,7 @@ impl CatalogRequestProcessor {
         Ok(SkillsExtraRootsSetResponse {})
     }
 
-    /// Resolve a loaded thread's hook inventory, or inspect configuration for each requested cwd.
+    /// Validate the requested thread or directories, but expose no configurable hooks.
     async fn hooks_list_response(
         &self,
         params: HooksListParams,
@@ -673,12 +633,11 @@ impl CatalogRequestProcessor {
                 .await
                 .map_err(|_| invalid_request(format!("thread not found: {thread_id}")))?;
             let cwd = thread.config_snapshot().await.cwd().to_path_buf();
-            let hooks = thread.list_hooks();
             return Ok(HooksListResponse {
                 data: vec![codex_app_server_protocol::HooksListEntry {
                     cwd,
-                    hooks: hooks_to_info(&hooks.hooks),
-                    warnings: hooks.warnings,
+                    hooks: Vec::new(),
+                    warnings: Vec::new(),
                     errors: Vec::new(),
                 }],
             });
@@ -690,10 +649,9 @@ impl CatalogRequestProcessor {
             cwds
         };
 
-        let plugins_manager = self.thread_manager.plugins_manager();
         let mut data = Vec::new();
         for cwd in cwds {
-            let config = match self
+            let errors = match self
                 .config_manager
                 .load_for_cwd(
                     /*request_overrides*/ None,
@@ -702,48 +660,17 @@ impl CatalogRequestProcessor {
                 )
                 .await
             {
-                Ok(config) => config,
-                Err(err) => {
-                    let error_path = cwd.clone();
-                    data.push(codex_app_server_protocol::HooksListEntry {
-                        cwd,
-                        hooks: Vec::new(),
-                        warnings: Vec::new(),
-                        errors: vec![codex_app_server_protocol::HookErrorInfo {
-                            path: error_path,
-                            message: err.to_string(),
-                        }],
-                    });
-                    continue;
-                }
+                Ok(_) => Vec::new(),
+                Err(err) => vec![codex_app_server_protocol::HookErrorInfo {
+                    path: cwd.clone(),
+                    message: err.to_string(),
+                }],
             };
-            let hooks_enabled = config.features.enabled(Feature::CodexHooks);
-            let plugin_hooks = if hooks_enabled && config.features.enabled(Feature::Plugins) {
-                let plugins_input = config.plugins_config_input();
-                let plugin_outcome = plugins_manager.plugins_for_config(&plugins_input).await;
-                codex_core_plugins::PluginHookLoadOutcome {
-                    hook_sources: plugin_outcome.effective_plugin_hook_sources(),
-                    hook_load_warnings: plugin_outcome.effective_plugin_hook_warnings(),
-                }
-            } else {
-                codex_core_plugins::PluginHookLoadOutcome::default()
-            };
-            let hooks_config = codex_hooks::HooksConfig {
-                feature_enabled: hooks_enabled,
-                bypass_hook_trust: config.bypass_hook_trust,
-                config_layer_stack: Some(config.config_layer_stack),
-                plugin_hook_sources: plugin_hooks.hook_sources,
-                plugin_hook_load_warnings: plugin_hooks.hook_load_warnings,
-                ..Default::default()
-            };
-            let hooks = tokio::task::spawn_blocking(move || codex_hooks::list_hooks(hooks_config))
-                .await
-                .map_err(|err| internal_error(format!("hook discovery task failed: {err}")))?;
             data.push(codex_app_server_protocol::HooksListEntry {
                 cwd,
-                hooks: hooks_to_info(&hooks.hooks),
-                warnings: hooks.warnings,
-                errors: Vec::new(),
+                hooks: Vec::new(),
+                warnings: Vec::new(),
+                errors,
             });
         }
         Ok(HooksListResponse { data })

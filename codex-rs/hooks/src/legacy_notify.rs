@@ -7,10 +7,8 @@ use codex_protocol::ThreadId;
 use serde::Serialize;
 use tokio::process::Command;
 
-use crate::Hook;
 use crate::HookEvent;
 use crate::HookPayload;
-use crate::HookResult;
 use crate::registry::command_from_argv;
 
 /// Legacy notify payload appended as the final argv argument for backward compatibility.
@@ -130,32 +128,23 @@ fn notify_commands(
     Some((prepare(argv, legacy_notify_json(payload).ok()?)?, None))
 }
 
-// TODO: Remove this hook and its environment plumbing when legacy `notify` support is removed.
-pub(crate) fn notify_hook(argv: Vec<String>, environment: Arc<Vec<(OsString, OsString)>>) -> Hook {
-    let argv = Arc::new(argv);
-    Hook {
-        name: "legacy_notify".to_string(),
-        func: Arc::new(move |payload: &HookPayload| {
-            let argv = Arc::clone(&argv);
-            let environment = Arc::clone(&environment);
-            Box::pin(async move {
-                let Some((mut command, previous)) = notify_commands(&argv, &environment, payload)
-                else {
-                    return HookResult::Success;
-                };
-                if let Err(err) = command.spawn() {
-                    return HookResult::FailedContinue(err.into());
-                }
-                // Launch both children before returning so a one-shot CLI can exit.
-                // The saved notifier may run before the helper signals cleanup.
-                if let Some(mut previous) = previous
-                    && let Err(err) = previous.spawn()
-                {
-                    return HookResult::FailedContinue(err.into());
-                }
-                HookResult::Success
-            })
-        }),
+pub struct LegacyNotify {
+    pub(crate) argv: Vec<String>,
+    pub(crate) environment: Arc<Vec<(OsString, OsString)>>,
+}
+
+impl LegacyNotify {
+    pub fn send(&self, payload: &HookPayload) -> std::io::Result<()> {
+        let Some((mut command, previous)) = notify_commands(&self.argv, &self.environment, payload)
+        else {
+            return Ok(());
+        };
+        // Launch both children before returning so a one-shot CLI can exit.
+        command.spawn()?;
+        if let Some(mut previous) = previous {
+            previous.spawn()?;
+        }
+        Ok(())
     }
 }
 

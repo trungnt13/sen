@@ -20,7 +20,6 @@ use crate::tools::handlers::shell_spec::REQUEST_PERMISSIONS_TOOL_NAME;
 use crate::tools::handlers::shell_spec::create_request_permissions_tool;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
-use crate::tools::registry::with_updated_function_input;
 use crate::tools::sandboxing::ApprovalAction;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
@@ -164,23 +163,6 @@ impl CoreToolRuntime for RequestPermissionsHandler {
         function_tool_environment(invocation, |args: RequestPermissionsEnvironmentArgs| {
             args.environment_id
         })
-    }
-
-    fn with_updated_hook_input(
-        &self,
-        invocation: &ToolInvocation,
-        mut updated_input: Value,
-    ) -> Result<ToolPayload, FunctionCallError> {
-        // The public permission tool accepts either spelling of this selector.
-        if let Some(args) = updated_input.as_object_mut()
-            && let Some(alias) = args.remove("environmentId")
-            && args.insert("environment_id".to_string(), alias).is_some()
-        {
-            return Err(FunctionCallError::RespondToModel(
-                "duplicate field `environment_id`".to_string(),
-            ));
-        }
-        with_updated_function_input(invocation, updated_input)
     }
 }
 

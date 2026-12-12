@@ -191,7 +191,6 @@ async fn accepted_native_realtime_origin_cannot_switch_voice_sessions() {
                     ..Default::default()
                 },
             },
-            Vec::new(),
             PersistContext::SteeredUserInput,
         )
         .await

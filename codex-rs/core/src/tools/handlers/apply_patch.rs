@@ -11,9 +11,6 @@ use crate::apply_patch;
 use crate::apply_patch::convert_apply_patch_to_protocol;
 use crate::environment_selection::ResolveEnvError;
 use crate::function_tool::FunctionCallError;
-use crate::hook_runtime::PreToolUseContextPolicy;
-use crate::hook_runtime::PreToolUseHookResult;
-use crate::hook_runtime::run_pre_tool_use_hooks;
 use crate::safety::PatchPolicyMatcher;
 use crate::safety::PatchSandboxRoute;
 use crate::session::session::Session;
@@ -31,12 +28,8 @@ use crate::tools::events::ToolEventCtx;
 use crate::tools::handlers::apply_granted_turn_permissions;
 use crate::tools::handlers::apply_patch_spec::create_apply_patch_freeform_tool;
 use crate::tools::handlers::selected_executor;
-use crate::tools::handlers::updated_hook_command;
-use crate::tools::hook_names::HookToolName;
 use crate::tools::orchestrator::ToolOrchestrator;
 use crate::tools::registry::CoreToolRuntime;
-use crate::tools::registry::PostToolUsePayload;
-use crate::tools::registry::PreToolUsePayload;
 use crate::tools::registry::ToolArgumentDiffConsumer;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::runtimes::apply_patch::ApplyPatchRequest;
@@ -49,7 +42,6 @@ use codex_apply_patch::ApplyPatchArgs;
 use codex_apply_patch::ApplyPatchFileChange;
 use codex_apply_patch::Hunk;
 use codex_apply_patch::StreamingPatchParser;
-use codex_async_utils::OrCancelExt;
 use codex_features::Feature;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::FileSystemPermissions;
@@ -278,14 +270,6 @@ fn write_permissions_for_paths(
     })
 }
 
-/// Extracts the raw patch text used as the command-shaped hook input for apply_patch.
-fn apply_patch_payload_command(payload: &ToolPayload) -> Option<String> {
-    match payload {
-        ToolPayload::Custom { input } => Some(input.clone()),
-        _ => None,
-    }
-}
-
 impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
     fn tool_name(&self) -> ToolName {
         ToolName::plain("apply_patch")
@@ -369,68 +353,6 @@ impl CoreToolRuntime for ApplyPatchHandler {
     fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> {
         Some(Box::<ApplyPatchArgumentDiffConsumer>::default())
     }
-
-    fn pre_tool_use_payload(&self, invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
-        apply_patch_payload_command(&invocation.payload).map(|command| PreToolUsePayload {
-            tool_name: HookToolName::apply_patch(),
-            tool_input: serde_json::json!({ "command": command }),
-        })
-    }
-
-    fn with_updated_hook_input(
-        &self,
-        invocation: &ToolInvocation,
-        updated_input: serde_json::Value,
-    ) -> Result<ToolPayload, FunctionCallError> {
-        let patch = updated_hook_command(&updated_input)?;
-        let args = codex_apply_patch::parse_patch(patch).map_err(|err| {
-            FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
-        })?;
-        if let Some(id) = args.environment_id.as_deref()
-            && Some(id) != invocation.environments.single_id()
-        {
-            return Err(FunctionCallError::RespondToModel(
-                "PreToolUse hook cannot change the tool environment".to_string(),
-            ));
-        }
-        Ok(match &invocation.payload {
-            ToolPayload::Custom { .. } => ToolPayload::Custom {
-                input: patch.to_string(),
-            },
-            payload => payload.clone(),
-        })
-    }
-
-    fn post_tool_use_payload(
-        &self,
-        invocation: &ToolInvocation,
-        result: &dyn crate::tools::context::ToolOutput,
-    ) -> Option<PostToolUsePayload> {
-        let tool_response =
-            result.post_tool_use_response(&invocation.call_id, &invocation.payload)?;
-        Some(PostToolUsePayload {
-            tool_cwd: result.post_tool_use_cwd(),
-            tool_name: HookToolName::apply_patch(),
-            tool_use_id: invocation.call_id.to_string(),
-            parent_tool_use_id: None,
-            tool_input: serde_json::json!({
-                "command": apply_patch_payload_command(&invocation.payload)?,
-            }),
-            tool_response,
-        })
-    }
-}
-
-pub(crate) struct InterceptedApplyPatch {
-    pub(crate) content: String,
-    pub(crate) patch: String,
-    pub(crate) cwd: PathUri,
-    pub(crate) hook_use_id: String,
-}
-
-pub(crate) struct PreparedInterceptedPatch {
-    pub(crate) request: ApplyPatchRequest,
-    hook_use_id: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -444,28 +366,22 @@ pub(crate) async fn intercept_apply_patch(
     tracker: Option<&SharedTurnDiffTracker>,
     call_id: &str,
     tool_name: &str,
-) -> Result<Option<InterceptedApplyPatch>, FunctionCallError> {
-    let mut tool_ctx = ToolCtx {
+) -> Result<Option<String>, FunctionCallError> {
+    let tool_ctx = ToolCtx {
         session,
         step_context,
         cancellation_token,
         call_id: call_id.to_string(),
         tool_name: ToolName::plain(tool_name),
     };
-    let Some(prepared) = prepare_intercepted_patch(
-        command,
-        cwd,
-        turn_environment,
-        &mut tool_ctx,
-        PreToolUseContextPolicy::Publish,
-    )
-    .await
-    .map_err(|error| match error {
-        FunctionCallError::RespondToModel(message) => {
-            FunctionCallError::FailedBeforeExecution(message)
-        }
-        error => error,
-    })?
+    let Some(prepared) = prepare_intercepted_patch(command, cwd, turn_environment, &tool_ctx)
+        .await
+        .map_err(|error| match error {
+            FunctionCallError::RespondToModel(message) => {
+                FunctionCallError::FailedBeforeExecution(message)
+            }
+            error => error,
+        })?
     else {
         return Ok(None);
     };
@@ -474,28 +390,22 @@ pub(crate) async fn intercept_apply_patch(
             "tool call cancelled".to_string(),
         ));
     }
-    let request = prepared.request;
-    let content = execute_prepared_patch(&request, tracker, tool_ctx).await?;
-    Ok(Some(InterceptedApplyPatch {
-        content,
-        patch: request.action.patch,
-        cwd: request.action.cwd,
-        hook_use_id: prepared.hook_use_id,
-    }))
+    execute_prepared_patch(&prepared, tracker, tool_ctx)
+        .await
+        .map(Some)
 }
 
 fn patch_verification_error(error: impl std::fmt::Display) -> FunctionCallError {
     FunctionCallError::RespondToModel(format!("apply_patch verification failed: {error}"))
 }
 
-pub(crate) async fn prepare_intercepted_patch(
+async fn prepare_intercepted_patch(
     command: &[String],
     cwd: &PathUri,
     turn_environment: &TurnEnvironment,
-    tool_ctx: &mut ToolCtx,
-    context_policy: PreToolUseContextPolicy,
-) -> Result<Option<PreparedInterceptedPatch>, FunctionCallError> {
-    let (mut args, workdir) = match codex_apply_patch::maybe_parse_apply_patch(command, cwd) {
+    tool_ctx: &ToolCtx,
+) -> Result<Option<ApplyPatchRequest>, FunctionCallError> {
+    let (args, workdir) = match codex_apply_patch::maybe_parse_apply_patch(command, cwd) {
         codex_apply_patch::MaybeApplyPatch::Body { args, workdir } => (args, workdir),
         codex_apply_patch::MaybeApplyPatch::ImplicitInvocation => {
             return Err(patch_verification_error(
@@ -530,65 +440,12 @@ pub(crate) async fn prepare_intercepted_patch(
         codex_apply_patch::checked_patch_cwd(cwd, workdir.as_deref(), fs.as_ref(), Some(&sandbox))
             .await
             .map_err(patch_verification_error)?;
-    let hook_use_id = uuid::Uuid::now_v7().to_string();
-    let tool_cwd = Some(patch_cwd.clone());
-    let target_environments = [turn_environment.selection.environment_id.as_str()];
-    // The outer command already passed Bash hooks. Interception performs only this patch.
-    let pre_outcome = run_pre_tool_use_hooks(
-        &tool_ctx.session,
-        &tool_ctx.step_context,
-        &hook_use_id,
-        Some(&tool_ctx.call_id),
-        &PreToolUsePayload {
-            tool_name: HookToolName::apply_patch(),
-            tool_input: serde_json::json!({ "command": args.patch }),
-        },
-        tool_cwd,
-        &target_environments,
-        context_policy,
-    )
-    .or_cancel(&tool_ctx.cancellation_token)
-    .await
-    .map_err(|_| FunctionCallError::Blocked("tool call cancelled".to_string()))?;
-    match pre_outcome {
-        PreToolUseHookResult::Blocked(reason) => {
-            return Err(FunctionCallError::Blocked(reason));
-        }
-        PreToolUseHookResult::Continue {
-            updated_input: None,
-        } => {}
-        PreToolUseHookResult::Continue {
-            updated_input: Some(input),
-        } => {
-            let updated_patch = updated_hook_command(&input)?;
-            let updated_args =
-                codex_apply_patch::parse_patch(updated_patch).map_err(patch_verification_error)?;
-            if updated_args
-                .environment_id
-                .as_ref()
-                .is_some_and(|environment_id| {
-                    environment_id != &turn_environment.selection.environment_id
-                })
-            {
-                return Err(FunctionCallError::RespondToModel(
-                    "PreToolUse hook cannot change the tool environment".to_string(),
-                ));
-            }
-            if updated_patch != args.patch {
-                Arc::make_mut(&mut tool_ctx.step_context).mark_hook_input_rewritten();
-            }
-            args = updated_args;
-        }
-    }
     args.check_patch_parents(&patch_cwd, &physical_cwd, fs.as_ref(), Some(&sandbox))
         .await
         .map_err(patch_verification_error)?;
-    let request =
-        prepare_parsed_patch(args, &patch_cwd, turn_environment, &tool_ctx.step_context).await?;
-    Ok(Some(PreparedInterceptedPatch {
-        request,
-        hook_use_id,
-    }))
+    prepare_parsed_patch(args, &patch_cwd, turn_environment, &tool_ctx.step_context)
+        .await
+        .map(Some)
 }
 
 pub(crate) async fn prepare_patch_request(

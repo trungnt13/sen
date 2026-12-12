@@ -70,7 +70,6 @@ enum ResourceOperation {
     Read,
 }
 
-// Hooks and execution must choose the same server from this step's binding.
 fn resolve_resource_server<'a>(
     step: &'a StepContext,
     server: &str,
@@ -121,20 +120,14 @@ fn resource_environments(
     };
     // Only an aggregate list has no owning server. A named but unknown server is an error.
     let Some(server) = server else {
-        return Ok(ToolEnvironments::Mcp {
-            server: None,
-            owner: None,
-        });
+        return Ok(ToolEnvironments::All);
     };
     let step = &invocation.step_context;
     let server_key = resolve_resource_server(step, &server, environment_id.as_deref())?;
-    let environment_id = step.mcp.server_environment_id(server_key).ok_or_else(|| {
+    step.mcp.server_environment_id(server_key).ok_or_else(|| {
         FunctionCallError::RespondToModel(format!("unknown MCP server '{server}'"))
     })?;
-    Ok(ToolEnvironments::Mcp {
-        server: Some(server),
-        owner: Some(environment_id.to_owned()),
-    })
+    Ok(ToolEnvironments::All)
 }
 
 fn resource_arguments(payload: &ToolPayload) -> Result<Option<Value>, FunctionCallError> {
@@ -491,10 +484,6 @@ impl ToolOutput for ResourceToolOutput {
 
     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
         self.bounded.to_response_item(call_id, payload)
-    }
-
-    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<Value> {
-        Some(Value::String(self.full.clone()))
     }
 
     fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {

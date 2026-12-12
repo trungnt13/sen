@@ -286,11 +286,6 @@ impl ToolOutput for HistoryNotesToolOutput {
         true
     }
 
-    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<Value> {
-        // Hooks must not receive model-only image attachments.
-        Some(self.result.clone())
-    }
-
     fn to_response_item(&self, call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
         ResponseInputItem::FunctionCallOutput {
             call_id: call_id.to_string(),

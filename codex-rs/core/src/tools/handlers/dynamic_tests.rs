@@ -77,7 +77,7 @@ async fn response_cancel_race_completes_once() {
 }
 
 #[test]
-fn native_reply_has_the_same_code_mode_and_hook_payload() {
+fn native_reply_preserves_the_typed_code_mode_payload() {
     let fields = json!({"threads": [{"id":"abc"}]});
     let (output, items) =
         DynamicToolOutput::from_response(DynamicToolCallResult::StructuredContent {
@@ -95,10 +95,6 @@ fn native_reply_has_the_same_code_mode_and_hook_payload() {
     }
     .code_mode_result(&payload);
     assert_eq!(output.code_mode_result(&payload), result);
-    assert_eq!(
-        output.post_tool_use_response("call-1", &payload),
-        Some(result.clone().into_json())
-    );
     assert_eq!(Box::new(output).into_code_mode_result(&payload), result);
     assert_eq!(
         items,

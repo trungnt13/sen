@@ -69,8 +69,6 @@ async fn connected_trust_cancellation_and_acceptance_control_task_creation() -> 
                     launch_thread["cwd"] = json!(cwd);
                     launch_thread["preview"] = json!("Launch-folder task");
                     launch_thread["updatedAt"] = json!(1);
-                    let mut pending_hooks = None;
-                    let mut saw_model_list = false;
                     while let Some(Ok(Message::Text(text))) = socket.next().await {
                         let JSONRPCMessage::Request(request) = serde_json::from_str(&text)? else {
                             continue;
@@ -97,16 +95,6 @@ async fn connected_trust_cancellation_and_acceptance_control_task_creation() -> 
                                 }}, "origins": {}, "layers": []})
                             }
                             "config/batchWrite" => json!({"status": "ok", "version": "1", "filePath": cwd.join("config.toml"), "overriddenMetadata": null}),
-                            "hooks/list" => json!({"data": if trust_level.is_none() && methods.lock().unwrap().iter().any(|method| method == "config/batchWrite") {
-                                vec![json!({"cwd": request.params.as_ref().unwrap()["cwds"][0], "hooks": [{
-                                    "key": "project:test", "eventName": "sessionStart", "handlerType": "command",
-                                    "command": "echo hook", "async": false, "matcher": null, "timeoutSec": 30,
-                                    "statusMessage": null, "additionalContextLimit": null,
-                                    "sourcePath": cwd.join(".codex/hooks.json"), "source": "project", "pluginId": null,
-                                    "displayOrder": 0, "enabled": false, "isManaged": false,
-                                    "currentHash": "sha256:test", "trustStatus": "untrusted"
-                                }], "warnings": [], "errors": []})]
-                            } else { vec![] }}),
                             "configRequirements/read" => json!({"requirements": null}),
                             "model/list" => json!({"data": [], "nextCursor": null}),
                             "thread/list" => {
@@ -140,18 +128,7 @@ async fn connected_trust_cancellation_and_acceptance_control_task_creation() -> 
                         let response = Message::Text(
                             json!({"id": request.id, "result": result}).to_string().into(),
                         );
-                        // Startup must request the catalog even while hooks/list is outstanding.
-                        if request.method == "hooks/list" && !saw_model_list {
-                            pending_hooks = Some(response);
-                            continue;
-                        }
                         socket.send(response).await?;
-                        if request.method == "model/list" {
-                            saw_model_list = true;
-                            if let Some(hooks) = pending_hooks.take() {
-                                socket.send(hooks).await?;
-                            }
-                        }
                     }
                     Ok(())
                 });
@@ -224,18 +201,6 @@ async fn connected_trust_cancellation_and_acceptance_control_task_creation() -> 
             terminal.write_input(input)?;
             terminal.read_output(Duration::from_millis(/*millis*/ 100))?;
         }
-        if trust_level.is_none() {
-            terminal.wait_for_screen("Hooks need review")?;
-            assert!(
-                !methods
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|method| method == "thread/start")
-            );
-            tokio::time::sleep(Duration::from_millis(/*millis*/ 200)).await;
-            terminal.write_input(b"3")?;
-        }
         terminal.wait_for_screen("Consent accepted")?;
         let output = String::from_utf8_lossy(&terminal.output);
         let records: Vec<_> = output
@@ -245,19 +210,7 @@ async fn connected_trust_cancellation_and_acceptance_control_task_creation() -> 
             .map(|(record, _)| record)
             .filter(|record| record.contains(":id=startup/"))
             .collect();
-        // Each consent step contributes one blocked/clear pair, followed by optional hook review.
-        let (trust, hooks) = records
-            .split_at_checked(2 * consent_count)
-            .expect("missing folder consent reports");
-        assert_eq!(trust, trust_pair.repeat(consent_count));
-        if trust_level.is_none() {
-            insta::assert_snapshot!(hooks.join("\n"), @r"
-            state=blocked:app=codex:kind=permission:id=startup/hooks
-            state=clear:id=startup/hooks
-            ");
-        } else {
-            assert!(hooks.is_empty());
-        }
+        assert_eq!(records, trust_pair.repeat(consent_count));
         drop(terminal);
         server.abort();
         let methods = methods.lock().unwrap();

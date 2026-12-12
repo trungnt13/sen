@@ -27,7 +27,6 @@ codex-exec-server = { workspace = true }
 codex-guardian-context = { workspace = true }
 codex-home = { workspace = true }
 codex-features = { workspace = true }
-codex-hooks = { workspace = true }
 codex-login = { workspace = true }
 codex-model-provider-info = { workspace = true }
 codex-models-manager = { workspace = true }

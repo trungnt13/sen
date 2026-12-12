@@ -165,11 +165,10 @@ impl ToolExecutor for HistoryTool {
                     };
                 let started = Instant::now();
                 let result = prepared
-                    .call(Some(arguments.clone()), meta, /*timeout*/ None)
+                    .call(Some(arguments), meta, /*timeout*/ None)
                     .await?;
                 Ok(Box::new(McpToolOutput {
                     result,
-                    tool_input: arguments,
                     result_metadata_capture_allowed: false,
                     result_capture: Default::default(),
                     wall_time: started.elapsed(),

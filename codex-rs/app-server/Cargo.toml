@@ -59,7 +59,6 @@ codex-git-attribution = { workspace = true }
 codex-message-board = { workspace = true }
 codex-git-utils = { workspace = true }
 codex-file-watcher = { workspace = true }
-codex-hooks = { workspace = true }
 codex-history-notes-extension = { workspace = true }
 codex-http-client = { workspace = true }
 codex-otel = { workspace = true }

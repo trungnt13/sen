@@ -67,7 +67,6 @@ use codex_config::NetworkDomainPermissionToml;
 use codex_config::NetworkDomainPermissionsToml;
 use codex_config::RequirementSource;
 use codex_config::Sourced;
-use codex_config::loader::project_trust_key;
 use codex_config::types::McpServerConfig;
 use codex_config::types::McpServerTransportConfig;
 use codex_config::types::ToolSuggestDisabledTool;
@@ -95,7 +94,6 @@ use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
-use codex_protocol::config_types::TrustLevel;
 use codex_protocol::exec_output::ExecToolCallOutput;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::FileSystemPermissions;
@@ -150,7 +148,6 @@ use crate::tools::registry::ToolExecutor;
 use crate::tools::router::ToolCallSource;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use codex_config::config_toml::ConfigToml;
-use codex_config::config_toml::ProjectConfig;
 use codex_config::permissions_toml::FilesystemPermissionToml;
 use codex_config::permissions_toml::FilesystemPermissionsToml;
 use codex_config::permissions_toml::NetworkToml;
@@ -323,7 +320,6 @@ impl StepContext {
             executor_hook_sources: Vec::new(),
             serving_assessment: None,
             guardian_probe: None,
-            hook_rewrote_input: false,
             extension_data: Arc::new(codex_extension_api::ExtensionData::new(turn.sub_id.clone())),
             mcp: Arc::new(codex_mcp::McpBinding::empty(mcp_config_for_test(
                 &turn.config,
@@ -1009,87 +1005,6 @@ fn user_input_texts(items: &[ResponseItem]) -> Vec<&str> {
         .collect()
 }
 
-fn write_project_hooks(dot_codex: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dot_codex)?;
-    std::fs::write(
-        dot_codex.join("hooks.json"),
-        r#"{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "echo hello from hook"
-          }
-        ]
-      }
-    ]
-  }
-}"#,
-    )
-}
-
-async fn write_project_trust_config(
-    codex_home: &Path,
-    trusted_projects: &[(&Path, TrustLevel)],
-) -> std::io::Result<()> {
-    tokio::fs::write(
-        codex_home.join(codex_config::CONFIG_TOML_FILE),
-        toml::to_string(&ConfigToml {
-            projects: Some(
-                trusted_projects
-                    .iter()
-                    .map(|(project, trust_level)| {
-                        (
-                            project_trust_key(project),
-                            ProjectConfig {
-                                trust_level: Some(*trust_level),
-                            },
-                        )
-                    })
-                    .collect::<std::collections::HashMap<_, _>>(),
-            ),
-            ..Default::default()
-        })
-        .expect("serialize config"),
-    )
-    .await
-}
-
-async fn preview_session_start_hooks(
-    config: &crate::config::Config,
-) -> std::io::Result<Vec<codex_protocol::protocol::HookRunSummary>> {
-    let thread_id = ThreadId::new();
-    let (hooks, _result_receiver) = Hooks::new(
-        HooksConfig {
-            feature_enabled: true,
-            config_layer_stack: Some(config.config_layer_stack.clone()),
-            ..HooksConfig::default()
-        },
-        thread_id,
-        Arc::new(CoreHookMcpExecutor {
-            session: Default::default(),
-            runtime: Arc::new(McpRuntime::empty(config.prefix_mcp_tool_names())),
-            thread_id,
-        }),
-    )
-    .expect("initialize hooks for session-start preview");
-
-    Ok(
-        hooks.preview_session_start(&codex_hooks::SessionStartRequest {
-            session_id: thread_id,
-            cwd: config.cwd.clone(),
-            transcript_path: None,
-            model: "gpt-5.2".to_string(),
-            permission_mode: "default".to_string(),
-            target: codex_hooks::StartHookTarget::SessionStart {
-                source: codex_hooks::SessionStartSource::Startup,
-            },
-        }),
-    )
-}
-
 pub(crate) async fn tool_registry_for_test_step(
     session: &Session,
     step_context: &StepContext,
@@ -1517,7 +1432,6 @@ async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> an
                 id: call_id.to_string(),
                 environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
                 command: Vec::new(),
-                hook_command: String::new(),
                 cwd: PathUri::from_abs_path(&std::env::temp_dir().abs()),
                 sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
                 additional_permissions: None,
@@ -1900,206 +1814,6 @@ async fn reload_user_config_layer_updates_base_and_selected_profile_layers() {
             .and_then(toml::Value::as_str),
         Some("never")
     );
-}
-
-#[test_case("startup", true; "sync and async hooks match")]
-#[test_case("resume", false; "only async hook matches")]
-#[tokio::test]
-async fn cancelled_turn_defers_only_blocking_session_start_hooks(
-    sync_matcher: &str,
-    deferred: bool,
-) -> anyhow::Result<()> {
-    let session = make_session_with_config(|config| {
-        config.bypass_hook_trust = true;
-        config.features.enable(Feature::CodexHooks).unwrap();
-        config.config_layer_stack = config
-            .config_layer_stack
-            .with_user_config(
-                &config.codex_home.join(CONFIG_TOML_FILE),
-                toml::from_str(&format!(
-                    r#"[[hooks.SessionStart]]
-matcher = "startup"
-hooks = [{{ type = "command", command = "echo async", async = true }}]
-
-[[hooks.SessionStart]]
-matcher = "{sync_matcher}"
-hooks = [{{ type = "command", command = "echo startup" }}]
-"#
-                ))
-                .unwrap(),
-            )
-            .unwrap();
-    })
-    .await?;
-    let turn = session.new_default_turn().await;
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    cancellation.cancel();
-
-    assert_eq!(
-        crate::hook_runtime::run_pending_session_start_hooks(&session, &turn, &cancellation).await,
-        deferred
-    );
-    assert_eq!(
-        session.pending_session_start_source().await.is_some(),
-        deferred
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn reload_user_config_layer_refreshes_hooks() -> anyhow::Result<()> {
-    let session = make_session_with_config(|config| {
-        config
-            .features
-            .enable(Feature::CodexHooks)
-            .expect("enable Codex hooks");
-    })
-    .await?;
-    let codex_home = session.codex_home().await;
-    std::fs::create_dir_all(&codex_home)?;
-    let config_toml_path = codex_home.join(CONFIG_TOML_FILE);
-    let user_config: codex_config::TomlValue = serde_json::from_value(serde_json::json!({
-        "hooks": {
-            "SessionStart": [{
-                "hooks": [{
-                    "type": "command",
-                    "command": "python3 /tmp/user.py",
-                }],
-            }],
-        },
-    }))?;
-
-    let request = codex_hooks::SessionStartRequest {
-        session_id: session.thread_id,
-        cwd: session.get_config().await.cwd.clone(),
-        transcript_path: None,
-        model: "gpt-5.2".to_string(),
-        permission_mode: "default".to_string(),
-        target: codex_hooks::StartHookTarget::SessionStart {
-            source: codex_hooks::SessionStartSource::Startup,
-        },
-    };
-    assert!(session.hooks().preview_session_start(&request).is_empty());
-
-    let config = session.get_config().await;
-    let hook_list = codex_hooks::list_hooks(codex_hooks::HooksConfig {
-        feature_enabled: true,
-        config_layer_stack: Some(
-            config
-                .config_layer_stack
-                .with_user_config(&config_toml_path, user_config.clone())
-                .expect("hook user config should be valid"),
-        ),
-        ..codex_hooks::HooksConfig::default()
-    });
-    assert_eq!(hook_list.hooks.len(), 1);
-    assert_eq!(
-        hook_list.hooks[0].trust_status,
-        codex_protocol::protocol::HookTrustStatus::Untrusted
-    );
-
-    let trusted_user_config: codex_config::TomlValue = serde_json::from_value(serde_json::json!({
-        "hooks": {
-            "SessionStart": [{
-                "hooks": [{
-                    "type": "command",
-                    "command": "python3 /tmp/user.py",
-                }],
-            }],
-            "state": {
-                hook_list.hooks[0].key.clone(): {
-                    "trusted_hash": hook_list.hooks[0].current_hash.clone(),
-                },
-            },
-        },
-    }))?;
-    std::fs::write(&config_toml_path, toml::to_string(&trusted_user_config)?)?;
-
-    session.reload_user_config_layer().await;
-
-    assert_eq!(session.hooks().preview_session_start(&request).len(), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn refresh_runtime_config_refreshes_hooks() -> anyhow::Result<()> {
-    let (session, _turn_context) = make_session_and_context().await;
-    {
-        let mut state = session.state.lock().await;
-        let mut config = (*state.session_configuration.original_config_do_not_use).clone();
-        config
-            .features
-            .enable(Feature::CodexHooks)
-            .expect("enable Codex hooks");
-        state.session_configuration.original_config_do_not_use = Arc::new(config);
-    }
-    let codex_home = session.codex_home().await;
-    std::fs::create_dir_all(&codex_home)?;
-    let config_toml_path = codex_home.join(CONFIG_TOML_FILE);
-    #[derive(serde::Serialize)]
-    struct NormalizedHookIdentity {
-        event_name: &'static str,
-        #[serde(flatten)]
-        group: codex_config::MatcherGroup,
-    }
-    let trusted_hash = {
-        let identity = NormalizedHookIdentity {
-            event_name: "session_start",
-            group: codex_config::MatcherGroup {
-                matcher: None,
-                hooks: vec![codex_config::HookHandlerConfig::Command {
-                    command: "python3 /tmp/user.py".to_string(),
-                    command_windows: None,
-                    timeout_sec: Some(600),
-                    r#async: false,
-                    status_message: None,
-                    on_failure: None,
-                    include_workspace_roots: false,
-                    additional_context_limit: None,
-                }],
-            },
-        };
-        let identity = codex_config::TomlValue::try_from(identity)?;
-        codex_config::version_for_toml(&identity)
-    };
-    let hook_key = format!("{}:session_start:0:0", config_toml_path.display());
-    let trusted_user_config: codex_config::TomlValue = serde_json::from_value(serde_json::json!({
-        "hooks": {
-            "SessionStart": [{
-                "hooks": [{
-                    "type": "command",
-                    "command": "python3 /tmp/user.py",
-                }],
-            }],
-            "state": {
-                hook_key: {
-                    "trusted_hash": trusted_hash,
-                },
-            },
-        },
-    }))?;
-    std::fs::write(&config_toml_path, toml::to_string(&trusted_user_config)?)?;
-
-    let request = codex_hooks::SessionStartRequest {
-        session_id: session.thread_id,
-        cwd: session.get_config().await.cwd.clone(),
-        transcript_path: None,
-        model: "gpt-5.2".to_string(),
-        permission_mode: "default".to_string(),
-        target: codex_hooks::StartHookTarget::SessionStart {
-            source: codex_hooks::SessionStartSource::Startup,
-        },
-    };
-    assert!(session.hooks().preview_session_start(&request).is_empty());
-
-    let current_config = session.get_config().await;
-    let next_config = load_latest_config_for_session(&session).await;
-    let _ = session
-        .refresh_runtime_config(current_config, next_config)
-        .await;
-
-    assert_eq!(session.hooks().preview_session_start(&request).len(), 1);
-    Ok(())
 }
 
 #[tokio::test]
@@ -6437,29 +6151,6 @@ async fn responses_metadata_uses_selected_harness_analytics_client() {
     }
 }
 
-pub(crate) async fn make_session_and_context_with_post_tool_use_hook(
-    matcher: &str,
-) -> (Session, TurnContext) {
-    let (session, mut turn) = make_session_and_context().await;
-    let hooks = session.hooks().reconfigured(HooksConfig {
-        feature_enabled: true,
-        ..HooksConfig::default()
-    });
-    session.services.hooks.store(Arc::new(hooks));
-    let TurnEnvironmentState::Ready(environment) = &mut turn.initial_environments.environments[0]
-    else {
-        panic!("primary environment should be ready");
-    };
-    environment.config_mut().environment_hooks = serde_json::from_value(json!({
-        "PostToolUse": [{
-            "matcher": matcher,
-            "hooks": [{"type": "command", "command": "echo"}]
-        }]
-    }))
-    .expect("valid PostToolUse hook");
-    (session, turn)
-}
-
 pub(crate) fn install_reviewer_scoped_skills(config: &mut Config) {
     let rules = ["review", "oracle"].map(|name| {
         let skill_dir = config.codex_home.join("skills").join(name);
@@ -6624,19 +6315,17 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     let mcp_runtime = Arc::new(codex_mcp::McpRuntime::empty(config.prefix_mcp_tool_names()));
     let executed_tool_calls =
         crate::state::ExecutedToolCalls::new(&config.features, &InitialHistory::Forked(Vec::new()));
-    let (hooks, async_hook_results) = Hooks::new(
+    let hooks = Hooks::new(
         HooksConfig {
             legacy_notify_argv: config.notify.clone(),
             ..HooksConfig::default()
         },
-        thread_id,
         Arc::new(CoreHookMcpExecutor {
             session: Default::default(),
             runtime: Arc::clone(&mcp_runtime),
             thread_id,
         }),
-    )
-    .expect("initialize test hooks");
+    );
     let services = SessionServices {
         model_id_mapping: Arc::new(SessionModelIdMapping::new(
             agent_control.session_id(),
@@ -6778,7 +6467,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         conversation: Arc::new(RealtimeConversationManager::new()),
         realtime_history: None,
         active_turn: Mutex::new(None),
-        async_hook_results,
         input_queue: super::input_queue::InputQueue::new(),
         services,
         git_enrichment_policy: GitEnrichmentPolicy::Fresh,
@@ -8427,41 +8115,9 @@ async fn shutdown_complete_does_not_append_to_thread_store_after_shutdown() {
     .expect("create thread persistence");
     session.services.thread_store = thread_store;
     session.services.live_thread = Some(live_thread);
-    let (result_sender, result_receiver) = async_channel::unbounded();
-    result_sender
-        .try_send(
-            serde_json::from_value::<codex_protocol::protocol::HookCompletedEvent>(json!({
-                "turn_id": "turn-1",
-                "run": {
-                    "id": "user_prompt_submit:0:hooks.json",
-                    "event_name": "user_prompt_submit",
-                    "handler_type": "command",
-                    "execution_mode": "async",
-                    "scope": "turn",
-                    "source_path": config.cwd.join("hooks.json"),
-                    "source": "user",
-                    "display_order": 0,
-                    "status": "completed",
-                    "status_message": null,
-                    "started_at": 0,
-                    "completed_at": 1,
-                    "duration_ms": 1,
-                    "entries": [{
-                        "kind": "context",
-                        "text": "must not be persisted during shutdown"
-                    }]
-                }
-            }))
-            .expect("valid buffered async hook result"),
-        )
-        .expect("buffer an async hook result before shutdown");
-    session.async_hook_results = result_receiver;
     let session = Arc::new(session);
 
     assert!(handlers::shutdown(&session, "sub-1".to_string()).await);
-    assert!(session.async_hook_results.is_closed());
-    assert!(session.async_hook_results.is_empty());
-    assert!(result_sender.is_closed());
 
     assert!(session.services.model_client.responses_websocket_enabled());
     session
@@ -8901,19 +8557,17 @@ where
     let mcp_runtime = Arc::new(codex_mcp::McpRuntime::empty(config.prefix_mcp_tool_names()));
     let executed_tool_calls =
         crate::state::ExecutedToolCalls::new(&config.features, &InitialHistory::Forked(Vec::new()));
-    let (hooks, async_hook_results) = Hooks::new(
+    let hooks = Hooks::new(
         HooksConfig {
             legacy_notify_argv: config.notify.clone(),
             ..HooksConfig::default()
         },
-        thread_id,
         Arc::new(CoreHookMcpExecutor {
             session: Default::default(),
             runtime: Arc::clone(&mcp_runtime),
             thread_id,
         }),
-    )
-    .expect("initialize test hooks");
+    );
     let services = SessionServices {
         model_id_mapping: Arc::new(SessionModelIdMapping::new(
             agent_control.session_id(),
@@ -9055,7 +8709,6 @@ where
         conversation: Arc::new(RealtimeConversationManager::new()),
         realtime_history: None,
         active_turn: Mutex::new(None),
-        async_hook_results,
         input_queue: super::input_queue::InputQueue::new(),
         services,
         git_enrichment_policy: GitEnrichmentPolicy::Fresh,
@@ -13163,110 +12816,6 @@ async fn unified_exec_rejects_escalated_permissions_when_policy_not_on_request()
     );
 
     pretty_assertions::assert_eq!(output, expected);
-}
-
-#[tokio::test]
-async fn session_start_hooks_only_load_from_trusted_project_layers() -> std::io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let codex_home = temp.path().join("home");
-    let project_root = temp.path().join("project");
-    let nested = project_root.join("nested");
-    let root_dot_codex = project_root.join(".codex");
-    let nested_dot_codex = nested.join(".codex");
-
-    std::fs::create_dir_all(&codex_home)?;
-    std::fs::create_dir_all(&nested_dot_codex)?;
-    std::fs::write(project_root.join(".git"), "gitdir: here")?;
-    write_project_hooks(&root_dot_codex)?;
-    write_project_hooks(&nested_dot_codex)?;
-    write_project_trust_config(&codex_home, &[(&nested, TrustLevel::Trusted)]).await?;
-
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home)
-        .fallback_cwd(Some(nested))
-        .build()
-        .await?;
-
-    let hook_list = codex_hooks::list_hooks(codex_hooks::HooksConfig {
-        feature_enabled: true,
-        config_layer_stack: Some(config.config_layer_stack.clone()),
-        ..codex_hooks::HooksConfig::default()
-    });
-    let expected_source_path = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(
-        nested_dot_codex.join("hooks.json"),
-    )?;
-    assert_eq!(
-        hook_list
-            .hooks
-            .iter()
-            .map(|hook| &hook.source_path)
-            .collect::<Vec<_>>(),
-        vec![&expected_source_path],
-    );
-    assert_eq!(
-        hook_list.hooks[0].trust_status,
-        codex_protocol::protocol::HookTrustStatus::Untrusted
-    );
-    assert!(preview_session_start_hooks(&config).await?.is_empty());
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn session_start_hooks_require_project_trust_without_config_toml() -> std::io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let project_root = temp.path().join("project");
-    let nested = project_root.join("nested");
-    let dot_codex = project_root.join(".codex");
-    std::fs::create_dir_all(&nested)?;
-    std::fs::write(project_root.join(".git"), "gitdir: here")?;
-    write_project_hooks(&dot_codex)?;
-
-    let cases = [
-        ("unknown", Vec::<(&Path, TrustLevel)>::new(), 0_usize),
-        (
-            "untrusted",
-            vec![(&project_root as &Path, TrustLevel::Untrusted)],
-            0_usize,
-        ),
-        (
-            "trusted",
-            vec![(&project_root as &Path, TrustLevel::Trusted)],
-            1_usize,
-        ),
-    ];
-
-    for (name, trust_entries, expected_hooks) in cases {
-        let codex_home = temp.path().join(format!("home_{name}"));
-        std::fs::create_dir_all(&codex_home)?;
-        write_project_trust_config(&codex_home, &trust_entries).await?;
-
-        let config = ConfigBuilder::default()
-            .codex_home(codex_home)
-            .fallback_cwd(Some(nested.clone()))
-            .build()
-            .await?;
-
-        let hook_list = codex_hooks::list_hooks(codex_hooks::HooksConfig {
-            feature_enabled: true,
-            config_layer_stack: Some(config.config_layer_stack.clone()),
-            ..codex_hooks::HooksConfig::default()
-        });
-        assert_eq!(
-            hook_list.hooks.len(),
-            expected_hooks,
-            "unexpected discovered hook count for {name}",
-        );
-        assert!(preview_session_start_hooks(&config).await?.is_empty());
-        if expected_hooks == 1 {
-            assert_eq!(
-                hook_list.hooks[0].trust_status,
-                codex_protocol::protocol::HookTrustStatus::Untrusted
-            );
-        }
-    }
-
-    Ok(())
 }
 
 #[tokio::test]

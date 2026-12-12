@@ -1,13 +1,7 @@
 use std::sync::Arc;
 
-use crate::hook_runtime::PostCompactHookOutcome;
-use crate::hook_runtime::PreCompactHookOutcome;
-use crate::hook_runtime::run_post_compact_hooks;
-use crate::hook_runtime::run_pre_compact_hooks;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use codex_analytics::CompactionTrigger;
-use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::ContextCompactionItem;
 use codex_protocol::items::TurnItem;
@@ -29,13 +23,6 @@ pub(crate) async fn run_context_reset(
         return Ok(false);
     }
     let _profile_guard = turn_context.turn_timing_state.begin_compaction();
-    let trigger = CompactionTrigger::Auto;
-    let pre_compact_outcome = run_pre_compact_hooks(sess, turn_context, trigger).await;
-    match pre_compact_outcome {
-        PreCompactHookOutcome::Continue => {}
-        PreCompactHookOutcome::Stopped => return Err(CodexErr::TurnAborted),
-    }
-
     let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     sess.emit_turn_item_started(turn_context, &compaction_item)
         .await;
@@ -50,11 +37,6 @@ pub(crate) async fn run_context_reset(
         .await;
     sess.emit_turn_item_completed(turn_context, compaction_item)
         .await;
-
-    let post_compact_outcome = run_post_compact_hooks(sess, turn_context, trigger).await;
-    if let PostCompactHookOutcome::Stopped = post_compact_outcome {
-        return Err(CodexErr::TurnAborted);
-    }
 
     Ok(true)
 }

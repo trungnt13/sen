@@ -157,21 +157,18 @@ async fn saved_notifier_and_hook_finish_while_cleanup_is_still_running() -> Resu
         r#"printf '%s\n' "$1" >> "$RECEIPT"; : > "$RECEIPT.done""#,
         "notify",
     ];
-    let hook = super::notify_hook(
-        vec![
+    let notifier = super::LegacyNotify {
+        argv: vec![
             helper.to_str().unwrap().to_owned(),
             "turn-ended".to_owned(),
             "--previous-notify".to_owned(),
             serde_json::to_string(&custom)?,
         ],
-        Arc::new(vec![("RECEIPT".into(), receipt.clone().into_os_string())]),
-    );
+        environment: Arc::new(vec![("RECEIPT".into(), receipt.clone().into_os_string())]),
+    };
     let payload = sample_hook_payload();
     // If the helper cannot start, the previous notifier must not run.
-    assert!(matches!(
-        hook.execute(&payload).await.result,
-        crate::HookResult::FailedContinue(_)
-    ));
+    assert!(notifier.send(&payload).is_err());
     std::fs::write(
         &helper,
         r#"#!/bin/sh
@@ -186,10 +183,7 @@ exit 1
     // Keep the helper alive until both dispatch and custom delivery have completed.
     // The timeout only bounds a failing test. The hold file controls ordering.
     tokio::time::timeout(Duration::from_secs(3), async {
-        assert!(matches!(
-            hook.execute(&payload).await.result,
-            crate::HookResult::Success
-        ));
+        notifier.send(&payload).expect("launch both notifiers");
         while !receipt.with_extension("helper").exists() || !receipt.with_extension("done").exists()
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
