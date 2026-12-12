@@ -2,6 +2,7 @@
 
 use super::HistoryCell;
 use super::HistoryRenderMode;
+use super::WebSearchCell;
 use std::cell::Cell;
 
 /// Identifies the render state that determines an active cell's viewport height.
@@ -109,6 +110,16 @@ impl TranscriptState {
             self.active_cell_layout.set(None);
         }
         active_cell
+    }
+
+    pub(super) fn take_active_cell_for_history(&mut self) -> Option<Box<dyn HistoryCell>> {
+        // An overlapping tool can displace the live web placeholder. Its completion
+        // will insert the actual search, so never commit a second, still-running row.
+        self.take_active_cell().filter(|cell| {
+            cell.as_any()
+                .downcast_ref::<WebSearchCell>()
+                .is_none_or(WebSearchCell::is_completed)
+        })
     }
 
     pub(super) fn record_agent_markdown(&mut self, markdown: String, source: String) {

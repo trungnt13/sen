@@ -540,7 +540,7 @@ End manual and automatic TUI recaps with dimmed `Session: <id>` after any next a
 
 ### Turn completion footer
 
-Use one dimmed logical line: `Worked for 5s • 11:05 AM • 12.4k in • 9.8k cc • 820|600 ou • 3ag • <session-id>`.
+Use one dimmed logical line with 24-hour local time: `Worked 5s • 11:05 • 12.4k in • 9.8k cc • 820|600 ou • 3ag • <session-id>`.
 
 - Preserve timing, optional runtime metrics, and narrow wrapping. Use displayed conversation ID, not turn ID.
 - Show provider-reported turn totals, including compaction. Include cached input in input and reasoning in output. Omit unknown counts; never substitute context estimates or session totals. Reuse saved usage. Paginated history may omit counts without migration.
@@ -626,7 +626,7 @@ Opt in with `[tui] click_to_quote = true` (default `false`). Use only in owned f
 
 ### Completed turn activity
 
-- In rich owned transcripts, show commentary and tools live. When the final answer starts, fold that turn's commentary, reasoning, and successful tool previews under expandable `Worked for …`. On successful completion, fold unphased legacy output except the last answer.
+- In rich owned transcripts, show commentary and tools live. When the final answer starts, fold that turn's commentary, reasoning, and successful tool previews under expandable `Worked …`. On successful completion, fold unphased legacy output except the last answer.
 - Keep user messages, notices, failures, approvals, and final answers visible. Leave interrupted turns without answers unfolded. Keep original cells for raw and full transcripts, copy sources, execution history, and model history. Preserve native scrollback.
 - Reuse disclosure controls. Index new cells once. Rebuild only for structural history changes. Cache at most 64 rendered fold layouts. Do not format hidden output.
 

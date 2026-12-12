@@ -1882,7 +1882,7 @@ fn legacy_progress_stays_visible_until_a_final_answer() {
     ]);
     view.sync_turn_details(&cells, /*enabled*/ true, /*active*/ None);
     let screen = turn_screen(&mut view, &cells);
-    assert!(screen.contains("▸ Worked for 2s"), "{screen}");
+    assert!(screen.contains("▸ Worked 2s"), "{screen}");
     assert!(screen.contains("Fixture verified") && screen.contains("Review complete"));
     assert!(!screen.contains("Intermediate progress"));
 }

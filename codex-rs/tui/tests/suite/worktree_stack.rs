@@ -124,7 +124,7 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
     )?;
     terminal.wait_for_startup()?;
     terminal.wait_for_screen("STACK_SAVED_HISTORY")?;
-    terminal.wait_for_screen("Worked for")?;
+    terminal.wait_for_screen("Worked ")?;
     terminal.wait_for_screen("Ask SEN to do anything")?;
 
     // A second rewind gesture is already buffered when the first is confirmed.
@@ -146,7 +146,7 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
     .await;
     terminal.write_input(b"\r")?;
     terminal.wait_for_screen("STACK_SAVED_HISTORY_EDITED")?;
-    terminal.wait_for_screen("Worked for")?;
+    terminal.wait_for_screen("Worked ")?;
 
     // Starting and closing a side conversation both rebuild the displayed chat widget.
     // Repeat through the real event loop, whose dev-build frames share the production stack.
