@@ -40,7 +40,7 @@ pub(super) async fn startup_list(
     launch_provider: Option<String>,
 ) -> Result<StartupModels, TypedRequestError> {
     if mode == ThreadParamsMode::Cloud {
-        // Cloud supplies the model on activation. Discover choices on picker demand.
+        // Cloud supplies the model on activation. Discover choices after activation.
         return Ok(StartupModels::default());
     }
     // Bind the list to the ID from this bootstrap, even if the default changes mid-request.
@@ -161,6 +161,49 @@ impl AppServerSession {
         )
         .await?;
         self.external_model_routes(response.as_ref().map(|response| &response.config))
+    }
+
+    pub(crate) fn persistent_available_for_new_chat(
+        &self,
+        config: &super::Config,
+        provider: &str,
+        model: Option<&str>,
+        catalog: Option<&crate::model_catalog::ModelCatalog>,
+    ) -> bool {
+        if self.thread_params_mode == ThreadParamsMode::Cloud
+            || self.catalog_override.as_deref() != config.model_catalog.as_ref()
+        {
+            return false;
+        }
+        // The session only tracks the bootstrap provider. The picker also caches
+        // models for other providers visited on this backend.
+        let (models, default_model) = if self.catalog_provider.as_deref() == Some(provider) {
+            (
+                self.available_models.as_slice(),
+                self.default_model.as_deref(),
+            )
+        } else if let Some(catalog) = catalog
+            && catalog.backend == Some(self.backend_id())
+        {
+            let models = catalog.models_for(&Some(provider.to_owned()));
+            let default = models.iter().find(|m| m.is_default).or(models.first());
+            (models, default.map(|m| m.model.as_str()))
+        } else {
+            return false;
+        };
+        let routes = if self.thread_params_mode == ThreadParamsMode::Remote
+            && let Some(catalog) = catalog.filter(|c| c.backend == Some(self.backend_id()))
+        {
+            &catalog.external_models
+        } else {
+            &config.external_models
+        };
+        crate::model_catalog::migrate_goals_for_new_chat(
+            models,
+            model.or(default_model),
+            provider,
+            routes,
+        )
     }
 
     pub(crate) fn set_available_models(&mut self, models: Vec<ModelPreset>) {

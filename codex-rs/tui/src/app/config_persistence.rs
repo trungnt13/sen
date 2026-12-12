@@ -556,6 +556,16 @@ impl App {
             .await?;
         self.apply_runtime_policy_overrides(&mut config, RuntimePolicyOverrideScope::All)?;
         self.local_settings = self.local_settings.reloaded(&config.config_layer_stack)?;
+        self.config = config;
+        self.thread_views
+            .current_mut()
+            .chat_widget
+            .sync_plugin_mentions_config(&self.config);
+        self.refresh_live_preferences();
+        Ok(())
+    }
+
+    pub(super) fn refresh_live_preferences(&mut self) {
         self.refresh_server_version_overview_notice(CODEX_CLI_VERSION);
         // Copy preferences read directly by the live widget. Other preferences have runtime
         // caches and are adopted when the widget is replaced.
@@ -579,14 +589,8 @@ impl App {
         self.chat_widget.local_settings.tui.resume_cwd = self.local_settings.tui.resume_cwd;
         self.chat_widget.local_settings.tui.status_line_provider =
             self.local_settings.tui.status_line_provider.clone();
-        self.config = config;
         self.refresh_transcript_document_links();
-        self.thread_views
-            .current_mut()
-            .chat_widget
-            .sync_plugin_mentions_config(&self.config);
         self.chat_widget.refresh_status_line();
-        Ok(())
     }
 
     pub(super) async fn refresh_in_memory_config_from_disk_best_effort(&mut self, action: &str) {
@@ -1050,8 +1054,24 @@ impl App {
         use_memories: bool,
         generate_memories: bool,
     ) -> bool {
-        let edits =
-            crate::config_update::build_memory_settings_edits(use_memories, generate_memories);
+        // An untouched toggle may have changed on the server since the menu was populated.
+        let current = &self.chat_widget.config_ref().memories;
+        let mut edits = Vec::new();
+        if use_memories != current.use_memories {
+            edits.push(crate::config_update::replace_config_value(
+                "memories.use_memories",
+                use_memories.into(),
+            ));
+        }
+        if generate_memories != current.generate_memories {
+            edits.push(crate::config_update::replace_config_value(
+                "memories.generate_memories",
+                generate_memories.into(),
+            ));
+        }
+        if edits.is_empty() {
+            return false;
+        }
 
         let write_response = match crate::config_update::write_config_batch(
             app_server.request_handle(),
@@ -1100,6 +1120,8 @@ impl App {
         use_memories: bool,
         generate_memories: bool,
     ) {
+        let generation_edited =
+            generate_memories != self.chat_widget.config_ref().memories.generate_memories;
         let previous_generate_memories = self.config.memories.generate_memories;
         if !self
             .update_memory_settings(app_server, use_memories, generate_memories)
@@ -1109,7 +1131,7 @@ impl App {
         }
 
         let generate_memories = self.config.memories.generate_memories;
-        if previous_generate_memories == generate_memories {
+        if !generation_edited || previous_generate_memories == generate_memories {
             return;
         }
 
@@ -1216,7 +1238,7 @@ impl App {
         default_effort
     }
 
-    fn default_reasoning_effort_for_conversation_model(
+    pub(super) fn default_reasoning_effort_for_conversation_model(
         &self,
         model: &str,
     ) -> Option<ReasoningEffortConfig> {

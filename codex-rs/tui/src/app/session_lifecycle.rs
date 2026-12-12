@@ -2369,6 +2369,7 @@ impl App {
                         .await;
                 }
                 if view.is_interactive() {
+                    self.resume_welcome(app_server, resumed_thread_id).await;
                     self.maybe_prompt_resume_paused_goal_after_resume(
                         app_server,
                         resumed_thread_id,

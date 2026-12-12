@@ -725,6 +725,10 @@ impl ChatWidget {
         ThreadComposerState {
             quotes: draft.quotes,
             quote_comments,
+            command_prefix: CommandPrefixHandling::for_recall(
+                &message.text,
+                crate::bottom_pane::slash_commands::is_goal_prompt(&message.text),
+            ),
             ..Self::composer_state_from_user_message(message, pending_pastes)
         }
     }
@@ -832,6 +836,7 @@ impl ChatWidget {
             submit_pending_steers_after_interrupt: queue.submit_pending_steers_after_interrupt,
             current_collaboration_mode: self.current_collaboration_mode.clone(),
             active_collaboration_mask: self.active_collaboration_mask.clone(),
+            effort_before_persistent: self.effort_before_persistent.clone(),
             plan_mode_reasoning_effort: self.config.plan_mode_reasoning_effort.clone(),
             status_surface_overrides: self.status_surface_overrides.clone(),
             task_running: self.bottom_pane.is_task_running(),
@@ -888,6 +893,7 @@ impl ChatWidget {
             self.input_queue.recovered_answers = input_state.recovered_answers;
             self.current_collaboration_mode = input_state.current_collaboration_mode;
             self.active_collaboration_mask = input_state.active_collaboration_mask;
+            self.effort_before_persistent = input_state.effort_before_persistent;
             self.config.plan_mode_reasoning_effort = input_state.plan_mode_reasoning_effort;
             self.restore_status_surface_overrides(input_state.status_surface_overrides);
             self.safety_buffering_prompt = input_state.safety_buffering_prompt;

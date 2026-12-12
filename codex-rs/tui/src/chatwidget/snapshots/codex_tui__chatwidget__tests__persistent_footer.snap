@@ -1,0 +1,25 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: "normalize_snapshot_paths([working, sleeping, idle].join(\"\\n\\n\"))"
+---
+• Working (2m 15s • esc to interrupt)
+
+                                                                           Main
+› Ask SEN to do anything
+
+  55 per·/tmp/project
+  ? for shortcuts                                         ∞ Persistent (2m 15s)
+
+• Working (2m 15s • esc to interrupt)
+
+                                                                           Main
+› Ask SEN to do anything
+
+  55 per·/tmp/project
+  ? for shortcuts                                                    ∞ Sleeping
+
+                                                                           Main
+› Ask SEN to do anything
+
+  55 per·/tmp/project
+  ? for shortcuts                                                  ∞ Persistent

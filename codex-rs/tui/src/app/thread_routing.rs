@@ -1267,7 +1267,10 @@ impl App {
         }
         archived_thread::update_archived_thread(self, thread_id, &notification);
         let mut confirmed_profile = None;
-        if let ServerNotification::ThreadSettingsUpdated(notification) = &notification {
+        if let ServerNotification::ThreadSettingsUpdated(notification) = &mut notification {
+            if focused && self.chat_widget.thread_id() == Some(thread_id) {
+                self.reconcile_model_trial(&mut notification.thread_settings);
+            }
             self.apply_thread_settings_to_cached_session(thread_id, &notification.thread_settings)
                 .await;
             self.threads.agent_navigation.set_model_settings(

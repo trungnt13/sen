@@ -533,6 +533,7 @@ pub(crate) enum ExternalEditorState {
 /// active work, arming the double-press quit shortcut, and requesting shutdown-first exit.
 pub(crate) struct ChatWidget {
     pub(crate) bidi_layout: bool,
+    pub(crate) model_welcome: Option<crate::app::ModelWelcome>,
     pub(crate) empty_state_animation:
         std::cell::RefCell<crate::empty_state_animation::EmptyStateAnimation>,
     /// Saved thread preference. A model that requires Daybreak overrides this for its turns.
@@ -554,6 +555,8 @@ pub(crate) struct ChatWidget {
     current_collaboration_mode: CollaborationMode,
     /// The currently active collaboration mask, if any.
     active_collaboration_mask: Option<CollaborationModeMask>,
+    /// Chat-local return choices for the independent Plan and Default effort selectors.
+    effort_before_persistent: HashMap<ModeKind, ReasoningEffortConfig>,
     has_chatgpt_account: bool,
     pub(crate) requires_openai_auth: bool,
     has_codex_backend_auth: bool,

@@ -67,20 +67,25 @@ struct StartupConfig {
 /// Runs the selected early startup operation before the regular app server initializes.
 pub async fn print_startup_config(
     arg0_paths: Arg0DispatchPaths,
-    cli_config_overrides: CliConfigOverrides,
+    cli_config_overrides: Result<CliConfigOverrides, String>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
     startup: StartupConfigArgs,
 ) -> io::Result<()> {
-    let manager = startup_manager(
-        arg0_paths,
-        cli_config_overrides,
-        loader_overrides,
-        strict_config,
-        startup.startup_client_info,
-    );
+    let manager = match cli_config_overrides {
+        Ok(overrides) => startup_manager(
+            arg0_paths,
+            overrides,
+            loader_overrides,
+            strict_config,
+            startup.startup_client_info,
+        ),
+        Err(message) => Err(startup_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            message,
+        ))),
+    };
     if startup.startup_oauth {
-        let manager = manager.map_err(|error| io::Error::other(error.message))?;
         return serve_startup_requirements(&manager).await;
     }
     let result = match manager {
@@ -100,7 +105,9 @@ pub async fn print_startup_config(
         .map_err(|_| io::Error::other("startup configuration unavailable"))
 }
 
-async fn serve_startup_requirements(manager: &ConfigManager) -> io::Result<()> {
+async fn serve_startup_requirements(
+    manager: &Result<ConfigManager, JSONRPCErrorError>,
+) -> io::Result<()> {
     let mut requests = BufReader::new(tokio::io::stdin()).lines();
     let mut output = tokio::io::stdout();
     while let Some(line) = requests.next_line().await? {
@@ -114,14 +121,18 @@ async fn serve_startup_requirements(manager: &ConfigManager) -> io::Result<()> {
             ClientRequest::try_from(request),
             Ok(ClientRequest::ConfigRequirementsRead { .. })
         ) {
-            let probe = manager.startup_probe();
-            read_startup_config(&probe, /*sign_out*/ false)
-                .await
-                .map(|config| {
-                    let mut response = json!(config.config_requirements);
-                    response["appServerVersion"] = json!(config.app_server_version);
-                    response
-                })
+            match manager {
+                Err(error) => Err(error.clone()),
+                Ok(manager) => {
+                    read_startup_config(&manager.startup_probe(), /*sign_out*/ false)
+                        .await
+                        .map(|config| {
+                            let mut response = json!(config.config_requirements);
+                            response["appServerVersion"] = json!(config.app_server_version);
+                            response
+                        })
+                }
+            }
         } else {
             Err(invalid_params("Invalid startup requirements parameters"))
         };

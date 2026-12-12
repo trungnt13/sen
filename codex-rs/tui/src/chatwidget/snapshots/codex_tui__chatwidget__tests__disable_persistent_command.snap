@@ -1,0 +1,10 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: menu
+---
+› /persistent  disable persistent mode
+                                                                           Main
+› /persistent
+
+  55 per·/tmp/project
+                                                                   ∞ Persistent

@@ -1,0 +1,9 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: menu
+---
+› /goal  use persistent mode for long-running tasks
+                                                                           Main
+› /goal
+
+  55 def·/tmp/project

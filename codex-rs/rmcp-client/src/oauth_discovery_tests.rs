@@ -110,7 +110,20 @@ async fn follows_protected_resource_metadata_to_a_separate_issuer() -> Result<()
     let authorization = MockServer::start().await;
     let issuer = authorization.uri();
     let token_url = format!("{issuer}/exchange");
-
+    // A cross-origin challenge must still fall back to local well-known
+    // metadata, which can itself name a separate authorization server.
+    let other = MockServer::start().await;
+    Mock::given(path("/"))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "WWW-Authenticate",
+            format!(
+                r#"Bearer scope="other", resource_metadata="{}/metadata""#,
+                other.uri()
+            ),
+        ))
+        .expect(1)
+        .mount(&resource)
+        .await;
     Mock::given(method("GET"))
         .and(path("/.well-known/oauth-protected-resource"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -136,6 +149,7 @@ async fn follows_protected_resource_metadata_to_a_separate_issuer() -> Result<()
         .expect("the separate issuer published authorization metadata");
     assert_eq!(metadata.issuer.as_deref(), Some(issuer.as_str()));
     assert_eq!(metadata.token_endpoint, token_url);
+    assert!(other.received_requests().await.unwrap().is_empty());
     assert_no_credentials(&resource).await;
     assert_no_credentials(&authorization).await;
     Ok(())

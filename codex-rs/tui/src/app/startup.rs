@@ -220,6 +220,8 @@ impl App {
             && self.pending_thread_switch_resets == 0
             && (app_event_rx.is_empty()
                 || (!self.chat_widget.has_pending_submission()
+                    // Apply earlier effort changes before a trial can switch models.
+                    && self.presented_trial().is_none()
                     && !self.backtrack.revert_queued
                     && !self.config.features.enabled(Feature::TuiMultiBackend)
                     && !self.side_retention_enabled(tui)
@@ -561,6 +563,24 @@ impl App {
                 &harness_overrides,
             );
         }
+        let defaults = startup_config.as_ref();
+        let retry_model = (launch_choices.model.clone(), launch_choices.effort.clone());
+        if fresh_start
+            && defaults.is_some_and(ModelWelcome::can_promote)
+            && !app_server.model_upgrades_blocked
+            && app_server.thread_params_mode() == crate::ThreadParamsMode::Embedded
+            && loader_overrides.user_config_profile.is_none()
+            && bootstrap.has_chatgpt_account
+            && bootstrap.catalog_provider.as_deref() == Some(config.model_provider_id.as_str())
+        {
+            super::model_welcome::launch::new_thread(
+                &mut config,
+                &mut launch_choices,
+                &local_settings,
+                &bootstrap.available_models,
+                bootstrap.plan_type,
+            );
+        }
         let cloud = app_server_target == AppServerTarget::Cloud;
         let mut model = if cloud {
             launch_choices
@@ -634,6 +654,32 @@ impl App {
                 .loader_overrides(loader_overrides.clone())
                 .cloud_config_bundle(cloud_config_bundle.clone()),
         ));
+        let launch_provider = app_server.explicit_model_provider(&config).or_else(|| {
+            startup_config.as_ref().map(|defaults| {
+                defaults
+                    .config
+                    .model_provider
+                    .clone()
+                    .unwrap_or_else(|| codex_model_provider_info::OPENAI_PROVIDER_ID.to_owned())
+            })
+        });
+        let launch_provider = launch_provider.unwrap_or_else(|| config.model_provider_id.clone());
+        let external_models = startup_try!(
+            app_server
+                .external_model_routes(startup_config.as_ref().map(|response| &response.config))
+        );
+        launch_choices.persistent_available = !cloud
+            && bootstrap.catalog_provider.as_deref() == Some(launch_provider.as_str())
+            && crate::model_catalog::migrate_goals_for_new_chat(
+                &available_models,
+                model.as_deref(),
+                &launch_provider,
+                if app_server.thread_params_mode() == crate::ThreadParamsMode::Remote {
+                    &external_models
+                } else {
+                    &config.external_models
+                },
+            );
         let dynamic_tool_status_updates = tokio::sync::broadcast::channel(/*capacity*/ 64).0;
         let initial_generation = uuid::Uuid::new_v4();
         if matches!(
@@ -656,10 +702,6 @@ impl App {
             tracing::warn!(%error, "TUI task delegation is unavailable without its MCP server");
         }
         let mut provider_writes = HashMap::new();
-        let external_models = startup_try!(
-            app_server
-                .external_model_routes(startup_config.as_ref().map(|response| &response.config))
-        );
         let model_catalog = Arc::new(
             ModelCatalog::new(available_models.clone(), bootstrap.catalog_provider)
                 .for_backend(app_server.backend_id(), &mut provider_writes)
@@ -741,8 +783,13 @@ impl App {
                         managed_worktree.clone(),
                         backend_preference_context.clone(),
                     );
+                    // A replacement daemon owns its defaults. Retry only explicit choices.
+                    if !launch_choices.accepted_model_migration {
+                        (launch_choices.model, launch_choices.effort) = retry_model;
+                    }
                 }
                 // Count a startup tooltip once the initial chat widget can render it.
+                let owned_screen = tui.is_owned_screen();
                 let startup_tooltip_override = if start_in_agents_overview {
                     None
                 } else {
@@ -753,6 +800,8 @@ impl App {
                                 &mut local_settings,
                                 &available_models,
                                 is_first_run,
+                                owned_screen,
+                                model.as_deref(),
                             ),
                         )
                         .await
@@ -1151,6 +1200,7 @@ See the Codex keymap documentation for supported actions and examples."
                 initial_generation,
             )]),
             app_event_tx,
+            model_offers: Default::default(),
             thread_views: ThreadViews::new(app_server.backend_id(), chat_widget),
             workspace_command_runner: Some(workspace_command_runner),
             backend_preference_context,
@@ -1295,6 +1345,7 @@ See the Codex keymap documentation for supported actions and examples."
         }
         app.update_visible_history_rows(tui.terminal.last_known_screen_size);
         let initial_session_started_at = Instant::now();
+        let mut resumed_welcome = None;
         if let Some(started) = initial_started_thread {
             let thread_id = started.session.thread_id;
             app.chat_widget
@@ -1320,6 +1371,9 @@ See the Codex keymap documentation for supported actions and examples."
                 app.refresh_saved_chats(&app_server, thread_id);
             }
             view.apply(&mut app, thread_id);
+            if view.is_interactive() && resuming_thread {
+                resumed_welcome = Some(thread_id);
+            }
             if view.is_interactive()
                 && should_prompt_for_paused_goal_after_startup_resume
                 && let Err(err) = startup_draft
@@ -1367,6 +1421,9 @@ See the Codex keymap documentation for supported actions and examples."
         // Keep cancelled resume/fork text editable, but never carry confirmation to another session.
         let mut pending_startup_submission =
             startup_draft.take_submission_intent() && !startup_session_cancelled;
+        if pending_startup_submission || startup_session_cancelled {
+            resumed_welcome = None;
+        }
         let mut pending_startup_draft = Some(startup_draft.into_draft());
         if app_event_rx.is_empty() && !app.has_queued_startup_protected_request() {
             app.chat_widget.restore_startup_input_when_ready(
@@ -1478,6 +1535,7 @@ See the Codex keymap documentation for supported actions and examples."
                 }
                 let displayed_session = backends.displayed;
                 let displayed_owner = backends.displayed_owner();
+                app.refresh_model_policy(backends.session_at(displayed_session));
                 if let Some(events) = parked_side_completions.remove(&displayed_owner) {
                     for event in events {
                         app.app_event_tx.send(event);
@@ -1663,6 +1721,15 @@ See the Codex keymap documentation for supported actions and examples."
                             && has_pending_app_events
                         || (!waiting_for_initial_session_configured
                             && app.has_queued_startup_protected_request());
+                // An early scrollback frame can paint an empty composer before draft handoff.
+                if !block_terminal_input_for_pending_startup_events
+                    && pending_startup_draft.is_none()
+                    && let Some(thread) = resumed_welcome.take()
+                {
+                    app.resume_welcome(backends.session_at_mut(displayed_session), thread)
+                        .await;
+                    tui.frame_requester().schedule_frame();
+                }
                 // The screen cache is physical geometry, not the inline viewport. This also
                 // notices the final size after returning from a standalone nested screen.
                 let size = tui.terminal.last_known_screen_size;
@@ -1962,16 +2029,24 @@ See the Codex keymap documentation for supported actions and examples."
                             }
                             Err(_) if reconnect_owner != displayed_owner => {}
                             Ok(connected) => {
-                                if let Err(err) = app.finish_reconnect(tui, backends.session_at_mut(displayed_session), &mut app_event_rx, connected, CODEX_CLI_VERSION).await {
+                                if let Err(err) = Box::pin(app.finish_reconnect(tui, backends.session_at_mut(displayed_session), &mut app_event_rx, connected, CODEX_CLI_VERSION)).await {
                                     break Err(err);
                                 }
                                 backends.resume_events(displayed_owner);
                                 waiting_for_initial_session_configured = app.pending_startup_thread_start;
                                 if app.pending_startup_thread_start {
+                                    let server = backends.session_at(displayed_session);
+                                    let config = scoped.as_deref().unwrap_or(&app.config);
+                                    launch_choices.persistent_available = server.persistent_available_for_new_chat(
+                                        config,
+                                        &launch_provider,
+                                        launch_choices.model.as_deref(),
+                                        Some(&app.model_catalog),
+                                    );
                                     spawn_startup_thread_start(
-                                        backends.session_at(displayed_session),
+                                        server,
                                         app.local_settings.clone(),
-                                        scoped.as_deref().unwrap_or(&app.config).clone(),
+                                        config.clone(),
                                         launch_choices.clone(),
                                         app.app_event_tx.clone(),
                                         managed_worktree.clone(),

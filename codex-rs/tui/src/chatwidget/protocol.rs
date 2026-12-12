@@ -42,7 +42,7 @@ impl ChatWidget {
                 ServerNotification::TurnStarted(_) | ServerNotification::ItemStarted(_)
             )
         {
-            self.dismiss_empty_state();
+            self.dismiss_turn_welcome(replay_kind);
         }
         self.thread_usage.replaying_turn_completion = replay_kind.is_some();
         let from_replay = replay_kind.is_some();
@@ -666,7 +666,7 @@ impl ChatWidget {
         self.thread_usage.replaying_turn_completion = was_replaying_turn_completion;
     }
 
-    fn handle_item_started_notification(
+    pub(super) fn handle_item_started_notification(
         &mut self,
         notification: ItemStartedNotification,
         replay_kind: Option<ReplayKind>,
@@ -680,6 +680,11 @@ impl ChatWidget {
                 if realtime::realtime_delegation_input(&content).is_some() =>
             {
                 self.remember_realtime_delegated_reasoning_turn(&notification.turn_id);
+            }
+            ThreadItemPayload::Plan { text, .. }
+                if !text.is_empty() && !self.transcript.plan_item_active =>
+            {
+                self.on_plan_delta(text);
             }
             ThreadItemPayload::AgentMessage {
                 id,
@@ -732,6 +737,12 @@ impl ChatWidget {
                     self.on_reasoning_item_started(id);
                     self.replace_reasoning_parts(summary, content);
                 }
+            }
+            ThreadItemPayload::Sleep(item)
+                if !matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages)) =>
+            {
+                self.turn_lifecycle.sleep_item_id = Some(item.id);
+                self.refresh_goal_status_indicator_for_time_tick();
             }
             ThreadItemPayload::ContextCompaction { id }
                 if !matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages)) =>
@@ -827,6 +838,12 @@ impl ChatWidget {
         let was_finished =
             std::mem::replace(&mut self.transcript.recording_finished_cloud_text, true);
         match notification.item.payload {
+            ThreadItemPayload::Sleep(item)
+                if self.turn_lifecycle.sleep_item_id.as_ref() == Some(&item.id) =>
+            {
+                self.turn_lifecycle.sleep_item_id = None;
+                self.refresh_goal_status_indicator_for_time_tick();
+            }
             item @ ThreadItemPayload::CommandExecution { .. } => {
                 self.on_command_execution_completed(item)
             }

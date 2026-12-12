@@ -493,7 +493,7 @@ async fn chat_widget_frame_reuses_active_cell_height_across_frame_passes() {
     app.with_chat_widget_frame(
         width,
         app.inline_backdrop_width(width),
-        |desired_height, chat_widget| {
+        |desired_height, chat_widget, _| {
             let area = Rect::new(/*x*/ 0, /*y*/ 0, width, desired_height);
             let mut buffer = Buffer::empty(area);
 
@@ -506,7 +506,7 @@ async fn chat_widget_frame_reuses_active_cell_height_across_frame_passes() {
     assert_eq!(desired_height_calls.load(Ordering::Relaxed), 1);
 }
 
-async fn next_thread_settings_updated(
+pub(super) async fn next_thread_settings_updated(
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
 ) -> ThreadSettingsUpdatedNotification {
@@ -5852,6 +5852,22 @@ async fn update_memory_settings_persists_and_updates_widget_config() -> Result<(
     app.config.codex_home = codex_home.path().to_path_buf().abs();
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
 
+    // Disabling generation outside the TUI must survive changing only "Use memories".
+    let path = codex_home.path().join("config.toml");
+    std::fs::write(&path, "[memories]\ngenerate_memories = false\n")?;
+    Box::pin(app.update_memory_settings_with_app_server(
+        &mut app_server,
+        /*use_memories*/ false,
+        /*generate_memories*/ true,
+    ))
+    .await;
+    let saved = toml::from_str::<TomlValue>(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(saved["memories"]["use_memories"].as_bool(), Some(false));
+    assert_eq!(
+        saved["memories"]["generate_memories"].as_bool(),
+        Some(false)
+    );
+
     Box::pin(app.update_memory_settings_with_app_server(
         &mut app_server,
         /*use_memories*/ false,
@@ -5864,7 +5880,7 @@ async fn update_memory_settings_persists_and_updates_widget_config() -> Result<(
     assert!(!app.chat_widget.config_ref().memories.use_memories);
     assert!(!app.chat_widget.config_ref().memories.generate_memories);
 
-    let config = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
+    let config = std::fs::read_to_string(path)?;
     let config_value = toml::from_str::<TomlValue>(&config)?;
     let memories = config_value
         .as_table()
@@ -9106,6 +9122,7 @@ async fn make_test_app() -> Box<App> {
         terminal_size_tags: Vec::new(),
         backend_event_generations: HashMap::new(),
         app_event_tx,
+        model_offers: Default::default(),
         thread_views: ThreadViews::new(Default::default(), chat_widget),
         workspace_command_runner: None,
         backend_preference_context: backend_selection::BackendPreferenceContext::new(
@@ -9218,6 +9235,7 @@ pub(super) async fn make_test_app_with_channels() -> (
             terminal_size_tags: Vec::new(),
             backend_event_generations: HashMap::new(),
             app_event_tx,
+            model_offers: Default::default(),
             thread_views: ThreadViews::new(Default::default(), chat_widget),
             workspace_command_runner: None,
             backend_preference_context: backend_selection::BackendPreferenceContext::new(
@@ -9316,6 +9334,7 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
     let thread_id = server.start_thread(&app.config).await?.session.thread_id;
     app.activate_thread_channel(thread_id).await;
 
+    crate::chatwidget::tests::helpers::enable_traditional_goals(&mut app.chat_widget);
     for status in [ThreadGoalStatus::Paused, ThreadGoalStatus::Active] {
         app.set_thread_goal_status(&mut server, thread_id, status)
             .await;
@@ -9323,6 +9342,59 @@ async fn thread_goal_pause_and_resume_without_a_goal_explain_how_to_create_one()
             insta::assert_snapshot!(next_history_message(&mut events), @"■ No goal is set. Use `/goal <objective>` to create one.");
         }
     }
+    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    model.show_in_picker = true;
+    model
+        .supported_reasoning_efforts
+        .push(codex_protocol::openai_models::ReasoningEffortPreset {
+            effort: ReasoningEffortConfig::Persistent,
+            description: "Continue working".into(),
+        });
+    server.bootstrap(&app.config).await?;
+    server.set_available_models(vec![model.clone()]);
+    let mut changed = app.config.clone();
+    changed.model_catalog = Some(Default::default());
+    assert!(!server.persistent_available_for_new_chat(
+        &changed,
+        &changed.model_provider_id,
+        changed.model.as_deref(),
+        /*catalog*/ None,
+    ));
+    let migrated = server.start_thread(&app.config).await?.session.thread_id;
+    server.set_available_models(Vec::new());
+    app.bind_thread_view(Some(migrated));
+    app.chat_widget
+        .set_model(crate::model_catalog::LUNA_RESERVE_MODEL);
+    app.open_thread_goal_menu(&mut server, migrated).await;
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Goal tools are disabled in this chat. Use /new to start a chat with goals.");
+    app.bind_thread_view(Some(thread_id));
+    app.chat_widget.set_model(&model.model);
+    crate::chatwidget::tests::helpers::set_test_model_catalog(&mut app.chat_widget, vec![model]);
+    app.set_thread_goal_status(&mut server, thread_id, ThreadGoalStatus::Paused)
+        .await;
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ No goal is currently set.");
+    insta::assert_snapshot!(next_history_message(&mut events), @"• Use /goal to enable persistent mode, then send your task.");
+    let missing = ThreadId::new();
+    app.bind_thread_view(Some(missing));
+    app.set_thread_goal_status(&mut server, missing, ThreadGoalStatus::Active)
+        .await;
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Could not check whether goals are enabled. Try again.");
+
+    app.bind_thread_view(Some(thread_id));
+    server
+        .thread_goal_set(
+            thread_id,
+            Some("Keep this objective".into()),
+            Some(ThreadGoalStatus::Paused),
+            /*token_budget*/ None,
+        )
+        .await?;
+    std::fs::write(
+        app.config.codex_home.join("config.toml"),
+        "[features]\ngoals = false\n",
+    )?;
+    app.open_thread_goal_menu(&mut server, thread_id).await;
+    assert!(next_history_message(&mut events).contains("Keep this objective"));
     server.shutdown().await?;
     Ok(())
 }
