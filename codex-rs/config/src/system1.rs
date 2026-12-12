@@ -15,6 +15,19 @@ pub enum System1Trigger {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum System1StepCadence {
+    Fixed(#[schemars(range(min = 1))] u64),
+    Adaptive(AdaptiveCadence),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdaptiveCadence {
+    Adaptive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum System1Backend {
     Openai,
@@ -46,8 +59,7 @@ pub struct System1Config {
     /// Wait N model steps after each accepted decision in selected turns.
     /// The first eligible step is due; failures do not restart the spacing.
     /// Each new turn starts without a previous accepted decision.
-    #[schemars(range(min = 1))]
-    pub decision_every_n_steps: u64,
+    pub decision_every_n_steps: System1StepCadence,
     pub profile: Option<String>,
     pub profiles: BTreeMap<String, System1Profile>,
     pub min_effort: ReasoningEffort,
@@ -70,7 +82,7 @@ impl Default for System1Config {
         Self {
             enabled: false,
             decision_every_n_turns: 1,
-            decision_every_n_steps: 1,
+            decision_every_n_steps: System1StepCadence::Fixed(1),
             profile: None,
             profiles: BTreeMap::new(),
             min_effort: ReasoningEffort::Low,
@@ -121,7 +133,9 @@ impl System1Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.decision_every_n_turns == 0 || self.decision_every_n_steps == 0 {
+        if self.decision_every_n_turns == 0
+            || self.decision_every_n_steps == System1StepCadence::Fixed(0)
+        {
             return Err("system1 decision_every_n_turns and decision_every_n_steps must be positive integers".to_string());
         }
         let ordinary_efforts = [

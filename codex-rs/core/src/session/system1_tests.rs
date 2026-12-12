@@ -197,7 +197,6 @@ async fn system1_fixture(
                     api_key_env: "CODEX_TEST_ADAPTIVE_REASONING_NO_KEY".to_string(),
                 },
             );
-            config.system1.decision_every_n_steps = 1;
             config.system1.decision_timeout_ms = 5_000;
             config.system1.min_effort = ReasoningEffort::Low;
             config.system1.max_effort = ReasoningEffort::High;
@@ -280,7 +279,7 @@ async fn basic_regular_turn_waits_for_each_decision_before_sampling(scenario: &s
         config.model_provider.supports_websockets = false;
         config.update_plan_enabled = true;
         if scenario == "success" {
-            config.system1.decision_every_n_steps = 2;
+            config.system1.decision_every_n_steps = codex_config::System1StepCadence::Fixed(2);
         }
         if scenario == "timeout" {
             config.system1.decision_timeout_ms = 500;

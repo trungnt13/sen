@@ -1216,6 +1216,7 @@ pub(crate) async fn record_input_entries(
         if batch_hosted_mail && let TurnInput::InterAgentCommunication(mail) = input_item.as_ref() {
             sess.record_inter_agent_communication(turn_context, model_info, mail.clone())
                 .await;
+            turn_context.reset_system1_stability();
             checkpoint_agent_mail = true;
             continue;
         }
@@ -2350,6 +2351,9 @@ async fn run_sampling_request(
         }
         if SamplingInterrupt::enabled(&turn_context) && tool_cancellation.is_cancelled() {
             return Err(CodexErr::TurnAborted);
+        }
+        if result.is_err() {
+            turn_context.reset_system1_stability();
         }
         let err = match result {
             Ok(output) => {

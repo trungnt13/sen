@@ -6,6 +6,12 @@
       "description": "A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).\n\nIMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.",
       "type": "string"
     },
+    "AdaptiveCadence": {
+      "enum": [
+        "adaptive"
+      ],
+      "type": "string"
+    },
     "AgentRoleForkTurns": {
       "enum": [
         "none"
@@ -5717,11 +5723,13 @@
       "additionalProperties": false,
       "properties": {
         "decision_every_n_steps": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/System1StepCadence"
+            }
+          ],
           "default": 1,
-          "description": "Wait N model steps after each accepted decision in selected turns. The first eligible step is due; failures do not restart the spacing. Each new turn starts without a previous accepted decision.",
-          "format": "uint64",
-          "minimum": 1.0,
-          "type": "integer"
+          "description": "Wait N model steps after each accepted decision in selected turns. The first eligible step is due; failures do not restart the spacing. Each new turn starts without a previous accepted decision."
         },
         "decision_every_n_turns": {
           "default": 1,
@@ -5841,6 +5849,18 @@
         "protocol"
       ],
       "type": "object"
+    },
+    "System1StepCadence": {
+      "anyOf": [
+        {
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/definitions/AdaptiveCadence"
+        }
+      ]
     },
     "System1Trigger": {
       "enum": [

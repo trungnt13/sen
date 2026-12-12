@@ -199,6 +199,7 @@ impl ToolCallRuntime {
                 .invocation
                 .reserve(&self.session, &step_context.turn, &call.call_id)
         {
+            step_context.turn.reset_system1_stability();
             return Either::Left(std::future::ready(Err(err)));
         }
         let message_admission =
@@ -425,6 +426,7 @@ impl ToolCallRuntime {
         let completion = async move {
             let mut tool_call_timing_guard = tool_call_timing_guard;
             let join_error = |err| {
+                abort_turn.reset_system1_stability();
                 drop(call_state.invocation.take());
                 Self::tool_task_join_error(err)
             };
@@ -479,6 +481,10 @@ impl ToolCallRuntime {
                     Ok(Self::stopped_response(&call, stop))
                 }
             };
+            let aborted = call_state.terminal_outcome.get() == Some(&ToolCallOutcome::Aborted);
+            if aborted || !result.as_ref().is_ok_and(|tool| !tool.result.observed_failure()) {
+                abort_turn.reset_system1_stability();
+            }
             // Use one completion measurement for logging and response formatting.
             // Completion includes output processing after the handler returns.
             if let Some(timing) = tool_call_timing_guard.as_mut()

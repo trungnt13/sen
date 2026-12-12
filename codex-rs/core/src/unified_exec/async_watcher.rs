@@ -169,6 +169,7 @@ pub(crate) fn exit_watcher(
             .as_ref()
             .and_then(take_plugin_metrics_sidecar);
         if let Some(message) = process.failure_message() {
+            turn_ref.reset_system1_stability();
             drop(plugin_metrics_sidecar);
             emit_failed_exec_end_for_unified_exec(
                 process.sandbox_type(),
@@ -189,6 +190,9 @@ pub(crate) fn exit_watcher(
         } else {
             let exit_code = process.exit_code().unwrap_or(-1);
             let timed_out = process.timed_out();
+            if timed_out || process.exit_code().is_some_and(|code| code != 0) {
+                turn_ref.reset_system1_stability();
+            }
             finish_and_track_measurements(
                 plugin_metrics_sidecar,
                 exit_code,

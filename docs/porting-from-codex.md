@@ -318,7 +318,7 @@ Accept former `[adaptive_reasoning]` config, including deny-only roles, and form
 | `decision_timeout_ms` | `200` | 1–5000 ms |
 | `max_context_bytes` | `8192` | 128–32768 UTF-8 bytes across all Decisions input items |
 | `update_on` | `["turn_start", "tool_result"]` | Only these triggers |
-| `decision_every_n_turns` / `decision_every_n_steps` | `1` / `1` | Positive integers; see [cadence rules](#space-decision-calls-by-turn-and-step) |
+| `decision_every_n_turns` / `decision_every_n_steps` | `1` / `1` | Positive integers; the step interval also accepts `"adaptive"`. See [cadence rules](#space-decision-calls-by-turn-and-step). |
 | `low_effort_description` / `medium_effort_description` / `high_effort_description` / `xhigh_effort_description` / `max_effort_description` | Built-in text below | Nonblank; at most 4096 UTF-8 bytes each |
 | `rubric_instructions` | Built-in rubric | Nonblank; at most 4096 UTF-8 bytes |
 
@@ -410,6 +410,7 @@ Report latency and fallbacks without sensitive input. Deadlines bound result eli
 A turn is a request and its work. A step is an ordinary model request, not a tool call. Select turns 1, 1 + N, 1 + 2N, ... . Defaults select every turn and eligible step. Reset step numbering and accepted-decision spacing each turn, not recovery.
 
 - In selected turns, the first eligible step is due. After a current decision is accepted at step S, the next due step is S + N. This includes unchanged effort. With `decision_every_n_steps = 2`, decide before steps 1, 3, 5, ... when eligible and successful.
+- With `decision_every_n_steps = "adaptive"`, start at interval 1. After three accepted decisions selecting the same effort, use interval 2 (steps 1, 2, 3, 5, 7, ... under stable conditions). An effort change starts a streak of one. Reset on steering, manual settings or mode changes, observed failures, and recovery. Use actual shell exit status, including nested calls, and Code Mode script errors or termination. Unknown outcomes do not reset stability; an unobserved failure can delay reassessment by one adaptive skip. Never skip two consecutive steps due to adaptation. Keep turn selection, triggers, and native turn-start behavior unchanged.
 - Due steps must pass `update_on` and eligibility checks. Ineligible, failed, cancelled, or superseded decisions do not advance spacing. Retry at a later eligible step when recovery permits, with fresh bounded evidence.
 - Retain effective effort between decisions and across skipped turns except on current main-step decision failure. Restore the latest trusted configured/manual baseline for the next request and during cooldown or blocked recovery. If unset, use the model default. Never use an adaptive selection as baseline. Role bounds restrict choices, not configured/manual fallback. Preserve effort for unsupported models or efforts, Ultra/Persistent, cancellation, and warmup-only failure. Never stop the main step on Decisions failure.
 - Keep per-agent recovery across turns. Transient failures start a one-second cooldown. Consecutive failures double it up to 30 seconds. After expiry, probe at the next due eligible step. Cooldown skips do not extend it. Do not sleep the main turn or add background recovery timers.

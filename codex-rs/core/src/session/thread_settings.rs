@@ -99,8 +99,11 @@ pub(super) async fn update(
         session.invalidate_system1();
     }
     let active_turn = session.active_turn.lock().await;
-    if updates_effort {
-        if let Some(task) = active_turn.as_ref().and_then(|active| active.task.as_ref()) {
+    if let Some(task) = active_turn.as_ref().and_then(|active| active.task.as_ref()) {
+        if updates_effort || updates_model {
+            task.turn_context.reset_system1_stability();
+        }
+        if updates_effort {
             task.turn_context
                 .extension_data
                 .insert(super::system1::System1Baseline(

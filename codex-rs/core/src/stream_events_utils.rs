@@ -384,6 +384,7 @@ pub(crate) async fn handle_output_item_done(
                 if allowed && !cancellation_token.is_cancelled() {
                     Box::pin(runtime.handle_tool_call(call, cancellation_token))
                 } else {
+                    ctx.step_context.turn.reset_system1_stability();
                     let output = ToolCallRuntime::aborted_before_dispatch(&call);
                     Box::pin(std::future::ready(Ok(
                         output.into_response(/*file_backed_tool_audio*/ false)
@@ -467,6 +468,7 @@ pub(crate) async fn handle_output_item_done(
             | FunctionCallError::FailedBeforeExecution(message)
             | FunctionCallError::Blocked(message),
         ) => {
+            ctx.step_context.turn.reset_system1_stability();
             ctx.sess
                 .services
                 .executed_tool_calls

@@ -301,13 +301,16 @@ fn handle_runtime_response(
     max_output_tokens: Option<usize>,
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
-    experimental_show_cell_overhead: bool,
+    turn: &TurnContext,
 ) -> CodeModeToolOutput {
+    if matches!(response, RuntimeResponse::Terminated { .. }) {
+        turn.reset_system1_stability();
+    }
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);
     let host_duration = response
         .code_mode_host_duration()
-        .filter(|_| experimental_show_cell_overhead);
+        .filter(|_| turn.config.code_mode.experimental_show_cell_overhead);
 
     let (content_items, error_text) = match response {
         RuntimeResponse::Yielded { content_items, .. }
@@ -437,6 +440,7 @@ fn submit_nested_tool(
                 call_trace::Source::CodeMode,
                 dispatch_started.elapsed(),
             );
+            step_context.turn.reset_system1_stability();
             return Err(FunctionCallError::RespondToModel(error));
         }
     };
