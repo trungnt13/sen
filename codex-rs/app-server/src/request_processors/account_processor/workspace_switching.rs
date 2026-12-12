@@ -226,7 +226,7 @@ impl AccountRequestProcessor {
         self.account_session_switch_response(&params).await
     }
 
-    async fn reload_workspace_config(&self) {
+    pub(super) async fn reload_workspace_config(&self) {
         self.config_manager
             .update_managed_config_loader(self.auth_manager.clone(), &self.config);
         self.config_manager

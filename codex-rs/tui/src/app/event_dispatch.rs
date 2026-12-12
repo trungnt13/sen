@@ -1439,27 +1439,20 @@ impl App {
                 if self.current_displayed_thread_id() != Some(thread_id) {
                     return Ok(AppRunControl::Continue);
                 }
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
-                    self.chat_widget.add_error_message("/refresh is unavailable on cloud threads.".into());
-                    drop(input_hold);
-                    self.chat_widget.maybe_send_next_queued_input();
-                } else {
-                    self.chat_widget.add_info_message("Refreshing this thread…".into(), /*hint*/ None);
-                    let app_event_tx = self.chat_widget.event_sender().clone();
-                    let mut session = app_server.request_view();
-                    tokio::spawn(async move {
-                        let result = session.thread_refresh(thread_id.to_string()).await
-                            .map_err(|error| format!("{error:#}"));
-                        app_event_tx.send(AppEvent::ThreadRefreshFinished { thread_id, input_hold, result });
-                    });
-                }
+                self.chat_widget.add_info_message("Refreshing this thread…".into(), /*hint*/ None);
+                let tx = self.chat_widget.event_sender().clone();
+                let handle = app_server.request_handle();
+                tokio::spawn(async move {
+                    let result = crate::app_server_connection::refresh_thread(handle, thread_id.to_string()).await.map_err(|err| format!("{err:#}"));
+                    tx.send(AppEvent::ThreadRefreshFinished { thread_id, input_hold, result });
+                });
             }
             AppEvent::ThreadRefreshFinished { thread_id, input_hold, result } => {
                 drop(input_hold);
                 if self.current_displayed_thread_id() == Some(thread_id) {
                     match result {
                         Ok(response) => {
-                            self.chat_widget.add_plain_history_lines(response.summary.lines().map(|line| Line::from(line.to_string())).collect());
+                            self.chat_widget.add_info_message(response.summary, /*hint*/ None);
                             // Manual command results belong inline, not only in the F2 warnings list.
                             for warning in response.warnings {
                                 self.chat_widget.add_info_message(format!("Warning: {warning}"), /*hint*/ None);

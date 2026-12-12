@@ -51,7 +51,7 @@ use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnEnvironmentSelections;
 use codex_sandboxing::SandboxType;
-use codex_skills_extension::HostSkillsSnapshot;
+use codex_skills::SkillError;
 use codex_thread_context_ids::ThreadContextIds;
 use codex_utils_git_discovery::GitRootDiscovery;
 use codex_utils_path::replace_path_and_deduplicate;
@@ -678,24 +678,24 @@ pub(crate) struct AppServerClientMetadata {
     pub(crate) client_version: Option<String>,
 }
 
-pub(super) async fn load_plugins_and_skills(
+async fn warm_plugins_and_skills_for_session_init(
     config: Arc<Config>,
     plugins_manager: Arc<PluginsManager>,
     skills_service: Arc<HostSkillsService>,
     turn_environments: &TurnEnvironmentSnapshot,
     extensions: &codex_extension_api::ExtensionRegistry<Config>,
     session_source: &SessionSource,
-) -> Option<HostSkillsSnapshot> {
+) -> Vec<SkillError> {
     // Guardian does not consume skills, including the legacy empty-registry catalog.
     if crate::guardian::is_basic_session_source(session_source) {
-        return None;
+        return Vec::new();
     }
     let plugins_input = config.plugins_config_input();
     let plugin_outcome = plugins_manager.plugins_for_config(&plugins_input).await;
     if config.features.enabled(Feature::SkipHostSkillDiscovery)
         && !extensions.requires_host_skill_discovery()
     {
-        return None;
+        return Vec::new();
     }
 
     let effective_skill_roots = plugin_outcome.effective_plugin_skill_roots();
@@ -708,19 +708,20 @@ pub(super) async fn load_plugins_and_skills(
     let skills_input = skills_input.with_agent_role(session_source.get_agent_role());
     let access =
         fs.map(|environment| environment.fs_accessor(/*additional_permissions*/ None));
-    Some(
-        skills_service
-            .snapshot_for_config_on_executor(
-                &skills_input,
-                fs.zip(access.as_ref()).map(|(environment, access)| {
-                    (
-                        environment.environment().filesystem_ref(),
-                        access as &dyn codex_file_system::EnvironmentAccess,
-                    )
-                }),
-            )
-            .await,
-    )
+    skills_service
+        .snapshot_for_config_on_executor(
+            &skills_input,
+            fs.zip(access.as_ref()).map(|(environment, access)| {
+                (
+                    environment.environment().filesystem_ref(),
+                    access as &dyn codex_file_system::EnvironmentAccess,
+                )
+            }),
+        )
+        .await
+        .outcome()
+        .errors
+        .clone()
 }
 
 impl Session {
@@ -1751,7 +1752,7 @@ impl Session {
                 .await;
             let agents_md_manager = Arc::new(AgentsMdManager::new(instructions));
             // Keep discovery's future out of the large embedded startup/resume frame.
-            let plugin_skill_warmup = Box::pin(load_plugins_and_skills(
+            let plugin_skill_warmup = Box::pin(warm_plugins_and_skills_for_session_init(
                 Arc::clone(&config),
                 Arc::clone(&plugins_manager),
                 Arc::clone(&skills_service),
@@ -1776,7 +1777,7 @@ impl Session {
                 otel.name = "session_init.thread_name_lookup",
             ));
             // A stalled instruction read can also block skill discovery on the same executor.
-            let (instruction_warnings, skill_snapshot, thread_name) = tokio::try_join!(
+            let (instruction_warnings, plugin_skill_errors, thread_name) = tokio::try_join!(
                 // TODO(anp): Present AGENTS.md discovery errors more clearly to the user.
                 agents_md_manager
                     .refresh(config.as_ref(), &resolved_environments)
@@ -1790,7 +1791,7 @@ impl Session {
                     msg: EventMsg::Warning(WarningEvent { message }),
                 },
             ));
-            for err in skill_snapshot.iter().flat_map(|s| &s.outcome().errors) {
+            for err in &plugin_skill_errors {
                 error!(
                     "failed to load skill {}: {}",
                     err.path.display(),

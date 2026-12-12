@@ -29,16 +29,6 @@ pub(crate) enum RuntimeConfigRefresh {
     Manual,
 }
 
-impl RuntimeConfigRefresh {
-    pub(crate) fn reloads_mcp_layers(self) -> bool {
-        matches!(self, Self::Mcp | Self::Manual)
-    }
-
-    pub(crate) fn reloads_user_settings(self) -> bool {
-        matches!(self, Self::User | Self::Manual)
-    }
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct McpRefreshToml {
@@ -218,10 +208,11 @@ impl Config {
                         .get(name)
                         .is_some_and(|server| server.enabled)
             });
-        if scope.reloads_user_settings() {
+        use RuntimeConfigRefresh::Manual;
+        if matches!(scope, RuntimeConfigRefresh::User | Manual) {
             config.active_project = incoming.active_project.clone();
         }
-        if matches!(scope, RuntimeConfigRefresh::Manual) {
+        if matches!(scope, Manual) {
             config.project_doc_max_bytes = incoming.project_doc_max_bytes;
             config
                 .project_doc_fallback_filenames
@@ -233,7 +224,8 @@ impl Config {
         config.config_layer_stack = layers
             .with_mcp_ema_cancellation(self.config_layer_stack.mcp_ema_cancellation().clone());
         // Startup and publication assign a revision when Guardian owns the policy.
-        if scope.reloads_mcp_layers() && self.guardian_policy_revision != 0 {
+        if matches!(scope, RuntimeConfigRefresh::Mcp | Manual) && self.guardian_policy_revision != 0
+        {
             config
                 .config_layer_stack
                 .retain_guardian_policy_from(&self.config_layer_stack);

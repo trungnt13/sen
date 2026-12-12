@@ -227,9 +227,9 @@ enum Subcommand {
 
     /// Refresh credentials and local resources for a loaded thread on the running daemon.
     Refresh {
-        /// Thread ID. Defaults to CODEX_THREAD_ID or the daemon's only loaded thread.
+        /// Thread ID from /status. Defaults to CODEX_THREAD_ID.
         #[arg(value_name = "THREAD_ID", env = codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR)]
-        thread_id: Option<String>,
+        thread_id: String,
     },
 
     /// Archive a saved session by id or session name.
@@ -1674,10 +1674,7 @@ async fn dispatch_cli(
                 root_remote_auth_token_env.as_deref(),
                 "refresh",
             )?;
-            anyhow::ensure!(
-                !interactive.no_daemon,
-                "sen refresh requires the local daemon"
-            );
+            anyhow::ensure!(!interactive.no_daemon, "sen refresh needs the daemon");
             let response = codex_tui::run_session_refresh_command(thread_id)
                 .await
                 .map_err(|error| anyhow::anyhow!("{error:#}"))?;

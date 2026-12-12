@@ -235,14 +235,6 @@ pub struct CodexThreadSettingsOverrides {
     pub disabled_plugin_ids: Option<Vec<String>>,
 }
 
-/// Snapshot after an explicit refresh. Missing counts mean discovery was unavailable.
-pub struct RuntimeRefreshReport {
-    pub instructions_changed: Option<bool>,
-    pub skills: Option<usize>,
-    pub tools: Option<usize>,
-    pub warnings: Vec<String>,
-}
-
 /// Result of publishing a loaded configuration snapshot for a thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]

@@ -60,6 +60,19 @@ pub(crate) async fn connect(target: &AppServerTarget) -> color_eyre::Result<AppS
     Ok(client)
 }
 
+#[tracing::instrument(skip(handle))]
+pub(crate) async fn refresh_thread(
+    handle: AppServerRequestHandle,
+    thread_id: String,
+) -> Result<codex_app_server_protocol::ThreadRefreshResponse, TypedRequestError> {
+    handle
+        .request_typed(ClientRequest::ThreadRefresh {
+            request_id: RequestId::String(uuid::Uuid::new_v4().to_string()),
+            params: codex_app_server_protocol::ThreadRefreshParams { thread_id },
+        })
+        .await
+}
+
 #[tracing::instrument(skip_all)]
 pub(crate) async fn enable_asm_transcript(
     handle: AppServerRequestHandle,

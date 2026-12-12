@@ -83,7 +83,6 @@ pub use session_archive_commands::SessionArchiveAction;
 pub use session_archive_commands::SessionArchiveCommandOptions;
 pub use session_archive_commands::run_session_archive_command;
 pub use session_queue_commands::run_session_queue_command;
-pub use session_refresh_command::run_session_refresh_command;
 use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::io::Write;
@@ -208,7 +207,6 @@ mod service_tier_resolution;
 mod session_archive_commands;
 mod session_log;
 mod session_queue_commands;
-mod session_refresh_command;
 mod session_resume;
 mod session_start;
 mod session_state;
@@ -460,6 +458,20 @@ async fn connect_remote_app_server(
     .await
     .wrap_err("failed to connect to remote app server")?;
     Ok(AppServerClient::Remote(app_server))
+}
+
+/// Connect only to an existing daemon; starting a new one cannot refresh a loaded thread.
+pub async fn run_session_refresh_command(
+    thread_id: String,
+) -> color_eyre::Result<codex_app_server_protocol::ThreadRefreshResponse> {
+    let target = AppServerTarget::LocalDaemon {
+        endpoint: resolve_remote_addr("unix://")?,
+        allow_embedded_fallback: false,
+    };
+    let client = app_server_connection::connect(&target)
+        .await
+        .wrap_err("sen refresh needs a running daemon; in an embedded TUI use /refresh")?;
+    Ok(app_server_connection::refresh_thread(client.request_handle(), thread_id).await?)
 }
 
 async fn maybe_probe_default_daemon_socket(codex_home: &Path) -> Option<AbsolutePathBuf> {
