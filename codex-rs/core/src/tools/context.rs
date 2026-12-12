@@ -436,6 +436,10 @@ pub struct ExecCommandToolOutput {
 }
 
 impl ToolOutput for ExecCommandToolOutput {
+    fn observed_failure(&self) -> bool {
+        self.exit_code.is_some_and(|code| code != 0)
+    }
+
     fn log_output(&self) -> String {
         // The telemetry budget must not inherit the model's output-token limit.
         let output = self

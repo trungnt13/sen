@@ -18,6 +18,7 @@ use codex_api::DecisionsError;
 use codex_config::System1Backend;
 use codex_config::System1Config;
 use codex_config::System1Profile;
+use codex_config::System1StepCadence;
 use codex_config::System1Trigger;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::RouteAwareClientPool;
@@ -30,6 +31,7 @@ use codex_protocol::protocol::ThreadSource;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
+use std::sync::PoisonError;
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -101,6 +103,7 @@ struct System1Cadence {
     turn_index: u64,
     step_index: u64,
     last_success_step: Option<u64>,
+    stable: u8,
 }
 
 impl Default for System1Session {
@@ -509,6 +512,7 @@ impl Session {
                 turn_index: session.turns_started.fetch_add(/*val*/ 1, Ordering::AcqRel),
                 step_index: 1,
                 last_success_step: None,
+                stable: 0,
             })
         });
     }
@@ -529,7 +533,7 @@ impl Session {
     }
 
     // Called only after guarded settings acceptance, while its publication permit is held.
-    pub(super) fn accept_system1_decision(&self, turn: &TurnContext) {
+    pub(super) fn accept_system1_decision(&self, turn: &TurnContext, unchanged: bool) {
         let Some(session) = self.services.thread_extension_data.get::<System1Session>() else {
             return;
         };
@@ -538,6 +542,8 @@ impl Session {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cadence.last_success_step = Some(cadence.step_index);
+            let prior = if unchanged { cadence.stable } else { 0 };
+            cadence.stable = (prior + 1).min(/*other*/ 3);
         }
         let mut recovery = session
             .recovery
@@ -579,6 +585,7 @@ impl Session {
                 config.max_context_bytes,
                 session.include_images(config),
             );
+        turn.reset_system1_stability();
         self.invalidate_system1();
     }
 
@@ -602,15 +609,22 @@ impl Session {
             .extension_data
             .get::<StdMutex<System1Cadence>>()
             .expect("system1 turn registered");
-        let cadence_due = {
-            let cadence_state = cadence
+        let cadence_due = || {
+            let mut cadence_state = cadence
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            session.decision_due_after_enable.load(Ordering::Acquire)
+            let reenabled = session.decision_due_after_enable.load(Ordering::Acquire);
+            if reenabled || mode.error.is_some() {
+                cadence_state.stable = 0;
+            }
+            let interval = match config.decision_every_n_steps {
+                System1StepCadence::Fixed(interval) => interval,
+                System1StepCadence::Adaptive(_) => 1 + u64::from(cadence_state.stable == 3),
+            };
+            reenabled
                 || (cadence_state.turn_index % config.decision_every_n_turns == 0
                     && cadence_state.last_success_step.is_none_or(|step| {
-                        cadence_state.step_index.saturating_sub(step)
-                            >= config.decision_every_n_steps
+                        cadence_state.step_index.saturating_sub(step) >= interval
                     }))
         };
         if !mode.enabled {
@@ -671,7 +685,7 @@ impl Session {
             {
                 return None;
             }
-            if !cadence_due {
+            if !cadence_due() {
                 tracing::debug!(thread.id = %self.thread_id(), reason = "cadence", "System1 skipped");
                 return None;
             }
@@ -865,6 +879,17 @@ impl Session {
                 .await;
                 None
             }
+        }
+    }
+}
+
+impl TurnContext {
+    pub(crate) fn reset_system1_stability(&self) {
+        if let System1StepCadence::Adaptive(_) = self.config.system1.decision_every_n_steps
+            && let Some(cadence) = self.extension_data.get::<StdMutex<System1Cadence>>()
+        {
+            let mut cadence = cadence.lock().unwrap_or_else(PoisonError::into_inner);
+            cadence.stable = 0;
         }
     }
 }

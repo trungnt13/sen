@@ -21,6 +21,10 @@ pub trait ToolOutput: Send {
 
     fn success_for_logging(&self) -> bool;
 
+    fn observed_failure(&self) -> bool {
+        self.was_aborted() || !self.success_for_logging()
+    }
+
     /// Whether the call was refused before its underlying operation started.
     fn was_aborted(&self) -> bool {
         false
@@ -82,6 +86,10 @@ where
 
     fn success_for_logging(&self) -> bool {
         (**self).success_for_logging()
+    }
+
+    fn observed_failure(&self) -> bool {
+        (**self).observed_failure()
     }
 
     fn was_aborted(&self) -> bool {

@@ -318,7 +318,7 @@ Accept former `[adaptive_reasoning]` config, including deny-only roles, and form
 | `decision_timeout_ms` | `200` | 1–5000 ms |
 | `max_context_bytes` | `8192` | 128–32768 UTF-8 bytes across all Decisions input items |
 | `update_on` | `["turn_start", "tool_result"]` | Only these triggers |
-| `decision_every_n_turns` / `decision_every_n_steps` | `1` / `1` | Positive integers; see [cadence rules](#space-decision-calls-by-turn-and-step) |
+| `decision_every_n_turns` / `decision_every_n_steps` | `1` / `"adaptive"` | Positive integers; the step interval also accepts `"adaptive"`. See [cadence rules](#space-decision-calls-by-turn-and-step). |
 | `low_effort_description` / `medium_effort_description` / `high_effort_description` / `xhigh_effort_description` / `max_effort_description` | Built-in text below | Nonblank; at most 4096 UTF-8 bytes each |
 | `rubric_instructions` | Built-in rubric | Nonblank; at most 4096 UTF-8 bytes |
 
@@ -407,7 +407,7 @@ Report latency and fallbacks without sensitive input. Deadlines bound result eli
 
 #### Space decision calls by turn and step
 
-A turn is a request and its work. A step is an ordinary model request, not a tool call. Select turns 1, 1 + N, 1 + 2N, ... . Defaults select every turn and eligible step. Reset step numbering and accepted-decision spacing each turn, not recovery.
+A step is an ordinary model request, not a tool call. Turns 1, 1 + N, 1 + 2N, ... are selected. The default step policy, `"adaptive"`, starts at interval 1 and uses interval 2 after three matching accepted choices (steps 1, 2, 3, 5, 7, ... while stable). A changed effort starts a streak of one. Reset on steering, manual settings or mode changes, observed failures, and recovery. Observed failures include nested shell errors and Code Mode script errors or termination. An unknown failure can delay reassessment by at most one adaptive skip. Reset step spacing each turn, not recovery. Set a positive integer N for fixed spacing, or `1` to check every eligible step.
 
 - In selected turns, the first eligible step is due. After a current decision is accepted at step S, the next due step is S + N. This includes unchanged effort. With `decision_every_n_steps = 2`, decide before steps 1, 3, 5, ... when eligible and successful.
 - Due steps must pass `update_on` and eligibility checks. Ineligible, failed, cancelled, or superseded decisions do not advance spacing. Retry at a later eligible step when recovery permits, with fresh bounded evidence.

@@ -229,7 +229,7 @@ impl CodeModeWaitHandler {
                     args.max_tokens,
                     code_mode.output_truncation(),
                     wall_time,
-                    exec.turn.config.code_mode.experimental_show_cell_overhead,
+                    &exec.turn,
                 );
                 if !args.terminate && completed_or_yielded && output.success_for_logging() {
                     output.append_wait_reminder(

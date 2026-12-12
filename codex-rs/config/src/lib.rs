@@ -261,6 +261,7 @@ pub use strict_config::config_error_from_ignored_toml_fields;
 pub use system1::System1Backend;
 pub use system1::System1Config;
 pub use system1::System1Profile;
+pub use system1::System1StepCadence;
 pub use system1::System1Trigger;
 pub use thread_config::NoopThreadConfigLoader;
 pub use thread_config::RemoteThreadConfigLoader;
