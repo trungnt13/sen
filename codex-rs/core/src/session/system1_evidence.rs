@@ -1,4 +1,5 @@
 use super::input_queue::TurnInput;
+use crate::tools::is_matching_tool_output;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
@@ -131,6 +132,7 @@ impl System1Evidence {
             TurnInput::UserInput {
                 content, metadata, ..
             } => {
+                let mut parts = Vec::new();
                 let mut candidates = Vec::new();
                 let mut image_bytes_left = MAX_IMAGE_CANDIDATE_BYTES;
                 let mut has_media = false;
@@ -139,7 +141,7 @@ impl System1Evidence {
                     .take(limit.div_ceil(/*rhs*/ 256).max(/*other*/ 32))
                 {
                     if let ResolvedUserInput::Text { text: part, .. } = item {
-                        append_text(&mut text, part, limit / 3);
+                        parts.push(part.as_str());
                     } else if item.is_image() {
                         has_media = true;
                         if include_images
@@ -154,6 +156,7 @@ impl System1Evidence {
                         }
                     }
                 }
+                append_excerpt(&mut text, &parts, limit / 3);
                 if metadata.origin.is_user() && (has_media || text.trim().is_empty()) {
                     self.image =
                         (!candidates.is_empty()).then(|| Arc::new(System1Image { candidates }));
@@ -166,7 +169,7 @@ impl System1Evidence {
                         self.agent_assignment.clear();
                         self.encrypted_task_unavailable = true;
                     } else {
-                        append_text(&mut text, &message.content, limit / 3);
+                        append_excerpt(&mut text, &[&message.content], limit / 3);
                         if !text.trim().is_empty() {
                             self.agent_assignment = text;
                             self.encrypted_task_unavailable = false;
@@ -174,7 +177,7 @@ impl System1Evidence {
                     }
                 } else if message.encrypted_content.is_none() {
                     self.agent_steer.clear();
-                    append_text(&mut self.agent_steer, &message.content, limit / 3);
+                    append_excerpt(&mut self.agent_steer, &[&message.content], limit / 3);
                 }
                 return;
             }
@@ -208,7 +211,8 @@ impl System1Evidence {
     pub(super) fn render(&self, history: &[ResponseItemEnvelope], limit: usize) -> String {
         let item_limit = limit.div_ceil(/*rhs*/ 64).max(/*other*/ 128);
         let part_limit = limit.div_ceil(/*rhs*/ 256).max(/*other*/ 32);
-        let mut text = String::new();
+        let history = &history[history.len().saturating_sub(item_limit)..];
+        let mut text = String::with_capacity(limit.min((history.len() + 1) * 2048));
         let original = self.original.as_ref();
         let latest = self.latest_user.as_ref().or(original.filter(|m| m.user));
         if let Some(message) = latest {
@@ -252,12 +256,16 @@ impl System1Evidence {
             append_text(&mut text, &self.agent_steer, limit);
         }
         append_text(&mut text, "\nRecent evidence (newest first):\n", limit);
-        for envelope in history.iter().rev().take(item_limit) {
-            if text.len() >= limit {
+        let mut parts = Vec::new();
+        let mut pending = None;
+        let mut end = limit;
+        for (index, envelope) in history.iter().enumerate().rev() {
+            if end - text.len() < "\ntool: ".len() {
                 break;
             }
             if !envelope.metadata.as_ref().is_some_and(|metadata| {
                 metadata.compaction_output
+                    || metadata.additional_context_tool_output
                     || metadata.user_input_order.is_some_and(|order| {
                         [original, latest]
                             .into_iter()
@@ -266,7 +274,27 @@ impl System1Evidence {
                     })
             }) {
                 let start = text.len();
-                append_item(&mut text, envelope, limit, part_limit);
+                parts.clear();
+                let prev = history[..index].last();
+                append_item(&mut text, envelope, prev, &mut parts, end, part_limit);
+                if text.len() == start {
+                    continue;
+                }
+                let left = end - text.len();
+                // Defer one large result so it gets any space the older rows leave unused.
+                if pending.is_none()
+                    && index > 0
+                    && left >= 128
+                    && !matches!(&*envelope.item, ResponseItem::Message { .. })
+                    && parts.iter().map(|s| s.len()).sum::<usize>() > left / 2
+                {
+                    end = left / 2;
+                    let prefix =
+                        std::mem::replace(&mut text, String::with_capacity(end.min(/*other*/ 256)));
+                    pending = Some((prefix, std::mem::take(&mut parts)));
+                    continue;
+                }
+                append_excerpt(&mut text, &parts, end);
                 if let Some(user_text) = text[start..].strip_prefix("\nuser: ")
                     && [original, latest]
                         .into_iter()
@@ -276,6 +304,11 @@ impl System1Evidence {
                     text.truncate(start);
                 }
             }
+        }
+        if let Some((mut prefix, result)) = pending {
+            append_excerpt(&mut prefix, &result, limit - text.len());
+            prefix.push_str(&text);
+            return prefix;
         }
         text
     }
@@ -317,12 +350,47 @@ fn decision_image(input: &ResolvedUserInput, bytes_left: usize) -> Option<(Image
 
 fn append_text(output: &mut String, text: &str, limit: usize) {
     let remaining = limit.saturating_sub(output.len());
-    output.push_str(&text[..text.floor_char_boundary(remaining.min(text.len()))]);
+    output.push_str(&text[..text.floor_char_boundary(remaining)]);
 }
 
-fn append_item(
+fn append_excerpt(output: &mut String, parts: &[&str], limit: usize) {
+    const MARKER: &str = "\n[truncated]\n";
+    let size = parts.iter().map(|s| s.len()).sum::<usize>();
+    let start = output.len();
+    let budget = limit - start;
+    output.reserve(size.min(budget));
+    if size <= budget || budget < MARKER.len() {
+        for part in parts {
+            append_text(output, part, limit);
+        }
+        return;
+    }
+    let keep = budget - MARKER.len();
+    let head = keep / 2;
+    let mut skip = size - (keep - head);
+    for part in parts {
+        append_text(output, part, start + head);
+    }
+    let split = output.len();
+    output.push_str(MARKER);
+    for part in parts {
+        if skip >= part.len() {
+            skip -= part.len();
+        } else {
+            output.push_str(&part[part.ceil_char_boundary(skip)..]);
+            skip = 0;
+        }
+    }
+    if output[start..split].trim().is_empty() && output[split + MARKER.len()..].trim().is_empty() {
+        output.truncate(start);
+    }
+}
+
+fn append_item<'a>(
     output: &mut String,
-    envelope: &ResponseItemEnvelope,
+    envelope: &'a ResponseItemEnvelope,
+    earlier: Option<&ResponseItemEnvelope>,
+    parts: &mut Vec<&'a str>,
     limit: usize,
     part_limit: usize,
 ) {
@@ -337,9 +405,6 @@ fn append_item(
         {
             append_text(output, &format!("\n{role}: "), limit);
             for content in content.iter().take(part_limit) {
-                if output.len() >= limit {
-                    break;
-                }
                 if let ContentItem::InputText { text } | ContentItem::OutputText { text, .. } =
                     content
                 {
@@ -355,26 +420,64 @@ fn append_item(
                     {
                         continue;
                     }
-                    append_text(output, text, limit);
+                    parts.push(text);
                 }
             }
         }
         ResponseItem::FunctionCallOutput {
-            output: payload, ..
+            output: payload,
+            name,
+            ..
         }
         | ResponseItem::CustomToolCallOutput {
-            output: payload, ..
+            output: payload,
+            name,
+            ..
         } => {
-            append_text(output, "\ntool: ", limit);
+            let name = name.as_deref().or_else(|| {
+                let prev = earlier
+                    .filter(|e| !e.metadata.as_ref().is_some_and(|m| m.compaction_output))?;
+                let id = crate::tools::output_call_id(&envelope.item)?;
+                let call = prev.item.as_ref();
+                if id.len() > 1024
+                    || id.is_empty()
+                    || !is_matching_tool_output(call, &envelope.item)
+                {
+                    return None;
+                }
+                match call {
+                    ResponseItem::FunctionCall { name, .. }
+                    | ResponseItem::CustomToolCall { name, .. } => Some(name.as_str()),
+                    _ => None,
+                }
+            });
+            output.push_str("\ntool");
+            let status = match payload.success {
+                Some(true) => " [tool_success=true]",
+                Some(false) => " [tool_success=false]",
+                None => "",
+            };
+            let room = limit - output.len() - 2;
+            if let Some(name) = name.filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && s.len() + status.len() < room
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+            }) {
+                output.push(' ');
+                output.push_str(name);
+            }
+            if status.len() <= room {
+                output.push_str(status);
+            }
+            output.push_str(": ");
             match &payload.body {
-                FunctionCallOutputBody::Text(text) => append_text(output, text, limit),
+                FunctionCallOutputBody::Text(text) => parts.push(text),
                 FunctionCallOutputBody::ContentItems(items) => {
                     for item in items.iter().take(part_limit) {
-                        if output.len() >= limit {
-                            break;
-                        }
                         if let FunctionCallOutputContentItem::InputText { text } = item {
-                            append_text(output, text, limit);
+                            parts.push(text);
                         }
                     }
                 }
