@@ -5125,7 +5125,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
                 if let Some((_, timer)) = line.split_once("Working (") {
                     let (_, suffix) = timer.split_once('s')?;
                     Some(format!("Working ([elapsed]{suffix}"))
-                } else if line.starts_with("Worked for ") {
+                } else if line.starts_with("Worked ") {
                     line.split_once(" • ")
                         .map(|(elapsed, _)| elapsed.to_owned())
                 } else {
@@ -5140,7 +5140,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     Working ([elapsed])
     ---
     • Already visible while unfocused.
-    Worked for <1s
+    Worked <1s
     ");
 
     keys!(prefix, main);
@@ -5152,7 +5152,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             1,
             "{frame}"
         );
-        assert_eq!(text.matches("Worked for").count(), 1, "{frame}");
+        assert_eq!(text.matches("Worked ").count(), 1, "{frame}");
     }
 
     // A command already running at handoff belongs before replies received while parked.

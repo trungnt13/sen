@@ -250,7 +250,7 @@ async fn generated_image_from_an_older_page_follows_its_answer() {
                 "• Here is the drawing.",
                 "  Generated image",
                 if completed {
-                    "  Worked for 2s"
+                    "  Worked 2s"
                 } else {
                     "■ Conversation interrupted - use /feedback if something went wrong"
                 }

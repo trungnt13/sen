@@ -1914,7 +1914,7 @@ async fn replayed_in_progress_turn_marks_task_running() {
                 .into_iter()
                 .map(|lines| lines_to_single_string(&lines))
                 .collect::<String>();
-            assert!(completion.contains("Worked for 2m 5s"), "{completion}");
+            assert!(completion.contains("Worked 2m 5s"), "{completion}");
 
             handle_turn_started(&mut chat, "turn-2");
             chat.handle_server_notification(idle, /*replay_kind*/ None);

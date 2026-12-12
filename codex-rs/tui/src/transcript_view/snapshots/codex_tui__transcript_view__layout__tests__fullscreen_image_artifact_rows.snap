@@ -35,7 +35,7 @@ Collapsed inspection / generated output
 
 
 
-  Worked for 2s
+  Worked 2s
 Graphics: [Rect { x: 2, y: 5, width: 50, height: 25 }]
 
 Expanded inspection / generated output
@@ -77,5 +77,5 @@ Expanded inspection / generated output
 
 
 
-  Worked for 2s
+  Worked 2s
 Graphics: [Rect { x: 52, y: 2, width: 36, height: 6 }, Rect { x: 2, y: 12, width: 50, height: 25 }]

@@ -966,7 +966,7 @@ async fn final_worked_for_uses_cumulative_turn_duration_snapshot() {
         let cells = drain_insert_history_with(&mut rx, |cell| {
             let rendered = lines_to_single_string(&cell.display_lines(/*width*/ 80));
             if cell.as_any().is::<history_cell::FinalMessageSeparator>() {
-                assert!(rendered.contains("Worked for 2m 5s"), "{rendered}");
+                assert!(rendered.contains("Worked 2m 5s"), "{rendered}");
             }
             normalize_completion_timestamps(cell, rendered)
                 .lines()
@@ -1204,7 +1204,7 @@ async fn image_generation_call_adds_history_cell() {
     handle_turn_completed(&mut chat, "turn-1", Some(2_000));
     let cells = drain_insert_history_with(&mut rx, |cell| {
         if cell.as_any().is::<history_cell::FinalMessageSeparator>() {
-            return vec!["Worked for 2s".into()];
+            return vec!["Worked 2s".into()];
         }
         cell.display_lines(/*width*/ 80)
     });
