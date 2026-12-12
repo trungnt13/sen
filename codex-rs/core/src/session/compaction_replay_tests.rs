@@ -166,9 +166,8 @@ async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
         snapshot.input_sequence(),
     )
     .expect("two visible unmeasured recordings exceed the budget");
-    let mut ran_pre_compact = false;
     assert!(
-        plan.install(&session, &step, &snapshot, &mut ran_pre_compact)
+        plan.install(&session, &step, &snapshot)
             .await
             .expect("install audio checkpoint")
     );

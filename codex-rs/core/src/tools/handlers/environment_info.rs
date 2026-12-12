@@ -21,7 +21,6 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use schemars::r#gen::SchemaSettings;
 use serde::Deserialize;
-use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -111,21 +110,5 @@ impl CoreToolRuntime for EnvironmentInfoHandler {
                 ToolEnvironments::All
             }
         })
-    }
-
-    fn with_updated_hook_input(
-        &self,
-        invocation: &ToolInvocation,
-        updated_input: Value,
-    ) -> Result<ToolPayload, FunctionCallError> {
-        // The ID is the only argument. A hook may omit or repeat it, even before
-        // there is a ready executor to protect the selector during routing.
-        let (id, _) = selected_environment(invocation)?;
-        if updated_input == json!({}) || updated_input == json!({ "environment_id": id }) {
-            return Ok(invocation.payload.clone());
-        }
-        Err(FunctionCallError::RespondToModel(
-            "PreToolUse hook cannot change the tool environment (environment_id)".to_string(),
-        ))
     }
 }

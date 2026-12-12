@@ -25,7 +25,6 @@ use codex_utils_audio::estimate_tool_audio_tokens;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
-use codex_utils_path_uri::PathUri;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
@@ -48,7 +47,6 @@ where
 pub type SharedTurnDiffTracker = Arc<Mutex<TurnDiffTracker>>;
 
 /// Host-observed state for one call, owned outside its abortable dispatch task.
-/// Delivery does not finish the call: post-tool hooks can still be cancelled.
 #[derive(Default)]
 pub(crate) struct ToolCallState {
     pub(crate) terminal_outcome: OnceLock<ToolCallOutcome>,
@@ -77,43 +75,11 @@ pub(crate) enum ToolEnvironments {
     All,
     Terminal(crate::unified_exec::TerminalSession),
     Arguments(Vec<(&'static str, Arc<TurnEnvironment>)>),
-    Mcp {
-        server: Option<String>,
-        owner: Option<String>,
-    },
 }
 
 impl ToolEnvironments {
     pub(crate) fn single_executor(env: &TurnEnvironment) -> Self {
         Self::Arguments(vec![("environment_id", Arc::new(env.clone()))])
-    }
-
-    pub(crate) fn single_id(&self) -> Option<&str> {
-        match self {
-            Self::Arguments(args) => {
-                let mut ids = args
-                    .iter()
-                    .map(|(_, env)| env.selection.environment_id.as_str());
-                let first = ids.next()?;
-                ids.all(|id| id == first).then_some(first)
-            }
-            Self::Terminal(terminal) => Some(&terminal.environment_id),
-            Self::Mcp { owner, .. } => owner.as_deref(),
-            Self::All => None,
-        }
-    }
-
-    pub(crate) fn hook_ids(&self) -> Vec<&str> {
-        if let Some(id) = self.single_id() {
-            return vec![id];
-        }
-        match self {
-            Self::Arguments(args) => args
-                .iter()
-                .map(|(_, env)| env.selection.environment_id.as_str())
-                .collect(),
-            _ => Vec::new(),
-        }
     }
 }
 
@@ -131,7 +97,6 @@ pub struct ToolInvocation {
     pub payload: ToolPayload,
     /// Original function-call evidence owned by this invocation, independent of live history.
     pub native_call: Option<Arc<ResponseItem>>,
-    /// Captured before PreToolUse and retained across input rewrites.
     pub(crate) environments: ToolEnvironments,
 }
 
@@ -184,8 +149,7 @@ impl ToolInvocation {
 #[derive(Clone, Debug)]
 pub struct McpToolOutput {
     pub result: CallToolResult,
-    pub tool_input: JsonValue,
-    // Keep the original metadata for hooks; this flag only controls analytics capture.
+    // This flag controls analytics capture only, not the original result.
     pub(crate) result_metadata_capture_allowed: bool,
     pub(crate) result_capture: Option<Arc<PendingResultBody>>,
     pub wall_time: Duration,
@@ -248,14 +212,6 @@ impl ToolOutput for McpToolOutput {
             .map(ToolResultMetadata::new)
             .unwrap_or_default()
             .with_result_id(result_id)
-    }
-
-    fn post_tool_use_input(&self, _payload: &ToolPayload) -> Option<JsonValue> {
-        Some(self.tool_input.clone())
-    }
-
-    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<JsonValue> {
-        serde_json::to_value(&self.result).ok()
     }
 }
 
@@ -336,7 +292,6 @@ impl ToolOutput for ToolSearchOutput {
 pub struct FunctionToolOutput {
     pub body: Vec<FunctionCallOutputContentItem>,
     pub success: Option<bool>,
-    pub post_tool_use_response: Option<JsonValue>,
 }
 
 impl FunctionToolOutput {
@@ -344,7 +299,6 @@ impl FunctionToolOutput {
         Self {
             body: vec![FunctionCallOutputContentItem::InputText { text }],
             success,
-            post_tool_use_response: None,
         }
     }
 
@@ -355,7 +309,6 @@ impl FunctionToolOutput {
         Self {
             body: content,
             success,
-            post_tool_use_response: None,
         }
     }
 }
@@ -371,10 +324,6 @@ impl ToolOutput for FunctionToolOutput {
 
     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
         function_tool_response(call_id, payload, self.body.clone(), self.success)
-    }
-
-    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<JsonValue> {
-        self.post_tool_use_response.clone()
     }
 }
 
@@ -406,10 +355,6 @@ impl ToolOutput for ApplyPatchToolOutput {
             }],
             Some(true),
         )
-    }
-
-    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<JsonValue> {
-        Some(JsonValue::String(self.text.clone()))
     }
 
     fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {
@@ -488,10 +433,6 @@ pub struct ExecCommandToolOutput {
     pub process_id: Option<i32>,
     pub exit_code: Option<i32>,
     pub original_token_count: Option<usize>,
-    pub hook_command: Option<String>,
-    /// Effective execution cwd retained for PostToolUse, independent of the collecting
-    /// turn. Hook dispatch retains the host fallback for remote tools' local hooks.
-    pub tool_cwd: Option<PathUri>,
 }
 
 impl ToolOutput for ExecCommandToolOutput {
@@ -516,34 +457,6 @@ impl ToolOutput for ExecCommandToolOutput {
             }],
             Some(true),
         )
-    }
-
-    fn post_tool_use_id(&self, call_id: &str) -> String {
-        if self.event_call_id.is_empty() {
-            call_id.to_string()
-        } else {
-            self.event_call_id.clone()
-        }
-    }
-
-    fn post_tool_use_input(&self, _payload: &ToolPayload) -> Option<JsonValue> {
-        self.hook_command
-            .as_ref()
-            .map(|command| serde_json::json!({ "command": command }))
-    }
-
-    fn post_tool_use_cwd(&self) -> Option<PathUri> {
-        self.tool_cwd.clone()
-    }
-
-    fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<JsonValue> {
-        if self.process_id.is_some() || self.hook_command.is_none() {
-            return None;
-        }
-
-        Some(JsonValue::String(
-            self.truncated_output_with_policy(self.model_output_policy()),
-        ))
     }
 
     fn code_mode_result(&self, _payload: &ToolPayload) -> CodeModeToolResult {

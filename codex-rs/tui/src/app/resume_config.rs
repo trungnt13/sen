@@ -5,9 +5,6 @@
 use super::*;
 use crate::onboarding::onboarding_screen::check_directory_trust;
 use crate::startup_draft::StartupDraftPump;
-use crate::startup_hooks_review::StartupHooksReviewOutcome;
-use crate::startup_hooks_review::load_startup_hooks_review_entry;
-use crate::startup_hooks_review::maybe_run_startup_hooks_review;
 use codex_config::types::ResumeCwdMode;
 
 /// Marks "Current directory" unavailable for remote sessions without a local cwd override.
@@ -326,52 +323,8 @@ impl App {
                     ));
                     AppRunControl::Continue
                 })?;
-            // Directory changes review hooks once, after attaching the destination.
-            if result.directory_trust_persisted
-                && options.resumed_thread.is_none()
-                && options.cancel != Some(crate::onboarding::TrustCancelAction::CurrentTask)
-            {
-                let load_hooks = load_startup_hooks_review_entry(
-                    app_server.request_handle(),
-                    config.cwd.to_path_buf(),
-                );
-                let hooks = if let Some(draft) = startup_draft {
-                    draft.apply_settings(&local_settings, config.cwd.as_path());
-                    async {
-                        let hooks = draft.run_until(tui, load_hooks).await?;
-                        draft.flush_pending_events(tui).await?;
-                        Ok::<_, std::io::Error>(hooks)
-                    }
-                    .await
-                    .map_err(|error| {
-                        self.add_session_picker_error(format!(
-                            "Unable to load folder hooks: {error}"
-                        ));
-                        AppRunControl::Continue
-                    })?
-                } else {
-                    load_hooks.await
-                };
-                match maybe_run_startup_hooks_review(
-                    app_server,
-                    tui,
-                    &local_settings,
-                    config.bypass_hook_trust,
-                    hooks,
-                )
-                .await
-                .map_err(|error| {
-                    self.add_session_picker_error(format!(
-                        "Unable to review folder hooks: {error}"
-                    ));
-                    AppRunControl::Continue
-                })? {
-                    StartupHooksReviewOutcome::Continue => {}
-                    StartupHooksReviewOutcome::OpenHooksBrowser(hooks) => {
-                        self.chat_widget.open_hooks_browser(hooks);
-                        return Err(AppRunControl::Continue);
-                    }
-                }
+            if let Some(draft) = startup_draft {
+                draft.apply_settings(&local_settings, config.cwd.as_path());
             }
             return Ok(Some(local_settings));
         }

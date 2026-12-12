@@ -133,24 +133,6 @@ impl CoreToolRuntime for ExtensionToolAdapter {
         ) || is_goal_tool(&tool_name)
     }
 
-    fn with_updated_hook_input(
-        &self,
-        invocation: &ToolInvocation,
-        updated_input: serde_json::Value,
-    ) -> Result<ToolPayload, codex_tools::FunctionCallError> {
-        let payload =
-            crate::tools::registry::with_updated_function_input(invocation, updated_input)?;
-        // A hook can't add targets after Core has already selected the filesystems.
-        if matches!(invocation.environments, ToolEnvironments::All)
-            && !self.0.environment_arguments(&payload)?.is_empty()
-        {
-            return Err(codex_tools::FunctionCallError::RespondToModel(
-                "hook input rewrite cannot add environment selectors".into(),
-            ));
-        }
-        Ok(payload)
-    }
-
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
         match payload {
             ToolPayload::Function { .. } => true,
@@ -294,10 +276,7 @@ mod tests {
     use crate::tools::context::ToolCallSource;
     use crate::tools::context::ToolInvocation;
     use crate::tools::context::ToolPayload;
-    use crate::tools::hook_names::HookToolName;
     use crate::tools::registry::CoreToolRuntime;
-    use crate::tools::registry::PostToolUsePayload;
-    use crate::tools::registry::PreToolUsePayload;
     use crate::turn_diff_tracker::TurnDiffTracker;
 
     struct StubExtensionExecutor;
@@ -412,52 +391,6 @@ mod tests {
         assert!(!handler.matches_kind(&ToolPayload::Custom {
             input: "raw input".to_string(),
         }));
-    }
-
-    #[tokio::test]
-    async fn exposes_generic_hook_payloads() {
-        let handler = ExtensionToolAdapter::new(Arc::new(StubExtensionExecutor));
-        let (session, turn) =
-            crate::session::tests::make_session_and_context_with_post_tool_use_hook(
-                "^extension_echo$",
-            )
-            .await;
-        let turn = Arc::new(turn);
-        let invocation = ToolInvocation {
-            session: session.into(),
-            step_context: StepContext::for_test(Arc::clone(&turn)),
-            turn,
-            cancellation_token: tokio_util::sync::CancellationToken::new(),
-            tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
-            call_id: "call-extension".into(),
-            tool_name: codex_tools::ToolName::plain("extension_echo"),
-            source: ToolCallSource::Direct,
-            native_call: None,
-            environments: Default::default(),
-            payload: ToolPayload::Function {
-                arguments: json!({ "message": "hello" }).to_string(),
-            },
-        };
-        let output = codex_tools::JsonToolOutput::new(json!({ "ok": true }));
-
-        assert_eq!(
-            CoreToolRuntime::pre_tool_use_payload(&handler, &invocation),
-            Some(PreToolUsePayload {
-                tool_name: HookToolName::new("extension_echo"),
-                tool_input: json!({ "message": "hello" }),
-            })
-        );
-        assert_eq!(
-            CoreToolRuntime::post_tool_use_payload(&handler, &invocation, &output),
-            Some(PostToolUsePayload {
-                tool_cwd: None,
-                tool_name: HookToolName::new("extension_echo"),
-                tool_use_id: "call-extension".to_string(),
-                parent_tool_use_id: None,
-                tool_input: json!({ "message": "hello" }),
-                tool_response: json!({ "ok": true }),
-            })
-        );
     }
 
     #[tokio::test]

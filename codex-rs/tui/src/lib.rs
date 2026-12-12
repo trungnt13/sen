@@ -2247,16 +2247,16 @@ async fn run_ratatui_app(
     } = cli;
     let images = shared.into_inner().images;
 
-    // Persistent app-server resumes may attach to an already-running thread,
-    // where resume config overrides are ignored.
-    let is_persistent_resume = !matches!(&app_server_target, AppServerTarget::Embedded)
-        && matches!(
+    // Only external servers may support configurable hooks. A running remote
+    // thread can ignore resume overrides, so keep its trust review enabled.
+    let bypass_hook_trust_for_startup_review = config.bypass_hook_trust
+        && !matches!(
             &session_selection,
             resume_picker::SessionSelection::Resume(_)
         );
-    let bypass_hook_trust_for_startup_review = config.bypass_hook_trust && !is_persistent_resume;
-    let hooks_request_handle = app_server.request_handle();
-    let hooks_cwd = config.cwd.to_path_buf();
+    let remote_hooks = app_server.uses_remote_workspace().then(|| {
+        load_startup_hooks_review_entry(app_server.request_handle(), config.cwd.to_path_buf())
+    });
     let server_owned_fresh_bootstrap = app::startup_bootstrap::uses_server_owned_fresh_bootstrap(
         &session_selection,
         &loader_overrides,
@@ -2291,7 +2291,7 @@ async fn run_ratatui_app(
         return Err(err);
     }
     let startup_prefetch_started_at = Instant::now();
-    // Fetch the catalog alongside hooks/list. Fresh starts choose the model after config/read.
+    // Fetch the catalog alongside any remote trust review. Fresh starts choose the model after config/read.
     app_server
         .model_provider_override
         .clone_from(&overrides.model_provider);
@@ -2309,7 +2309,12 @@ async fn run_ratatui_app(
                     }?;
                     Ok(Some(bootstrap))
                 },
-                load_startup_hooks_review_entry(hooks_request_handle, hooks_cwd),
+                async {
+                    match remote_hooks {
+                        Some(review) => Some(review.await),
+                        None => None,
+                    }
+                },
             )
         })
         .await;
@@ -2332,21 +2337,25 @@ async fn run_ratatui_app(
         }
     };
     let startup_elapsed_before_app = startup_prefetch_started_at.elapsed();
-    let startup_hooks_review = maybe_run_startup_hooks_review(
-        &mut app_server,
-        &mut tui,
-        &local_settings,
-        bypass_hook_trust_for_startup_review,
-        startup_hooks_entry,
-    )
-    .await;
-    let startup_hooks_browser = match startup_hooks_review {
-        Err(err) => {
-            shutdown_startup_session(Some(app_server), &mut terminal_restore_guard).await;
-            return Err(err);
+    let startup_hooks_browser = if let Some(entry) = startup_hooks_entry {
+        match maybe_run_startup_hooks_review(
+            &mut app_server,
+            &mut tui,
+            &local_settings,
+            bypass_hook_trust_for_startup_review,
+            entry,
+        )
+        .await
+        {
+            Err(err) => {
+                shutdown_startup_session(Some(app_server), &mut terminal_restore_guard).await;
+                return Err(err);
+            }
+            Ok(StartupHooksReviewOutcome::Continue) => None,
+            Ok(StartupHooksReviewOutcome::OpenHooksBrowser(data)) => Some(data),
         }
-        Ok(StartupHooksReviewOutcome::Continue) => None,
-        Ok(StartupHooksReviewOutcome::OpenHooksBrowser(data)) => Some(data),
+    } else {
+        None
     };
 
     let initial_backends = app::backend_sessions::InitialBackendSessions::singleton(app_server);

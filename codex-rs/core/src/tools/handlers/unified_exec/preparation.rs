@@ -51,7 +51,7 @@ pub(crate) enum ExecCommandLifetime {
 pub(crate) struct PreparedExecCommand {
     pub(crate) turn_environment: TurnEnvironment,
     pub(crate) resolved: ResolvedCommand,
-    pub(crate) hook_command: String,
+    pub(crate) raw_command: String,
     pub(crate) cwd: PathUri,
     pub(crate) permissions: EffectiveAdditionalPermissions,
     pub(crate) justification: Option<String>,
@@ -139,7 +139,6 @@ impl PreparedExecCommand {
             id: call_id.to_owned(),
             environment_id: self.turn_environment.selection.environment_id.clone(),
             command: self.resolved.command.clone(),
-            hook_command: self.hook_command.clone(),
             cwd: self.cwd.clone(),
             sandbox_permissions: self.permissions.sandbox_permissions,
             additional_permissions: self.permissions.additional_permissions.clone(),
@@ -334,7 +333,7 @@ impl<'a> ParsedExecCommand<'a> {
         Ok(PreparedExecCommand {
             turn_environment: turn_environment.clone(),
             resolved: resolved_command,
-            hook_command: args.cmd,
+            raw_command: args.cmd,
             yield_time_ms: args.yield_time_ms,
             max_output_tokens: args.max_output_tokens,
             completion_timeout,

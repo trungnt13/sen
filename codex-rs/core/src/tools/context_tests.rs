@@ -98,7 +98,6 @@ fn mcp_tool_output_response_item_includes_wall_time() {
             is_error: Some(false),
             meta: None,
         },
-        tool_input: json!({}),
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(1250),
@@ -146,7 +145,6 @@ fn mcp_tool_output_response_item_truncates_large_structured_content() {
             is_error: Some(false),
             meta: None,
         },
-        tool_input: json!({}),
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(1250),
@@ -198,7 +196,6 @@ fn mcp_tool_output_response_item_preserves_content_items() {
             is_error: Some(false),
             meta: None,
         },
-        tool_input: json!({}),
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(500),
@@ -261,7 +258,6 @@ fn mcp_tool_output_code_mode_result_preserves_content_without_private_metadata(
                 "hive_dispatch_id": "private-dispatch-id",
             })),
         },
-        tool_input: json!({}),
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(1250),
@@ -429,8 +425,6 @@ fn exec_command_tool_output_formats_truncated_response() {
         process_id: None,
         exit_code: Some(0),
         original_token_count: Some(10),
-        hook_command: None,
-        tool_cwd: None,
     };
     assert_eq!(
         output.log_output(),
@@ -486,8 +480,6 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
             process_id: None,
             exit_code: Some(0),
             original_token_count: Some(123),
-            hook_command: None,
-            tool_cwd: None,
         }
         .to_response_item("call-42", &payload);
 
@@ -533,8 +525,6 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         process_id: None,
         exit_code: Some(0),
         original_token_count: Some(42_000),
-        hook_command: None,
-        tool_cwd: None,
     };
     let expected_header = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 42000\nOutput:\n";
     assert_eq!(

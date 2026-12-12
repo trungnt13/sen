@@ -118,48 +118,19 @@ impl Session {
         turn_id: &str,
         usage: &SamplingUsage,
     ) -> CodexResult<()> {
-        let result = match usage.charge.posting {
-            ChargePosting::Unposted => self.record_numeric_usage(turn_id, usage).await,
-            ChargePosting::Posted => Ok(()),
-            ChargePosting::PostedTurnExhausted => Err(CodexErr::SessionBudgetExceeded),
-        };
-        if let Err(error) = &result
-            && !matches!(error.details(), CodexErrorDetails::SessionBudgetExceeded)
-        {
-            return result;
+        match usage.posting {
+            ChargePosting::Unposted => {}
+            ChargePosting::Posted => return Ok(()),
+            ChargePosting::PostedTurnExhausted => return Err(CodexErr::SessionBudgetExceeded),
         }
-        if let Some(message) = &usage.charge.hooks.invalid_price {
-            // A bad price does not erase successful siblings' contributions.
-            return Err(CodexErr::UsageAccountingFailed(format!(
-                "Invalid post-hook budget units: {message}"
-            )));
-        }
-        result
-    }
-
-    async fn record_numeric_usage(&self, turn_id: &str, report: &SamplingUsage) -> CodexResult<()> {
-        let usage = report.provider.as_ref();
-        let hook_units = match report.charge.hooks.charge {
-            codex_hooks::HookCharge::Units(units) => units,
-            codex_hooks::HookCharge::Overflow => {
-                if let Some(account) = self.native_rollout_budget()
-                    && account.config().is_some_and(|config| config.enforce_limit)
-                {
-                    account.stop_on_overflow();
-                }
-                return Err(CodexErr::UsageAccountingFailed(
-                    "responseChargeAmount: total hook cost exceeds f64 range".into(),
-                ));
-            }
-        };
-        if usage.is_none() && hook_units == 0.0 {
+        let Some(usage) = &usage.provider else {
             return Ok(());
-        }
+        };
         match &self.agent_runtime {
             AgentRuntimeServices::Controller => match self
                 .services
                 .agent_control
-                .record_usage(usage.cloned(), hook_units)
+                .record_usage(Some(usage.clone()), /*hook_units*/ 0.0)
                 .await
             {
                 Ok(()) => Ok(()),
@@ -182,8 +153,8 @@ impl Session {
                 let usage_report = AgentUsageReport {
                     thread_id: self.thread_id(),
                     turn_id: turn_id.to_owned(),
-                    usage: usage.cloned(),
-                    additional_budget_units: hook_units,
+                    usage: Some(usage.clone()),
+                    additional_budget_units: 0.0,
                 };
                 let host_error = |error| {
                     CodexErr::UsageAccountingFailed(format!(

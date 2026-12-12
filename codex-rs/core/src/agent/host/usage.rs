@@ -13,7 +13,7 @@ pub struct AgentUsageReport {
     /// Per-response usage, not cumulative totals. Remote adapters must explicitly
     /// carry `codex_rollout_budget_units`, which `TokenUsage` skips when serialized.
     pub usage: Option<TokenUsage>,
-    /// Synchronous post-hook contributions, independent of the provider's usage.
+    /// Reserved for host compatibility. SEN reports only provider usage.
     pub additional_budget_units: f64,
 }
 

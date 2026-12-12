@@ -60,15 +60,6 @@ fn preserves_images_as_separate_output_items_without_logging_bytes() {
         json!({"encrypted_output": "enc_payload"}).to_string()
     );
     assert_eq!(
-        output.post_tool_use_response(
-            "call-1",
-            &ToolPayload::Function {
-                arguments: "{}".to_string()
-            }
-        ),
-        Some(json!({"encrypted_output": "enc_payload"}))
-    );
-    assert_eq!(
         output.to_response_item(
             "call-1",
             &ToolPayload::Function {

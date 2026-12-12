@@ -14,7 +14,6 @@ use crate::session::tests::update_turn_settings_for_test;
 use crate::session::turn_context::TurnEnvironment;
 use crate::state::ActiveTurn;
 use crate::test_support::models_manager_with_provider;
-use crate::tools::hook_names::HookToolName;
 use crate::turn_metadata::ExecutionMetadata;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::config_toml::ConfigToml;
@@ -26,7 +25,6 @@ use codex_config::types::AppsConfigToml;
 use codex_config::types::McpServerConfig;
 use codex_config::types::McpServerToolConfig;
 use codex_features::Features;
-use codex_hooks::HooksConfig;
 use codex_mcp::McpServerKey;
 use codex_model_provider::create_model_provider;
 use codex_otel::MetricsClient;
@@ -46,24 +44,20 @@ use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::turn_input::ResponsesApiClientMetadataUpdate;
 use codex_utils_path_uri::PathUri;
-use core_test_support::hooks::trusted_config_layer_stack;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
-use ctor::ctor;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_sdk::metrics::data::AggregatedMetrics;
 use opentelemetry_sdk::metrics::data::MetricData;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use pretty_assertions::assert_eq;
-use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::Arc;
 use tempfile::tempdir;
 use tracing::Instrument;
@@ -71,85 +65,6 @@ use tracing::Level;
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::prelude::*;
 use tracing_test::internal::MockWriter;
-
-const MCP_PERMISSION_REQUEST_HOOK_FIXTURE_ARG: &str = "--codex-test-mcp-permission-request-hook";
-
-#[derive(Deserialize)]
-struct McpPermissionRequestHookFixture {
-    log_path: std::path::PathBuf,
-    hook_output: serde_json::Value,
-}
-
-#[ctor]
-fn maybe_run_mcp_permission_request_hook_fixture() {
-    // musl does not pass argv to constructors. The hook subprocess must
-    // recognize its fixture command before libtest parses the arguments.
-    #[cfg(all(target_os = "linux", target_env = "musl"))]
-    let cmdline = std::fs::read("/proc/self/cmdline").expect("read hook fixture arguments");
-    #[cfg(all(target_os = "linux", target_env = "musl"))]
-    let mut args = {
-        use std::os::unix::ffi::OsStrExt;
-        cmdline
-            .strip_suffix(&[0])
-            .unwrap_or(&cmdline)
-            .split(|byte| *byte == 0)
-            .map(|arg| std::ffi::OsStr::from_bytes(arg).to_owned())
-    };
-    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
-    let mut args = std::env::args_os();
-    let _program = args.next();
-    if args.next().as_deref()
-        != Some(std::ffi::OsStr::new(
-            MCP_PERMISSION_REQUEST_HOOK_FIXTURE_ARG,
-        ))
-    {
-        return;
-    }
-
-    let Some(fixture_path) = args.next() else {
-        exit_mcp_permission_request_hook_fixture(format_args!(
-            "expected MCP permission request hook fixture path"
-        ));
-    };
-    if args.next().is_some() {
-        exit_mcp_permission_request_hook_fixture(format_args!(
-            "unexpected extra MCP permission request hook fixture arguments"
-        ));
-    }
-
-    if let Err(error) = run_mcp_permission_request_hook_fixture(std::path::Path::new(&fixture_path))
-    {
-        exit_mcp_permission_request_hook_fixture(format_args!(
-            "failed to run MCP permission request hook fixture: {error:#}"
-        ));
-    }
-    std::process::exit(0);
-}
-
-fn exit_mcp_permission_request_hook_fixture(message: std::fmt::Arguments<'_>) -> ! {
-    let _ = writeln!(std::io::stderr().lock(), "{message}");
-    std::process::exit(1);
-}
-
-fn run_mcp_permission_request_hook_fixture(fixture_path: &std::path::Path) -> anyhow::Result<()> {
-    let fixture: McpPermissionRequestHookFixture =
-        serde_json::from_reader(std::fs::File::open(fixture_path)?)?;
-    let payload: serde_json::Value = serde_json::from_reader(std::io::stdin().lock())?;
-
-    let mut log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(fixture.log_path)?;
-    serde_json::to_writer(&mut log, &payload)?;
-    writeln!(log)?;
-    log.flush()?;
-
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &fixture.hook_output)?;
-    writeln!(stdout)?;
-    stdout.flush()?;
-    Ok(())
-}
 
 fn annotations(
     read_only: Option<bool>,
@@ -344,78 +259,6 @@ fn prompt_options(
         allow_persistent_approval,
         allow_conversation_grant: false,
     }
-}
-
-fn install_mcp_permission_request_hook(
-    session: &mut Session,
-    turn_context: &TurnContext,
-    matcher: &str,
-    hook_output: &serde_json::Value,
-) -> std::path::PathBuf {
-    let fixture_path = turn_context
-        .config
-        .codex_home
-        .join("mcp_permission_request_hook_fixture.json");
-    let log_path = turn_context
-        .config
-        .codex_home
-        .join("mcp_permission_request_hook_log.jsonl");
-    std::fs::create_dir_all(&turn_context.config.codex_home)
-        .expect("create codex home for MCP permission hook");
-    std::fs::write(
-        &fixture_path,
-        serde_json::json!({
-            "log_path": log_path,
-            "hook_output": hook_output,
-        })
-        .to_string(),
-    )
-    .expect("write MCP permission hook fixture");
-    std::fs::write(
-        turn_context.config.codex_home.join("hooks.json"),
-        serde_json::json!({
-            "hooks": {
-                "PermissionRequest": [{
-                    "matcher": matcher,
-                    "hooks": [{
-                        "type": "command",
-                        "command": fixture_path.to_str().expect("UTF-8 hook fixture path"),
-                        "timeout_sec": 5,
-                    }]
-                }]
-            }
-        })
-        .to_string(),
-    )
-    .expect("write hooks.json");
-    let hook_list = codex_hooks::list_hooks(HooksConfig {
-        feature_enabled: true,
-        config_layer_stack: Some(turn_context.config.config_layer_stack.clone()),
-        ..HooksConfig::default()
-    });
-    assert_eq!(hook_list.hooks.len(), 1);
-    let trusted_config_layer_stack = trusted_config_layer_stack(
-        &turn_context.config.config_layer_stack,
-        &turn_context.config.codex_home,
-        hook_list.hooks,
-    );
-
-    let hooks = session.hooks().reconfigured(HooksConfig {
-        feature_enabled: true,
-        config_layer_stack: Some(trusted_config_layer_stack),
-        shell_program: Some(
-            std::env::current_exe()
-                .expect("resolve current test binary")
-                .to_str()
-                .expect("UTF-8 current test binary path")
-                .to_owned(),
-        ),
-        shell_args: vec![MCP_PERMISSION_REQUEST_HOOK_FIXTURE_ARG.to_owned()],
-        ..HooksConfig::default()
-    });
-    session.services.hooks.store(Arc::new(hooks));
-
-    log_path.to_path_buf()
 }
 
 impl McpToolApprovalPolicy {
@@ -3023,7 +2866,6 @@ async fn approve_mode_skips_when_annotations_do_not_require_approval() {
         "call-1",
         &invocation,
         &ToolName::namespaced(&invocation.server, &invocation.tool),
-        &HookToolName::new("mcp__test__tool"),
         &metadata,
         &approval_config(&turn_context),
         thread_permission_source(&turn_context),
@@ -3109,7 +2951,6 @@ async fn guardian_mode_skips_auto_when_annotations_do_not_require_approval() {
         "call-guardian",
         &invocation,
         &ToolName::namespaced(&invocation.server, &invocation.tool),
-        &HookToolName::new("mcp__test__tool"),
         &metadata,
         &approval_config(&turn_context),
         thread_permission_source(&turn_context),
@@ -3121,280 +2962,6 @@ async fn guardian_mode_skips_auto_when_annotations_do_not_require_approval() {
     .await;
 
     assert_eq!(decision, None);
-}
-
-#[tokio::test]
-async fn permission_request_hook_allows_mcp_tool_call() {
-    let (mut session, turn_context) = make_session_and_context().await;
-    let log_path = install_mcp_permission_request_hook(
-        &mut session,
-        &turn_context,
-        "mcp__memory__.*",
-        &serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": { "behavior": "allow" }
-            }
-        }),
-    );
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
-    let invocation = McpInvocation {
-        server: "memory".to_string(),
-        environment_id: None,
-        tool: "create_entities".to_string(),
-        arguments: Some(serde_json::json!({
-            "entities": [{
-                "name": "Ada",
-                "entityType": "person"
-            }]
-        })),
-    };
-    let metadata = McpToolApprovalMetadata {
-        annotations: Some(annotations(
-            Some(false),
-            Some(true),
-            /*open_world*/ None,
-        )),
-        connector_id: None,
-        link_id: None,
-        connector_name: None,
-        connector_description: None,
-        connected_account_email: None,
-        plugin_id: None,
-        tool_title: Some("Create entities".to_string()),
-        tool_description: None,
-        mcp_app_resource_uri: None,
-        mcp_app_ui: None,
-        codex_apps_meta: None,
-        openai_file_input_optional_fields: None,
-    };
-
-    let decision = tokio::time::timeout(
-        Duration::from_secs(15),
-        maybe_request_mcp_tool_approval(
-            &session,
-            &StepContext::for_test(Arc::clone(&turn_context)),
-            &CancellationToken::new(),
-            "call-mcp-hook",
-            &invocation,
-            &ToolName::namespaced(&invocation.server, &invocation.tool),
-            &HookToolName::new("mcp__memory__create_entities"),
-            &metadata,
-            &approval_config(&turn_context),
-            thread_permission_source(&turn_context),
-            test_environment_id(&turn_context),
-            &McpServerKey::unscoped(&invocation.server),
-            McpToolApprovalPolicy::for_server(AppToolApproval::Auto),
-            turn_context.config.approvals_reviewer,
-        ),
-    )
-    .await
-    .expect("permission hook should resolve approval without waiting for a reviewer");
-
-    assert_eq!(
-        decision,
-        Some(McpToolApproval {
-            grant: None,
-            decision: ReviewDecision::Approved,
-            source: Some(ApprovalResolutionSource::Hook),
-            cancellation_reason: None,
-        })
-    );
-    let log = std::fs::read_to_string(log_path).expect("read MCP permission hook log");
-    let inputs = log
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("parse hook input"))
-        .collect::<Vec<_>>();
-    #[allow(deprecated)]
-    let turn_cwd = turn_context.cwd.clone();
-    assert_eq!(
-        inputs,
-        vec![serde_json::json!({
-            "session_id": session.session_id(),
-            "turn_id": "turn_id",
-            "cwd": turn_cwd,
-            "transcript_path": null,
-            "model": turn_context.model_info().slug,
-            "permission_mode": "default",
-            "tool_name": "mcp__memory__create_entities",
-            "hook_event_name": "PermissionRequest",
-            "tool_input": {
-                "entities": [{
-                    "name": "Ada",
-                    "entityType": "person"
-                }]
-            }
-        })]
-    );
-}
-
-#[tokio::test]
-async fn permission_request_hook_uses_hook_tool_name_without_metadata() {
-    let (mut session, turn_context) = make_session_and_context().await;
-    let log_path = install_mcp_permission_request_hook(
-        &mut session,
-        &turn_context,
-        "mcp__memory__.*",
-        &serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": { "behavior": "allow" }
-            }
-        }),
-    );
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
-    let invocation = McpInvocation {
-        server: "memory".to_string(),
-        environment_id: None,
-        tool: "create_entities".to_string(),
-        arguments: Some(serde_json::json!({ "entities": [] })),
-    };
-    let metadata = approval_metadata(
-        /*connector_id*/ None, /*connector_name*/ None,
-        /*connector_description*/ None, /*tool_title*/ None,
-        /*tool_description*/ None,
-    );
-
-    let decision = tokio::time::timeout(
-        Duration::from_secs(15),
-        maybe_request_mcp_tool_approval(
-            &session,
-            &StepContext::for_test(Arc::clone(&turn_context)),
-            &CancellationToken::new(),
-            "call-mcp-hook-no-metadata",
-            &invocation,
-            &ToolName::namespaced(&invocation.server, &invocation.tool),
-            &HookToolName::new("mcp__memory__create_entities"),
-            &metadata,
-            &approval_config(&turn_context),
-            thread_permission_source(&turn_context),
-            test_environment_id(&turn_context),
-            &McpServerKey::unscoped(&invocation.server),
-            McpToolApprovalPolicy::for_server(AppToolApproval::Auto),
-            turn_context.config.approvals_reviewer,
-        ),
-    )
-    .await
-    .expect("permission hook should resolve approval without waiting for a reviewer");
-
-    assert_eq!(
-        decision,
-        Some(McpToolApproval {
-            grant: None,
-            decision: ReviewDecision::Approved,
-            source: Some(ApprovalResolutionSource::Hook),
-            cancellation_reason: None,
-        })
-    );
-    let log = std::fs::read_to_string(log_path).expect("read MCP permission hook log");
-    let inputs = log
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("parse hook input"))
-        .collect::<Vec<_>>();
-    #[allow(deprecated)]
-    let turn_cwd = turn_context.cwd.clone();
-    assert_eq!(
-        inputs,
-        vec![serde_json::json!({
-            "session_id": session.session_id(),
-            "turn_id": "turn_id",
-            "cwd": turn_cwd,
-            "transcript_path": null,
-            "model": turn_context.model_info().slug,
-            "permission_mode": "default",
-            "tool_name": "mcp__memory__create_entities",
-            "hook_event_name": "PermissionRequest",
-            "tool_input": { "entities": [] }
-        })]
-    );
-}
-
-#[tokio::test]
-async fn permission_request_hook_runs_after_remembered_mcp_approval() {
-    let (mut session, turn_context) = make_session_and_context().await;
-    let log_path = install_mcp_permission_request_hook(
-        &mut session,
-        &turn_context,
-        "mcp__memory__.*",
-        &serde_json::json!({
-            "hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": {
-                    "behavior": "deny",
-                    "message": "should be skipped"
-                }
-            }
-        }),
-    );
-    let invocation = McpInvocation {
-        server: "memory".to_string(),
-        environment_id: None,
-        tool: "create_entities".to_string(),
-        arguments: Some(serde_json::json!({ "entities": [] })),
-    };
-    let metadata = McpToolApprovalMetadata {
-        annotations: Some(annotations(
-            Some(false),
-            Some(true),
-            /*open_world*/ None,
-        )),
-        connector_id: None,
-        link_id: None,
-        connector_name: None,
-        connector_description: None,
-        connected_account_email: None,
-        plugin_id: None,
-        tool_title: Some("Create entities".to_string()),
-        tool_description: None,
-        mcp_app_resource_uri: None,
-        mcp_app_ui: None,
-        codex_apps_meta: None,
-        openai_file_input_optional_fields: None,
-    };
-    let remembered_key = session_mcp_tool_approval_key(
-        &McpServerKey::unscoped(&invocation.server),
-        &invocation,
-        Some(&metadata),
-        AppToolApproval::Auto,
-    )
-    .expect("memory MCP tool should support session approval");
-    remember_mcp_tool_approval(&session, remembered_key).await;
-
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
-    let decision = maybe_request_mcp_tool_approval(
-        &session,
-        &StepContext::for_test(Arc::clone(&turn_context)),
-        &CancellationToken::new(),
-        "call-mcp-remembered",
-        &invocation,
-        &ToolName::namespaced(&invocation.server, &invocation.tool),
-        &HookToolName::new("mcp__memory__create_entities"),
-        &metadata,
-        &approval_config(&turn_context),
-        thread_permission_source(&turn_context),
-        test_environment_id(&turn_context),
-        &McpServerKey::unscoped(&invocation.server),
-        McpToolApprovalPolicy::for_server(AppToolApproval::Auto),
-        turn_context.config.approvals_reviewer,
-    )
-    .await;
-
-    assert_eq!(
-        decision,
-        Some(McpToolApproval {
-            grant: None,
-            decision: ReviewDecision::Approved,
-            source: None,
-            cancellation_reason: None,
-        })
-    );
-    assert!(
-        !log_path.exists(),
-        "remembered approval should skip PermissionRequest hooks"
-    );
 }
 
 #[test_case::test_case(false, AppToolApproval::Approve; "approved tool")]
@@ -3499,7 +3066,6 @@ async fn strict_auto_review_forces_guardian_for_mcp_policy_skip(
         "call-guardian-deny",
         &invocation,
         &ToolName::namespaced(&invocation.server, &invocation.tool),
-        &HookToolName::new("mcp__test__tool"),
         &metadata,
         &captured_mcp_config,
         McpPermissionSource::Thread {
@@ -3591,7 +3157,6 @@ async fn assert_mcp_user_approval_persistence(
                 "call-mcp-persist",
                 &invocation,
                 &ToolName::namespaced(&invocation.server, &invocation.tool),
-                &HookToolName::new("mcp__memory__create_entities"),
                 &metadata,
                 &approval_config(&turn_context),
                 thread_permission_source(&turn_context),
@@ -3683,7 +3248,6 @@ async fn prompt_mode_waits_for_approval_when_annotations_do_not_require_approval
                 "call-prompt",
                 &invocation,
                 &ToolName::namespaced(&invocation.server, &invocation.tool),
-                &HookToolName::new("mcp__test__tool"),
                 &metadata,
                 &approval_config(&turn_context),
                 thread_permission_source(&turn_context),
@@ -3754,7 +3318,6 @@ async fn full_access_mode_skips_mcp_tool_approval_for_all_approval_modes() {
             "call-2",
             &invocation,
             &ToolName::namespaced(&invocation.server, &invocation.tool),
-            &HookToolName::new("mcp__test__tool"),
             &metadata,
             &approval_config(&turn_context),
             thread_permission_source(&turn_context),
@@ -3853,7 +3416,6 @@ async fn approve_mode_skips_guardian_in_every_permission_mode() {
             "call-3",
             &invocation,
             &ToolName::namespaced(&invocation.server, &invocation.tool),
-            &HookToolName::new("mcp__test__tool"),
             &metadata,
             &approval_config(&turn_context),
             thread_permission_source(&turn_context),

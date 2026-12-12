@@ -6,9 +6,9 @@ use super::input;
 use super::input_messages;
 use super::input_prefix;
 use super::materialize_native_inputs;
-use crate::hook_runtime::record_pending_input;
 use crate::session::TurnInput;
 use crate::session::session::Session;
+use crate::session::turn::record_pending_input;
 use crate::session::turn_context::TurnContext;
 use anyhow::Context;
 use anyhow::ensure;
@@ -152,7 +152,6 @@ impl NativeMailbox {
                 turn,
                 &turn.initial_settings.model_info,
                 entry,
-                Vec::new(),
                 codex_thread_store::PersistContext::TurnStart,
             )
             .await?;

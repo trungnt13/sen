@@ -2195,9 +2195,7 @@ async fn skills_list_only_returns_model_visible_bounded_metadata() -> TestResult
         payload: payload.clone(),
     };
     let output = list_tool.handle(call.clone()).await?;
-    let complete_response = output
-        .post_tool_use_response("call-1", &payload)
-        .ok_or("skills.list should expose structured output")?;
+    let complete_response = output.code_mode_result(&payload).into_json();
     let complete_skills = complete_response["skills"]
         .as_array()
         .ok_or("skills.list should return skills")?;
@@ -2262,9 +2260,7 @@ async fn skills_list_only_returns_model_visible_bounded_metadata() -> TestResult
             })
             .await?;
         assert!(output.contains_external_context());
-        let response = output
-            .post_tool_use_response(&call_id, &payload)
-            .ok_or("skills.list should expose structured output")?;
+        let response = output.code_mode_result(&payload).into_json();
         assert!(serde_json::to_vec(&response)?.len() <= byte_budget);
         let next_cursor = response["next_cursor"].as_str().map(str::to_owned);
         assert_eq!(
@@ -2304,12 +2300,12 @@ async fn skills_list_only_returns_model_visible_bounded_metadata() -> TestResult
                 })
                 .await?;
             assert_eq!(
-                output.post_tool_use_response(&call.call_id, &legacy_payload),
-                Some(serde_json::json!({
+                output.code_mode_result(&legacy_payload).into_json(),
+                serde_json::json!({
                     "skills": &complete_skills[2..],
                     "warnings": [],
                     "next_cursor": null,
-                }))
+                })
             );
         }
         cursor = next_cursor;
@@ -2676,9 +2672,7 @@ async fn v2_root_aliases_and_read_cache_use_the_captured_environment() -> TestRe
                 matches!(result, Err(FunctionCallError::RespondToModel(message)) if message == expected)
             );
         } else {
-            let response = result?
-                .post_tool_use_response("read", &payload)
-                .ok_or("read output")?;
+            let response = result?.code_mode_result(&payload).into_json();
             assert_eq!(response["resource"], format!("{package}/SKILL.md"));
             assert_eq!(
                 response["installations"],

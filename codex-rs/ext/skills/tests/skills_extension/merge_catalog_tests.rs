@@ -281,9 +281,7 @@ async fn call_tool_with_budget(
             arguments["authority"]["kind"] == "cloud"
         );
     }
-    let response = result
-        .post_tool_use_response("skill-test", &payload)
-        .ok_or_else(|| FunctionCallError::RespondToModel("missing skill response".to_string()))?;
+    let response = result.code_mode_result(&payload).into_json();
     let includes_cloud_location = response["installations"]
         .as_array()
         .is_some_and(|locations| {

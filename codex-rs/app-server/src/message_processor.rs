@@ -527,12 +527,8 @@ impl MessageProcessor {
         );
         let on_effective_plugins_changed =
             crate::effective_plugin_change::effective_plugins_changed_callback(
-                auth_manager.clone(),
                 Arc::clone(&thread_manager),
                 Arc::clone(&outgoing),
-                config_manager.clone(),
-                config_processor.clone(),
-                request_serialization_queues.clone(),
             );
         let account_processor = AccountRequestProcessor::new(
             auth_manager.clone(),
@@ -1879,11 +1875,7 @@ impl MessageProcessor {
             }
             ClientRequest::PluginReconcile { params, .. } => {
                 self.plugin_processor
-                    .plugin_reconcile(
-                        params,
-                        self.config_processor.clone(),
-                        &self.request_serialization_queues,
-                    )
+                    .plugin_reconcile(params, &self.request_serialization_queues)
                     .await
             }
             ClientRequest::PluginRead { params, .. } => {

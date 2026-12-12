@@ -15,7 +15,7 @@ use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::startup_prewarm::SessionStartupPrewarmResolution;
 use crate::session::turn::McpStartupRequirements;
-use crate::session::turn::run_hooks_and_record_input_entries;
+use crate::session::turn::record_input_entries;
 use crate::session::turn::run_turn;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
@@ -107,7 +107,7 @@ impl SessionTask for RegularTask {
         .await;
         let prewarmed_client_session = match prewarmed_client_session {
             SessionStartupPrewarmResolution::Cancelled => {
-                let _ = run_hooks_and_record_input_entries(
+                let _ = record_input_entries(
                     &sess,
                     &ctx,
                     &ctx.capture_current_model_info(),
@@ -126,7 +126,7 @@ impl SessionTask for RegularTask {
         if let Some(resolution) = ctx.extension_data.get::<SavedProgramResolution>()
             && let Err(error) = resolution.validate()
         {
-            let _ = run_hooks_and_record_input_entries(
+            let _ = record_input_entries(
                 &sess,
                 &ctx,
                 &ctx.capture_current_model_info(),

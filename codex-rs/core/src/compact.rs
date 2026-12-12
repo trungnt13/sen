@@ -19,10 +19,6 @@ use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::split_prefix_updates;
 use crate::context_manager::ContextManager;
 use crate::context_manager::updates::merge_world_state_updates;
-use crate::hook_runtime::PostCompactHookOutcome;
-use crate::hook_runtime::PreCompactHookOutcome;
-use crate::hook_runtime::run_post_compact_hooks;
-use crate::hook_runtime::run_pre_compact_hooks;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CompactionTurnMetadata;
 use crate::responses_retry::ResponsesStreamRequest;
@@ -212,22 +208,6 @@ async fn run_compact_task_inner(
         phase,
     )
     .await;
-    let pre_compact_outcome = run_pre_compact_hooks(&sess, &turn_context, trigger).await;
-    match pre_compact_outcome {
-        PreCompactHookOutcome::Continue => {}
-        PreCompactHookOutcome::Stopped => {
-            let error = CodexErr::TurnAborted;
-            attempt
-                .track(
-                    sess.as_ref(),
-                    CompactionStatus::Interrupted,
-                    Some(&error),
-                    CompactionAnalyticsDetails::default(),
-                )
-                .await;
-            return Err(error);
-        }
-    }
     let result = run_compact_task_inner_impl(
         Arc::clone(&sess),
         step_context,
@@ -239,20 +219,6 @@ async fn run_compact_task_inner(
     .await;
     let status = compaction_status_from_result(&result);
     let codex_error = result.as_ref().err();
-    if result.is_ok() {
-        let post_compact_outcome = run_post_compact_hooks(&sess, &turn_context, trigger).await;
-        if let PostCompactHookOutcome::Stopped = post_compact_outcome {
-            attempt
-                .track(
-                    sess.as_ref(),
-                    status,
-                    codex_error,
-                    CompactionAnalyticsDetails::default(),
-                )
-                .await;
-            return Err(CodexErr::TurnAborted);
-        }
-    }
     attempt
         .track(
             sess.as_ref(),
@@ -288,9 +254,6 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
-    let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
-        codex_hooks::SamplingKind::ForegroundCompaction,
-    );
     let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     let defer_start = sess.defer_compaction_start(&turn_context, compaction_metadata.phase());
     if !defer_start {
@@ -369,7 +332,6 @@ async fn run_compact_task_inner_impl(
         let mut prompt = Arc::new(prompt);
         loop {
             let result = drain_to_completed(
-                &mut request,
                 &sess,
                 &step_context,
                 &mut client_session,
@@ -920,7 +882,6 @@ struct CompactionResponse {
 }
 
 async fn drain_to_completed(
-    request: &mut crate::hook_runtime::sampling::SamplingRequest,
     sess: &Arc<Session>,
     step_context: &Arc<StepContext>,
     client_session: &mut ModelClientSession,
@@ -954,23 +915,20 @@ async fn drain_to_completed(
     };
     let mut includes_reasoning = turn_context.model_info().use_responses_lite;
     let cancellation = &step_context.turn_cancellation;
-    let mut stream = request
-        .open(
-            sess,
-            step_context,
-            &turn_context.model_info().slug,
-            cancellation,
-            client_session.open_model_response(
+    let mut stream = Box::pin(async {
+        let reasoning_effort = sess
+            .reasoning_effort_for_request(
+                &turn_context.initial_settings,
+                RequestEffortUsage::Compaction,
+            )
+            .await;
+        let opened = client_session
+            .open_model_response(
                 prompt,
                 turn_context.model_info(),
                 &turn_context.session_telemetry,
                 SamplingOptions {
-                    reasoning_effort: sess
-                        .reasoning_effort_for_request(
-                            &turn_context.initial_settings,
-                            RequestEffortUsage::Compaction,
-                        )
-                        .await,
+                    reasoning_effort,
                     reasoning_summary: turn_context.reasoning_summary(),
                     service_tier,
                 },
@@ -978,13 +936,18 @@ async fn drain_to_completed(
                 // Rollout tracing currently models remote compaction only; local compaction streams
                 // are left untraced until the reducer has a first-class local compaction lifecycle.
                 &InferenceTraceContext::disabled(),
-            ),
-        )
-        .or_cancel(cancellation)
-        .await??;
+            )
+            .await?;
+        Ok::<_, CodexErr>(opened.deliver(
+            /*sampling_turn*/ None,
+            Some((Arc::clone(sess), Arc::clone(&step_context.turn))),
+        ))
+    })
+    .or_cancel(cancellation)
+    .await??;
     let mut output = Vec::new();
     loop {
-        let Some(SamplingEvent { event, hook_output }) = stream.next_for_turn(cancellation).await
+        let Some(SamplingEvent { event, posting }) = stream.next_for_turn(cancellation).await
         else {
             return Err(CodexErr::Stream(
                 "stream closed before response.completed".into(),
@@ -1038,7 +1001,7 @@ async fn drain_to_completed(
                     turn_context,
                     crate::client_common::SamplingUsage {
                         provider: token_usage,
-                        charge: hook_output,
+                        posting,
                     },
                     includes_reasoning,
                 )
@@ -1055,7 +1018,6 @@ async fn drain_to_completed(
                         turn_context,
                         /*sampling_settings*/ None,
                         incomplete,
-                        hook_output,
                     )
                     .await;
                     sess.send_token_count_event(

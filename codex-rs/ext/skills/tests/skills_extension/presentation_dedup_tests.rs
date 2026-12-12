@@ -242,9 +242,7 @@ async fn cloud_preference_preserves_aliases_reads_and_executor_fallback() -> Tes
                         payload: payload.clone(),
                     })
                     .await?;
-                let response = output
-                    .post_tool_use_response("call", &payload)
-                    .ok_or("missing response")?;
+                let response = output.code_mode_result(&payload).into_json();
                 if let Some(resource) = expected_resource {
                     assert_eq!(response["resource"], resource);
                 } else {

@@ -607,8 +607,6 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         let _ = shell_snapshot_prewarm.await;
     }
     sess.hooks().shutdown().await;
-    sess.async_hook_results.close();
-    while sess.async_hook_results.try_recv().is_ok() {}
     // Prevent interrupted starts from registering after the last terminal drain.
     let writes = &sess.services.unified_exec_manager.startup_publications;
     writes.close();
@@ -641,7 +639,6 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
 
     writes.wait().await;
 
-    crate::hook_runtime::run_session_end_hooks(sess).await;
     emit_thread_stop_lifecycle(sess).await;
 }
 

@@ -51,7 +51,6 @@ mod oneshot;
 pub(crate) mod output;
 mod process;
 mod process_manager;
-pub(crate) use process_manager::exec_env_policy_from_shell_policy;
 mod process_state;
 mod shell_snapshot;
 mod stdin_approval;
@@ -203,7 +202,7 @@ struct ProcessEntry {
     process_id: i32,
     cwd: PathUri,
     initial_exec_command_active: Arc<std::sync::atomic::AtomicBool>,
-    hook_command: String,
+    raw_command: String,
     tty: bool,
     environment_id: String,
     permissions: TerminalPermissions,
