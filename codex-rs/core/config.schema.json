@@ -5728,7 +5728,7 @@
               "$ref": "#/definitions/System1StepCadence"
             }
           ],
-          "default": 1,
+          "default": "adaptive",
           "description": "Wait N model steps after each accepted decision in selected turns. The first eligible step is due; failures do not restart the spacing. Each new turn starts without a previous accepted decision."
         },
         "decision_every_n_turns": {

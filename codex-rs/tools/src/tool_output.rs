@@ -21,7 +21,6 @@ pub trait ToolOutput: Send {
 
     fn success_for_logging(&self) -> bool;
 
-    /// A known failure; a normal result need not prove operation success.
     fn observed_failure(&self) -> bool {
         self.was_aborted() || !self.success_for_logging()
     }

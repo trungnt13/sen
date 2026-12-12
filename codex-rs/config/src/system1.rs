@@ -82,7 +82,7 @@ impl Default for System1Config {
         Self {
             enabled: false,
             decision_every_n_turns: 1,
-            decision_every_n_steps: System1StepCadence::Fixed(1),
+            decision_every_n_steps: System1StepCadence::Adaptive(AdaptiveCadence::Adaptive),
             profile: None,
             profiles: BTreeMap::new(),
             min_effort: ReasoningEffort::Low,
@@ -133,9 +133,8 @@ impl System1Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.decision_every_n_turns == 0
-            || self.decision_every_n_steps == System1StepCadence::Fixed(0)
-        {
+        let zero_steps = self.decision_every_n_steps == System1StepCadence::Fixed(0);
+        if self.decision_every_n_turns == 0 || zero_steps {
             return Err("system1 decision_every_n_turns and decision_every_n_steps must be positive integers".to_string());
         }
         let ordinary_efforts = [
