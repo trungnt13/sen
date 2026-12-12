@@ -71,6 +71,10 @@ Before PR readiness, use [sen-live-check](../.agents/skills/sen-live-check/SKILL
 
 After approved integration, reuse checks and the verified CLI and helper pair only if effective source, generated files, dependencies, toolchain, features, flags, and pair provenance match. Keep caches isolated by checkout. Do not copy fingerprints to make builds look fresh. If integration or version changes affect inputs, rebuild and rerun affected checks.
 
+### SEN evals
+
+Use the opt-in [Harbor runner](../evals/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep private tasks and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
+
 ### Shared config compatibility
 
 - Managed settings, MDM, and administrator policy features are out of scope for this personal fork. Do not add or enforce managed-policy gates in SEN-owned code or reviews; any remaining references to managed policy or requirements in fork docs describe retained inherited compatibility behavior rather than requirements for new SEN changes or reviews.

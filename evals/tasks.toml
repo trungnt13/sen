@@ -1,0 +1,20 @@
+[public]
+session-window-debug = "terminal-bench/session-window-debug@5"
+heat-pump-warranty = "terminal-bench/heat-pump-warranty@5"
+sound-change-cascade = "terminal-bench/sound-change-cascade@5"
+guided-wave-localization = "terminal-bench-science/guided-wave-localization@2"
+foraging-cognitive-model = "terminal-bench-science/foraging-cognitive-model@2"
+
+[private]
+tasks = [
+    "accelerator-codesign",
+    "tiny-ir-optimizer",
+    "fragmented-ledger",
+    "concurrent-job-scheduler",
+    "transactional-config",
+]
+
+# Standard USD per million: uncached input, cached input, cache write, output.
+# https://developers.openai.com/api/docs/models/gpt-6.1-terra
+[rates]
+"gpt-6.1-terra" = [1.0, 0.05, 1.25, 5.0]
