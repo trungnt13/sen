@@ -233,7 +233,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `640a5d9e2442628656617620ff45059c2c2aacc2`, 2026-12-12. Subject: Build sandboxed V8 with Bazel for Cargo builds of the Code Mode host (#67412).
+Last incorporated commit: `d2843febf99d23ee3974a2bad7e995a72ba6c4cb`, 2026-12-12. Subject: Retry interrupted model refreshes during initial TUI thread setup (#67540).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

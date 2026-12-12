@@ -120,6 +120,7 @@ fn turn_diff_notifications_render_only_changes() -> anyhow::Result<()> {
                     started_at: None,
                     completed_at: None,
                     duration_ms: None,
+                    token_usage: None,
                 },
             },
         ));

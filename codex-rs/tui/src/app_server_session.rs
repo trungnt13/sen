@@ -50,6 +50,7 @@ use crate::dynamic_tools_mcp::ThreadToolTransport;
 use crate::legacy_core::config::Config;
 use crate::local_settings::LocalSettings;
 use crate::service_tier_resolution;
+use crate::session_state::ConfirmedPermissions;
 use crate::session_state::MessageHistoryMetadata;
 use crate::session_state::ThreadSessionState;
 use crate::status::StatusAccountDisplay;
@@ -205,9 +206,11 @@ pub(crate) enum ForkGoalContinuation {
     DeferUntilNextTurn,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ForkPermissionMode {
     InheritSaved,
+    Launch(crate::resume_permissions::ForkPermissions),
+    Worktree(Option<codex_protocol::config_types::ApprovalsReviewer>),
     OverrideFromCurrentConfig,
 }
 
@@ -275,8 +278,9 @@ pub(crate) enum ForkModelProvider {
 
 enum ForkConfigSource<'a> {
     Local,
+    Directory,
     Session {
-        workspace_roots: Option<&'a [PathUri]>,
+        parent_permissions: Option<&'a ConfirmedPermissions>,
         model_provider: ForkModelProvider,
     },
 }
@@ -556,6 +560,8 @@ pub(crate) enum ResumeModelSettings {
     },
     /// Omits those overrides so app-server restores the settings saved with the thread.
     RestoreFromThread,
+    /// The picker can select a directory, but launch flags belong to the initial conversation.
+    Navigate,
     /// Rejoins a loaded thread without changing any of its existing settings.
     PreserveExistingThread,
     /// Reconnect a conversation, restoring launch search on a cold daemon.
@@ -1601,7 +1607,7 @@ impl AppServerSession {
         &mut self,
         local_settings: &LocalSettings,
         config: Config,
-        workspace_roots: Option<&[PathUri]>,
+        parent_permissions: Option<&ConfirmedPermissions>,
         model_provider: ForkModelProvider,
         thread_id: ThreadId,
         last_turn_id: Option<String>,
@@ -1620,7 +1626,7 @@ impl AppServerSession {
             selected_profile,
             ForkPermissionMode::InheritSaved,
             ForkConfigSource::Session {
-                workspace_roots,
+                parent_permissions,
                 model_provider,
             },
         )
@@ -1648,10 +1654,7 @@ impl AppServerSession {
             ForkPresentation::Regular,
             selected_profile,
             permission_mode,
-            ForkConfigSource::Session {
-                workspace_roots: None,
-                model_provider: ForkModelProvider::Retain,
-            },
+            ForkConfigSource::Directory,
         )
         .await
     }
@@ -1662,7 +1665,7 @@ impl AppServerSession {
         &self,
         settings: LocalSettings,
         config: Config,
-        workspace_roots: Option<Vec<PathUri>>,
+        parent_permissions: Option<ConfirmedPermissions>,
         parent: ThreadId,
         profile: Option<PermissionProfileSelection>,
         preferred_storage: SideChatStorage,
@@ -1689,7 +1692,7 @@ impl AppServerSession {
                 .fork_side_thread(
                     &settings,
                     config.clone(),
-                    workspace_roots.as_deref(),
+                    parent_permissions.as_ref(),
                     parent,
                     profile.as_ref(),
                     storage,
@@ -1704,7 +1707,7 @@ impl AppServerSession {
                     view.fork_side_thread(
                         &settings,
                         config.clone(),
-                        workspace_roots.as_deref(),
+                        parent_permissions.as_ref(),
                         parent,
                         profile.as_ref(),
                         storage,
@@ -1781,7 +1784,7 @@ impl AppServerSession {
         &mut self,
         local_settings: &LocalSettings,
         mut config: Config,
-        workspace_roots: Option<&[PathUri]>,
+        parent_permissions: Option<&ConfirmedPermissions>,
         thread_id: ThreadId,
         selected_profile: Option<&PermissionProfileSelection>,
         storage: SideChatStorage,
@@ -1798,7 +1801,7 @@ impl AppServerSession {
             selected_profile,
             ForkPermissionMode::InheritSaved,
             ForkConfigSource::Session {
-                workspace_roots,
+                parent_permissions,
                 model_provider: ForkModelProvider::Retain,
             },
         )
@@ -1844,7 +1847,9 @@ impl AppServerSession {
         let mut launch = LaunchOverrides::for_session(&config, self.thread_params_mode());
         let tier = match config_source {
             ForkConfigSource::Local => launch_overrides::launch_tier(&config.config_layer_stack),
-            ForkConfigSource::Session { .. } => config.service_tier.clone(),
+            ForkConfigSource::Directory | ForkConfigSource::Session { .. } => {
+                config.service_tier.clone()
+            }
         };
         // CLI forks have no destination tier yet. A model choice alone must not
         // replace the destination's configured tier with a catalog default.
@@ -1873,6 +1878,29 @@ impl AppServerSession {
                 self.remote_cwd_override.as_deref(),
             )
         };
+        if let ForkConfigSource::Session {
+            parent_permissions: parent,
+            ..
+        } = config_source
+        {
+            // The response includes the direct parent, but not its ancestors' rules.
+            if let Some(flags) = &params.config
+                && (flags.contains_key("network")
+                    || flags.get("permissions").is_some_and(|rules| {
+                        let Some(active) = parent.and_then(|p| p.active.as_ref()) else {
+                            return true;
+                        };
+                        let selected = &rules[&active.id];
+                        ["network", "filesystem", "workspace_roots"]
+                            .iter()
+                            .any(|key| selected.get(*key).is_some())
+                            || matches!(&active.extends, Some(base) if !base.starts_with(':'))
+                    }))
+            {
+                color_eyre::eyre::bail!("Cannot verify custom launch rules on a saved fork.");
+            }
+            params.cwd = None;
+        }
         if matches!(presentation, ForkPresentation::SideConversation(_)) {
             params.thread_source =
                 Some(ThreadSource::Feature(ATTACHED_SIDE_CHAT_SOURCE.to_string()));
@@ -1898,38 +1926,92 @@ impl AppServerSession {
                     invocation_provider.clone()
                 }
             }
-            ForkConfigSource::Session {
+            ForkConfigSource::Directory
+            | ForkConfigSource::Session {
                 model_provider: ForkModelProvider::Retain,
                 ..
             } => Some(config.model_provider_id.clone()),
         };
-        if let ForkConfigSource::Session {
-            workspace_roots, ..
-        } = config_source
-        {
-            // Omitting roots on fork lets the server recompute them from its current defaults.
-            params.runtime_workspace_roots = Some(match workspace_roots {
-                Some(roots) => roots
+        // Locked views and CLI forks cannot use local launch roots.
+        params.runtime_workspace_roots = match config_source {
+            ForkConfigSource::Local
+                if matches!(
+                    permission_mode,
+                    ForkPermissionMode::OverrideFromCurrentConfig | ForkPermissionMode::Worktree(_)
+                ) =>
+            {
+                params.runtime_workspace_roots.take()
+            }
+            ForkConfigSource::Directory => {
+                Some(LegacyAppPathString::from_abs_paths(&config.workspace_roots))
+            }
+            ForkConfigSource::Session {
+                parent_permissions: Some(parent),
+                ..
+            } => Some(
+                parent
+                    .roots
                     .iter()
                     .cloned()
                     .map(LegacyAppPathString::from)
                     .collect(),
-                None => LegacyAppPathString::from_abs_paths(&config.workspace_roots),
-            });
-        }
-        if permission_mode == ForkPermissionMode::InheritSaved && selected_profile.is_none() {
-            params.approvals_reviewer = None;
+            ),
+            ForkConfigSource::Local
+            | ForkConfigSource::Session {
+                parent_permissions: None,
+                ..
+            } => fork_parent
+                .as_ref()
+                .and_then(|parent| match parent.environments.as_deref()? {
+                    [] => Some(Vec::new()),
+                    envs => envs
+                        .iter()
+                        .find(|env| env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID)
+                        .map(|env| env.runtime_workspace_roots.clone()),
+                }),
+        };
+        let mut expected_cwd = None;
+        if let ForkPermissionMode::Launch(choices) = &permission_mode {
+            let parent = fork_parent
+                .as_ref()
+                .ok_or_else(|| color_eyre::eyre::eyre!("Cannot verify the fork parent."))?;
+            if let Some(cwd) = params.cwd.take() {
+                let destination = if self.thread_params_mode() == ThreadParamsMode::Remote {
+                    crate::config_update::resolve_remote_cwd(&self.request_handle, cwd).await?
+                } else {
+                    PathUri::from_abs_path(&config.cwd)
+                };
+                expected_cwd = Some(crate::config_update::directory_spelling(destination));
+                if decode_thread_cwd(&parent.cwd, self.path_convention())
+                    .ok()
+                    .map(crate::config_update::directory_spelling)
+                    != expected_cwd
+                {
+                    color_eyre::eyre::bail!(
+                        "Cannot verify saved permissions when forking into another directory."
+                    );
+                }
+            }
+            params.approval_policy = choices.approval_policy.map(Into::into);
+            params.approvals_reviewer = choices.approvals_reviewer.map(Into::into);
+            params.permissions = choices.profile_id.clone();
+            params.sandbox = choices
+                .workspace_write
+                .as_ref()
+                .map(|_| codex_app_server_protocol::SandboxMode::WorkspaceWrite);
             if let Some(overrides) = params.config.as_mut() {
-                overrides.remove("approvals_reviewer");
+                overrides.remove("default_permissions");
             }
-            if self.thread_params_mode() == ThreadParamsMode::Remote {
-                params.approval_policy = None;
-                params.sandbox = None;
-                params.permissions = None;
-                remove_permission_config_overrides(&mut params.config);
-            }
+        } else if let ForkPermissionMode::Worktree(reviewer) = permission_mode {
+            params.approvals_reviewer = reviewer.map(Into::into);
+        } else if permission_mode == ForkPermissionMode::InheritSaved && selected_profile.is_none()
+        {
+            params.approval_policy = None;
+            params.approvals_reviewer = None;
+            params.sandbox = None;
+            params.permissions = None;
+            remove_permission_config_overrides(&mut params.config);
         } else if let Some(selected_profile) = selected_profile {
-            params.runtime_workspace_roots = None;
             params.permissions = Some(selected_profile.profile_id.clone());
             params.sandbox = None;
             params.approval_policy = selected_profile.approval_policy;
@@ -1969,6 +2051,127 @@ impl AppServerSession {
                 ));
             }
         };
+        let cwd = decode_thread_cwd(&response.cwd, self.path_convention());
+        // A pending permission selection never changes the requested directory.
+        let mismatch = if let ForkConfigSource::Session {
+            parent_permissions: Some(parent),
+            ..
+        } = config_source
+        {
+            let roots = decode_workspace_roots(
+                reported_workspace_roots(&response.thread, &response.runtime_workspace_roots),
+                /*local_start*/ false,
+            );
+            cwd.as_ref().ok() != Some(&parent.cwd)
+                || roots.as_ref() != Ok(&parent.roots)
+                || (selected_profile.is_none()
+                    && (response.active_permission_profile.clone().map(Into::into)
+                        != parent.active
+                        || response.approval_policy != parent.policy
+                        || response.approvals_reviewer.to_core() != parent.reviewer
+                        || !response
+                            .sandbox
+                            .permission_profile_for_cwd(&parent.cwd)
+                            .is_ok_and(|child| child == parent.profile)))
+        } else if let ForkPermissionMode::Launch(choices) = &permission_mode {
+            let layers = &config.config_layer_stack;
+            let requirements = layers.requirements();
+            let managed = layers.requirements_toml();
+            let allowed = &managed.allowed_permission_profiles;
+            let policy = response.approval_policy.to_core();
+            let reviewer = response.approvals_reviewer.to_core();
+            let active = response.active_permission_profile.as_ref().map(|p| &p.id);
+            let profile = response.sandbox.permission_profile_template();
+            let workspace = choices.workspace_write.as_ref();
+            // The legacy sandbox includes runtime roots. An unloaded parent has no
+            // environments in thread/read, so only the fork can report its restored roots.
+            let mut sandbox = response.sandbox.clone();
+            if let codex_app_server_protocol::SandboxPolicy::WorkspaceWrite {
+                writable_roots, ..
+            } = &mut sandbox
+            {
+                let roots = match fork_parent.as_ref().and_then(|p| p.environments.as_deref()) {
+                    Some([env]) => env.runtime_workspace_roots.as_slice(),
+                    None => reported_workspace_roots(
+                        &response.thread,
+                        &response.runtime_workspace_roots,
+                    ),
+                    Some(_) => &[],
+                };
+                writable_roots.retain(|root| !roots.contains(root));
+            }
+            let auto_review = requirements.auto_review_required_for_model(&response.model);
+            // A matching reviewer alone doesn't prevent prefix rules from bypassing review.
+            let requires_ignore = managed
+                .auto_review
+                .as_ref()
+                .and_then(|r| r.ignore_rules.as_ref())
+                .is_some_and(|models| models.contains(&response.model));
+            let missing_rule = requires_ignore
+                && !self
+                    .request_handle()
+                    .request_typed::<ConfigRequirementsReadResponse>(
+                        ClientRequest::ConfigRequirementsRead {
+                            request_id: self.next_request_id(),
+                            params: None,
+                        },
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.requirements?.auto_review?.ignore_rules)
+                    .is_some_and(|models| models.contains(&response.model));
+            !profile.is_ok_and(|p| {
+                requirements.permission_profile.can_set(&p).is_ok()
+                    && !(auto_review && p.file_system_sandbox_policy().has_full_disk_write_access())
+            }) || missing_rule
+                || requirements.approval_policy.can_set(&policy).is_err()
+                || requirements.approvals_reviewer.can_set(&reviewer).is_err()
+                || (auto_review
+                    && reviewer != codex_protocol::config_types::ApprovalsReviewer::AutoReview)
+                || choices.approval_policy.is_some_and(|value| policy != value)
+                || choices.approvals_reviewer.is_some_and(|r| r != reviewer)
+                || (choices.profile_id.is_some() && choices.profile_id.as_ref() != active)
+                || allowed
+                    .as_ref()
+                    .is_some_and(|ids| active.and_then(|id| ids.get(id)) != Some(&true))
+                || workspace.is_some_and(|expected| &sandbox != expected)
+        } else {
+            false
+        };
+        // Locked views and CLI forks both rely on thread/read for per-executor roots.
+        let changed_environments = (matches!(
+            config_source,
+            ForkConfigSource::Session {
+                parent_permissions: None,
+                ..
+            }
+        ) || matches!(permission_mode, ForkPermissionMode::Launch(_)))
+            && fork_parent
+                .as_ref()
+                .and_then(|parent| parent.environments.as_deref())
+                .is_some_and(|envs| response.thread.environments.as_deref() != Some(envs));
+        let changed_cwd = expected_cwd.is_some()
+            && cwd
+                .as_ref()
+                .ok()
+                .cloned()
+                .map(crate::config_update::directory_spelling)
+                != expected_cwd;
+        if mismatch || changed_environments || changed_cwd {
+            if let Ok(child) = ThreadId::from_string(&response.thread.id)
+                && child != thread_id
+            {
+                let _ = self.thread_unsubscribe(child).await;
+                if presentation == ForkPresentation::SideConversation(SideChatStorage::Attached) {
+                    let _ = self.thread_delete(child).await;
+                } else {
+                    let _ = self.thread_archive(child).await;
+                }
+            }
+            color_eyre::eyre::bail!(
+                "The server did not confirm the requested fork permissions or directories."
+            );
+        }
         let mut response = response;
         if presentation == ForkPresentation::Regular
             && !response.thread.ephemeral
@@ -1989,22 +2192,8 @@ impl AppServerSession {
                 "preserving the created fork after bounded history hydration failed"
             );
         }
-        // Explicit selections use the server's effective policy, including on local daemons.
-        let cwd = decode_thread_cwd(&response.cwd, self.path_convention())?;
-        let selected_permissions = selected_profile
-            .map(|_| response.sandbox.permission_profile_for_cwd(&cwd))
-            .transpose()?;
-        let mut started = started_thread_from_fork_response(
-            response,
-            local_settings,
-            &config,
-            self.thread_params_mode(),
-            cwd,
-        )
-        .await?;
-        if let Some(permissions) = selected_permissions {
-            started.session.permission_profile = permissions;
-        }
+        let cwd = cwd?;
+        let mut started = started_thread_from_fork_response(response, local_settings, cwd).await?;
         if matches!(presentation, ForkPresentation::SideConversation(_)) && config.ephemeral {
             started.session.daybreak_enabled = false;
         }
@@ -2910,7 +3099,10 @@ pub(crate) async fn start_thread_with_request_handle(
     Ok(started)
 }
 
-fn confirm_added_directories(session: &ThreadSessionState, additions: &[PathBuf]) -> Result<()> {
+pub(crate) fn confirm_added_directories(
+    session: &ThreadSessionState,
+    additions: &[PathBuf],
+) -> Result<()> {
     for path in additions {
         let root = PathUri::from(AbsolutePathBuf::from_absolute_path(path)?);
         if !session.runtime_workspace_roots.contains(&root) {
@@ -3321,13 +3513,17 @@ fn thread_resume_params_from_config(
     if thread_params_mode.settings_owner() == ThreadSettingsOwner::Server
         || matches!(
             model_settings,
-            ResumeModelSettings::PreserveExistingThread
+            ResumeModelSettings::Navigate
+                | ResumeModelSettings::PreserveExistingThread
                 | ResumeModelSettings::Reconnect
                 | ResumeModelSettings::PreserveSideConversation
         )
     {
         return ThreadResumeParams {
             thread_id: thread_id.to_string(),
+            cwd: (model_settings == ResumeModelSettings::Navigate
+                && thread_params_mode == ThreadParamsMode::Embedded)
+                .then(|| config.cwd.to_string_lossy().into_owned()),
             developer_instructions: if model_settings
                 == ResumeModelSettings::PreserveSideConversation
             {
@@ -3358,6 +3554,7 @@ fn thread_resume_params_from_config(
             effort,
         ),
         ResumeModelSettings::RestoreFromThread
+        | ResumeModelSettings::Navigate
         | ResumeModelSettings::PreserveExistingThread
         | ResumeModelSettings::Reconnect
         | ResumeModelSettings::PreserveSideConversation => (None, None, None),
@@ -3517,20 +3714,12 @@ async fn started_thread_from_resume_response(
 async fn started_thread_from_fork_response(
     response: ThreadForkResponse,
     local_settings: &LocalSettings,
-    config: &Config,
-    thread_params_mode: ThreadParamsMode,
     cwd: PathUri,
 ) -> Result<AppServerStartedThread> {
     let blocks_direct_input = thread_blocks_direct_input(&response.thread);
-    let session = thread_session_state_from_thread_fork_response(
-        &response,
-        local_settings,
-        config,
-        thread_params_mode,
-        cwd,
-    )
-    .await
-    .map_err(color_eyre::eyre::Report::msg)?;
+    let session = thread_session_state_from_thread_fork_response(&response, local_settings, cwd)
+        .await
+        .map_err(color_eyre::eyre::Report::msg)?;
     Ok(AppServerStartedThread {
         session,
         turns: response.thread.turns,
@@ -3568,7 +3757,7 @@ async fn thread_session_state_from_thread_start_response(
         response.active_permission_profile.clone().map(Into::into),
         cwd,
         decode_workspace_roots(
-            &response.runtime_workspace_roots,
+            reported_workspace_roots(&response.thread, &response.runtime_workspace_roots),
             thread_params_mode == ThreadParamsMode::Embedded,
         )?,
         response.instruction_source_path_uris(),
@@ -3617,7 +3806,7 @@ async fn thread_session_state_from_thread_resume_response(
         response.active_permission_profile.clone().map(Into::into),
         cwd,
         decode_workspace_roots(
-            &response.runtime_workspace_roots,
+            reported_workspace_roots(&response.thread, &response.runtime_workspace_roots),
             /*local_start*/ false,
         )?,
         response.instruction_source_path_uris(),
@@ -3639,16 +3828,12 @@ async fn thread_session_state_from_thread_resume_response(
 async fn thread_session_state_from_thread_fork_response(
     response: &ThreadForkResponse,
     local_settings: &LocalSettings,
-    config: &Config,
-    thread_params_mode: ThreadParamsMode,
     cwd: PathUri,
 ) -> Result<ThreadSessionState, String> {
-    let permission_profile = display_permission_profile_from_thread_response(
-        &response.sandbox,
-        &cwd,
-        config,
-        thread_params_mode,
-    )?;
+    let permission_profile = response
+        .sandbox
+        .permission_profile_for_cwd(&cwd)
+        .map_err(|err| err.to_string())?;
     let mut session = thread_session_state_from_thread_response(
         &response.thread.id,
         response.thread.environments.as_deref(),
@@ -3665,7 +3850,7 @@ async fn thread_session_state_from_thread_fork_response(
         response.active_permission_profile.clone().map(Into::into),
         cwd,
         decode_workspace_roots(
-            &response.runtime_workspace_roots,
+            reported_workspace_roots(&response.thread, &response.runtime_workspace_roots),
             /*local_start*/ false,
         )?,
         response.instruction_source_path_uris(),
@@ -3710,7 +3895,23 @@ fn display_permission_profile_from_thread_response(
     }
 }
 
-fn decode_workspace_roots(
+// The server leaves the top-level list empty when there is no single default executor.
+fn reported_workspace_roots<'a>(
+    thread: &'a Thread,
+    roots: &'a [LegacyAppPathString],
+) -> &'a [LegacyAppPathString] {
+    thread
+        .environments
+        .as_deref()
+        .filter(|envs| envs.len() > 1)
+        .and_then(|envs| {
+            envs.iter()
+                .find(|env| env.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID)
+        })
+        .map_or(roots, |env| env.runtime_workspace_roots.as_slice())
+}
+
+pub(crate) fn decode_workspace_roots(
     roots: &[LegacyAppPathString],
     local_start: bool,
 ) -> Result<Vec<PathUri>, String> {
@@ -5489,7 +5690,7 @@ mod tests {
         let forked = Box::pin(app_server.fork_thread_at(
             &local,
             config,
-            /*workspace_roots*/ None,
+            /*parent_permissions*/ None,
             ForkModelProvider::Retain,
             thread_id,
             /*last_turn_id*/ None,
@@ -5589,7 +5790,7 @@ mod tests {
             .fork_side_thread(
                 &local_settings,
                 ephemeral_config,
-                /*workspace_roots*/ None,
+                /*parent_permissions*/ None,
                 source_thread_id,
                 /*selected_profile*/ None,
                 crate::app_server_session::SideChatStorage::Temporary,
@@ -5722,7 +5923,7 @@ mod tests {
             .fork_side_thread(
                 &local_settings,
                 side_config,
-                /*workspace_roots*/ None,
+                /*parent_permissions*/ None,
                 source_thread_id,
                 /*selected_profile*/ None,
                 crate::app_server_session::SideChatStorage::Temporary,
@@ -5834,7 +6035,7 @@ mod tests {
             .fork_side_thread(
                 &local_settings,
                 config,
-                /*workspace_roots*/ None,
+                /*parent_permissions*/ None,
                 thread_id,
                 /*selected_profile*/ None,
                 crate::app_server_session::SideChatStorage::Temporary,
@@ -6141,8 +6342,20 @@ mod tests {
         response.thread.status = ThreadStatus::Active {
             active_flags: Vec::new(),
         };
+        let mut multi = response.clone();
+        multi
+            .thread
+            .environments
+            .as_mut()
+            .expect("remote environment")
+            .push(codex_app_server_protocol::ThreadEnvironment {
+                environment_id: "local".into(),
+                cwd: response.cwd.clone(),
+                runtime_workspace_roots: vec![response.cwd.clone()],
+            });
+        multi.runtime_workspace_roots.clear();
         let started = started_thread_from_resume_response(
-            response.clone(),
+            multi,
             &crate::test_support::client_settings(&embedded_config),
             /*cwd_convention*/ None,
         )
@@ -6150,6 +6363,10 @@ mod tests {
         .expect("embedded resume response should map");
         assert_eq!(started.turns, response.thread.turns);
         assert_eq!(started.session.permission_profile, read_only_profile);
+        assert_eq!(
+            started.session.runtime_workspace_roots,
+            [started.session.cwd]
+        );
 
         let mut thread = response.thread.clone();
         let mut empty_roots_response = response.clone();
