@@ -1,0 +1,13 @@
+schema_version = "1.4"
+artifacts = ["/app/solution.py"]
+
+[environment]
+cpus = 1
+memory_mb = 512
+
+[agent]
+timeout_sec = 300
+
+[verifier]
+environment_mode = "separate"
+timeout_sec = 15

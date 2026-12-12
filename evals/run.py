@@ -17,7 +17,6 @@ from report import report
 
 ROOT = Path(__file__).resolve().parent
 SUITE = tomllib.loads((ROOT / "tasks.toml").read_text())
-PRIVATE = Path.home() / ".local/share/sen/evals/tasks"
 
 
 def digest(path):
@@ -91,7 +90,6 @@ async def main():
     )
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--private-dir", type=Path, default=PRIVATE)
     parser.add_argument(
         "--check", action="store_true", help="Run Harbor nop and oracle instead of SEN"
     )
@@ -117,11 +115,9 @@ async def main():
                 package, rev = public[name].split("@")
                 tasks[name] = TaskConfig(name=package, ref=rev)
             elif name in private:
-                path = args.private_dir.resolve() / name
+                path = ROOT / "tasks" / name
                 if not (path / "task.toml").is_file():
-                    parser.error(
-                        f"missing {path}; set --private-dir or use --tasks public"
-                    )
+                    parser.error(f"missing task: {path}")
                 tasks[name] = TaskConfig(path=path)
             else:
                 parser.error(f"unknown task: {name}")

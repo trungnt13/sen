@@ -1,12 +1,12 @@
 # SEN evals
 
 Compare one change at a time: **binary**, **model** or **SEN config**. Run from
-`evals/` with uv, Python 3.14 and Docker Compose on Linux. Harbor starts fresh
+`evals/` with uv, Python 3.14.10 and Docker Compose on Linux. Harbor starts fresh
 containers. First use downloads tasks and images; allow extra time and disk space.
 
 ```sh
-# Check the public graders without SEN or a provider. Expect nop to fail and oracle to pass.
-uv run --locked run.py --check --tasks public
+# Check all ten graders without SEN or a provider. Expect nop to fail and oracle to pass.
+uv run --locked run.py --check
 
 # Compare the previous release to a build. Set CODEX_API_KEY outside this command.
 uv run --locked run.py --baseline /old/codex --candidate /new/codex \
@@ -35,14 +35,15 @@ uv run --locked run.py --configs /path/off.toml /path/on.toml \
 warranty claims, phonology) and two Terminal-Bench Science 7.0.1 tasks (wave
 localization, foraging). They retain their original environments and graders.
 
-The other five are private Python 3.14 Harbor tasks: hardware/software co-design,
-IR optimization, SQLite repair and query optimization, concurrent scheduling and
-nested transactions. Put each task directory under `~/.local/share/sen/evals/tasks/`
-or use `--private-dir PATH`. The public checkout contains names only.
+The five [SEN tasks](tasks/) use Python 3.14: hardware/software co-design, IR
+optimization, SQLite repair and query optimization, concurrent scheduling and
+nested transactions. Each includes the prompt, starter, reference solution and
+grader. Harbor gives the agent only the starter environment and prompt.
 
-Omit `--tasks` for all ten. Select `public`, `private`, individual names or
-`quick` (session windows, IR, transactions). The runner fails before starting if
-selected private tasks are missing. Defaults: `--jobs 4 --timeout 300` (seconds per
+Omit `--tasks` for all ten. Select `public` for Terminal-Bench, `private` for the
+five SEN tasks, individual names or `quick` (session windows, IR, transactions).
+Here `private` means custom, not confidential. No separate task download is
+needed for the SEN tasks. Defaults: `--jobs 4 --timeout 300` (seconds per
 agent, not setup or verification). Use `--jobs 1` for less timing interference.
 Task order is shuffled; variant launch order alternates. One attempt per pair
 is a regression screen, not an official leaderboard result or a speed guarantee.

@@ -73,7 +73,7 @@ After approved integration, reuse checks and the verified CLI and helper pair on
 
 ### SEN evals
 
-Use the opt-in [Harbor runner](../evals/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep private tasks and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
+Use the opt-in [Harbor runner](../evals/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/tasks](../evals/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
 
 ### Shared config compatibility
 
