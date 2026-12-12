@@ -323,7 +323,12 @@ impl Session {
     }
 
     fn system1_model_eligible(&self, config: &System1Config, model: &ModelInfo) -> bool {
-        let supported = if crate::external_runtime::is_native_model(&model.slug) {
+        self.system1_model_supported(config, model)
+            && allowed_efforts(config, model).nth(1).is_some()
+    }
+
+    fn system1_model_supported(&self, config: &System1Config, model: &ModelInfo) -> bool {
+        if crate::external_runtime::is_native_model(&model.slug) {
             config.update_on.contains(&System1Trigger::TurnStart)
                 && self
                     .features
@@ -337,8 +342,7 @@ impl Session {
                     .services
                     .model_client
                     .reasoning_effort_override_enabled(model)
-        };
-        supported && allowed_efforts(config, model).len() >= 2
+        }
     }
 
     pub(crate) fn native_system1_eligible(
@@ -347,13 +351,11 @@ impl Session {
         native_efforts: &[&str],
     ) -> bool {
         let config = &turn.config.system1;
-        self.system1_model_eligible(config, turn.model_info())
+        self.system1_model_supported(config, turn.model_info())
             && allowed_efforts(config, turn.model_info())
-                .iter()
                 .filter(|effort| native_efforts.contains(&effort.as_str()))
-                .take(2)
-                .count()
-                == 2
+                .nth(1)
+                .is_some()
     }
 
     fn system1_warmup_eligible(&self, config: &Config, source: &SessionConfiguration) -> bool {
@@ -379,7 +381,7 @@ impl Session {
                 .reasoning_effort()
                 .or_else(|| model.default_reasoning_level.clone())
                 .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
-            || allowed_efforts(&config.system1, &model).len() < 2
+            || allowed_efforts(&config.system1, &model).nth(1).is_none()
         {
             return false;
         }
@@ -638,18 +640,17 @@ impl Session {
                 return None;
             };
             let expected = turn.next_step_settings.load_full();
-            if !self.system1_model_eligible(config, &expected.model_info)
+            if !self.system1_model_supported(config, &expected.model_info)
                 || expected
                     .effective_reasoning_effort()
                     .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
             {
                 return None;
             }
-            let mut allowed = allowed_efforts(config, &expected.model_info);
-            if let Some(native_efforts) = native_efforts {
-                allowed.retain(|effort| native_efforts.contains(&effort.as_str()));
-            }
-            if allowed.len() < 2 {
+            let allowed = allowed_efforts(config, &expected.model_info).filter(|effort| {
+                native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
+            });
+            if allowed.clone().nth(1).is_none() {
                 return None;
             }
             let task_done = {
@@ -706,10 +707,6 @@ impl Session {
                 }
                 return None;
             }
-            let session = self
-                .services
-                .thread_extension_data
-                .get_or_init(System1Session::default);
             {
                 let mut recovery = session
                     .recovery
@@ -819,7 +816,6 @@ impl Session {
                                 instructions
                             },
                             choices: allowed
-                                .iter()
                                 .map(|effort| {
                                     let guidance = config
                                         .effort_description(effort)
@@ -831,6 +827,7 @@ impl Session {
                         cancellation.child_token(),
                         guard,
                         DecisionTarget::System1 {
+                            started,
                             session: Arc::downgrade(self),
                             turn: Arc::downgrade(turn),
                             expected,
@@ -894,24 +891,23 @@ impl TurnContext {
     }
 }
 
-fn allowed_efforts(config: &System1Config, model: &ModelInfo) -> Vec<ReasoningEffort> {
-    ORDINARY_EFFORTS
+fn allowed_efforts(
+    config: &System1Config,
+    model: &ModelInfo,
+) -> impl Iterator<Item = &'static ReasoningEffort> + Clone {
+    let end = ORDINARY_EFFORTS
+        .iter()
+        .position(|level| level == &config.max_effort)
+        .map_or(0, |i| i + 1);
+    ORDINARY_EFFORTS[..end]
         .iter()
         .skip_while(|effort| *effort != &config.min_effort)
-        .take_while(|effort| {
-            ORDINARY_EFFORTS.iter().position(|value| value == *effort)
-                <= ORDINARY_EFFORTS
-                    .iter()
-                    .position(|value| value == &config.max_effort)
-        })
         .filter(|effort| {
             model
                 .supported_reasoning_levels
                 .iter()
                 .any(|preset| &preset.effort == *effort)
         })
-        .cloned()
-        .collect()
 }
 
 pub(super) fn ordinary_agent_session(

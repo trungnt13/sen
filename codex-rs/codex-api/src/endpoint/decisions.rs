@@ -194,16 +194,23 @@ impl DecisionsClient {
                     input_items = input_items.len(),
                     "Decisions input bounded"
                 );
-                request.json(&json!({
+                // Move the prepared values instead of serializing them through json! twice.
+                let mut body = json!({
                     "model": model,
-                    "input": input_items,
+                    "input": null,
                     "questions": [{
                         "type": "choice",
                         "name": "reasoning_effort",
                         "instructions": instructions,
-                        "choices": choices.iter().map(|(value, description)| json!({"value": value, "description": description})).collect::<Vec<_>>()
+                        "choices": null
                     }]
-                }))
+                });
+                body["input"] = Value::Array(input_items);
+                body["questions"][0]["choices"] = choices
+                    .iter()
+                    .map(|(value, description)| json!({"value": value, "description": description}))
+                    .collect();
+                request.json(&body)
             }
             DecisionBackend::TypeSafe => {
                 let criteria: serde_json::Map<String, Value> = choices
@@ -214,15 +221,16 @@ impl DecisionsClient {
                     .collect();
                 let mut body = json!({
                     "model": model,
-                    "state": if chunks.len() == 1 { json!(input) } else { json!(chunks) },
+                    "state": null,
                     "questions": {
                         "reasoning_effort": {
                             "type": "choice",
                             "instructions": instructions,
-                            "criteria": criteria
+                            "criteria": null
                         }
                     }
                 });
+                body["questions"]["reasoning_effort"]["criteria"] = Value::Object(criteria);
                 if let Some((_, mime, base64)) = image {
                     let bytes = STANDARD
                         .decode(base64)
@@ -247,6 +255,11 @@ impl DecisionsClient {
                         .header("typesafe-danger-zone-images", "true")
                         .body(multipart)
                 } else {
+                    body["state"] = if chunks.len() == 1 {
+                        input.into()
+                    } else {
+                        json!(chunks)
+                    };
                     request.json(&body)
                 }
             }
