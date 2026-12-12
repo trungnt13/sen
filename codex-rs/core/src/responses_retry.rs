@@ -107,8 +107,39 @@ pub(crate) enum ResponsesStreamRequest {
     RemoteCompactionV2(CompactionPhase),
 }
 
-pub(crate) fn terminal_error_event(err: &CodexErr, message_prefix: Option<String>) -> ErrorEvent {
-    let mut error_event = err.to_error_event(message_prefix);
+#[tracing::instrument(level = "trace", skip_all)]
+pub(crate) async fn terminal_error_event(
+    sess: &Session,
+    turn: &TurnContext,
+    err: &CodexErr,
+    message_prefix: Option<String>,
+) -> ErrorEvent {
+    let mut error_event = err.to_error_event(message_prefix.clone());
+    if let Some(info) = &error_event.codex_error_info
+        && (info.is_usage_limit()
+            || matches!(err.details(), CodexErrorDetails::RefreshTokenFailed(_))
+            || err.http_status_code_value() == Some(401))
+        && let Some(message) = sess.billing_recovery(turn, err)
+    {
+        // Desktop can replace UsageLimitExceeded text. Send the actionable
+        // diagnosis separately too, with the terminal command for that host.
+        if matches!(
+            info,
+            codex_protocol::protocol::CodexErrorInfo::UsageLimitExceeded
+        ) {
+            sess.send_event(
+                turn,
+                EventMsg::Warning(WarningEvent {
+                    message: message.clone(),
+                }),
+            )
+            .await;
+        }
+        error_event.message = match message_prefix {
+            Some(prefix) => format!("{prefix}: {message}"),
+            None => message,
+        };
+    }
     if let CodexErrorDetails::RetryLimit(limit) = err.details()
         && limit.status == StatusCode::TOO_MANY_REQUESTS
     {

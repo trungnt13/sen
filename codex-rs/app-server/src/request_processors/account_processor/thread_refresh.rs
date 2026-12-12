@@ -11,8 +11,11 @@ impl AccountRequestProcessor {
         &self,
         params: ThreadRefreshParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let id = ThreadId::from_string(&params.thread_id)
-            .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
+        let id = ThreadId::from_string(&params.thread_id).map_err(|err| {
+            invalid_request(format!(
+                "Invalid thread ID ({err}). Copy the ID from /status and retry."
+            ))
+        })?;
         let thread = self.thread_manager.get_thread(id).await.map_err(|_| {
             invalid_request(format!("Thread {id} is not loaded. Open it and retry."))
         })?;
@@ -153,7 +156,12 @@ impl AccountRequestProcessor {
                 thread.disable_mcp_enterprise_auth().await;
                 // TOML diagnostics can include the source line, including credentials.
                 let kind = err.kind();
-                warnings.push(format!("Configuration load failed ({kind}). Check config.toml and retry. Instructions and tools were not refreshed."));
+                let location = crate::config_error_location(&err)
+                    .map(|(path, range)| {
+                        format!("{path}:{}:{}", range.start.line, range.start.column)
+                    })
+                    .unwrap_or_else(|| "config.toml".into());
+                warnings.push(format!("Configuration load failed ({kind}). Check {location} and retry. Instructions, skills and tools were not refreshed."));
             }
         }
         if changes.borrow().owner_generation != owner {

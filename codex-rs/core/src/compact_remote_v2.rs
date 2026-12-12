@@ -287,10 +287,15 @@ async fn run_remote_compact_task_inner(
             sess.track_turn_codex_error(turn_context, &err);
             // Pre-turn failures are reported by run_turn after preserving the incoming prompt.
             if !matches!(phase, CompactionPhase::PreTurn) {
-                let event = EventMsg::Error(terminal_error_event(
-                    &err,
-                    Some("Error running remote compact task".to_string()),
-                ));
+                let event = EventMsg::Error(
+                    terminal_error_event(
+                        sess,
+                        turn_context,
+                        &err,
+                        Some("Error running remote compact task".to_string()),
+                    )
+                    .await,
+                );
                 sess.send_event(turn_context, event).await;
             }
             Err(err)

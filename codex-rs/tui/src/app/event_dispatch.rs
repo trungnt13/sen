@@ -1460,8 +1460,9 @@ impl App {
                     match result {
                         Ok(response) => {
                             self.chat_widget.add_plain_history_lines(response.summary.lines().map(|line| Line::from(line.to_string())).collect());
+                            // Manual command results belong inline, not only in the F2 warnings list.
                             for warning in response.warnings {
-                                self.chat_widget.add_warning_message(warning);
+                                self.chat_widget.add_info_message(format!("Warning: {warning}"), /*hint*/ None);
                             }
                             let cwd = self.chat_widget.session_cwd().clone();
                             self.chat_widget.submit_op(AppCommand::list_skills(cwd, /*force_reload*/ false));
