@@ -81,11 +81,23 @@ impl ChatWidget {
                 message.push_str("\nDecision connection: not resolved or not reported by server.");
             }
             let stats = response.stats;
+            let change_rate = if stats.accepted > 0 {
+                let percent = 100.0 * stats.effort_changes as f64 / stats.accepted as f64;
+                format!(" ({percent:.1}% of accepted)")
+            } else {
+                String::new()
+            };
+            let average = if stats.completed_attempts > 0 {
+                let ms = stats.total_elapsed_ms as f64 / stats.completed_attempts as f64;
+                format!("; avg {ms:.1} ms")
+            } else {
+                String::new()
+            };
             let last = stats
                 .last_elapsed_ms
                 .map_or_else(|| "not available".to_string(), |ms| format!("{ms} ms"));
             message.push_str(&format!(
-                "\nStats: current loaded runtime; reset on unload/restart; warmup excluded\nCompleted decisions: {}; accepted (including unchanged): {}; effort changes: {}\nErrors: {}; ignored/cancelled: {}; setup failures: {}\nDecision wall time: total {} ms; last {last}\nTiming does not measure net overhead or savings.",
+                "\nStats: current loaded runtime; reset on unload/restart; warmup excluded\nCompleted decisions: {}; accepted: {}; effort changes: {}{change_rate}\nErrors: {}; ignored/cancelled: {}; setup failures: {}\nDecision wall time: total {} ms; last {last}{average}\nTiming does not measure net overhead or savings.",
                 stats.completed_attempts, stats.accepted, stats.effort_changes, stats.errors,
                 stats.ignored, stats.setup_failures, stats.total_elapsed_ms,
             ));
