@@ -3361,7 +3361,28 @@ impl Session {
     }
 
     /// Persist the event to rollout and send it to clients.
-    pub(crate) async fn send_event(&self, turn_context: &TurnContext, msg: EventMsg) {
+    pub(crate) async fn send_event(&self, turn_context: &TurnContext, mut msg: EventMsg) {
+        if let EventMsg::Error(error) = &mut msg
+            && let Some(info) = &error.codex_error_info
+        {
+            use CodexErrorInfo::HttpConnectionFailed;
+            use CodexErrorInfo::Unauthorized;
+            let rejected = matches!(
+                info,
+                HttpConnectionFailed {
+                    http_status_code: Some(401)
+                }
+            );
+            if (info.is_usage_limit() || rejected || *info == Unauthorized)
+                && let Some(hint) = self.billing_hint(turn_context)
+            {
+                if rejected {
+                    error.message =
+                        "Authentication failed (HTTP 401). Check your credentials.".into();
+                }
+                error.message = format!("{} {hint}", error.message);
+            }
+        }
         crate::agent::turn_metrics::record_terminal_event(turn_context, &msg);
         if let Some((item_id, started_at_ms)) = msg.guardian_command_start() {
             // The client can see the command before execution. Keep its first start

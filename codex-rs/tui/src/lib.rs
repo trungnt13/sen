@@ -460,6 +460,20 @@ async fn connect_remote_app_server(
     Ok(AppServerClient::Remote(app_server))
 }
 
+/// Connect only to an existing daemon; starting a new one cannot refresh a loaded thread.
+pub async fn run_session_refresh_command(
+    thread_id: String,
+) -> color_eyre::Result<codex_app_server_protocol::ThreadRefreshResponse> {
+    let target = AppServerTarget::LocalDaemon {
+        endpoint: resolve_remote_addr("unix://")?,
+        allow_embedded_fallback: false,
+    };
+    let client = app_server_connection::connect(&target)
+        .await
+        .wrap_err("sen refresh needs a running daemon; in an embedded TUI use /refresh")?;
+    Ok(app_server_connection::refresh_thread(client.request_handle(), thread_id).await?)
+}
+
 async fn maybe_probe_default_daemon_socket(codex_home: &Path) -> Option<AbsolutePathBuf> {
     let socket_path = codex_app_server_client::app_server_control_socket_path(codex_home).ok()?;
     #[cfg(windows)]

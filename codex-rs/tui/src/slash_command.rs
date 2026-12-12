@@ -74,6 +74,7 @@ pub enum SlashCommand {
     #[strum(to_string = "pets", serialize = "pet")]
     Pets,
     Mcp,
+    Refresh,
     Apps,
     Plugins,
     Logout,
@@ -165,6 +166,9 @@ impl SlashCommand {
             SlashCommand::Mcp => {
                 "list MCP tools; /mcp verbose or /mcp login <name> [--environment <id>]"
             }
+            SlashCommand::Refresh => {
+                "reload saved login, instructions, settings, skills, and tools"
+            }
             SlashCommand::Apps => "manage apps",
             SlashCommand::Plugins => "browse plugins",
             SlashCommand::Logout => "log out of SEN",
@@ -231,6 +235,7 @@ impl SlashCommand {
                 | SlashCommand::Warnings
                 | SlashCommand::Pwd
                 | SlashCommand::Usage
+                | SlashCommand::Refresh
                 | SlashCommand::Ide
                 | SlashCommand::Rename
         )
@@ -239,7 +244,10 @@ impl SlashCommand {
     /// Whether dispatch needs thread state to validate this command before consuming its draft.
     /// The composer must defer busy-state rejection and draft clearing for these commands.
     pub(crate) fn requires_dispatch_validation(self) -> bool {
-        matches!(self, SlashCommand::Fork | SlashCommand::Review)
+        matches!(
+            self,
+            SlashCommand::Fork | SlashCommand::Refresh | SlashCommand::Review
+        )
     }
 
     /// Commands the TUI can handle locally while disconnected from its app server.
@@ -283,6 +291,7 @@ impl SlashCommand {
             | SlashCommand::Init
             | SlashCommand::Compact
             | SlashCommand::Recap
+            | SlashCommand::Refresh
             | SlashCommand::Export
             | SlashCommand::Keymap
             | SlashCommand::Tui

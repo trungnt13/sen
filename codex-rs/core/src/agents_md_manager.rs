@@ -160,6 +160,10 @@ impl AgentsMdManager {
         (result, warnings)
     }
 
+    pub(crate) async fn invalidate_project(&self) {
+        self.state.lock().await.cache.selections = None;
+    }
+
     pub(crate) async fn get_loaded(&self) -> Option<Arc<LoadedAgentsMd>> {
         self.state.lock().await.cache.loaded.clone()
     }

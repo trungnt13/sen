@@ -149,12 +149,15 @@ impl Session {
         next_config: Config,
         scope: RuntimeConfigRefresh,
     ) -> ConfigRefreshOutcome {
+        use RuntimeConfigRefresh::Manual;
+        use RuntimeConfigRefresh::Mcp;
+        use RuntimeConfigRefresh::User;
         let (mut config, mut outcome, rejection_kind) =
             match expected_config.resolve_runtime_refresh(&next_config, scope) {
                 Ok(config) => (config, ConfigRefreshOutcome::Published, None),
                 Err(error) => {
                     let mut config = expected_config.as_ref().clone();
-                    if matches!(scope, RuntimeConfigRefresh::Mcp) {
+                    if matches!(scope, Mcp | Manual) {
                         // The host-resolved map already carries fresh requirements and
                         // preserved session overrides. Keep ordinary-server revocations even
                         // when retained layers make the enterprise merge invalid.
@@ -207,7 +210,7 @@ impl Session {
         }
         // Publish host rollout changes only to future turn snapshots. Active turns
         // must retain one capture policy across tool dispatch and Guardian review.
-        if matches!(scope, RuntimeConfigRefresh::User)
+        if matches!(scope, User | Manual)
             && let Err(err) = config.features.set_enabled(
                 Feature::CriticalPathTiming,
                 next_config.features.enabled(Feature::CriticalPathTiming),
@@ -239,7 +242,7 @@ impl Session {
             }
             // User-only refreshes retain the current managed inputs and their
             // admission binding. Guardian policy has a separate publication path.
-            let policy_guard = matches!(scope, RuntimeConfigRefresh::Mcp)
+            let policy_guard = matches!(scope, Mcp | Manual)
                 .then(|| next_config.config_layer_stack.cloud_config_binding())
                 .flatten()
                 .map(codex_config::CloudConfigBundleBinding::read);
@@ -268,13 +271,13 @@ impl Session {
                     "disabling enterprise MCP after rejected configuration refresh"
                 );
             }
-            if matches!(scope, RuntimeConfigRefresh::UserFiles) {
+            if matches!(scope, RuntimeConfigRefresh::UserFiles | Manual) {
                 self.services.skills_service.clear_cache();
                 self.services.plugins_manager.clear_cache();
             }
             // A host refresh carries current rollout settings for recording. A
             // legacy file reload uses its original snapshot and bypasses this path.
-            if matches!(scope, RuntimeConfigRefresh::User) {
+            if matches!(scope, User | Manual) {
                 self.services
                     .executed_tool_calls
                     .refresh(&next_config.features);
@@ -295,12 +298,16 @@ impl Session {
                     .clone()
                     .with_mcp_ema_cancellation(cancellation);
             }
+            if matches!(scope, RuntimeConfigRefresh::Manual) {
+                self.invalidate_executor_discovery();
+                self.services.mcp_runtime.reconnect_on_next_refresh();
+            }
             state.session_configuration.original_config_do_not_use = Arc::clone(&config);
             state.guardian_config_snapshots.clear();
             drop(policy_guard);
             self.mark_mcp_runtime_dirty(match scope {
                 RuntimeConfigRefresh::User => McpRefreshReason::UserConfigReloaded,
-                RuntimeConfigRefresh::Mcp => McpRefreshReason::McpConfigReloaded,
+                Mcp | Manual => McpRefreshReason::McpConfigReloaded,
                 RuntimeConfigRefresh::UserFiles => McpRefreshReason::UserConfigFilesReloaded,
             });
             let new_config = notify_contributors
@@ -318,5 +325,59 @@ impl Session {
         self.schedule_mcp_prewarm();
         self.refresh_hooks(config).await;
         outcome
+    }
+}
+
+impl crate::CodexThread {
+    /// Refresh the live catalogs, leaving history updates to the normal next-step diff.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub async fn refresh_runtime_inputs(
+        &self,
+        expected: Arc<Config>,
+        next: Config,
+    ) -> anyhow::Result<Vec<String>> {
+        let session = &self.session;
+        let services = &session.services;
+        anyhow::ensure!(
+            !self.has_active_turn().await,
+            "Wait for the turn to finish and retry."
+        );
+        match Box::pin(session.refresh_config(expected, next, RuntimeConfigRefresh::Manual)).await {
+            ConfigRefreshOutcome::Published => {}
+            ConfigRefreshOutcome::Stale => {
+                anyhow::bail!("Configuration changed during refresh. Retry.")
+            }
+            ConfigRefreshOutcome::Rejected => anyhow::bail!(
+                "Runtime settings rejected. Check config.toml and MCP settings, then retry."
+            ),
+        }
+        let config = self.config().await;
+        let environments = services.turn_environments.snapshot().await;
+        services.agents_md_manager.invalidate_project().await;
+        let (instructions, mut warnings) = services
+            .agents_md_manager
+            .refresh(&config, &environments)
+            .await;
+        if let Err(err) = instructions {
+            warnings.push(format!("Instructions: {err}. Check AGENTS.md and retry."));
+        }
+        // The normal skills/list and next-step loaders use the cleared host caches.
+        if let Err(err) = Box::pin(self.refresh_cloud_plugins()).await {
+            warnings.push(format!("Cloud catalogs: {err}. Reconnect and retry."));
+        }
+        let backend = services.auth_manager.current_auth_uses_codex_backend();
+        if !self.subagent_mcp_disabled() && config.features.apps_enabled_for_auth(backend) {
+            let apps = Box::pin(self.refresh_codex_apps_tools());
+            match tokio::time::timeout(std::time::Duration::from_secs(30), apps).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => warnings.push(format!("Apps: {err}. Reconnect and retry.")),
+                Err(_) => warnings.push("Apps timed out. Check connectivity and retry.".into()),
+            }
+        }
+        Box::pin(session.refresh_mcp_if_dirty()).await;
+        if services.mcp_runtime.has_failed_startup_for_retry() {
+            warnings.push("Some MCP servers failed to start. Check /mcp and retry.".into());
+        }
+        Ok(warnings)
     }
 }

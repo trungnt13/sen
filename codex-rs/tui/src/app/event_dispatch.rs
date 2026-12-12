@@ -159,6 +159,7 @@ impl App {
                     | AppEvent::CopySelection { .. }
                     | AppEvent::SelectTranscriptCopy { .. }
                     | AppEvent::ResumeQueuedInput(_)
+                    | AppEvent::ThreadRefreshFinished { .. }
                     | AppEvent::TranscriptCopyClosed
                     | AppEvent::ConfirmDaemonUpdate(_)
                     | AppEvent::RunDaemonUpdate(_)
@@ -1434,6 +1435,36 @@ impl App {
                     }
                 }
             },
+            AppEvent::RefreshThread { thread_id, input_hold } => {
+                if self.current_displayed_thread_id() != Some(thread_id) {
+                    return Ok(AppRunControl::Continue);
+                }
+                self.chat_widget.add_info_message("Refreshing this thread…".into(), /*hint*/ None);
+                let tx = self.chat_widget.event_sender().clone();
+                let handle = app_server.request_handle();
+                tokio::spawn(async move {
+                    let result = crate::app_server_connection::refresh_thread(handle, thread_id.to_string()).await.map_err(|err| format!("{err:#}"));
+                    tx.send(AppEvent::ThreadRefreshFinished { thread_id, input_hold, result });
+                });
+            }
+            AppEvent::ThreadRefreshFinished { thread_id, input_hold, result } => {
+                drop(input_hold);
+                if self.current_displayed_thread_id() == Some(thread_id) {
+                    match result {
+                        Ok(response) => {
+                            self.chat_widget.add_info_message(response.summary, /*hint*/ None);
+                            // Manual command results belong inline, not only in the F2 warnings list.
+                            for warning in response.warnings {
+                                self.chat_widget.add_info_message(format!("Warning: {warning}"), /*hint*/ None);
+                            }
+                            let cwd = self.chat_widget.session_cwd().clone();
+                            self.chat_widget.submit_op(AppCommand::list_skills(cwd, /*force_reload*/ false));
+                        }
+                        Err(error) => self.chat_widget.add_error_message(format!("Refresh failed: {error}")),
+                    }
+                    self.chat_widget.maybe_send_next_queued_input();
+                }
+            }
             AppEvent::Logout => match app_server.logout_account().await {
                 Ok(()) => {
                     self.show_shutdown_feedback(tui)?;

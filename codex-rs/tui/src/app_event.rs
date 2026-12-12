@@ -38,6 +38,7 @@ use codex_app_server_protocol::SkillsListResponse;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadItemsListResponse;
+use codex_app_server_protocol::ThreadRefreshResponse;
 use codex_connectors::AppInfo;
 use codex_file_search::FileMatch;
 use codex_message_history::HistoryBatchCursor;
@@ -1012,6 +1013,15 @@ pub(crate) enum AppEvent {
 
     /// Request app-server account logout, then exit after it succeeds.
     Logout,
+    RefreshThread {
+        thread_id: ThreadId,
+        input_hold: Arc<()>,
+    },
+    ThreadRefreshFinished {
+        thread_id: ThreadId,
+        input_hold: Arc<()>,
+        result: Result<ThreadRefreshResponse, String>,
+    },
 
     /// Request to exit the application due to a fatal error.
     #[allow(dead_code)]

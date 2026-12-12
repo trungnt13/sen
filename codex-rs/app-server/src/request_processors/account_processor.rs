@@ -20,6 +20,7 @@ mod enterprise_login;
 mod gateway_oauth;
 mod rate_limit_resets;
 mod security_setup;
+mod thread_refresh;
 mod usage;
 mod voice_settings;
 mod workspace_routing;

@@ -154,6 +154,35 @@ impl ModelClientSession {
 }
 
 impl Session {
+    pub(crate) fn billing_hint(&self, turn: &TurnContext) -> Option<String> {
+        let provider = turn.provider.info();
+        if is_native_runtime_model(&turn.model_info().slug) {
+            return None;
+        }
+        if provider.env_key.as_deref() == Some("OPENAI_API_KEY") {
+            return Some("Check API billing for OPENAI_API_KEY, not ChatGPT.".into());
+        }
+        if !provider.supports_codex_backend_routes() {
+            return None;
+        }
+        let client = &self.services.model_client;
+        let login = client.auth_manager()?.auth_mode()?;
+        let billing = client.billing();
+        let route = match login {
+            AuthMode::ApiKey => "API key, not ChatGPT",
+            AuthMode::Chatgpt if !billing.using_api => "ChatGPT",
+            AuthMode::Chatgpt if billing.mode == OpenaiBillingMode::Api => {
+                return Some("API only is selected. Switch to ChatGPT in /model.".into());
+            }
+            AuthMode::Chatgpt => "API fallback after a ChatGPT limit",
+            _ => return None,
+        };
+        let id = self.thread_id;
+        Some(format!(
+            "Billing: {route}. If your login or usage changed, run /refresh in the TUI or sen refresh {id} on the daemon host."
+        ))
+    }
+
     // Text summaries remain readable across organizations.
     pub(crate) fn remote_compaction(&self, turn: &TurnContext) -> RemoteCompactionSupport {
         let client = &self.services.model_client;
@@ -182,7 +211,7 @@ impl Session {
             let Some(api) = billing.api_for(client, &turn.model_info().slug) else {
                 if billing.mode == OpenaiBillingMode::Api || session.using_api_billing() {
                     return Err(CodexErr::InvalidRequest(
-                        "API billing is unavailable for this account or model.".into(),
+                        "API billing is unavailable for this account or model. Select ChatGPT in /model, or run /refresh if you changed your login.".into(),
                     ));
                 }
                 return Ok(false);
