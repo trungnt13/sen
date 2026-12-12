@@ -558,7 +558,6 @@ impl ChatWidget {
             } => self.on_mcp_tool_call_started(item),
             item @ ThreadItemPayload::McpToolCall { .. } => self.on_mcp_tool_call_completed(item),
             ThreadItemPayload::WebSearch(item) => {
-                self.on_web_search_begin(item.id.clone());
                 self.on_web_search_end(
                     item.id,
                     item.query,

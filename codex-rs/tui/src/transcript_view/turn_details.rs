@@ -92,14 +92,6 @@ pub(crate) struct ToolGroup {
     ran: usize,
 }
 
-fn summary_ids(cell: &dyn HistoryCell) -> Vec<String> {
-    if let Some(search) = cell.as_any().downcast_ref::<WebSearchCell>() {
-        vec![format!("web:{}", search.call_id())]
-    } else {
-        cell.activity_ids()
-    }
-}
-
 impl ToolGroup {
     // Walk backwards so completion and phase information are known before folding a row.
     fn push(&mut self, rows: &mut [Entry], index: usize, ids: Vec<String>, calls: Vec<String>) {
@@ -276,7 +268,7 @@ impl TurnDetails {
                         group.ran += calls.len();
                     }
                 }
-                group.push(rows, index, summary_ids(cell.as_ref()), calls);
+                group.push(rows, index, cell.activity_ids(), calls);
             }
         }
         group.finish(rows, cells);
@@ -392,7 +384,7 @@ impl TranscriptView {
         let cells = replaced_history.unwrap_or(cells);
         let source = (cells.len(), cells.last().map(EntryKey::cell));
         let live = active
-            .map(|cell| (cell.tool_call_labels(), summary_ids(cell)))
+            .map(|cell| (cell.tool_call_labels(), cell.activity_ids()))
             .unwrap_or_default();
         let finished_tool = details.pending.iter().any(|(_, tool)| !tool.is_active());
         if details.source == Some(source) && details.live == live && !finished_tool {

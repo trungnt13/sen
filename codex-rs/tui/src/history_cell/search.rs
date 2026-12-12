@@ -125,6 +125,26 @@ impl WebSearchCell {
 }
 
 impl HistoryCell for WebSearchCell {
+    fn activity_ids(&self) -> Vec<String> {
+        vec![format!("web:{}", self.call_id)]
+    }
+
+    fn tool_call_summary(&self) -> Option<ToolCallSummary> {
+        self.completed.then(|| ToolCallSummary {
+            count: 1,
+            names: vec!["web_search".into()],
+            ..Default::default()
+        })
+    }
+
+    fn activity_disclosure(&self, _width: u16) -> Option<ActivityDisclosure> {
+        None
+    }
+
+    fn supports_individual_disclosure(&self) -> bool {
+        false
+    }
+
     fn tool_call_labels(&self) -> Vec<String> {
         vec![self.summary().to_string()]
     }
