@@ -154,6 +154,57 @@ impl ModelClientSession {
 }
 
 impl Session {
+    /// Identify the current route only on a terminal failure. A saved login may
+    /// differ from the server login; never assume that it actually changed.
+    pub(crate) fn billing_recovery(&self, turn: &TurnContext, err: &CodexErr) -> Option<String> {
+        let provider = turn.provider.info();
+        if is_native_runtime_model(&turn.model_info().slug) {
+            return None;
+        }
+        let refresh = format!(
+            "/refresh in the TUI or sen refresh {} on the daemon host",
+            self.thread_id
+        );
+        let (auth, hint) = if provider.env_key.as_deref() == Some("OPENAI_API_KEY")
+            && provider.base_url.as_deref() == Some("https://api.openai.com/v1")
+        {
+            (AuthMode::ApiKey, "This provider uses OPENAI_API_KEY. To use ChatGPT, start a chat with the openai provider.".to_string())
+        } else if provider.supports_codex_backend_routes()
+            && codex_model_provider::provider_uses_first_party_auth_path(provider)
+        {
+            let client = &self.services.model_client;
+            let login = client.auth_manager()?.auth_mode()?;
+            let billing = client.billing();
+            match login {
+                AuthMode::ApiKey => (login, format!("The server is using an API key, not ChatGPT. If you changed your login, run {refresh}.")),
+                AuthMode::Chatgpt if billing.using_api && billing.mode == OpenaiBillingMode::Api =>
+                    (AuthMode::ApiKey, "API only is selected. Switch to ChatGPT in /model to use your subscription.".to_string()),
+                AuthMode::Chatgpt if billing.using_api =>
+                    (AuthMode::ApiKey, format!("SEN fell back to OPENAI_API_KEY after a ChatGPT limit. To recheck ChatGPT usage, run {refresh}.")),
+                AuthMode::Chatgpt => (login, format!("If your login or usage changed, run {refresh}.")),
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+
+        let reason = match (auth, err.details()) {
+            (AuthMode::ApiKey, CodexErrorDetails::QuotaExceeded) =>
+                "OpenAI API quota exhausted. Check the API balance and organization limits. ChatGPT credits are separate.".to_string(),
+            (AuthMode::ApiKey, CodexErrorDetails::UsageLimitReached(limit)) => {
+                let retry = limit.resets_at.map_or_else(|| "later".to_string(), |time| format!("at {time}"));
+                format!("OpenAI API usage limit reached. Check API billing or retry {retry}.")
+            }
+            (_, CodexErrorDetails::APISpendLimitExceeded(_)) => format!("{err} Check API billing limits."),
+            (_, CodexErrorDetails::UsageNotIncluded) => "Your plan does not include this usage. Check your plan or switch accounts.".to_string(),
+            (AuthMode::ApiKey, CodexErrorDetails::UnexpectedStatus(response)) if response.status == http::StatusCode::UNAUTHORIZED =>
+                "OpenAI rejected the API key (HTTP 401). Check the key or sign in again.".to_string(),
+            (AuthMode::ApiKey, _) => format!("OpenAI API: {err}"),
+            _ => format!("ChatGPT: {err}"),
+        };
+        Some(format!("{reason} {hint}"))
+    }
+
     // Text summaries remain readable across organizations.
     pub(crate) fn remote_compaction(&self, turn: &TurnContext) -> RemoteCompactionSupport {
         let client = &self.services.model_client;
@@ -182,7 +233,7 @@ impl Session {
             let Some(api) = billing.api_for(client, &turn.model_info().slug) else {
                 if billing.mode == OpenaiBillingMode::Api || session.using_api_billing() {
                     return Err(CodexErr::InvalidRequest(
-                        "API billing is unavailable for this account or model.".into(),
+                        "API billing is unavailable for this account or model. Select ChatGPT in /model, or run /refresh if you changed your login.".into(),
                     ));
                 }
                 return Ok(false);

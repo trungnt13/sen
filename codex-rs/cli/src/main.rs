@@ -225,6 +225,13 @@ enum Subcommand {
     /// Queue a message for an existing session.
     Queue(QueueCommand),
 
+    /// Refresh credentials and local resources for a loaded thread on the running daemon.
+    Refresh {
+        /// Thread ID. Defaults to CODEX_THREAD_ID or the daemon's only loaded thread.
+        #[arg(value_name = "THREAD_ID", env = codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR)]
+        thread_id: Option<String>,
+    },
+
     /// Archive a saved session by id or session name.
     Archive(SessionArchiveCommand),
 
@@ -1661,6 +1668,24 @@ async fn dispatch_cli(
             .await?;
             println!("{output}");
         }
+        Some(Subcommand::Refresh { thread_id }) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "refresh",
+            )?;
+            anyhow::ensure!(
+                !interactive.no_daemon,
+                "sen refresh requires the local daemon"
+            );
+            let response = codex_tui::run_session_refresh_command(thread_id)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            println!("{}", response.summary);
+            for warning in response.warnings {
+                eprintln!("Warning: {warning}");
+            }
+        }
         Some(Subcommand::Delete(DeleteCommand { session, force })) => {
             let action = delete_action(&session.target, force)?;
             let output = run_session_archive_cli_command(
@@ -2463,6 +2488,7 @@ fn unsupported_subcommand_name_for_strict_config(
             Some(app_server_subcommand_name(app_server.subcommand.as_ref()))
         }
         Some(Subcommand::RemoteControl(remote_control)) => Some(remote_control.subcommand_name()),
+        Some(Subcommand::Refresh { .. }) => Some("refresh"),
         Some(Subcommand::Mcp(_)) => Some("mcp"),
         Some(Subcommand::Plugin(_)) => Some("plugin"),
         Some(Subcommand::MigrateRollouts(_)) => Some("migrate-rollouts"),

@@ -313,7 +313,7 @@ pub(crate) async fn run_turn(
         };
         sess.send_event(
             turn_context.as_ref(),
-            EventMsg::Error(terminal_error_event(&err, message_prefix)),
+            EventMsg::Error(terminal_error_event(&sess, &turn_context, &err, message_prefix).await),
         )
         .await;
         error!("Failed to run pre-sampling compact");
@@ -1138,7 +1138,8 @@ pub(crate) async fn run_turn(
                 sess.emit_turn_error_lifecycle(turn_context.as_ref(), error.clone(), e.details())
                     .await;
                 sess.track_turn_codex_error(turn_context.as_ref(), &e);
-                let mut error_event = terminal_error_event(&e, /*message_prefix*/ None);
+                let mut error_event =
+                    terminal_error_event(&sess, &turn_context, &e, /*message_prefix*/ None).await;
                 if crate::compact_audio::combined_limit(e.details()) {
                     error_event.message.push_str(
                         " Please shorten the recordings or send fewer recordings together.",

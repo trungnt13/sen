@@ -25,6 +25,18 @@ pub(crate) enum RuntimeConfigRefresh {
     User,
     Mcp,
     UserFiles,
+    /// A manual reload includes both user and project layers and keeps the session overrides.
+    Manual,
+}
+
+impl RuntimeConfigRefresh {
+    pub(crate) fn reloads_mcp_layers(self) -> bool {
+        matches!(self, Self::Mcp | Self::Manual)
+    }
+
+    pub(crate) fn reloads_user_settings(self) -> bool {
+        matches!(self, Self::User | Self::Manual)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -46,6 +58,8 @@ impl Config {
             RuntimeConfigRefresh::User | RuntimeConfigRefresh::UserFiles => self
                 .config_layer_stack
                 .with_user_layer_from(&incoming.config_layer_stack),
+            // The manual request already rebuilt the layers with this thread's overrides.
+            RuntimeConfigRefresh::Manual => incoming.config_layer_stack.clone(),
             RuntimeConfigRefresh::Mcp => Self::layer_stack_preserving_session(
                 &self.config_layer_stack,
                 &incoming.config_layer_stack,
@@ -204,8 +218,14 @@ impl Config {
                         .get(name)
                         .is_some_and(|server| server.enabled)
             });
-        if matches!(scope, RuntimeConfigRefresh::User) {
+        if scope.reloads_user_settings() {
             config.active_project = incoming.active_project.clone();
+        }
+        if matches!(scope, RuntimeConfigRefresh::Manual) {
+            config.project_doc_max_bytes = incoming.project_doc_max_bytes;
+            config
+                .project_doc_fallback_filenames
+                .clone_from(&incoming.project_doc_fallback_filenames);
         }
         if !matches!(scope, RuntimeConfigRefresh::Mcp) {
             config.tool_suggest = resolve_tool_suggest_config_from_layer_stack(&layers);
@@ -213,7 +233,7 @@ impl Config {
         config.config_layer_stack = layers
             .with_mcp_ema_cancellation(self.config_layer_stack.mcp_ema_cancellation().clone());
         // Startup and publication assign a revision when Guardian owns the policy.
-        if matches!(scope, RuntimeConfigRefresh::Mcp) && self.guardian_policy_revision != 0 {
+        if scope.reloads_mcp_layers() && self.guardian_policy_revision != 0 {
             config
                 .config_layer_stack
                 .retain_guardian_policy_from(&self.config_layer_stack);

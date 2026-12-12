@@ -71,6 +71,16 @@ impl AgentsMdManager {
         config: &Config,
         environments: &TurnEnvironmentSnapshot,
     ) -> (CodexResult<Option<Arc<LoadedAgentsMd>>>, Vec<String>) {
+        self.load(config, environments, /*force_project_scan*/ false)
+            .await
+    }
+
+    pub(crate) async fn load(
+        &self,
+        config: &Config,
+        environments: &TurnEnvironmentSnapshot,
+        force_project_scan: bool,
+    ) -> (CodexResult<Option<Arc<LoadedAgentsMd>>>, Vec<String>) {
         // Serialize overlapping captures without blocking reads of the applied snapshot.
         let Ok(_refresh_guard) = self.refresh_lock.acquire().await else {
             return (
@@ -98,7 +108,7 @@ impl AgentsMdManager {
             (
                 state.instructions.clone(),
                 state.cache.loaded.clone(),
-                refresh_repository,
+                refresh_repository || force_project_scan,
             )
         };
         let mut warnings = Vec::new();

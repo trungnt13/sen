@@ -773,6 +773,13 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadEnvironmentAttachResponse,
     },
+    #[experimental("thread/refresh")]
+    /// Reload saved login and refresh runtime inputs for one loaded, idle thread.
+    ThreadRefresh => "thread/refresh" {
+        params: v2::ThreadRefreshParams,
+        serialization: thread_id(params.thread_id),
+        response: v2::ThreadRefreshResponse,
+    },
     #[experimental("thread/openaiBilling")]
     ThreadOpenaiBilling => "thread/openaiBilling" {
         params: v2::ThreadOpenaiBillingParams,
