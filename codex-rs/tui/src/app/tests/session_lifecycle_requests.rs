@@ -7171,6 +7171,8 @@ terminal_visualization_instructions = true
         cwd: stale_cwd,
         owner: crate::worktree_browser::Owner::None,
     });
+    // Another client can move the active chat while the app still caches the previous cwd.
+    app.config.cwd = home.clone().abs();
     for mode in [ManagedWorktreeMode::New, ManagedWorktreeMode::Fork] {
         requests.lock().expect("request recorder lock").clear();
         let previous = app.chat_widget.thread_id();

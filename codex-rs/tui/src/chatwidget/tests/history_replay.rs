@@ -1289,8 +1289,12 @@ async fn thread_snapshot_replay_preserves_agent_message_during_review_mode() {
     );
 
     let inserted = drain_insert_history(&mut rx);
-    assert_eq!(inserted.len(), 1);
-    assert!(lines_to_single_string(&inserted[0]).contains("Review progress update"));
+    // SEN surrounds a final answer with two non-rendering activity boundaries.
+    let [start, message, end] = inserted.as_slice() else {
+        panic!("expected a single answer between activity boundaries: {inserted:?}");
+    };
+    assert!(start.is_empty() && end.is_empty());
+    assert!(lines_to_single_string(message).contains("Review progress update"));
 }
 
 #[tokio::test]

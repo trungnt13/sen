@@ -1104,11 +1104,14 @@ async fn dispatch_cli(
         anyhow::bail!(codex_tui::CLOUD_CONVERSATIONS_UNSUPPORTED);
     }
     reject_unsupported_worktree_for_subcommand(cli.interactive.shared.worktree, &cli.subcommand)?;
-    if !matches!(&cli.subcommand, Some(Subcommand::AppServer(_))) {
+    let server_validation = if let Some(Subcommand::AppServer(server)) = &cli.subcommand {
+        config_override_args::validate_server_overrides(server, &cli.config_overrides)
+    } else {
         cli.config_overrides
             .legacy_keys()
             .map_err(anyhow::Error::msg)?;
-    }
+        Ok(())
+    };
     config_override_args::expand_flags(&mut cli)?;
     let MultitoolCli {
         config_overrides: mut root_config_overrides,
@@ -1346,7 +1349,7 @@ async fn dispatch_cli(
                 );
                 codex_app_server::print_startup_config(
                     arg0_paths,
-                    root_config_overrides,
+                    server_validation.map(|()| root_config_overrides),
                     LoaderOverrides::default(),
                     strict_config,
                     startup_config,
@@ -1354,6 +1357,7 @@ async fn dispatch_cli(
                 .await?;
                 return Ok(None);
             }
+            server_validation.map_err(anyhow::Error::msg)?;
             match subcommand {
                 None => {
                     let transport = if stdio {

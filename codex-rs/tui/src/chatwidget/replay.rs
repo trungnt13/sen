@@ -275,6 +275,37 @@ impl ChatWidget {
                 {
                     continue;
                 }
+                // Full resumes carry the streamed prefix instead of a separate item/started.
+                // Seed the corresponding stream instead of committing a partial reply.
+                if status == TurnStatus::InProgress
+                    && self.transcript.replayed_cloud_text.is_none()
+                    && let Some(started_at_ms) = entry.started_at_ms
+                    && entry.completed_at_ms.is_none()
+                    && matches!(
+                        item,
+                        ThreadItemPayload::AgentMessage { .. } | ThreadItemPayload::Plan { .. }
+                    )
+                {
+                    self.handle_item_started_notification(
+                        ItemStartedNotification::new(
+                            self.thread_id.map(|id| id.to_string()).unwrap_or_default(),
+                            turn_id.clone(),
+                            item,
+                            started_at_ms,
+                        ),
+                        Some(replay_kind),
+                    );
+                    continue;
+                }
+                if status == TurnStatus::InProgress
+                    && let ThreadItemPayload::Sleep(sleep) = &item
+                {
+                    if entry.started_at_ms.is_some() && entry.completed_at_ms.is_none() {
+                        self.turn_lifecycle.sleep_item_id = Some(sleep.id.clone());
+                    } else if self.turn_lifecycle.sleep_item_id.as_ref() == Some(&sleep.id) {
+                        self.turn_lifecycle.sleep_item_id = None;
+                    }
+                }
                 if self.thread_stream_disconnected
                     && (entry.completed_at_ms.is_some() || entry.started_at_ms.is_none())
                     && status == TurnStatus::InProgress

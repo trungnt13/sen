@@ -690,6 +690,11 @@ impl BottomPane {
         self.request_redraw();
     }
 
+    pub(crate) fn set_persistent_command_description(&mut self, description: Option<&'static str>) {
+        self.composer
+            .set_persistent_command_description(description);
+    }
+
     pub fn set_goal_command_enabled(&mut self, enabled: bool) {
         self.composer.set_goal_command_enabled(enabled);
         self.request_redraw();
@@ -1004,6 +1009,7 @@ impl BottomPane {
             questions
                 .composer
                 .copy_history_for_key(&self.composer, key_event);
+            questions.composer.persistent_turn = self.composer.persistent_turn;
             questions.composer.set_task_running(self.is_task_running);
             questions.handle_key_event(key_event);
             self.request_redraw();
@@ -1516,6 +1522,10 @@ impl BottomPane {
     }
 
     // esc_backtrack_hint_visible removed; hints are controlled internally.
+
+    pub(crate) fn set_persistent_turn(&mut self, persistent: bool) {
+        self.composer.persistent_turn = persistent;
+    }
 
     pub fn set_task_running(&mut self, running: bool) {
         let was_running = self.is_task_running;

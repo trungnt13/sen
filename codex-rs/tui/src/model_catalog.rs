@@ -4,6 +4,7 @@ use crate::backend_id::BackendId;
 use codex_models_manager::ExternalModels;
 use codex_protocol::config_types::CollaborationModeMask;
 use codex_protocol::openai_models::ModelPreset;
+use codex_protocol::openai_models::NativeRuntime;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -15,6 +16,39 @@ pub(crate) type ProviderWrite = Arc<Mutex<bool>>;
 
 pub(crate) const LUNA_RESERVE_MODEL: &str = "gpt-reserve";
 pub(crate) const LUNA_MODEL: &str = "gpt-6-luna";
+
+/// Check the destination provider’s models before migrating a fresh chat.
+pub(crate) fn migrate_goals_for_new_chat(
+    models: &[ModelPreset],
+    model: Option<&str>,
+    provider: &str,
+    external_models: &ExternalModels,
+) -> bool {
+    // A model requiring another provider or native session cannot enable Persistent here.
+    let provider_matches = |id: &str| {
+        external_models
+            .provider_for_model(id)
+            .is_none_or(|route| route == provider)
+    };
+    model != Some(LUNA_RESERVE_MODEL)
+        && model.is_none_or(provider_matches)
+        && models.iter().any(|candidate| {
+            supports_persistent(candidate)
+                && provider_matches(&candidate.model)
+                && !NativeRuntime::model_change_requires_new_thread(
+                    model.unwrap_or_default(),
+                    &candidate.model,
+                )
+        })
+}
+
+pub(crate) fn supports_persistent(model: &ModelPreset) -> bool {
+    model.show_in_picker
+        && model.model != LUNA_RESERVE_MODEL
+        && model.supported_reasoning_efforts.iter().any(|option| {
+            option.effort == codex_protocol::openai_models::ReasoningEffort::Persistent
+        })
+}
 
 pub(crate) fn model_display_name(model: &str) -> &str {
     if model.eq_ignore_ascii_case(LUNA_RESERVE_MODEL) {
@@ -82,7 +116,7 @@ impl ModelCatalog {
         self.models_for(&self.default_provider)
     }
 
-    fn models_for(&self, provider: &Option<String>) -> &[ModelPreset] {
+    pub(crate) fn models_for(&self, provider: &Option<String>) -> &[ModelPreset] {
         self.models_by_provider
             .get(provider)
             .map(AsRef::as_ref)

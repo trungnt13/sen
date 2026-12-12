@@ -46,6 +46,7 @@ pub(crate) struct CommandPopup {
     commands: Vec<CommandItem>,
     side_conversation_active: bool,
     state: ScrollState,
+    persistent_command_description: Option<&'static str>,
     daybreak_command_description: Option<&'static str>,
 }
 
@@ -59,6 +60,7 @@ pub(crate) struct CommandPopupFlags {
     pub(crate) service_tier_commands_enabled: bool,
     pub(crate) daybreak_command_description: Option<&'static str>,
     pub(crate) goal_command_enabled: bool,
+    pub(crate) persistent_command_description: Option<&'static str>,
     pub(crate) voice_command_enabled: bool,
     pub(crate) worktrees_enabled: bool,
     pub(crate) windows_degraded_sandbox_active: bool,
@@ -75,6 +77,7 @@ impl From<CommandPopupFlags> for BuiltinCommandFlags {
             service_tier_commands_enabled: value.service_tier_commands_enabled,
             daybreak_command_description: value.daybreak_command_description,
             goal_command_enabled: value.goal_command_enabled,
+            persistent_command_description: value.persistent_command_description,
             voice_command_enabled: value.voice_command_enabled,
             worktrees_enabled: value.worktrees_enabled,
             allow_elevate_sandbox: value.windows_degraded_sandbox_active,
@@ -123,6 +126,7 @@ impl CommandPopup {
             commands,
             side_conversation_active: flags.side_conversation_active,
             state: ScrollState::new(),
+            persistent_command_description: flags.persistent_command_description,
             daybreak_command_description: flags.daybreak_command_description,
         }
     }
@@ -243,6 +247,14 @@ impl CommandPopup {
                     CommandItem::Builtin(SlashCommand::Feedback) if self.disconnected => {
                         "show the current thread ID"
                     }
+                    CommandItem::Builtin(SlashCommand::Goal)
+                        if self.persistent_command_description.is_some() =>
+                    {
+                        "use persistent mode for long-running tasks"
+                    }
+                    CommandItem::Builtin(SlashCommand::Persistent) => self
+                        .persistent_command_description
+                        .unwrap_or(item.description()),
                     CommandItem::Builtin(SlashCommand::Daybreak) => self
                         .daybreak_command_description
                         .unwrap_or(item.description()),
@@ -749,6 +761,7 @@ mod tests {
                 service_tier_commands_enabled: false,
                 daybreak_command_description: None,
                 goal_command_enabled: false,
+                persistent_command_description: None,
                 voice_command_enabled: false,
                 worktrees_enabled: true,
                 windows_degraded_sandbox_active: false,

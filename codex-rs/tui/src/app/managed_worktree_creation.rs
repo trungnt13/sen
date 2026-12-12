@@ -176,9 +176,10 @@ impl App {
             {
                 return self.working_directory_error(message);
             }
+            let source_cwd = self.chat_widget.config_ref().cwd.clone();
             let setup = async {
                 let source = self
-                    .rebuild_config_for_cwd(self.config.cwd.to_path_buf())
+                    .rebuild_config_for_cwd(source_cwd.to_path_buf())
                     .await
                     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
                 anyhow::ensure!(
@@ -203,7 +204,6 @@ impl App {
             match setup {
                 Ok(manager) => {
                     self.pending_managed_worktree_creation = true;
-                    let source_cwd = self.config.cwd.clone();
                     let sender = self.app_event_tx.clone();
                     tokio::spawn(async move {
                         let create_cwd = source_cwd.to_path_buf();
@@ -250,7 +250,7 @@ impl App {
             )
             && self.current_displayed_thread_id() == Some(created.source_thread_id)
             && !crate::session_resume::cwds_differ(
-                self.config.cwd.as_path(),
+                self.chat_widget.config_ref().cwd.as_path(),
                 created.source_cwd.as_path(),
             )
             && self

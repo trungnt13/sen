@@ -64,7 +64,7 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn model_selection_needs_new_session(&self, model: &str) -> bool {
+    pub(crate) fn model_selection_needs_new_session(&self, model: &str) -> bool {
         let current_model = self.current_model();
         if current_model == model {
             return false;

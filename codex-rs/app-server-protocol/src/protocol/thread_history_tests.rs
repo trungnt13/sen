@@ -137,52 +137,6 @@ fn pushed_duplicates_resolve_to_first_occurrence_before_and_after_indexing() {
 }
 
 #[test]
-fn paginated_snapshot_keeps_reasoning_and_compaction_lifecycle() {
-    use codex_protocol::items::ContextCompactionItem;
-    use codex_protocol::items::ReasoningItem;
-    use codex_protocol::protocol::HasLegacyEvent;
-
-    let mode = ThreadHistoryMode::Paginated;
-    let mut builder = ThreadHistoryBuilder::new();
-    let turn_id = "turn-1".to_string();
-    builder.handle_event_for_history_mode(&turn_started(&turn_id), mode);
-    let mut expected = Vec::new();
-    for item in [
-        CoreTurnItem::Reasoning(ReasoningItem {
-            id: "reasoning".into(),
-            summary_text: vec!["summary".into()],
-            raw_content: vec!["content".into()],
-        }),
-        CoreTurnItem::ContextCompaction(ContextCompactionItem {
-            id: "compaction".into(),
-        }),
-    ] {
-        let started = ItemStartedEvent {
-            thread_id: ThreadId::default(),
-            turn_id: turn_id.clone(),
-            item: item.clone(),
-            started_at_ms: 10,
-        };
-        builder.handle_event_for_history_mode(&EventMsg::ItemStarted(started), mode);
-        let completed = ItemCompletedEvent {
-            content_token_count: None,
-            thread_id: ThreadId::default(),
-            turn_id: turn_id.clone(),
-            item,
-            started_at_ms: Some(10),
-            completed_at_ms: 20,
-        };
-        expected.push(ThreadItem::from(&completed));
-        let copies = completed.as_legacy_events(/*show_raw_agent_reasoning*/ true);
-        builder.handle_event_for_history_mode(&EventMsg::ItemCompleted(completed), mode);
-        for copy in copies {
-            builder.handle_event_for_history_mode(&copy, mode);
-        }
-    }
-    assert_eq!(builder.active_turn_snapshot().unwrap().items, expected);
-}
-
-#[test]
 fn builds_multiple_turns_with_reasoning_items() {
     let events = vec![
         EventMsg::UserMessage(UserMessageEvent {
@@ -2022,45 +1976,6 @@ fn drops_late_turn_scoped_item_for_unknown_turn_id() {
 }
 
 #[test]
-fn live_paginated_turn_releases_superseded_agent_text() {
-    let mut builder = ThreadHistoryBuilder::new();
-    let turn_id = builder.ensure_turn().id.clone();
-    for (id, text) in [
-        ("a", "old"),
-        ("b", "draft"),
-        ("b", "corrected"),
-        ("c", "latest"),
-    ] {
-        builder.handle_live_paginated_event(&EventMsg::ItemCompleted(ItemCompletedEvent {
-            content_token_count: None,
-            thread_id: ThreadId::default(),
-            turn_id: turn_id.clone(),
-            item: CoreTurnItem::AgentMessage(codex_protocol::items::AgentMessageItem {
-                moderation: None,
-                id: id.into(),
-                content: vec![codex_protocol::items::AgentMessageContent::Text {
-                    text: text.into(),
-                }],
-                phase: None,
-                memory_citation: None,
-                delivery: None,
-                questions: None,
-            }),
-            started_at_ms: None,
-            completed_at_ms: 1,
-        }));
-    }
-    let mut texts = builder.current_turn.unwrap().items.into_iter().map(|item| {
-        let ThreadItemPayload::AgentMessage { text, .. } = item else {
-            panic!("expected assistant item")
-        };
-        text
-    });
-    assert_eq!(texts.next().unwrap().capacity(), 0);
-    assert_eq!(texts.collect::<Vec<_>>(), ["corrected", "latest"]);
-}
-
-#[test]
 fn active_turn_summary_preserves_selection_and_completed_metadata() {
     let mut builder = ThreadHistoryBuilder::new();
     assert_eq!(
@@ -2195,19 +2110,10 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
         builder.active_turn_metadata_snapshot(),
         Some(expected.clone())
     );
-    assert_eq!(builder.active_turn_snapshot().unwrap().items.len(), 1);
-    assert_eq!(
-        builder
-            .active_turn_snapshot()
-            .unwrap()
-            .client_turn_id
-            .as_deref(),
-        Some(client_turn_id)
-    );
-    assert_eq!(
-        builder.active_turn_snapshot().unwrap().root_turn_id,
-        expected.root_turn_id
-    );
+    let active = builder.turn_snapshot("turn-1").expect("open turn");
+    assert_eq!(active.items.len(), 1);
+    assert_eq!(active.client_turn_id.as_deref(), Some(client_turn_id));
+    assert_eq!(active.root_turn_id, expected.root_turn_id);
 
     let completed = builder.handle_event_with_changes(&EventMsg::TurnComplete(TurnCompleteEvent {
         root_turn_id: None,
@@ -2229,17 +2135,17 @@ fn active_turn_metadata_snapshot_tracks_turn_lifecycle() {
         Some(expected.clone())
     );
     assert_eq!(
-        builder.active_turn_snapshot_with_items_view(TurnItemsView::NotLoaded),
-        Some(Turn::from(expected.clone()))
+        builder.finish(),
+        [Turn {
+            items: active.items,
+            items_view: TurnItemsView::Full,
+            ..expected.into()
+        }]
     );
-    assert_eq!(builder.active_turn_snapshot().unwrap().items.len(), 1);
-    let turns = builder.finish();
-    assert_eq!(turns[0].root_turn_id, expected.root_turn_id);
-    assert_eq!(turns[0].client_turn_id.as_deref(), Some(client_turn_id));
 }
 
 #[test]
-fn patch_apply_begin_updates_active_turn_snapshot_with_file_change() {
+fn patch_apply_begin_records_file_change() {
     let turn_id = "turn-1";
     let mut builder = ThreadHistoryBuilder::new();
     let events = vec![
@@ -2264,9 +2170,7 @@ fn patch_apply_begin_updates_active_turn_snapshot_with_file_change() {
         builder.handle_event(event);
     }
 
-    let snapshot = builder
-        .active_turn_snapshot()
-        .expect("active turn snapshot");
+    let snapshot = builder.turn_snapshot(turn_id).expect("open turn");
     assert_eq!(snapshot.id, turn_id);
     assert_eq!(snapshot.status, TurnStatus::InProgress);
     assert_eq!(
@@ -2294,7 +2198,7 @@ fn patch_apply_begin_updates_active_turn_snapshot_with_file_change() {
 }
 
 #[test]
-fn apply_patch_approval_request_updates_active_turn_snapshot_with_file_change() {
+fn apply_patch_approval_request_records_file_change() {
     let turn_id = "turn-1";
     let mut builder = ThreadHistoryBuilder::new();
     let events = vec![
@@ -2321,9 +2225,7 @@ fn apply_patch_approval_request_updates_active_turn_snapshot_with_file_change() 
         builder.handle_event(event);
     }
 
-    let snapshot = builder
-        .active_turn_snapshot()
-        .expect("active turn snapshot");
+    let snapshot = builder.turn_snapshot(turn_id).expect("open turn");
     assert_eq!(snapshot.id, turn_id);
     assert_eq!(snapshot.status, TurnStatus::InProgress);
     assert_eq!(snapshot.items[1].started_at_ms, Some(1_250));
@@ -2952,10 +2854,7 @@ fn legacy_wait_end_preserves_canonical_failure() {
     builder.handle_event(&EventMsg::ItemCompleted(completed));
 
     assert!(builder.handle_event_with_changes(&legacy).is_empty());
-    assert_eq!(
-        builder.active_turn_snapshot().expect("active turn").items,
-        [expected]
-    );
+    assert_eq!(builder.finish()[0].items, [expected]);
 }
 
 #[test]
@@ -2983,7 +2882,7 @@ fn canonical_hook_prompt_completion_updates_turn_history() {
         completed_at_ms: 20,
     }));
 
-    let snapshot = builder.active_turn_snapshot().expect("active turn");
+    let snapshot = builder.turn_snapshot("turn-a").expect("open turn");
     assert_eq!(snapshot.items, [expected_item]);
     assert_eq!(changes.changed_items[0].item, snapshot.items[0]);
 }

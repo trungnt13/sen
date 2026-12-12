@@ -6593,14 +6593,19 @@ impl Session {
     /// Compaction also establishes that reference when it installs full initial context
     /// into replacement history. Live world-state changes may
     /// independently advance their in-memory baseline within a turn.
+    ///
+    /// With `with_input`, record AGENTS.md and its grouped environment context
+    /// after the accepted submission's additional context.
     #[instrument(level = "trace", skip_all)]
-    pub(crate) async fn record_context_updates_and_set_reference_context_item(
+    pub(crate) async fn record_step_context(
         &self,
         step_context: &StepContext,
+        with_input: bool,
     ) -> CodexResult<Arc<WorldState>> {
         self.record_context_updates_after(
             step_context,
             /*refresh_project_instructions*/ false,
+            with_input,
             |_| std::future::ready(Ok(())),
         )
         .await
@@ -6612,6 +6617,7 @@ impl Session {
         &self,
         step_context: &StepContext,
         refresh_project_instructions: bool,
+        with_input: bool,
         admit: impl FnOnce(&[ResponseItem]) -> F + Send,
     ) -> Result<Arc<WorldState>, E>
     where
@@ -6624,22 +6630,24 @@ impl Session {
                 break previous;
             }
             if let Some(world_state) = self
-                .try_publish_initial_context_after(step_context, &mut admit)
+                .try_publish_initial_context_after(step_context, with_input, &mut admit)
                 .await?
             {
                 return Ok(world_state);
             }
             // Another publisher installed the prefix. Render this turn against its baseline.
         };
-        let world_state = self
+        let mut world_state = self
             .build_world_state_for_step(step_context, /*new_window*/ false)
             .await?;
+        world_state.with_input = with_input;
         let (snapshot, mut fragments, world_state_item) =
             self.state.lock().await.history.render_step_world_state(
                 &world_state,
                 refresh_project_instructions.then_some(AgentsMdState::ID),
             );
         world_state.resolve_host_roster(&mut fragments).await;
+        world_state.prepare_input_roster().await;
         let items = crate::context_manager::updates::merge_world_state_updates(fragments);
         self.publish_step_context(
             step_context,
@@ -6650,15 +6658,17 @@ impl Session {
             admit.expect("a deferred publication retains its admission callback"),
         )
         .await?;
-        Ok(Arc::new(world_state))
+        Ok(Self::share_step_context(step_context, world_state))
     }
 
     async fn try_publish_initial_context(
         &self,
         step_context: &StepContext,
+        with_input: bool,
     ) -> CodexResult<Option<Arc<WorldState>>> {
         self.try_publish_initial_context_after(
             step_context,
+            with_input,
             &mut Some(|_: &[ResponseItem]| std::future::ready(Ok(()))),
         )
         .await
@@ -6668,18 +6678,21 @@ impl Session {
     async fn try_publish_initial_context_after<E, F>(
         &self,
         step_context: &StepContext,
+        with_input: bool,
         admit: &mut Option<impl FnOnce(&[ResponseItem]) -> F + Send>,
     ) -> Result<Option<Arc<WorldState>>, E>
     where
         E: From<CodexErr>,
         F: std::future::Future<Output = Result<(), E>> + Send,
     {
-        let world_state = self
+        let mut world_state = self
             .build_world_state_for_step(step_context, /*new_window*/ true)
             .await?;
+        world_state.with_input = with_input;
         let (updates, snapshot) = self
             .build_initial_context_with_world_state(step_context, &world_state)
             .await;
+        world_state.prepare_input_roster().await;
         let _permit = self
             .initial_context_publication
             .acquire()
@@ -6704,7 +6717,16 @@ impl Session {
                 .expect("only the winning publisher consumes admission"),
         )
         .await?;
-        Ok(Some(Arc::new(world_state)))
+        Ok(Some(Self::share_step_context(step_context, world_state)))
+    }
+
+    fn share_step_context(step: &StepContext, mut state: WorldState) -> Arc<WorldState> {
+        let with_input = std::mem::take(&mut state.with_input);
+        let state = Arc::new(state);
+        if with_input {
+            step.turn.extension_data.insert_arc(Arc::clone(&state));
+        }
+        state
     }
 
     async fn publish_step_context<E, F>(

@@ -4,8 +4,8 @@ expression: "format!(\"{popup}\\n{error}\")"
 ---
 › standard
   priority
-
+                                                       Main
 › /model --speed=
 
-  gpt-5.4 default · /tmp/project
+  54 def·/tmp/project
 ■ Speed 'flex' is unavailable for gpt-5.4. Available: standard, priority.

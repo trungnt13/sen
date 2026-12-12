@@ -9,6 +9,9 @@ impl ChatWidget {
 
     pub(crate) fn park_view(&mut self, key: crate::backend_id::ThreadKey) {
         self.view_id().set_parked_key(Some(key));
+        if let Some(welcome) = &mut self.model_welcome {
+            welcome.park();
+        }
         self.statusline_read = None;
     }
 
@@ -138,6 +141,7 @@ impl ChatWidget {
             BottomPane::new(bottom_pane_params)
         };
         let mut widget = Self {
+            model_welcome: (!is_first_run).then(crate::app::ModelWelcome::default),
             empty_state_animation: std::cell::RefCell::new(empty_state_animation),
             daybreak_enabled: false,
             app_event_tx: app_event_tx.clone(),
@@ -156,6 +160,7 @@ impl ChatWidget {
             skills_initial_state: None,
             current_collaboration_mode,
             active_collaboration_mask,
+            effort_before_persistent: HashMap::new(),
             has_chatgpt_account,
             requires_openai_auth,
             has_codex_backend_auth,
@@ -368,7 +373,7 @@ impl ChatWidget {
         widget
             .bottom_pane
             .set_collaboration_modes_enabled(/*enabled*/ true);
-        widget.sync_service_tier_commands();
+        widget.sync_model_commands();
         widget.sync_worktrees_enabled();
         widget.sync_plugins_command_enabled();
         widget.sync_goal_command_enabled();

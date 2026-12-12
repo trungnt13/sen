@@ -31,6 +31,8 @@ For runtime or UI changes, inspect affected paths, including streaming and compl
 
 Before Cargo, check disk space. During rebase or release work, remove only verified inactive caches under the path, lock, and process checks. Record space and removals. Preserve active or uncertain artifacts, source, user state, and verified binaries. If safe cleanup is insufficient, ask.
 
+After each sync or release, remove its disposable artifacts and build volumes from `/media/data`. Verify task ownership, completed checks, inactive consumers, locks, and the exact backing file before unmounting and deleting a volume. Keep required evidence and verified handoff binaries outside the volume. Do not remove another task’s storage.
+
 The local Cargo wrapper must:
 
 - Set `RUSTC_WORKSPACE_WRAPPER` to the checkout's absolute `scripts/local-rustc-workspace.sh`. Isolate workspace artifacts by checkout. Share registry dependencies. Do not reuse another checkout's stale code. Keep paths stable for warm builds.
@@ -231,7 +233,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `d5532b08a11d1af132be7c9e268511aac65172a8`, 2026-12-11. Subject: Add per-command revocation for proxy file credentials (#67306).
+Last incorporated commit: `640a5d9e2442628656617620ff45059c2c2aacc2`, 2026-12-12. Subject: Build sandboxed V8 with Bazel for Cargo builds of the Code Mode host (#67412).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

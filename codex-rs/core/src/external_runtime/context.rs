@@ -124,9 +124,12 @@ where
         connectors,
     } = prepared;
     session
-        .record_context_updates_after(&step, refresh_project_instructions, |items| {
-            admit(items, &injections)
-        })
+        .record_context_updates_after(
+            &step,
+            refresh_project_instructions,
+            /*with_input*/ false,
+            |items| admit(items, &injections),
+        )
         .await?;
     session.merge_connector_selection(connectors).await;
     if !injections.is_empty() {
