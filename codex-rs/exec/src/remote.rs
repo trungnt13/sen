@@ -59,7 +59,7 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
     // Match local exec precedence: --model wins over -c model=... .
     let model = cli.model.clone().or(model);
     let (session_id, prompt) = match cli.command {
-        None => (None, resolve_root_prompt(cli.prompt)),
+        None => (None, cli.prompt),
         Some(ExecCommand::Resume(args)) => {
             anyhow::ensure!(
                 !args.last && !args.all && args.images.is_empty(),
@@ -69,10 +69,11 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
                 .session_id
                 .filter(|id| Uuid::parse_str(id).is_ok())
                 .ok_or_else(|| anyhow::anyhow!("remote resume requires a thread UUID"))?;
-            (Some(id), resolve_prompt(args.prompt.or(cli.prompt)))
+            (Some(id), args.prompt.or(cli.prompt))
         }
         _ => anyhow::bail!("--remote supports exec and exec resume"),
     };
+    let prompt = resolve_prompt_with_stdin_context(prompt);
     let bound_output = cli
         .last_message_file
         .as_deref()

@@ -40,8 +40,7 @@ pub(super) enum SelectionMode {
 
 pub(super) struct Selection {
     pub(super) mode: SelectionMode,
-    pub(super) cached_session: Option<ThreadSessionState>,
-    pub(super) pending_profile_on_unavailable_thread: bool,
+    pub(super) reattaching: bool,
 }
 
 #[derive(Debug)]
@@ -332,8 +331,7 @@ impl App {
                 } else {
                     SelectionMode::ReplayOnly
                 },
-                cached_session: None,
-                pending_profile_on_unavailable_thread: false,
+                reattaching: live,
             },
         )
         .await

@@ -693,7 +693,6 @@ impl App {
         (config, local_settings): (&Config, &crate::local_settings::LocalSettings),
         thread_id: ThreadId,
         model: crate::app_server_session::ResumeModelSettings,
-        permissions: crate::resume_permissions::ResumePermissions,
     ) -> Result<(AppServerStartedThread, ThreadOpenState)> {
         let key = app_server.backend_id().thread(thread_id);
         let parked_pagination = self
@@ -706,7 +705,6 @@ impl App {
             config.clone(),
             thread_id,
             model,
-            permissions,
         ));
         let resumed = match self.wait_for_opening_task(tui, resume).await {
             Ok(resumed) => resumed,
@@ -761,29 +759,12 @@ impl App {
         let (mut resume_config, local_settings) = self
             .resume_config_for_target(tui, app_server, target_session, source)
             .await?;
-        let runtime = source.runtime_overrides(self);
-        let reviewer = match source {
-            ResumeSource::Active => self.config.approvals_reviewer,
-            ResumeSource::Backend(settings) => settings.config.approvals_reviewer,
-        };
-        if let Err(error) = self.apply_runtime_policy_overrides_from(
-            &mut resume_config,
-            RuntimePolicyOverrideScope::ExplicitOnly,
-            reviewer,
-            &runtime,
-        ) {
-            self.add_session_picker_error(format!("{error:#}"));
-            return Err(AppRunControl::Continue);
-        }
-        let permission_overrides =
-            runtime.resume_permissions(&resume_config, &self.harness_overrides);
-        let model_settings = self.resume_model_settings(&resume_config);
-
         if let Some(history_mode) = target_session.history_mode {
             app_server.remember_thread_history_mode(target_session.thread_id, history_mode);
         }
         let thread_id = target_session.thread_id;
         let live_blank = if matches!(source, ResumeSource::Backend(_))
+            && app_server.remote_cwd_override().is_none()
             && self.backend_registry.owner(thread_id) == Some(app_server.backend_id())
             && self
                 .threads
@@ -811,8 +792,7 @@ impl App {
                     app_server,
                     (&resume_config, &local_settings),
                     thread_id,
-                    model_settings,
-                    permission_overrides,
+                    crate::app_server_session::ResumeModelSettings::Navigate,
                 ))
                 .await
             }

@@ -35,6 +35,13 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
             ),
         )?;
     }
+    // Reopening the source must not prompt for folder trust when TMPDIR is inside a project.
+    crate::legacy_core::config::set_project_trust_level(
+        server_home.path(),
+        remote_cwd.as_path(),
+        codex_protocol::config_types::TrustLevel::Trusted,
+    )
+    .map_err(std::io::Error::other)?;
     app.config.codex_home = client_home.path().to_path_buf().abs();
     app.config.sqlite = codex_state::SqliteConfig::new_for_testing(client_home.path().abs());
     let server_config = ConfigBuilder::default()
@@ -88,7 +95,7 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
             .get("serviceTier")
             .is_none()
     );
-    let expected_roots = vec![remote_cwd, server_root];
+    let mut expected_roots = vec![remote_cwd.clone(), server_root];
     assert_eq!(
         started.session.runtime_workspace_roots,
         expected_roots
@@ -98,6 +105,39 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
     );
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
+    // A different client adds a root before the fork.
+    let addition = tempdir()?;
+    expected_roots.push(addition.path().canonicalize()?.abs());
+    let roots = codex_utils_path_uri::LegacyAppPathString::from_abs_paths(&expected_roots);
+    server
+        .thread_settings_update(codex_app_server_protocol::ThreadSettingsUpdateParams {
+            thread_id: source_thread_id.to_string(),
+            environments: Some(vec![codex_app_server_protocol::TurnEnvironmentParams {
+                environment_id: "local".into(),
+                cwd: remote_cwd.into(),
+                runtime_workspace_roots: Some(roots),
+            }]),
+            ..Default::default()
+        })
+        .await?;
+    let mut update = next_thread_settings_updated(&mut server, source_thread_id).await;
+    if mode == ThreadParamsMode::Embedded {
+        let envs = update
+            .thread_settings
+            .environments
+            .as_mut()
+            .expect("local environment");
+        let mut other = envs[0].clone();
+        other.environment_id = "other".into();
+        other.runtime_workspace_roots.clear();
+        envs.insert(0, other);
+    }
+    app.enqueue_thread_notification(
+        source_thread_id,
+        ServerNotification::ThreadSettingsUpdated(update),
+    )
+    .await?;
+    assert_eq!(app.chat_widget.config_ref().workspace_roots, expected_roots);
     app.threads
         .thread_event_listener_tasks
         .insert(source_thread_id, tokio::spawn(std::future::pending::<()>()));

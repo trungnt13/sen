@@ -197,6 +197,60 @@ fn native_runtime_workspace_roots(
     Ok(resolve_runtime_workspace_roots(roots))
 }
 
+fn saved_workspace_roots(
+    thread_history: &InitialHistory,
+    history_settings: Option<&codex_protocol::protocol::ThreadSettingsSnapshot>,
+    cwd: Option<&Path>,
+) -> Result<Option<Vec<AbsolutePathBuf>>, JSONRPCErrorError> {
+    // A retained owned snapshot is authoritative. Only use startup metadata when
+    // no such snapshot exists; missing roots do not resurrect an older selection.
+    let saved_workspaces: Option<(&Path, Vec<&Path>)> = match history_settings {
+        Some(settings) => settings.runtime_workspace_roots.as_ref().map(|roots| {
+            (
+                settings.cwd.as_path(),
+                roots.iter().map(AbsolutePathBuf::as_path).collect(),
+            )
+        }),
+        None => {
+            if let InitialHistory::Resumed(resumed) = thread_history
+                && let Some(RolloutItem::SessionMeta(meta)) = resumed.history.first()
+                && meta.meta.id == resumed.conversation_id
+                && let Some(roots) = &meta.meta.runtime_workspace_roots
+            {
+                Some((
+                    meta.meta.cwd.as_path(),
+                    roots.iter().map(PathBuf::as_path).collect(),
+                ))
+            } else {
+                None
+            }
+        }
+    };
+    let Some((saved_cwd, saved_roots)) = saved_workspaces else {
+        return Ok(None);
+    };
+    let resume_cwd = resolve_request_cwd(cwd.map(Path::to_path_buf))?;
+    // Retarget before validation so an explicit cwd can replace a
+    // startup cwd recorded on another operating system.
+    let restored_roots = path_utils::replace_path_and_deduplicate(
+        saved_roots,
+        saved_cwd,
+        resume_cwd.as_ref().map_or(saved_cwd, AbsolutePathBuf::as_path),
+    )
+        .into_iter()
+        .map(|root| {
+            AbsolutePathBuf::from_absolute_path_checked(root).map_err(|err| {
+                invalid_params(format!(
+                    "cannot restore workspace root `{}` on this host: {err}. Pass `runtimeWorkspaceRoots` with valid local paths or an empty list.",
+                    root.display()
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // Validation can normalize distinct saved paths to the same root.
+    Ok(Some(resolve_runtime_workspace_roots(restored_roots)))
+}
+
 fn collect_resume_override_mismatches(
     request: &ThreadResumeParams,
     config_snapshot: &ThreadConfigSnapshot,
@@ -4531,52 +4585,11 @@ impl ThreadRequestProcessor {
             .map(native_runtime_workspace_roots)
             .transpose()?;
         if runtime_workspace_roots.is_none() {
-            // A retained owned snapshot is authoritative. Only use startup metadata when
-            // no such snapshot exists; missing roots do not resurrect an older selection.
-            let saved_workspaces: Option<(&Path, Vec<&Path>)> = match history_settings {
-                Some(settings) => settings.runtime_workspace_roots.as_ref().map(|roots| {
-                    (
-                        settings.cwd.as_path(),
-                        roots.iter().map(AbsolutePathBuf::as_path).collect(),
-                    )
-                }),
-                None => {
-                    if let InitialHistory::Resumed(resumed) = &thread_history
-                        && let Some(RolloutItem::SessionMeta(meta)) = resumed.history.first()
-                        && meta.meta.id == resumed.conversation_id
-                        && let Some(roots) = &meta.meta.runtime_workspace_roots
-                    {
-                        Some((
-                            meta.meta.cwd.as_path(),
-                            roots.iter().map(PathBuf::as_path).collect(),
-                        ))
-                    } else {
-                        None
-                    }
-                }
-            };
-            if let Some((saved_cwd, saved_roots)) = saved_workspaces {
-                let resume_cwd = resolve_request_cwd(cwd.as_ref().map(PathBuf::from))?;
-                // Retarget before validation so an explicit cwd can replace a
-                // startup cwd recorded on another operating system.
-                let restored_roots = path_utils::replace_path_and_deduplicate(
-                    saved_roots,
-                    saved_cwd,
-                    resume_cwd.as_ref().map_or(saved_cwd, AbsolutePathBuf::as_path),
-                )
-                    .into_iter()
-                    .map(|root| {
-                        AbsolutePathBuf::from_absolute_path_checked(root).map_err(|err| {
-                            invalid_params(format!(
-                                "cannot restore workspace root `{}` on this host: {err}. Pass `runtimeWorkspaceRoots` with valid local paths or an empty list.",
-                                root.display()
-                            ))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                // Validation can normalize distinct saved paths to the same root.
-                runtime_workspace_roots = Some(resolve_runtime_workspace_roots(restored_roots));
-            }
+            runtime_workspace_roots = saved_workspace_roots(
+                &thread_history,
+                history_settings,
+                cwd.as_deref().map(Path::new),
+            )?;
         }
         // A persisted fork snapshots its selected tier, unlike new-thread catalog defaults.
         // Do not recover a parent's settings from the inherited prefix or replace a caller override.
@@ -6062,8 +6075,15 @@ impl ThreadRequestProcessor {
                 .is_some_and(|overrides| overrides.contains_key("approvals_reviewer"));
         let restore_permission_profile =
             !has_permission_override(request_overrides.as_ref(), &typesafe_overrides);
-        let needs_latest_settings =
-            restore_approval_policy || restore_approvals_reviewer || restore_permission_profile;
+        // An unloaded parent's thread/read response has no environments. Use only its
+        // own saved roots when the caller lets the fork inherit its working directory.
+        let restore_roots = loaded_parent.is_none()
+            && typesafe_overrides.cwd.is_none()
+            && typesafe_overrides.workspace_roots.is_none();
+        let needs_latest_settings = restore_approval_policy
+            || restore_approvals_reviewer
+            || restore_permission_profile
+            || restore_roots;
         let loaded_parent_settings = if paginated_source && needs_latest_settings {
             if let Some(parent) = loaded_parent.as_ref() {
                 let snapshot = parent.thread_settings_snapshot().await;
@@ -6094,18 +6114,25 @@ impl ThreadRequestProcessor {
         };
         // The fork cutoff can remove the only TurnContext that records the selected version.
         // Recover it from the untrimmed source or live parent, independently of permission overrides.
-        let source_multi_agent_version = InitialHistory::Resumed(ResumedHistory {
+        let source_history = InitialHistory::Resumed(ResumedHistory {
             history_revision: None,
             conversation_id: source_thread_id,
             history: Arc::clone(latest_context.as_ref().unwrap_or(&source_history_items)),
             rollout_path: source_thread.rollout_path.clone(),
-        })
-        .get_multi_agent_version()
-        .or_else(|| {
+        });
+        if restore_roots {
+            typesafe_overrides.workspace_roots = saved_workspace_roots(
+                &source_history,
+                source_history.resumed_thread_settings(),
+                history_cwd.as_deref(),
+            )?;
+        }
+        let source_multi_agent_version = source_history.get_multi_agent_version().or_else(|| {
             loaded_parent
                 .as_ref()
                 .and_then(|parent| parent.multi_agent_version())
         });
+        drop(source_history);
         let persisted_settings = loaded_parent_settings.or_else(|| {
             let history = latest_context
                 .as_deref()

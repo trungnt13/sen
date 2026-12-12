@@ -162,43 +162,6 @@ impl App {
         self.reconnect.offline
     }
 
-    // Preserve local choices for future input, without replaying failed settings writes or
-    // changing the server's authorization for work that was already admitted.
-    pub(super) fn restore_runtime_permissions(
-        &self,
-        session: &mut ThreadSessionState,
-        cached: &ThreadSessionState,
-    ) {
-        if self.current_displayed_thread_id() != Some(session.thread_id)
-            && self.primary_thread_id != Some(session.thread_id)
-        {
-            return;
-        }
-        // Side conversations can replace the app-wide overrides. Only copy choices
-        // that still match this conversation's own cached settings.
-        if let Some(policy) = self
-            .runtime_approval_policy_override
-            .map(RuntimeApprovalPolicyOverride::policy)
-            && policy == cached.approval_policy
-        {
-            session.approval_policy = policy;
-        }
-        if let Some(reviewer) = self.runtime_approvals_reviewer_override
-            && reviewer == cached.approvals_reviewer
-        {
-            session.approvals_reviewer = reviewer;
-        }
-        if let Some(profile) = &self.runtime_permission_profile_override
-            && profile.permission_profile == cached.permission_profile
-            && profile.active_permission_profile == cached.active_permission_profile
-            && self.config.approvals_reviewer == cached.approvals_reviewer
-        {
-            session.permission_profile = profile.permission_profile.clone();
-            session.active_permission_profile = profile.active_permission_profile.clone();
-            session.approvals_reviewer = self.config.approvals_reviewer;
-        }
-    }
-
     pub(super) fn thread_unavailable(&self, id: ThreadId) -> bool {
         !matches!(self.app_server_target, AppServerTarget::Embedded)
             && self
@@ -506,6 +469,20 @@ impl App {
         session.model_provider_override = self.harness_overrides.model_provider.clone();
         let selected = self.overview_selected_thread_id();
         let displayed = self.reconnect_thread_id();
+        // Older daemons apply a preset on the next turn. A reconnect can lose it.
+        let unconfirmed_preset = thread.as_ref().is_some_and(|started| {
+            let active = self
+                .chat_widget
+                .config_ref()
+                .permissions
+                .active_permission_profile();
+            let confirmed = self
+                .chat_widget
+                .confirmed_permissions
+                .as_ref()
+                .and_then(|p| p.active.as_ref());
+            active != started.session.active_permission_profile && active.as_ref() != confirmed
+        });
         let mut input = self.chat_widget.capture_thread_input_state();
         if let Some(input) = input.as_mut() {
             input.reconnect_pending = true;
@@ -596,6 +573,19 @@ impl App {
         }
         let reconnecting = app_server.backend_id();
         self.threads.forget_parked_stores(reconnecting);
+        // The displayed task was resumed above. Keep offscreen selections pending until those
+        // tasks can be resumed from the server too; their old confirmations cannot arrive.
+        if let Some(id) = displayed {
+            let pending = self.threads.pending_server_profiles.remove(&id);
+            let requested = self
+                .threads
+                .overview
+                .requested_permission_profiles
+                .remove(&id);
+            if pending.is_some() || requested.is_some() {
+                self.clear_runtime_permission_overrides();
+            }
+        }
         let registry = &self.backend_registry;
         self.threads
             .pending_app_server_requests
@@ -605,26 +595,6 @@ impl App {
                     .and_then(|id| registry.owner(id))
                     .is_some_and(|owner| owner != reconnecting)
             });
-        // The displayed task was resumed above. Keep offscreen selections pending until those
-        // tasks can be resumed from the server too; their old confirmations cannot arrive.
-        let pending_displayed_profile = displayed.and_then(|id| {
-            self.threads
-                .pending_server_profiles
-                .remove(&id)
-                .or_else(|| {
-                    self.threads
-                        .overview
-                        .requested_permission_profiles
-                        .remove(&id)
-                })
-        });
-        if let Some(selection) = &pending_displayed_profile {
-            self.runtime_approval_policy_override = None;
-            if selection.approvals_reviewer.is_some() {
-                self.runtime_approvals_reviewer_override = None;
-            }
-            self.runtime_permission_profile_override = None;
-        }
         self.thread_views.current_mut().startup_events.clear();
         self.pending_plugin_enabled_writes.clear();
         self.pending_hook_enabled_writes.clear();
@@ -706,14 +676,15 @@ impl App {
             input.reconnect_pending = true;
             self.agents_overview.input_states.insert(id, input);
         }
-        if let Some(mut started) = thread {
+        if let Some(started) = thread {
             let id = started.session.thread_id;
-            if pending_displayed_profile.is_none()
-                && let Some(channel) = self.threads.thread_event_channels.get(&id)
-                && let Some(cached) = channel.store.lock().await.session.as_ref()
-            {
-                self.restore_runtime_permissions(&mut started.session, cached);
-            }
+            self.runtime_approval_policy_override = self
+                .runtime_approval_policy_override
+                .filter(|policy| policy.policy() == started.session.approval_policy);
+            self.runtime_approvals_reviewer_override = self
+                .runtime_approvals_reviewer_override
+                .filter(|reviewer| *reviewer == started.session.approvals_reviewer);
+            self.runtime_permission_profile_override = None;
             self.agents_overview.input_states.remove(&id);
             if started
                 .turns
@@ -763,6 +734,9 @@ impl App {
             self.restore_automatic_thread_title(id, self.chat_widget.thread_name().as_deref())
                 .await;
             self.config = self.chat_widget.config_ref().clone();
+            if !self.thread_unavailable(id) && !self.chat_widget.is_read_only_view() {
+                self.adopt_attached_permissions(id);
+            }
             if self.thread_unavailable(id) && !self.chat_widget.is_read_only_view() {
                 self.threads.agent_navigation.mark_stopped(id);
                 self.chat_widget.pause_unavailable_thread();
@@ -850,7 +824,13 @@ impl App {
             );
         }
         self.feedback_audience = bootstrap.feedback_audience;
-        if displayed.is_some_and(|id| !self.thread_unavailable(id)) {
+        if unconfirmed_preset {
+            self.chat_widget
+                .retain_input_after_failed_permission_selection();
+            self.chat_widget.add_error_message(
+                "The server did not confirm your permission change. Check /permissions before sending.".into(),
+            );
+        } else if displayed.is_some_and(|id| !self.thread_unavailable(id)) {
             self.chat_widget.maybe_send_next_queued_input();
         }
         let connected_notice_key = crate::status::remote_connection::server_version_notice_key(
