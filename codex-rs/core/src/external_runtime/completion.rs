@@ -268,7 +268,7 @@ async fn record_spending_usage(
             &turn.initial_settings,
             crate::client_common::SamplingUsage {
                 provider: usage.cloned(),
-                charge: Default::default(),
+                posting: crate::client_common::ChargePosting::Unposted,
             },
             context,
         )

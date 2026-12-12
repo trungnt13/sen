@@ -270,8 +270,6 @@ struct PreparedProcessHandles {
     pause_state: Option<watch::Receiver<bool>>,
     network_approval: Option<DeferredNetworkApproval>,
     call_id: String,
-    hook_command: String,
-    tool_cwd: Option<PathUri>,
     process_id: i32,
     tty: bool,
 }
@@ -718,7 +716,7 @@ impl UnifiedExecProcessManager {
                 Arc::clone(&process),
                 context,
                 command,
-                prepared.hook_command.clone(),
+                prepared.raw_command.clone(),
                 cwd.clone(),
                 prepared.turn_environment.selection.environment_id.clone(),
                 permissions,
@@ -975,9 +973,6 @@ impl UnifiedExecProcessManager {
             process_id: response_process_id,
             exit_code,
             original_token_count: Some(original_token_count),
-            hook_command: Some(prepared.hook_command.clone()),
-            tool_cwd: (!prepared.turn_environment.environment().is_remote())
-                .then(|| prepared.cwd.clone()),
         };
 
         Ok(response)
@@ -1106,8 +1101,6 @@ impl UnifiedExecProcessManager {
             pause_state,
             network_approval,
             call_id,
-            hook_command,
-            tool_cwd,
             process_id,
             tty,
             ..
@@ -1240,8 +1233,6 @@ impl UnifiedExecProcessManager {
             process_id,
             exit_code,
             original_token_count: Some(original_token_count),
-            hook_command: Some(hook_command),
-            tool_cwd,
         };
 
         let should_emit_interaction = has_input || response.process_id.is_some();
@@ -1339,11 +1330,6 @@ impl UnifiedExecProcessManager {
             pause_state,
             network_approval: entry.network_approval.clone(),
             call_id: entry.call_id.clone(),
-            hook_command: entry.hook_command.clone(),
-            // Capture the original process's locality before it can be removed
-            // from the store. A later turn may select a different environment.
-            tool_cwd: (entry.environment_id == codex_exec_server::LOCAL_ENVIRONMENT_ID)
-                .then(|| entry.cwd.clone()),
             process_id: entry.process_id,
             tty: entry.tty,
         })
@@ -1356,7 +1342,7 @@ impl UnifiedExecProcessManager {
         process: Arc<UnifiedExecProcess>,
         context: &UnifiedExecContext,
         command: &[String],
-        hook_command: String,
+        raw_command: String,
         cwd: PathUri,
         environment_id: String,
         permissions: super::TerminalPermissions,
@@ -1380,7 +1366,7 @@ impl UnifiedExecProcessManager {
             process_id,
             cwd: cwd.clone(),
             initial_exec_command_active,
-            hook_command,
+            raw_command,
             tty,
             environment_id,
             permissions,
@@ -2019,7 +2005,7 @@ impl UnifiedExecProcessManager {
             .map(|entry| BackgroundTerminalInfo {
                 item_id: entry.call_id.clone(),
                 process_id: entry.process_id.to_string(),
-                command: entry.hook_command.clone(),
+                command: entry.raw_command.clone(),
                 cwd: entry.cwd.clone(),
             })
             .collect()

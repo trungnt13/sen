@@ -378,7 +378,6 @@ pub(super) async fn submit_steering(
             turn,
             &settings.model_info,
             item,
-            Vec::new(),
             codex_thread_store::PersistContext::TurnStart,
         )
         .await?;

@@ -96,7 +96,6 @@ async fn local_compaction_retries_preserve_instructions_and_tool_metadata(
     let recorder = &session.services.executed_tool_calls;
     recorder.start_cell(&cell, "exec");
     recorder.record_tool_call(
-        &session,
         &ToolCall {
             tool_name: ToolName::plain("nested_tool"),
             call_id: "nested".into(),

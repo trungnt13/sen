@@ -2,7 +2,7 @@
 //!
 //! This is the one place Core decides whether submitted input starts a turn,
 //! steers an active turn, or is rejected. It replies after that decision; it
-//! does not wait for user-prompt hooks, updating the in-memory model context,
+//! does not wait for updates to the in-memory model context,
 //! rollout persistence, or sampling.
 //!
 //! Persistent thread settings apply on Started and Steered. Turn start
@@ -26,7 +26,6 @@ use super::turn_context::TurnContext;
 use crate::WithTurnExtensionData;
 use crate::agent::helper_daybreak::goal::GoalDaybreakAdmission;
 use crate::agent::helper_daybreak::turn::HelperTurnAdmission;
-use crate::context::ContextualUserFragment;
 use crate::context::world_state::AdditionalContextState;
 use crate::state::ActiveTurn;
 use crate::state::TurnState;

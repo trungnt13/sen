@@ -173,35 +173,6 @@ impl Session {
         }
     }
 
-    /// Injects hook context into the running turn atomically.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn provenance and turn state updates must remain atomic"
-    )]
-    pub(crate) async fn inject_hook_context_if_running(
-        &self,
-        input: Vec<ResponseItem>,
-    ) -> Result<(), Vec<ResponseItem>> {
-        let mut active = self.active_turn.lock().await;
-        let Some(active_turn) = active.as_mut() else {
-            return Err(input);
-        };
-        if active_turn.task.is_none() {
-            return Err(input);
-        }
-        self.input_queue
-            .extend_pending_input_and_notify_for_turn_state(
-                active_turn.turn_state.as_ref(),
-                input
-                    .into_iter()
-                    .map(ResponseItemEnvelope::new)
-                    .map(PendingTurnInput::ResponseItem)
-                    .collect(),
-            )
-            .await;
-        Ok(())
-    }
-
     /// Applies client developer-message retention before queueing or recording items.
     /// Returns the recorded history sequence, or zero for queued input.
     #[expect(

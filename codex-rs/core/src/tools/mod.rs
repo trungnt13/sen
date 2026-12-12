@@ -7,7 +7,6 @@ pub(crate) mod events;
 mod executed_tool_calls;
 pub(crate) mod handlers;
 pub(crate) mod harness_tool_search;
-pub(crate) mod hook_names;
 pub(crate) mod hosted_spec;
 pub(crate) mod lifecycle;
 pub(crate) mod metadata_metrics;
@@ -59,7 +58,7 @@ fn is_goal_tool(tool_name: &ToolName) -> bool {
         )
 }
 
-/// Legacy boundaries such as hook payloads, telemetry tags, and Responses tool
+/// Legacy boundaries such as telemetry tags and Responses tool
 /// names still require a single flattened string. Keep comparisons and sorting
 /// on `ToolName` itself; use this only when crossing those boundaries.
 pub(crate) fn flat_tool_name(tool_name: &ToolName) -> Cow<'_, str> {

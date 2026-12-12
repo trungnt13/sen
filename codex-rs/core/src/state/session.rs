@@ -7,7 +7,6 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ReasoningEffort;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Weak;
 
@@ -122,7 +121,6 @@ pub(crate) struct SessionState {
     pub(crate) shell_snapshot_prewarm: Option<AbortOnDropHandle<()>>,
     pub(crate) current_time_reminder: CurrentTimeReminderState,
     pub(crate) active_connector_selection: HashSet<String>,
-    pub(crate) pending_session_start_sources: VecDeque<codex_hooks::SessionStartSource>,
     next_turn_is_first: bool,
     initial_settings_pending: bool,
 }
@@ -172,7 +170,6 @@ impl SessionState {
             shell_snapshot_prewarm: None,
             current_time_reminder: CurrentTimeReminderState::default(),
             active_connector_selection: HashSet::new(),
-            pending_session_start_sources: VecDeque::new(),
             next_turn_is_first: true,
             initial_settings_pending: true,
         }
@@ -480,19 +477,6 @@ impl SessionState {
     // Removes all currently tracked connector selections.
     pub(crate) fn clear_connector_selection(&mut self) {
         self.active_connector_selection.clear();
-    }
-
-    pub(crate) fn queue_pending_session_start_source(
-        &mut self,
-        value: codex_hooks::SessionStartSource,
-    ) {
-        self.pending_session_start_sources.push_back(value);
-    }
-
-    pub(crate) fn take_pending_session_start_source(
-        &mut self,
-    ) -> Option<codex_hooks::SessionStartSource> {
-        self.pending_session_start_sources.pop_front()
     }
 }
 

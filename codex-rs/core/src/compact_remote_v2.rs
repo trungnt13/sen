@@ -27,10 +27,6 @@ use crate::context::world_state::ActiveInputContext;
 use crate::context::world_state::WorldState;
 use crate::context_manager::estimate_item_token_count;
 use crate::context_manager::estimate_item_token_count_with_audio;
-use crate::hook_runtime::PostCompactHookOutcome;
-use crate::hook_runtime::PreCompactHookOutcome;
-use crate::hook_runtime::run_post_compact_hooks;
-use crate::hook_runtime::run_pre_compact_hooks;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CompactionTurnMetadata;
 use crate::responses_retry::ResponsesStreamRequest;
@@ -204,22 +200,6 @@ async fn run_remote_compact_task_inner(
         phase,
     )
     .await;
-    let pre_compact_outcome = run_pre_compact_hooks(sess, turn_context, trigger).await;
-    match pre_compact_outcome {
-        PreCompactHookOutcome::Continue => {}
-        PreCompactHookOutcome::Stopped => {
-            let error = CodexErr::TurnAborted;
-            attempt
-                .track(
-                    sess.as_ref(),
-                    codex_analytics::CompactionStatus::Interrupted,
-                    Some(&error),
-                    analytics_details,
-                )
-                .await;
-            return Err(error);
-        }
-    }
     let started_item = if candidate.is_none() && !sess.defer_compaction_start(turn_context, phase) {
         let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
         sess.emit_turn_item_started(turn_context, &item).await;
@@ -257,15 +237,6 @@ async fn run_remote_compact_task_inner(
     }
     let status = compaction_status_from_result(&result);
     let codex_error = result.as_ref().err();
-    if result.is_ok() && !interrupted {
-        let post_compact_outcome = run_post_compact_hooks(sess, turn_context, trigger).await;
-        if let PostCompactHookOutcome::Stopped = post_compact_outcome {
-            attempt
-                .track(sess.as_ref(), status, codex_error, analytics_details)
-                .await;
-            return Err(CodexErr::TurnAborted);
-        }
-    }
     attempt
         .track(sess.as_ref(), status, codex_error, analytics_details)
         .await;
@@ -305,7 +276,6 @@ struct RemoteCompactionV2Output {
 }
 
 async fn run_remote_compaction_request_v2(
-    request: &mut crate::hook_runtime::sampling::SamplingRequest,
     sess: &Arc<Session>,
     step_context: &Arc<StepContext>,
     prompt: &Arc<Prompt>,
@@ -340,11 +310,15 @@ async fn run_remote_compaction_request_v2(
                 responses_metadata,
                 &trace,
             );
-            let stream = tokio::select! {
+            let opened = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(CodexErr::TurnAborted),
-                stream = request.open(sess, step_context, &settings.model_info.slug, &cancellation, send) => stream?,
+                opened = Box::pin(send) => opened?,
             };
+            let stream = opened.deliver(
+                /*sampling_turn*/ None,
+                Some((Arc::clone(sess), Arc::clone(turn_context))),
+            );
             return collect_compaction_output(
                 sess,
                 turn_context,
@@ -378,22 +352,19 @@ async fn run_remote_compaction_request_v2(
             responses_metadata,
             &trace,
         );
-        let result = match request
-            .open(
-                sess,
-                step_context,
-                &settings.model_info.slug,
-                cancellation,
-                async {
-                    if interrupt_at_boundary {
-                        SamplingInterrupt::register(sess, turn_context, &interrupt_request).await?;
-                    }
-                    send.await
-                },
-            )
-            .or_cancel(cancellation)
-            .await?
-        {
+        let stream = Box::pin(async {
+            if interrupt_at_boundary {
+                SamplingInterrupt::register(sess, turn_context, &interrupt_request).await?;
+            }
+            let opened = send.await?;
+            Ok(opened.deliver(
+                /*sampling_turn*/ None,
+                Some((Arc::clone(sess), Arc::clone(turn_context))),
+            ))
+        })
+        .or_cancel(cancellation)
+        .await?;
+        let result = match stream {
             Ok(stream) => {
                 collect_compaction_output(
                     sess,
@@ -457,7 +428,7 @@ async fn collect_compaction_output(
                 _ = cancellation.cancelled() => return Err(CodexErr::TurnAborted),
             },
         };
-        let Some(SamplingEvent { event, hook_output }) = event else {
+        let Some(SamplingEvent { event, posting }) = event else {
             break;
         };
         let event = match event {
@@ -469,7 +440,7 @@ async fn collect_compaction_output(
                             // Match completed background requests without replacing the terminal error.
                             let usage = SamplingUsage {
                                 provider: incomplete.token_usage.clone(),
-                                charge: hook_output,
+                                posting,
                             };
                             let _ = sess
                                 .record_rollout_budget_usage(&turn_context.sub_id, &usage)
@@ -480,7 +451,6 @@ async fn collect_compaction_output(
                                 turn_context,
                                 /*sampling_settings*/ None,
                                 incomplete,
-                                hook_output,
                             )
                             .await;
                             sess.send_token_count_event(
@@ -512,7 +482,7 @@ async fn collect_compaction_output(
             } => {
                 let usage = SamplingUsage {
                     provider: token_usage,
-                    charge: hook_output,
+                    posting,
                 };
                 match request_kind {
                     CompactionRequestKind::Foreground(_) => {
@@ -1606,23 +1576,16 @@ mod tests {
             total_tokens: 120,
             ..Default::default()
         };
-        let stream = response_stream(vec![SamplingEvent {
-            event: Err(CodexErr::new(CodexErrorDetails::ResponseIncomplete(
-                Box::new(codex_protocol::error::ResponseIncompleteError {
+        let stream = response_stream(vec![Err(CodexErr::new(
+            CodexErrorDetails::ResponseIncomplete(Box::new(
+                codex_protocol::error::ResponseIncompleteError {
                     partial_output: vec![],
                     reason: "max_output_tokens".to_string(),
                     response_id: Some("resp-background".to_string()),
                     token_usage: Some(usage.clone()),
-                }),
-            ))),
-            hook_output: crate::client_common::SamplingCharge {
-                hooks: codex_hooks::ModelRequestHookOutcome {
-                    charge: codex_hooks::HookCharge::Units(3.0),
-                    invalid_price: Some("negative sibling price".into()),
                 },
-                ..Default::default()
-            },
-        }]);
+            )),
+        ))]);
         let (mut sess, turn_context, rx) =
             crate::session::tests::make_session_and_context_with_rx().await;
         let accounting = Arc::new(UsageRecorder {
@@ -1666,57 +1629,38 @@ mod tests {
                 thread_id: sess.thread_id(),
                 turn_id: turn_context.sub_id.clone(),
                 usage: Some(usage),
-                additional_budget_units: 3.0,
+                additional_budget_units: 0.0,
             }]
         );
     }
 
-    #[test_case::test_case(false, false, false, None; "foreground bills a complete response even without a summary")]
-    #[test_case::test_case(true, false, false, None; "background bills a complete response even without a summary")]
-    #[test_case::test_case(false, true, false, None; "turn interrupt discards a queued complete response")]
-    #[test_case::test_case(true, true, false, None; "session shutdown bills a queued complete response even without a summary")]
-    #[test_case::test_case(false, false, true, None; "a malformed sibling is still reported when valid spending exhausts the account")]
+    #[test_case::test_case(false, false; "foreground bills a complete response even without a summary")]
+    #[test_case::test_case(true, false; "background bills a complete response even without a summary")]
+    #[test_case::test_case(false, true; "turn interrupt discards a queued complete response")]
+    #[test_case::test_case(true, true; "session shutdown bills a queued complete response even without a summary")]
     #[tokio::test]
-    async fn collect_queued_complete_response(
-        background: bool,
-        interrupted: bool,
-        bad_sibling: bool,
-        host_total: Option<f64>,
-    ) {
+    async fn collect_queued_complete_response(background: bool, interrupted: bool) {
         let (mut sess, turn, _events) =
             crate::session::tests::make_session_and_context_with_rx().await;
         let accounting = Arc::new(UsageRecorder {
             reports: Mutex::new(Vec::new()),
-            decision: if bad_sibling || host_total.is_some() {
-                UsageAccountingDecision::Exhausted
-            } else {
-                UsageAccountingDecision::Continue
-            },
+            decision: UsageAccountingDecision::Continue,
         });
         accounting.install(&mut sess);
-        let provider_usage = interrupted.then(|| TokenUsage {
+        let provider_usage = Some(TokenUsage {
             output_tokens: 42,
             ..Default::default()
         });
-        let stream = response_stream(vec![SamplingEvent {
-            event: Ok(ResponseEvent::Completed {
-                response_id: "resp-compact".into(),
-                token_usage: provider_usage.clone(),
-                request_duration_ms: None,
-                generation_duration_ms: None,
-                usage_metadata: None,
-                reasoning_removals: None,
-                end_turn: Some(true),
-                engine_timing: None,
-            }),
-            hook_output: crate::client_common::SamplingCharge {
-                hooks: codex_hooks::ModelRequestHookOutcome {
-                    charge: codex_hooks::HookCharge::Units(42.0),
-                    invalid_price: bad_sibling.then(|| "negative sibling price".into()),
-                },
-                ..Default::default()
-            },
-        }]);
+        let stream = response_stream(vec![Ok(ResponseEvent::Completed {
+            response_id: "resp-compact".into(),
+            token_usage: provider_usage.clone(),
+            request_duration_ms: None,
+            generation_duration_ms: None,
+            usage_metadata: None,
+            reasoning_removals: None,
+            end_turn: Some(true),
+            engine_timing: None,
+        })]);
         let cancellation = CancellationToken::new();
         if interrupted {
             cancellation.cancel();
@@ -1735,22 +1679,16 @@ mod tests {
             assert!(accounting.reports.lock().unwrap().is_empty());
             return;
         }
-        if bad_sibling {
-            assert!(
-                matches!(error.details(), CodexErrorDetails::UsageAccountingFailed(message) if message.contains("negative sibling price"))
-            );
-        } else {
-            assert!(
-                matches!(error.details(), CodexErrorDetails::Fatal(message) if message.contains("exactly one compaction output"))
-            );
-        }
+        assert!(
+            matches!(error.details(), CodexErrorDetails::Fatal(message) if message.contains("exactly one compaction output"))
+        );
         assert_eq!(
             *accounting.reports.lock().unwrap(),
             [AgentUsageReport {
                 thread_id: sess.thread_id(),
                 turn_id: turn.sub_id.clone(),
                 usage: provider_usage,
-                additional_budget_units: 42.0,
+                additional_budget_units: 0.0,
             }]
         );
     }

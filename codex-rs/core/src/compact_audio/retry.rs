@@ -200,11 +200,7 @@ impl Recovery {
             if cancellation.is_cancelled() {
                 return Err(CodexErr::TurnAborted);
             }
-            let mut ran_pre_compact = false;
-            if !trim
-                .install(sess, step, &submitted.history, &mut ran_pre_compact)
-                .await?
-            {
+            if !trim.install(sess, step, &submitted.history).await? {
                 return Ok(false);
             }
             self.retries += 1;

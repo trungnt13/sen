@@ -3130,7 +3130,7 @@ impl ModelClientSession {
             .await
         {
             Ok(WebsocketStreamOutcome::Stream(opened)) => {
-                let mut stream = (*opened).into_raw_stream()?;
+                let mut stream = (*opened).into_raw_stream();
                 // Wait for the v2 warmup request to complete before sending the first turn request.
                 while let Some(event) = stream.next().await {
                     match event {
@@ -3170,20 +3170,21 @@ impl ModelClientSession {
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
     ) -> Result<ResponseStream> {
-        self.open_model_response(
-            prompt,
-            model_info,
-            session_telemetry,
-            SamplingOptions {
-                reasoning_effort: effort,
-                reasoning_summary: summary,
-                service_tier,
-            },
-            responses_metadata,
-            inference_trace,
-        )
-        .await?
-        .into_raw_stream()
+        let opened = self
+            .open_model_response(
+                prompt,
+                model_info,
+                session_telemetry,
+                SamplingOptions {
+                    reasoning_effort: effort,
+                    reasoning_summary: summary,
+                    service_tier,
+                },
+                responses_metadata,
+                inference_trace,
+            )
+            .await?;
+        Ok(opened.into_raw_stream())
     }
 
     pub(crate) async fn open_model_response(
@@ -3345,8 +3346,7 @@ fn add_responses_lite_header(headers: &mut ApiHeaderMap, use_responses_lite: boo
 const RESPONSE_STREAM_CHANNEL_CAPACITY: usize = 1600;
 const STREAM_DROPPED_REASON: &str = "response stream dropped before provider terminal event";
 
-/// The transport has opened the provider stream. Its caller now chooses whether
-/// a synchronous post-hook must finish before Core can use the response.
+/// The transport has opened the provider stream but has not yet started delivery.
 pub(crate) struct OpenedModelResponse {
     stream: codex_api::ResponseStream,
     /// Defer provisional events until this attempt has output to publish.
@@ -3361,20 +3361,16 @@ pub(crate) struct OpenedModelResponse {
 }
 
 impl OpenedModelResponse {
-    fn into_raw_stream(self) -> Result<ResponseStream> {
-        self.deliver(
-            &mut None, /*sampling_turn*/ None, /*settlement*/ None,
-        )
-        .map(ResponseStream)
+    fn into_raw_stream(self) -> ResponseStream {
+        ResponseStream(self.deliver(/*sampling_turn*/ None, /*settlement*/ None))
     }
 
     pub(crate) fn deliver(
         mut self,
-        attempt: &mut Option<crate::hook_runtime::sampling::SamplingAttempt>,
         sampling_turn: Option<Arc<TurnContext>>,
         settlement: Option<(Arc<crate::session::session::Session>, Arc<TurnContext>)>,
-    ) -> Result<SamplingStream> {
-        let delivery = ResponseDelivery::new(attempt, settlement, self.wait_for_output);
+    ) -> SamplingStream {
+        let delivery = ResponseDelivery::new(settlement, self.wait_for_output);
         let routing_affinity = self.stream.routing_affinity.take();
         let request_id = self.stream.upstream_request_id.take();
         let interrupt = self.stream.interrupt.take();
@@ -3424,7 +3420,7 @@ impl OpenedModelResponse {
         );
         stream.interrupt = interrupt;
         stream.routing_affinity = routing_affinity;
-        Ok(stream)
+        stream
     }
 }
 
@@ -3616,7 +3612,6 @@ where
             upstream_request_id,
             &items_added,
         );
-        delivery.finish_eof(&tx_event).await;
     });
 
     SamplingStream {

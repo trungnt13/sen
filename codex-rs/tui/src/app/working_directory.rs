@@ -703,7 +703,7 @@ impl App {
         app_server: &AppServerSession,
         cwd: PathBuf,
     ) {
-        if !self.config.bypass_hook_trust {
+        if app_server.uses_remote_workspace() && !self.config.bypass_hook_trust {
             let load_review = crate::startup_hooks_review::load_startup_hooks_review_entry;
             let hooks = load_review(app_server.request_handle(), cwd).await;
             if hooks.hooks.iter().any(crate::hooks_rpc::hook_needs_review) {

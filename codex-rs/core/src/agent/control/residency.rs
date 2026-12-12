@@ -92,7 +92,6 @@ impl ThreadManagerState {
                     .is_empty()
                 || session.services.unified_exec_manager.has_processes().await
                 || session.hooks().has_pending_cleanup().await
-                || !session.async_hook_results.is_empty()
             {
                 return Ok(ThreadEvictionOutcome::Busy);
             }

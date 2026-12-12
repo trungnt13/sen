@@ -23,10 +23,10 @@ impl Session {
             .await
             .without_plugins(&turn_context.disabled_plugin_ids);
         // Cache changes from another process do not notify this session's hook runtime.
-        if !self.hooks().matches_plugin_hooks(
-            plugin_outcome.iter_effective_plugin_hook_sources(),
-            plugin_outcome.iter_effective_plugin_hook_warnings(),
-        ) {
+        if !self
+            .hooks()
+            .matches_plugin_hooks(plugin_outcome.iter_effective_plugin_hook_sources())
+        {
             self.refresh_hooks(config).await;
         }
     }

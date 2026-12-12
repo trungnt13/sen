@@ -11,9 +11,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
-pub(crate) use work_gate::ResponseWork;
 pub use work_gate::RolloutWorkGate;
-pub(crate) use work_gate::TurnWork;
 
 /// Budget reminder returned by a controller and acknowledged after history insertion.
 pub struct RolloutBudgetReminder {
@@ -95,10 +93,6 @@ impl RolloutBudget {
         });
     }
 
-    pub(crate) fn config(&self) -> Option<RolloutBudgetConfig> {
-        self.lock().map(|state| state.config.clone())
-    }
-
     /// Post the response cost and enforce the allowance under the same lock.
     pub(crate) fn record_usage(
         &self,
@@ -147,14 +141,9 @@ impl RolloutBudget {
 
     fn reject_overflow(&self, state: &RolloutBudgetState, field: &str) -> CodexResult<()> {
         if state.config.enforce_limit {
-            self.stop_on_overflow();
+            self.stop_new_work();
         }
         Err(CodexErr::Fatal(format!("{field} must be finite")))
-    }
-
-    pub(crate) fn stop_on_overflow(&self) {
-        // Decline new work immediately and interrupt active turns on clocks that support it.
-        self.stop_new_work();
     }
 
     fn enforce_posted_limit(&self, state: &RolloutBudgetState) -> CodexResult<()> {

@@ -1502,7 +1502,7 @@ impl Session {
             credentials: Arc::clone(&auth_manager),
             runtime_auth: configured_runtime.map(|runtime| (runtime, config.runtime_auth_mode)),
         };
-        // Replace any inherited context before startup hooks see this thread's effective auth.
+        // Replace inherited context with this thread's effective auth.
         thread_extension_init.insert(provider_auth.clone());
         let session_configuration = SessionConfiguration {
             turn_extension_init,
@@ -3160,11 +3160,9 @@ impl Session {
     pub(crate) async fn refresh_hooks(&self, mut config: Arc<Config>) {
         loop {
             let disabled_plugin_ids = self.state.lock().await.active_disabled_plugin_ids.clone();
-            let environments = self.services.turn_environments.snapshot().await;
             let hooks_config = build_hooks_config(
                 config.as_ref(),
                 self.services.plugins_manager.as_ref(),
-                environments.single_local_environment(),
                 &disabled_plugin_ids,
             )
             .await;
@@ -5596,7 +5594,6 @@ impl Session {
             worker_self_stop: None,
             serving_assessment: None,
             guardian_probe: None,
-            hook_rewrote_input: false,
             turn_cancellation: cancellation_token.clone(),
             preempt: turn_context
                 .config
@@ -6018,10 +6015,6 @@ impl Session {
             RolloutItem::EventMsg(thread_settings::applied_event(self).await),
         ];
         self.persist_rollout_items(&rollout_items).await;
-        {
-            let mut state = self.state.lock().await;
-            state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
-        }
         true
     }
 
@@ -6814,7 +6807,6 @@ impl Session {
         turn_context: &TurnContext,
         sampling_settings: Option<&ResolvedStepSettings>,
         incomplete: &ResponseIncompleteError,
-        charge: crate::client_common::SamplingCharge,
     ) {
         if let Some(response_id) = &incomplete.response_id {
             self.record_response_token_usage(
@@ -6832,7 +6824,7 @@ impl Session {
                 sampling_settings.unwrap_or(&turn_context.initial_settings),
                 crate::client_common::SamplingUsage {
                     provider: incomplete.token_usage.clone(),
-                    charge,
+                    posting: crate::client_common::ChargePosting::Unposted,
                 },
                 TokenUsageContext::SpendingOnly,
             )
@@ -7288,24 +7280,6 @@ impl Session {
         Some(rollout_path)
     }
 
-    pub(crate) async fn pending_session_start_source(
-        &self,
-    ) -> Option<codex_hooks::SessionStartSource> {
-        self.state
-            .lock()
-            .await
-            .pending_session_start_sources
-            .front()
-            .copied()
-    }
-
-    pub(crate) async fn take_pending_session_start_source(
-        &self,
-    ) -> Option<codex_hooks::SessionStartSource> {
-        let mut state = self.state.lock().await;
-        state.take_pending_session_start_source()
-    }
-
     fn show_raw_agent_reasoning(&self) -> bool {
         self.services.show_raw_agent_reasoning
     }
@@ -7392,7 +7366,6 @@ pub(crate) fn emit_subagent_session_started(
 async fn build_hooks_config(
     config: &Config,
     plugins_manager: &PluginsManager,
-    environment: Option<&TurnEnvironment>,
     disabled_plugin_ids: &[String],
 ) -> HooksConfig {
     if config
@@ -7402,31 +7375,15 @@ async fn build_hooks_config(
     {
         return HooksConfig::default();
     }
-    let (hook_shell_program, hook_shell_argv) = environment
-        .and_then(|environment| environment.shell.as_ref())
-        .map(|shell| {
-            let mut argv = shell.derive_exec_args("", /*use_login_shell*/ false);
-            let program = argv.remove(0);
-            let _ = argv.pop();
-            (Some(program), argv)
-        })
-        .unwrap_or_default();
     let plugins_input = config.plugins_config_input();
     let plugin_outcome = plugins_manager
         .plugins_for_config(&plugins_input)
         .await
         .without_plugins(disabled_plugin_ids);
     let plugin_hook_sources = plugin_outcome.effective_plugin_hook_sources();
-    let plugin_hook_load_warnings = plugin_outcome.effective_plugin_hook_warnings();
     HooksConfig {
         legacy_notify_argv: config.notify.clone(),
-        feature_enabled: config.features.enabled(Feature::CodexHooks),
-        bypass_hook_trust: config.bypass_hook_trust,
-        config_layer_stack: Some(config.config_layer_stack.clone()),
         plugin_hook_sources,
-        plugin_hook_load_warnings,
-        shell_program: hook_shell_program,
-        shell_args: hook_shell_argv,
     }
 }
 

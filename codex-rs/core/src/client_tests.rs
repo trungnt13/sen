@@ -2757,7 +2757,7 @@ async fn intercepted_output_reaches_websocket_bookkeeping() -> anyhow::Result<()
         normalize_fireworks_exec: false,
         normalize_fireworks_router_echo: false,
     }
-    .into_raw_stream()?;
+    .into_raw_stream();
     let mut delivered = Vec::new();
     while let Some(event) = stream.next().await {
         if let ResponseEvent::OutputItemDone(item) = event? {

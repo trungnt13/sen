@@ -22,7 +22,6 @@ use crate::tools::ApprovalContext;
 use crate::tools::ApprovalResolution;
 use crate::tools::ApprovalResolutionSource;
 use crate::tools::context::ToolCallOrigin;
-use crate::tools::hook_names::HookToolName;
 use crate::tools::lifecycle::process_mcp_tool_result;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ToolError;
@@ -173,12 +172,11 @@ pub(crate) async fn handle_mcp_tool_call(
     originating_call: Option<ToolCallOrigin>,
     advertised_tool: &ToolInfo,
     prepared_call: anyhow::Result<PreparedMcpCall>,
-    hook_tool_name: HookToolName,
     invocation_tool_name: ToolName,
     source: &crate::tools::context::ToolCallSource,
     arguments: String,
     observe_server_result: impl FnOnce(&PreparedMcpCall, &CallToolResult),
-) -> Result<CompletedMcpToolCall, FunctionCallError> {
+) -> Result<CallToolResult, FunctionCallError> {
     let turn_context = &step_context.turn;
     let server = advertised_tool.server_name().to_owned();
     let tool_name = advertised_tool.tool.name.to_string();
@@ -186,10 +184,7 @@ pub(crate) async fn handle_mcp_tool_call(
         Ok(value) => value,
         Err(e) => {
             error!("failed to parse tool call arguments: {e}");
-            return Ok(CompletedMcpToolCall {
-                result: CallToolResult::from_error_text(format!("err: {e}")),
-                tool_input: JsonValue::Object(serde_json::Map::new()),
-            });
+            return Ok(CallToolResult::from_error_text(format!("err: {e}")));
         }
     };
 
@@ -239,11 +234,7 @@ pub(crate) async fn handle_mcp_tool_call(
                 /*already_started*/ false,
             )
             .await;
-            return Ok(CompletedMcpToolCall {
-                result: CallToolResult::from_result(result),
-                tool_input: arguments_value
-                    .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
-            });
+            return Ok(CallToolResult::from_result(result));
         }
     };
     let item_metadata = McpToolCallItemMetadata::from_tool_metadata(&server, &metadata);
@@ -270,11 +261,7 @@ pub(crate) async fn handle_mcp_tool_call(
             metadata.connector_name.as_deref(),
             /*duration*/ None,
         );
-        return Ok(CompletedMcpToolCall {
-            result: CallToolResult::from_result(result),
-            tool_input: arguments_value
-                .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
-        });
+        return Ok(CallToolResult::from_result(result));
     };
     let requested_reviewer = sess.mcp_requested_reviewer(&step_context.settings).await;
     let approval_context = sess.register_mcp_tool_approval_metadata(
@@ -303,7 +290,6 @@ pub(crate) async fn handle_mcp_tool_call(
         call_id,
         &invocation,
         &invocation_tool_name,
-        &hook_tool_name,
         metadata,
         prepared_call.config(),
         prepared_call.permission_source(),
@@ -410,11 +396,7 @@ pub(crate) async fn handle_mcp_tool_call(
             /*duration*/ None,
         );
 
-        return Ok(CompletedMcpToolCall {
-            result: CallToolResult::from_result(result),
-            tool_input: arguments_value
-                .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
-        });
+        return Ok(CallToolResult::from_result(result));
     }
 
     handle_approved_mcp_tool_call(
@@ -432,11 +414,6 @@ pub(crate) async fn handle_mcp_tool_call(
         McpToolApprovalApplication::NotRequired,
     )
     .await
-}
-
-pub(crate) struct CompletedMcpToolCall {
-    pub(crate) result: CallToolResult,
-    pub(crate) tool_input: JsonValue,
 }
 
 /// Preserves the local admission failure through RMCP's transport error context.
@@ -525,7 +502,7 @@ async fn handle_approved_mcp_tool_call(
     source: &crate::tools::context::ToolCallSource,
     observe_server_result: impl FnOnce(&PreparedMcpCall, &CallToolResult),
     approval_application: McpToolApprovalApplication,
-) -> Result<CompletedMcpToolCall, FunctionCallError> {
+) -> Result<CallToolResult, FunctionCallError> {
     let turn_context = step_context.turn.as_ref();
     let server = invocation.server.clone();
     let tool_name = invocation.tool.clone();
@@ -875,10 +852,7 @@ async fn handle_approved_mcp_tool_call(
         Some(duration),
     );
 
-    Ok(CompletedMcpToolCall {
-        result: CallToolResult::from_result(result),
-        tool_input,
-    })
+    Ok(CallToolResult::from_result(result))
 }
 
 fn mcp_tool_call_span(
@@ -1812,7 +1786,6 @@ async fn prepare_mcp_tool_approval(
     step_context: &Arc<StepContext>,
     call_id: &str,
     invocation: &McpInvocation,
-    hook_tool_name: &HookToolName,
     metadata: &McpToolApprovalMetadata,
     config: &codex_mcp::McpConfig,
     permission_source: McpPermissionSource<'_>,
@@ -1887,7 +1860,6 @@ async fn prepare_mcp_tool_approval(
                 open_world_hint: annotations.open_world_hint,
                 read_only_hint: annotations.read_only_hint,
             }),
-        hook_tool_name: hook_tool_name.clone(),
         approval_policy: config.approval_policy.value(),
         reviewer: approvals_reviewer,
         approval_mode: policy.mode,
@@ -1919,7 +1891,6 @@ async fn maybe_request_mcp_tool_approval(
     call_id: &str,
     invocation: &McpInvocation,
     invocation_tool_name: &ToolName,
-    hook_tool_name: &HookToolName,
     metadata: &McpToolApprovalMetadata,
     config: &codex_mcp::McpConfig,
     permission_source: McpPermissionSource<'_>,
@@ -1933,7 +1904,6 @@ async fn maybe_request_mcp_tool_approval(
         step_context,
         call_id,
         invocation,
-        hook_tool_name,
         metadata,
         config,
         permission_source,
@@ -1970,7 +1940,7 @@ async fn maybe_request_mcp_tool_approval(
         retry_reason: None,
         network_approval_context: None,
     };
-    // The user prompt is polled only after PermissionRequest hooks and reviewer policy.
+    // The user prompt is polled only after reviewer policy allows it.
     let mut restored = false;
     let user_prompt = async {
         if let Some(key) = grant.as_deref()
@@ -2307,7 +2277,7 @@ fn mcp_tool_approval_policy(
         call.tool_approval_mode()
     };
 
-    // Keep the approver's store pinned across hooks, the prompt and the MCP handoff.
+    // Keep the approver's store pinned across the prompt and the MCP handoff.
     let permits_prompt = allows_mcp_elicitation(call.config().approval_policy.value());
     let conversation_store = if call.is_host_owned_apps()
         && mode == AppToolApproval::Auto

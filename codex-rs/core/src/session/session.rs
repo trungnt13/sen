@@ -44,7 +44,6 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::models::ProfileWorkspaceRoot;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::protocol::EnvironmentConfig;
-use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSource;
@@ -120,7 +119,6 @@ pub(crate) struct Session {
     pub(crate) conversation: Arc<RealtimeConversationManager>,
     pub(crate) realtime_history: Option<Mutex<crate::realtime_history::RealtimeHistoryState>>,
     pub(crate) active_turn: Mutex<Option<ActiveTurn>>,
-    pub(crate) async_hook_results: async_channel::Receiver<HookCompletedEvent>,
     pub(crate) input_queue: InputQueue,
     pub(crate) services: SessionServices,
     pub(super) git_enrichment_policy: GitEnrichmentPolicy,
@@ -1891,7 +1889,6 @@ impl Session {
             let hooks_config = build_hooks_config(
                 &config,
                 plugins_manager.as_ref(),
-                resolved_environments.single_local_environment(),
                 &session_configuration.disabled_plugin_ids,
             )
             .await;
@@ -1900,19 +1897,10 @@ impl Session {
                 thread_id,
                 session: OnceLock::new(),
             });
-            let (hooks, async_hook_results) = Hooks::new(
+            let hooks = Hooks::new(
                 hooks_config,
-                thread_id,
                 hook_mcp_executor.clone(),
-            )?;
-            for warning in hooks.startup_warnings() {
-                post_session_configured_events.push(Event {
-                    id: INITIAL_SUBMIT_ID.to_owned(),
-                    msg: EventMsg::Warning(WarningEvent {
-                        message: warning.clone(),
-                    }),
-                });
-            }
+            );
 
             let analytics_events_client = if config.analytics_enabled == Some(false) {
                 if let Some(client) = &analytics_events_client {
@@ -2249,7 +2237,6 @@ impl Session {
                 .then(|| Mutex::new(crate::realtime_history::RealtimeHistoryState::default())),
                 external_runtime: Default::default(),
                 active_turn: Mutex::new(None),
-                async_hook_results,
                 input_queue: InputQueue::with_controller(
                     thread_id,
                     Arc::clone(&services.agent_control),
@@ -2390,19 +2377,6 @@ impl Session {
                 (super::startup_prewarm::PrewarmInput::Base, None)
             };
             sess.schedule_startup_prewarm(input).await;
-            let session_start_source = match &initial_history {
-                InitialHistory::Forked(_) if forked_from_id.is_some() => {
-                    codex_hooks::SessionStartSource::Fork
-                }
-                // `thread/resume` with supplied history uses `Forked` internally
-                // without a fork parent, so it should still report `resume`.
-                InitialHistory::Resumed(_) | InitialHistory::Forked(_) => {
-                    codex_hooks::SessionStartSource::Resume
-                }
-                InitialHistory::New => codex_hooks::SessionStartSource::Startup,
-                InitialHistory::Cleared => codex_hooks::SessionStartSource::Clear,
-            };
-
             // A restricted child can be interrupted before its first turn checkpoints settings.
             if matches!(initial_history, InitialHistory::New) && config.spawn_environment_ids.is_some() {
                 sess.checkpoint_thread_settings().await.map_err(|err| {
@@ -2423,10 +2397,6 @@ impl Session {
                 // Keep the source reserved until the child's history reference is durable.
                 sess.try_ensure_rollout_materialized(PersistContext::Standard)
                     .await?;
-            }
-            {
-                let mut state = sess.state.lock().await;
-                state.queue_pending_session_start_source(session_start_source);
             }
             if let Some(sender) = history_ready {
                 let _ = sender.send(());

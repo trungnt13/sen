@@ -46,7 +46,7 @@ pub(crate) async fn review(invocation: &ToolInvocation) -> Result<(), FunctionCa
     } = &mut item
         && reviewed_arguments != arguments
     {
-        // A hook rewrite invalidates replay of the original call, but not encrypted argument fields.
+        // A change to the arguments invalidates replay of the original call, but not encrypted argument fields.
         reviewed_arguments.clone_from(arguments);
         *encrypted_content = None;
     }
