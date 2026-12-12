@@ -123,6 +123,8 @@ use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
+use codex_app_server_protocol::ThreadRefreshParams;
+use codex_app_server_protocol::ThreadRefreshResponse;
 use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSetNameParams;
@@ -2086,6 +2088,29 @@ impl AppServerSession {
             .request_typed(ClientRequest::ThreadLoadedList { request_id, params })
             .await
             .wrap_err("failed to list loaded threads from app server")
+    }
+
+    #[tracing::instrument(skip(self))]
+    pub(crate) async fn thread_refresh(
+        &mut self,
+        thread_id: String,
+    ) -> Result<ThreadRefreshResponse> {
+        let request_id = self.next_request_id();
+        self.request_handle
+            .request_typed(ClientRequest::ThreadRefresh {
+                request_id,
+                params: ThreadRefreshParams { thread_id },
+            })
+            .await
+            .map_err(|error| {
+                if is_method_not_found(&error) {
+                    color_eyre::Report::new(error).wrap_err(
+                        "the app server does not support thread/refresh; update it and retry",
+                    )
+                } else {
+                    error.into()
+                }
+            })
     }
 
     fn validate_thread_response(thread: &Thread, requested: ThreadId) -> Result<()> {

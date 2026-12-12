@@ -700,6 +700,16 @@ impl ChatWidget {
             SlashCommand::Mcp => {
                 self.add_mcp_output(McpServerStatusDetail::ToolsAndAuthOnly);
             }
+            SlashCommand::Refresh => match self.thread_id {
+                Some(thread_id) => {
+                    let input_hold = self.pause_input_for_resume_handoff();
+                    self.app_event_tx.send(AppEvent::RefreshThread {
+                        thread_id,
+                        input_hold,
+                    });
+                }
+                None => self.add_error_message("Open a thread before running /refresh.".into()),
+            },
             SlashCommand::Apps => {
                 self.add_connectors_output();
             }
@@ -1456,6 +1466,8 @@ impl ChatWidget {
             | SlashCommand::Voice
             | SlashCommand::Recap
             | SlashCommand::TestApproval => QueueDrain::Continue,
+            SlashCommand::Refresh if self.thread_id.is_some() => QueueDrain::Stop,
+            SlashCommand::Refresh => QueueDrain::Continue,
             SlashCommand::Cd => match self.thread_id {
                 Some(thread_id) if self.can_change_working_directory(thread_id) => QueueDrain::Stop,
                 _ => QueueDrain::Continue,
