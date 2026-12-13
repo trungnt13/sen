@@ -31,7 +31,9 @@ use crate::TaskFailureHandler;
 use crate::output::OutputCollector;
 use crate::runtime::PendingRuntimeMode;
 use crate::runtime::RuntimeCommand;
+use crate::runtime::RuntimeCommandSender;
 use crate::runtime::RuntimeControlCommand;
+use crate::runtime::RuntimeControlSender;
 use crate::runtime::RuntimeEvent;
 use crate::runtime::RuntimeEventReceiver;
 use crate::runtime::RuntimeWorker;
@@ -101,8 +103,8 @@ impl CellActor {
 }
 
 struct CellContext {
-    runtime_tx: std::sync::mpsc::Sender<RuntimeCommand>,
-    runtime_control_tx: std::sync::mpsc::Sender<RuntimeControlCommand>,
+    runtime_tx: RuntimeCommandSender,
+    runtime_control_tx: RuntimeControlSender,
     runtime_terminate_handle: TerminateHandle,
     cell_state: Arc<CellState>,
     output: OutputCollector,
@@ -561,8 +563,8 @@ fn observer_timer(observer: &Observer) -> Option<std::pin::Pin<Box<tokio::time::
 fn resume_for_observation(
     mode: ObserveMode,
     runtime_paused: &mut bool,
-    runtime_tx: &std::sync::mpsc::Sender<RuntimeCommand>,
-    runtime_control_tx: &std::sync::mpsc::Sender<RuntimeControlCommand>,
+    runtime_tx: &RuntimeCommandSender,
+    runtime_control_tx: &RuntimeControlSender,
 ) {
     if *runtime_paused {
         let control = match mode {
@@ -577,8 +579,8 @@ fn resume_for_observation(
 }
 
 fn begin_termination(
-    runtime_tx: &std::sync::mpsc::Sender<RuntimeCommand>,
-    runtime_control_tx: &std::sync::mpsc::Sender<RuntimeControlCommand>,
+    runtime_tx: &RuntimeCommandSender,
+    runtime_control_tx: &RuntimeControlSender,
     runtime_terminate_handle: &TerminateHandle,
     cancellation_token: &CancellationToken,
 ) {

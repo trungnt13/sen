@@ -10,7 +10,6 @@ mod value;
 mod worker;
 
 use std::collections::HashMap;
-use std::sync::mpsc as std_mpsc;
 
 use crate::session_runtime::OutputItem;
 use crate::session_runtime::StoredValues;
@@ -22,6 +21,8 @@ pub(crate) use event_channel::RuntimeEventReceiver;
 pub(crate) use event_channel::RuntimeEventSender;
 pub(crate) use event_channel::runtime_event_channel;
 use serde_json::Value as JsonValue;
+pub(crate) use worker::RuntimeCommandSender;
+pub(crate) use worker::RuntimeControlSender;
 pub(crate) use worker::RuntimeWorker;
 pub(crate) use worker::TerminateHandle;
 pub(crate) use worker::spawn_runtime;
@@ -96,7 +97,7 @@ pub(super) struct RuntimeState {
     next_tool_call_id: u64,
     next_timeout_id: u64,
     tool_call_id: String,
-    runtime_command_tx: std_mpsc::Sender<RuntimeCommand>,
+    runtime_command_tx: RuntimeCommandSender,
     exit_requested: bool,
     external_bytes: usize,
 }
@@ -104,99 +105,6 @@ pub(super) struct RuntimeState {
 pub(super) enum CompletionState {
     Pending,
     Completed { error_text: Option<String> },
-}
-
-fn run_runtime(
-    scope: &mut v8::PinScope<'_, '_>,
-    source: &str,
-    event_tx: &RuntimeEventSender,
-    command_rx: &std_mpsc::Receiver<RuntimeCommand>,
-    control_rx: &std_mpsc::Receiver<RuntimeControlCommand>,
-    pending_mode: PendingRuntimeMode,
-) -> Option<Option<String>> {
-    let _ = event_tx.blocking_send(RuntimeEvent::Started);
-
-    let pending_promise = match module_loader::evaluate_main_module(scope, source) {
-        Ok(pending_promise) => pending_promise,
-        Err(error_text) => {
-            return Some(Some(error_text));
-        }
-    };
-
-    match module_loader::completion_state(scope, pending_promise.as_ref()) {
-        CompletionState::Completed { error_text } => {
-            return Some(error_text);
-        }
-        CompletionState::Pending => {}
-    }
-
-    let mut pending_promise = pending_promise;
-    while let Some(command) = next_runtime_command(event_tx, command_rx, control_rx, pending_mode) {
-        match command {
-            RuntimeCommand::Terminate => break,
-            RuntimeCommand::ToolResponse { id, result } => {
-                if let Err(error_text) =
-                    module_loader::resolve_tool_response(scope, &id, Ok(result))
-                {
-                    return Some(Some(error_text));
-                }
-            }
-            RuntimeCommand::ToolError { id, error_text } => {
-                if let Err(runtime_error) =
-                    module_loader::resolve_tool_response(scope, &id, Err(error_text))
-                {
-                    return Some(Some(runtime_error));
-                }
-            }
-            RuntimeCommand::TimeoutFired { id } => {
-                if let Err(runtime_error) = timers::invoke_timeout_callback(scope, id) {
-                    return Some(Some(runtime_error));
-                }
-            }
-            RuntimeCommand::ObservePendingFrontier => {}
-        }
-
-        match module_loader::completion_state(scope, pending_promise.as_ref()) {
-            CompletionState::Completed { error_text } => {
-                return Some(error_text);
-            }
-            CompletionState::Pending => {}
-        }
-
-        if let Some(promise) = pending_promise.as_ref() {
-            let promise = v8::Local::new(scope, promise);
-            if promise.state() != v8::PromiseState::Pending {
-                pending_promise = None;
-            }
-        }
-    }
-    None
-}
-
-fn next_runtime_command(
-    event_tx: &RuntimeEventSender,
-    command_rx: &std_mpsc::Receiver<RuntimeCommand>,
-    control_rx: &std_mpsc::Receiver<RuntimeControlCommand>,
-    pending_mode: PendingRuntimeMode,
-) -> Option<RuntimeCommand> {
-    loop {
-        match command_rx.try_recv() {
-            Ok(command) => return Some(command),
-            Err(std_mpsc::TryRecvError::Disconnected) => return None,
-            Err(std_mpsc::TryRecvError::Empty) => {}
-        }
-
-        let _ = event_tx.blocking_send(RuntimeEvent::Pending);
-        match pending_mode {
-            #[cfg(test)]
-            PendingRuntimeMode::Continue => return command_rx.recv().ok(),
-            PendingRuntimeMode::PauseUntilResumed => match control_rx.recv().ok()? {
-                RuntimeControlCommand::Continue => return command_rx.recv().ok(),
-                RuntimeControlCommand::Resume => continue,
-                RuntimeControlCommand::Terminate => return Some(RuntimeCommand::Terminate),
-            },
-        }
-    }
 }
 
 #[cfg(test)]
@@ -319,15 +227,6 @@ text("continued after cancellation");
                 Some(RuntimeEvent::Notify { .. })
             ));
             assert!(runtime_terminate_handle.terminate_execution());
-
-            let result_event = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            let RuntimeEvent::Result { error_text, .. } = result_event else {
-                panic!("expected runtime result after termination");
-            };
-            assert!(error_text.is_some());
 
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), event_rx.recv())

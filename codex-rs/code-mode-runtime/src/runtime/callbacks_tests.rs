@@ -125,7 +125,7 @@ clearTimeout(earlyTimer); setTimeout(() => {}, 60000);
             next_tool_call_id: 1,
             next_timeout_id: 1,
             tool_call_id: "cell".to_string(),
-            runtime_command_tx,
+            runtime_command_tx: runtime_command_tx.into(),
             exit_requested: false,
             external_bytes: 0,
         });
