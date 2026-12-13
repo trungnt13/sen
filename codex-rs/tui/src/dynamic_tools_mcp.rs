@@ -63,25 +63,11 @@ impl ThreadToolTransport {
         handle: &AppServerRequestHandle,
         cwd: &std::path::Path,
     ) -> std::io::Result<()> {
-        if matches!(self, Self::Mcp(_)) {
-            let response = crate::config_update::read_effective_config(
-                handle.clone(),
-                cwd.display().to_string(),
-            )
-            .await
-            .map_err(std::io::Error::other)?;
-            Self::check_mcp_namespace(&response.config)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn check_mcp_namespace(
-        config: &codex_app_server_protocol::Config,
-    ) -> std::io::Result<()> {
-        if config
-            .additional
-            .get("mcp_servers")
-            .is_some_and(|servers| servers.get(dynamic_tools::NAMESPACE).is_some())
+        if matches!(self, Self::Mcp(_))
+            && crate::config_update::read_mcp_servers(handle, cwd.display().to_string())
+                .await
+                .map_err(std::io::Error::other)?
+                .contains_key(dynamic_tools::NAMESPACE)
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
