@@ -1346,12 +1346,7 @@ impl ContextManager {
     pub(crate) fn normalize_history(&mut self, input_modalities: &[InputModality]) {
         let items = Arc::make_mut(&mut self.items);
 
-        // all function/tool calls must have a corresponding output
-        normalize::ensure_call_outputs_present(items, self.restored_through_sequence);
-
-        // Paired outputs must have a corresponding call; named external outputs stand alone.
-        normalize::remove_orphan_outputs(items);
-
+        normalize::repair_tool_pairs(items, self.restored_through_sequence);
         normalize::strip_legacy_multi_agent_mode(items);
         normalize::strip_unsupported_media(input_modalities, items);
 
