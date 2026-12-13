@@ -2319,6 +2319,7 @@ impl Session {
                 mcp_auth_changes.mark_unchanged();
             }
             let latest_auth = sess.services.auth_manager.auth().await;
+            let chatgpt_auth = latest_auth.as_ref().is_some_and(CodexAuth::is_chatgpt_auth);
             let resolved_environment_selections = resolved_environments.all_selections();
             let mcp_projection = if startup_auth_changed
                 || mcp_auth_changes.has_changed().unwrap_or(false)
@@ -2368,6 +2369,8 @@ impl Session {
             {
                 let (sender, receiver) = tokio::sync::oneshot::channel();
                 (super::startup_prewarm::PrewarmInput::Restoring(receiver), Some(sender))
+            } else if matches!(initial_history, InitialHistory::New) && chatgpt_auth {
+                (super::startup_prewarm::PrewarmInput::FreshChatgpt, None)
             } else {
                 (super::startup_prewarm::PrewarmInput::Base, None)
             };
