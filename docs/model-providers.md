@@ -206,7 +206,7 @@ Keep credential-specific connections and reasoning replay separate within the lo
 - Show catalog display names in the picker; use canonical IDs for Claude Code and Cursor Agent selection. Do not add HTTP bindings or change native selection. Fork context into the selected model when a picker change needs a new runtime. Blank sessions start fresh; existing same-provider in-place changes stay in place.
 - Admit valid bound/native inputs and resumes independently of the global HTTP-provider default. Validate saved and requested identities separately. Overrides do not exempt unrelated saved chats. Require the current provider definition and valid config. Preserve mandatory policy, config errors, missing-provider checks, and history/runtime boundaries. Classify routes by in-memory bindings or runtime detection, not discovery. For unbound API models, keep upstream saved-provider admission.
 - For user-spawned children from a catalog-bound third-party provider, resolve selected models through one shared subagent route check. Native runtimes and explicit bindings keep their routes. An unbound model selected by the caller or child defaults routes to the configured non-bound base HTTP provider (default `openai`), subject to managed requirements and the destination catalog. Inheritance alone never selects a different provider. If the base provider is catalog-bound, missing, or unsupported, reject unbound selections instead of guessing a provider. Advertise base models and context windows from the destination's loaded or bundled catalog without fetching from it or refreshing its credentials. Adding a route to OpenAI does not close its catalog. Preserve ordinary main and internal worker routing.
-- Keep upstream catalog/API model types. Hidden bundled entries remain explicitly selectable. For background, see [subagent settings](porting-from-codex.md#subagent-context-windows-reasoning-defaults-service-tiers-and-picker) and [portable handoff](porting-from-codex.md#saved-forks-and-upstream-sides).
+- Keep upstream catalog/API model types. Hidden bundled entries remain explicitly selectable.
 
 For example, with a provider named `lab` already configured and a complete `lab-model-v2` entry in `lab-models.json`:
 
@@ -257,7 +257,7 @@ Delete all thread-private runtime files (linkage, diagnostics, login markers) on
 
 ### Native System1 adaptation
 
-See the fork guide for shared [System1 settings and cadence](porting-from-codex.md#system1).
+See the shared [System1 settings](../codex-rs/config/src/system1.rs) and [decision logic](../codex-rs/core/src/session/system1.rs).
 
 - Native Claude Code and Cursor use the same opt-in mode, but only `turn_start`, without warmup or mid-turn adaptation. Native Decisions uses validated input without SEN `UserPromptSubmit` filtering of text or enabled images. Intersect configured bounds and pinned model choices with native control support. Cursor must advertise choices on the active session. Keep configured effort without a decision. An accepted decision is not a settings receipt. Confirm effort on the same native session before submitting input or reporting it active. Abort before submission if confirmation fails.
 
@@ -325,7 +325,7 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 - Forward user images as typed blocks in text/image order. Preserve delivery checkpoints. Reuse processing for inline data/local attachments. Injected SEN context remains plaintext-only. Keep prepared image bytes inline in native history without OpenAI uploads/replay transformations.
 - Validate before recording input or advancing checkpoints. Apply the [native transport limits](#native-transport-limits).
 - Explicitly reject unsupported history forks, rollback, runtime switches, and native-only operations. Suppress native prewarm and title inference. Native memory extraction can summarize saved SEN transcripts.
-- Saved forks use portable history and a new native session. Native Side uses the smaller [Side handoff](porting-from-codex.md#saved-forks-and-upstream-sides) for both saved and temporary chats. Neither clones native runtime files.
+- Saved forks use portable history and a new native session. Native Side uses the smaller [Side handoff](../codex-rs/core/src/handoff.rs) for both saved and temporary chats. Neither clones native runtime files.
 - External threads use only Default collaboration, never guardian review. Keep mandatory managed-execution restrictions. Native turns have no total deadline. Keep cancellation and bounded cleanup during tool/background-agent work. Do not cap prompts by approximate tokens or truncate instructions. Claude manages context within transport limits.
 
 **SEN-only Claude launch configuration**

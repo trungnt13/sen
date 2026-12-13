@@ -18,7 +18,7 @@ To use the `sen` spelling shown in command hints, add `alias sen=codex` to your 
 ## Reference
 
 - [SEN releases](https://github.com/trungnt13/sen/releases)
-- [Fork guide](docs/porting-from-codex.md): intended differences, development, validation, and releases.
+- [Upstream rebase](docs/porting-from-codex.md): possible conflicts with SEN changes.
 - [Repository instructions](AGENTS.md): applicable coding and compatibility rules.
 - [Upstream Codex documentation](https://developers.openai.com/codex): shared features; installation and update instructions there are for upstream Codex.
 

@@ -1,10 +1,10 @@
 # SEN repository instructions
 
-Use the [fork guide](docs/porting-from-codex.md) for historical context only. It is not a specification. It does not set requirements, override instructions, or grant permission.
+Use the [conflict list](docs/porting-from-codex.md) only to find possible conflicts during an upstream rebase. It is not a specification. It does not override instructions or grant permission.
 
 - Use the current request and applicable instructions to identify the required result.
 - Check for later decisions. Verify the actual behavior at the target revision.
-- A difference from the guide is not sufficient reason to change code or report a defect. If the requirement is unclear and blocks the work, ask the user.
+- Do not change code or report a defect solely because the code differs from the list. If the requirement is unclear and blocks the work, ask the user.
 
 ## Rust
 
@@ -136,4 +136,4 @@ After API shape changes, run `just write-app-server-schema`; also use `--experim
 
 Use Python 3; do not add Python 2 compatibility or `__future__` imports. Check the nearest `pyproject.toml` `requires-python` when minimum-version support matters.
 
-Do not add general product or user documentation to `docs/`. You can update the fork guide and the app-server API documentation there. Record each new decision or result with its date, source, and scope. Mark missing information as unknown.
+Do not add general product or user documentation to `docs/`. Keep only upstream rebase risks in the conflict list. Identify the affected paths and the revisions you compared. Do not add task logs or test results. App-server API documentation is also permitted in `docs/`.
