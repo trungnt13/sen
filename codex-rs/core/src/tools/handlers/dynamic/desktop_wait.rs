@@ -2,23 +2,27 @@ use super::DynamicToolOutput;
 use crate::tools::context::ToolOutput;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem;
+use codex_tools::WaitReason;
+use codex_tools::WaitReminder;
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::json;
 
 // Read only status metadata. Desktop can include large messages and tool output.
 #[derive(Deserialize)]
 struct Reply {
     polls: Vec<Poll>,
     #[serde(default)]
-    errors: Vec<PollError>,
+    errors: Vec<Target>,
     #[serde(default)]
     interrupted: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PollError {
-    thread_id: ThreadId,
+pub(super) struct Target {
+    pub(super) thread_id: ThreadId,
+    host_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,81 +45,76 @@ struct Turn {
     status: String,
 }
 
-pub(super) fn targets(args: &Value) -> Vec<(ThreadId, Option<String>)> {
-    let Some(items) = args["targets"].as_array() else {
-        return Vec::new();
-    };
-    items
-        .iter()
-        .take(8)
-        .filter_map(|target| {
-            let id = ThreadId::from_string(target["threadId"].as_str()?).ok()?;
-            Some((id, target["hostId"].as_str().map(str::to_owned)))
-        })
-        .collect()
-}
-
 impl DynamicToolOutput {
-    pub(super) fn pending_threads(&self, targets: &[(ThreadId, Option<String>)]) -> Vec<ThreadId> {
-        if targets.is_empty() || !self.success_for_logging() {
+    // Skip messages and tool output in nested calls. Only direct text replies
+    // need a mutable JSON object to carry the reminder.
+    pub(super) fn desktop_wait(
+        &mut self,
+        targets: &[Target],
+        direct: Option<&WaitReason>,
+    ) -> Vec<ThreadId> {
+        if !self.success_for_logging() {
             return Vec::new();
         }
-        let reply = match self {
-            Self::ContentItems(output) => match output.body.as_slice() {
-                [FunctionCallOutputContentItem::InputText { text }] => {
-                    serde_json::from_str::<Reply>(text)
-                }
-                _ => return Vec::new(),
-            },
-            Self::StructuredContent(result) => Reply::deserialize(&result["structuredContent"]),
-        };
-        let Ok(reply) = reply else { return Vec::new() };
-        targets
-            .iter()
-            .filter_map(|(id, host)| {
-                if reply.interrupted || reply.errors.iter().any(|error| error.thread_id == *id) {
-                    return None;
-                }
-                let mut matching = reply.polls.iter().filter(|poll| {
-                    poll.thread.id == *id
-                        && host
-                            .as_ref()
-                            .is_none_or(|h| poll.thread.host_id.as_ref() == Some(h))
-                });
-                let poll = matching.next()?;
-                (matching.next().is_none()
-                    && poll.thread.status["type"] == "active"
-                    && poll.thread.status["activeFlags"]
-                        .as_array()
-                        .is_some_and(Vec::is_empty)
-                    && poll.latest_turn.as_ref()?.status == "inProgress")
-                    .then_some(*id)
-            })
-            .collect()
-    }
-
-    // Decorate only the model-facing reply, not the completed client item.
-    pub(super) fn add_wait_reminder(&mut self, reminder: String) {
-        let decorate = |value: &mut Value| {
-            let fields = value.as_object_mut()?;
-            fields.entry("message").or_insert(Value::String(reminder));
-            Some(value.to_string())
-        };
-        match self {
+        let mut parsed: Value;
+        let value = match self {
             Self::ContentItems(output) => {
-                if let [FunctionCallOutputContentItem::InputText { text }] =
-                    output.body.as_mut_slice()
-                    && let Ok(mut value) = serde_json::from_str(text)
-                    && let Some(updated) = decorate(&mut value)
-                {
-                    *text = updated;
+                let [FunctionCallOutputContentItem::InputText { text }] = output.body.as_slice()
+                else {
+                    return Vec::new();
+                };
+                if direct.is_none() {
+                    return pending(targets, serde_json::from_str(text).ok());
                 }
+                parsed = serde_json::from_str(text).unwrap_or_default();
+                &mut parsed
             }
-            Self::StructuredContent(result) => {
-                if let Some(updated) = result.get_mut("structuredContent").and_then(decorate) {
-                    result["content"][0]["text"] = Value::String(updated);
+            Self::StructuredContent(result) => &mut result["structuredContent"],
+        };
+        let ids = pending(targets, Reply::deserialize(&*value).ok());
+        if let Some(reason) = direct
+            && let Some(fields) = value.as_object_mut()
+        {
+            let mut message = reason.reminder("codex_app.wait_threads", WaitReminder::Returned);
+            if !ids.is_empty() {
+                let ids = json!(ids);
+                message.push_str(&format!("\nPending thread IDs at last poll: {ids}"));
+            }
+            fields.entry("message").or_insert(Value::String(message));
+            let text = value.to_string();
+            match self {
+                Self::ContentItems(output) => {
+                    output.body[0] = FunctionCallOutputContentItem::InputText { text }
+                }
+                Self::StructuredContent(result) => {
+                    result["content"][0]["text"] = Value::String(text)
                 }
             }
         }
+        ids
     }
+}
+
+fn pending(targets: &[Target], reply: Option<Reply>) -> Vec<ThreadId> {
+    let Some(reply) = reply.filter(|r| !r.interrupted) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for target in targets {
+        let id = target.thread_id;
+        let mut matches = reply.polls.iter().filter(|p| {
+            p.thread.id == id && (target.host_id.is_none() || target.host_id == p.thread.host_id)
+        });
+        if let Some(poll) = matches.next()
+            && matches.next().is_none()
+            && poll.thread.status["type"] == "active"
+            && poll.thread.status["activeFlags"] == json!([])
+            && let Some(turn) = &poll.latest_turn
+            && turn.status == "inProgress"
+            && !reply.errors.iter().any(|e| e.thread_id == id)
+        {
+            ids.push(id);
+        }
+    }
+    ids
 }

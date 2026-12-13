@@ -25,6 +25,7 @@ use super::code_mode_schema_options;
 use super::handle_runtime_response;
 use super::is_exec_tool_name;
 use super::output::CodeModeToolOutput;
+use super::output::ThreadWaits;
 use super::prepare_code_mode_tool_definitions;
 use super::telemetry::CodeModeToolCallGuard;
 use super::telemetry::trace_id;
@@ -144,11 +145,10 @@ impl CodeModeExecuteHandler {
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
         let yielded = matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. });
-        let terminated = matches!(
-            response,
-            codex_code_mode::RuntimeResponse::Terminated { .. }
-        );
-        let state = starting.state.clone();
+        let reminder = match response {
+            codex_code_mode::RuntimeResponse::Terminated { .. } => None,
+            _ => ThreadWaits::reminder(&starting.waits, yielded, /*outer*/ None),
+        };
         if yielded {
             starting.record_yield(&exec.session, &call_id);
         } else {
@@ -175,10 +175,7 @@ impl CodeModeExecuteHandler {
             wall_time,
             &exec.turn,
         );
-        if !terminated
-            && let Some(message) =
-                CodeModeToolOutput::thread_wait_reminder(&state, yielded, /*outer*/ None)
-        {
+        if let Some(message) = reminder {
             output.append_wait_reminder(message);
         }
         Ok(output)

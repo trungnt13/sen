@@ -33,7 +33,9 @@ use codex_tools::ToolSearchSourceInfo;
 use codex_tools::ToolSpec;
 use codex_tools::default_namespace_description;
 use codex_tools::dynamic_tool_to_responses_api_tool;
+use serde::Deserialize;
 use serde_json::Value;
+use std::sync::PoisonError;
 use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -158,22 +160,24 @@ impl DynamicToolHandler {
             && self.tool_name.name == "wait_threads")
             .then(|| super::tui_wait::reason(&args))
             .transpose()?;
-        // Desktop rejects unknown arguments; the TUI consumes the reason itself.
-        if reason.is_some()
-            && namespace == Some("codex_app")
-            && let Value::Object(fields) = &mut args
-        {
+        let desktop = reason.is_some() && namespace == Some("codex_app");
+        let mut targets = Vec::new();
+        if desktop && let Value::Object(fields) = &mut args {
+            // Desktop rejects unknown arguments; the TUI consumes the reason itself.
             fields.remove("reason");
+            if let Some(items) = args["targets"].as_array() {
+                targets.extend(
+                    items
+                        .iter()
+                        .take(8)
+                        .filter_map(|t| desktop_wait::Target::deserialize(t).ok()),
+                );
+            }
         }
         let observation_cancel = if reason.is_some() {
             cancellation_token.child_token()
         } else {
             cancellation_token.clone()
-        };
-        let targets = if reason.is_some() && namespace == Some("codex_app") {
-            desktop_wait::targets(&args)
-        } else {
-            Vec::new()
         };
         let response = request_dynamic_tool(
             &session,
@@ -183,13 +187,16 @@ impl DynamicToolHandler {
             args,
             observation_cancel.clone(),
         );
-        let output = if let Some((namespace, reason)) = namespace.zip(reason) {
-            let wait_tool = format!("{namespace}.wait_threads");
+        let output = if let (Some(reason), Some(namespace)) = (&reason, namespace) {
             let nested = match source {
-                ToolCallSource::CodeMode { cell_id, .. } if namespace == "codex_app" =>
-                    session.services.code_mode_service.desktop_wait(cell_id, &reason),
+                ToolCallSource::CodeMode { cell_id, .. } if desktop => {
+                    session.services.code_mode_service.desktop_waits(cell_id)
+                }
                 _ => None,
             };
+            let active = nested.as_ref().map(|waits| {
+                waits.lock().unwrap_or_else(PoisonError::into_inner).start(reason)
+            });
             match super::tui_wait::observe(
                 response,
                 step_context.preempt.as_ref(),
@@ -197,32 +204,30 @@ impl DynamicToolHandler {
             )
             .await
             {
-                Some(Some(mut output)) if namespace == "codex_app" => {
-                    let ids = output.pending_threads(&targets);
-                    if let Some(wait) = &nested {
-                        let mut pending = wait.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.retain(|id| !targets.iter().any(|(target, _)| target == id));
+                Some(Some(mut output)) if desktop => {
+                    let ids = output.desktop_wait(&targets, nested.is_none().then_some(reason));
+                    if let Some(waits) = nested {
+                        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+                        // Partial wakes supersede earlier observations for all requested targets.
+                        waits.pending.retain(|id| !targets.iter().any(|t| t.thread_id == *id));
                         for id in ids {
-                            if pending.len() < 8 && !pending.contains(&id) {
-                                pending.push(id);
+                            if waits.pending.len() < 8 && !waits.pending.contains(&id) {
+                                waits.pending.push(id);
                             }
                         }
-                    } else if output.success_for_logging() {
-                        let mut reminder = reason.reminder(&wait_tool, codex_tools::WaitReminder::Returned);
-                        if !ids.is_empty() {
-                            reminder.push_str(&format!("\nPending thread IDs at last poll: {}", serde_json::json!(ids)));
-                        }
-                        output.add_wait_reminder(reminder);
+                        drop(active);
                     }
                     Some(output)
                 }
                 Some(response) => response,
                 None if !cancellation_token.is_cancelled() => {
-                    let reply = if let Some(wait) = &nested {
-                        wait.interrupted.store(true, std::sync::atomic::Ordering::Release);
+                    let reply = if let Some(waits) = nested {
+                        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+                        waits.interrupted = true;
+                        drop(active);
                         serde_json::json!({"timedOut": false, "wake": null, "polls": [], "interrupted": true})
                     } else {
-                        super::tui_wait::interrupted(&reason, &wait_tool)
+                        super::tui_wait::interrupted(reason, &format!("{namespace}.wait_threads"))
                     };
                     return Ok(boxed_tool_output(FunctionToolOutput::from_text(
                         reply.to_string(),

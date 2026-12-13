@@ -1,30 +1,104 @@
 //! Code-mode response headers use the host measurement and completed handler timing.
 //! Content is already truncated; only the bounded header changes at completion.
 
+use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::WaitReason;
+use serde_json::json;
 
-use super::delegate::CellState;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 
-/// The cell and each outstanding call share one entry per distinct reason.
-pub(crate) struct ThreadWait {
-    // Overflow calls share a single entry without retaining their text.
-    pub(super) reason: Option<String>,
-    pub(crate) interrupted: AtomicBool,
-    // Shared across reasons so a later poll can supersede an earlier one.
-    pub(crate) pending: Arc<Mutex<Vec<ThreadId>>>,
+#[derive(Default)]
+pub(crate) struct ThreadWaits {
+    // Each live call holds its reason until it returns. None groups overflow.
+    reasons: Vec<Arc<Option<String>>>,
+    pub(crate) interrupted: bool,
+    pub(crate) pending: Vec<ThreadId>,
+}
+
+impl ThreadWaits {
+    pub(crate) fn start(&mut self, reason: &WaitReason) -> Arc<Option<String>> {
+        let text = reason.as_str();
+        if let Some(entry) = self.reasons.iter().find(|r| r.as_deref() == Some(text)) {
+            return Arc::clone(entry);
+        }
+        let full = self.reasons.len() >= 8;
+        if full && let Some(overflow) = self.reasons.iter().find(|r| r.is_none()) {
+            return Arc::clone(overflow);
+        }
+        let entry = Arc::new((!full).then(|| text.to_owned()));
+        self.reasons.push(Arc::clone(&entry));
+        entry
+    }
+
+    pub(super) fn reminder(
+        waits: &Mutex<Self>,
+        yielded: bool,
+        outer: Option<&WaitReason>,
+    ) -> Option<String> {
+        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+        if waits.reasons.is_empty() {
+            return None;
+        }
+        let interrupted = std::mem::take(&mut waits.interrupted);
+        let pending = std::mem::take(&mut waits.pending);
+        let outer = outer.map(WaitReason::as_str).unwrap_or_default();
+        let mut omitted = false;
+        let mut remaining: usize = 500;
+        let mut reasons = Vec::new();
+        for entry in &waits.reasons {
+            match entry.as_deref() {
+                Some("") => (),
+                Some(reason) if reason == outer => (),
+                Some(reason) => {
+                    if let Some(left) = remaining.checked_sub(reason.chars().count()) {
+                        remaining = left;
+                        reasons.push(reason);
+                    } else {
+                        omitted = true;
+                    }
+                }
+                None => omitted = true,
+            }
+        }
+        let mut message = if interrupted {
+            "New input interrupted codex_app.wait_threads. Check whether it changes the task. A status question alone does not cancel it.".to_string()
+        } else {
+            "This cell called codex_app.wait_threads.".to_string()
+        };
+        message.push_str(if yielded {
+            " If work should continue, call wait on this running cell before starting another wait."
+        } else {
+            " Verify each target. If work should continue and remains pending, give a commentary update and call codex_app.wait_threads again with current arguments. Do not infer pending status from poll counts or earlier replies. Unreported targets are unknown."
+        });
+        if !outer.is_empty() {
+            let _ = write!(message, "\nwait reason (quoted): {}", json!(outer));
+        }
+        if !pending.is_empty() {
+            let ids = json!(pending);
+            let _ = write!(message, "\nPending thread IDs at last poll: {ids}");
+        } else if !yielded && !interrupted {
+            message.push_str("\nNo pending thread IDs confirmed by this result. This does not prove all targets finished.");
+        }
+        if !reasons.is_empty() {
+            let reasons = json!(reasons);
+            let _ = write!(message, "\nThread wait reasons (quoted): {reasons}");
+        }
+        if omitted {
+            message.push_str("\nAdditional wait reasons omitted.");
+        }
+        waits.reasons.retain(|entry| Arc::strong_count(entry) > 1);
+        Some(message)
+    }
 }
 
 pub(super) struct CodeModeToolOutput {
@@ -34,90 +108,6 @@ pub(super) struct CodeModeToolOutput {
 }
 
 impl CodeModeToolOutput {
-    pub(super) fn thread_wait_reminder(
-        state: &CellState,
-        yielded: bool,
-        outer: Option<&WaitReason>,
-    ) -> Option<String> {
-        let ready = state.borrow();
-        let mut waits = ready
-            .as_ref()?
-            .waits
-            .get()?
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let pending = std::mem::take(
-            &mut *waits
-                .first()?
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        let mut interrupted = false;
-        let mut omitted = false;
-        let mut remaining = 500;
-        let mut reasons = Vec::new();
-        waits.retain(|wait| {
-            // Only a live call can own another reference while the cell lock is held.
-            let active = Arc::strong_count(wait) > 1;
-            interrupted |= wait.interrupted.swap(false, Ordering::Acquire);
-            if let Some(reason) = &wait.reason {
-                if !reason.is_empty() && outer.is_none_or(|r| r.as_str() != reason) {
-                    let len = reason.chars().count();
-                    if len <= remaining {
-                        remaining -= len;
-                        reasons.push(serde_json::json!(reason));
-                    } else {
-                        omitted = true;
-                    }
-                }
-            } else {
-                omitted = true;
-            }
-            active
-        });
-        drop(waits);
-        let mut message = if interrupted {
-            "New input interrupted codex_app.wait_threads. Check whether it changes the task. A status question alone does not cancel it.".to_string()
-        } else {
-            "This cell called codex_app.wait_threads.".to_string()
-        };
-        message.push_str(if yielded {
-            " If work should continue, call wait on this running cell before starting another wait."
-        } else {
-            " Verify each target. If work should continue and remains pending, give a commentary update and call codex_app.wait_threads again with current arguments."
-        });
-        if !yielded {
-            message.push_str(" Do not infer pending status from poll counts or earlier replies. Unreported targets are unknown.");
-        }
-        if let Some(reason) = outer
-            && !reason.as_str().is_empty()
-        {
-            message.push_str(&format!(
-                "\nwait reason (quoted): {}",
-                serde_json::json!(reason.as_str())
-            ));
-        }
-        if !pending.is_empty() {
-            message.push_str(&format!(
-                "\nPending thread IDs at last poll: {}",
-                serde_json::json!(pending)
-            ));
-        } else if !yielded && !interrupted {
-            message.push_str("\nNo pending thread IDs confirmed by this result. This does not prove all targets finished.");
-        }
-        if !reasons.is_empty() {
-            message.push_str(&format!(
-                "\nThread wait reasons (quoted): {}",
-                serde_json::Value::Array(reasons)
-            ));
-        }
-        if omitted {
-            message.push_str("\nAdditional wait reasons omitted.");
-        }
-        Some(message)
-    }
-
     pub(super) fn append_wait_reminder(&mut self, reminder: String) {
         self.output
             .body
