@@ -795,7 +795,11 @@ impl Session {
                                 let mut instructions = format!(
                                     "Model: {current_model} - {description}\ntask_baseline_effort: {baseline}\nlast_effort: {last_effort}\n\n"
                                 );
-                                if let Some(rubric) = config.rubric_instructions.as_deref() {
+                                let (_, _, rubric) = config.model_policy(&expected.model_info.slug);
+                                let rubric = rubric
+                                    .filter(|_| turn.config.role_system1_base_rubric.is_none())
+                                    .or(config.rubric_instructions.as_deref());
+                                if let Some(rubric) = rubric {
                                     instructions.push_str(rubric);
                                 } else {
                                     instructions.push_str(RUBRIC_START);
@@ -895,13 +899,28 @@ fn allowed_efforts(
     config: &System1Config,
     model: &ModelInfo,
 ) -> impl Iterator<Item = &'static ReasoningEffort> + Clone {
-    let end = ORDINARY_EFFORTS
-        .iter()
-        .position(|level| level == &config.max_effort)
-        .map_or(0, |i| i + 1);
+    let (min, max, _) = config.model_policy(&model.slug);
+    // These are choice defaults, not config constraints. An existing lower ceiling
+    // can leave no choices without invalidating the config or clamping manual effort.
+    let mut min = min.unwrap_or_else(|| match model.slug.strip_prefix("gpt-") {
+        Some(id) if id.ends_with("-astra") => &ReasoningEffort::Low,
+        Some(id) if id.ends_with("-sol") => &ReasoningEffort::Medium,
+        Some(id) if id.ends_with("-terra") => &ReasoningEffort::High,
+        _ => &config.min_effort,
+    });
+    let mut max = max.unwrap_or(&config.max_effort);
+    let rank =
+        |effort: &&ReasoningEffort| ORDINARY_EFFORTS.iter().position(|level| level == *effort);
+    if config.role_base_bounds.0.is_some() {
+        min = std::cmp::max_by_key(min, &config.min_effort, rank);
+    }
+    if config.role_base_bounds.1.is_some() {
+        max = std::cmp::min_by_key(max, &config.max_effort, rank);
+    }
+    let end = rank(&max).map_or(0, |i| i + 1);
     ORDINARY_EFFORTS[..end]
         .iter()
-        .skip_while(|effort| *effort != &config.min_effort)
+        .skip_while(move |effort| *effort != min)
         .filter(|effort| {
             model
                 .supported_reasoning_levels

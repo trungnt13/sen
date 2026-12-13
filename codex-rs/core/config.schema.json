@@ -5788,6 +5788,14 @@
           ],
           "default": "low"
         },
+        "models": {
+          "additionalProperties": {
+            "$ref": "#/definitions/System1ModelPolicy"
+          },
+          "default": {},
+          "description": "Overrides for canonical executing model IDs or families with one wildcard.",
+          "type": "object"
+        },
         "profile": {
           "default": null,
           "type": "string"
@@ -5815,6 +5823,21 @@
         },
         "xhigh_effort_description": {
           "default": "Distinguishing plausible causes, reconciling interacting constraints, or catching subtle, consequential errors.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "System1ModelPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "max_effort": {
+          "$ref": "#/definitions/ReasoningEffort"
+        },
+        "min_effort": {
+          "$ref": "#/definitions/ReasoningEffort"
+        },
+        "rubric_instructions": {
           "type": "string"
         }
       },
