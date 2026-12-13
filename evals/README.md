@@ -55,6 +55,12 @@ in `results/evals.db`; Harbor keeps raw trials in the run directory.
 
 - Only full reward passes. Timeouts count as failures; infrastructure errors make
   success incomplete. Compare median agent time only on tasks all variants pass.
+- For System1 comparisons, set both `diagnostic_log_capture = true` at the top
+  level and `enabled = true` under `[system1]`. In each Harbor `result.json`,
+  `agent_result.metadata.system1` records accepted step `efforts` in order
+  (applied or unchanged), plus `nonaccepted` and `missing` counts. Warmups do
+  not count. Missing logs, unpaired records or zero accepted steps make the
+  run incomplete. Without these flags the runner does not check System1.
 - Estimated USD uses reported turn usage, not invoices. Helper calls and retries
   can be missing. Set `--rates INPUT CACHED WRITE OUTPUT` in USD per million for
   one model or add per-model rates to the manifest. Unknown costs suppress totals.
