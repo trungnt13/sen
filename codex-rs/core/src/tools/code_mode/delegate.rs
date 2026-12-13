@@ -177,6 +177,10 @@ impl super::CodeModeService {
         let wait = Arc::new(ThreadWait {
             reason,
             interrupted: AtomicBool::new(false),
+            pending: waits
+                .first()
+                .map(|wait| Arc::clone(&wait.pending))
+                .unwrap_or_default(),
         });
         waits.push(Arc::clone(&wait));
         Some(wait)

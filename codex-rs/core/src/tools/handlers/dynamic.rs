@@ -1,3 +1,5 @@
+mod desktop_wait;
+
 use crate::function_tool::FunctionCallError;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
@@ -21,7 +23,6 @@ use codex_protocol::items::DynamicToolCallItem;
 use codex_protocol::items::DynamicToolCallStatus;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::FunctionCallOutputBody;
-use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::ResponsesApiNamespace;
@@ -169,6 +170,11 @@ impl DynamicToolHandler {
         } else {
             cancellation_token.clone()
         };
+        let targets = if reason.is_some() && namespace == Some("codex_app") {
+            desktop_wait::targets(&args)
+        } else {
+            Vec::new()
+        };
         let response = request_dynamic_tool(
             &session,
             turn.as_ref(),
@@ -191,12 +197,23 @@ impl DynamicToolHandler {
             )
             .await
             {
-                Some(Some(mut output))
-                    if namespace == "codex_app" && nested.is_none() && output.success_for_logging() =>
-                {
-                    output.add_wait_reminder(
-                        reason.reminder(&wait_tool, codex_tools::WaitReminder::Returned),
-                    );
+                Some(Some(mut output)) if namespace == "codex_app" => {
+                    let ids = output.pending_threads(&targets);
+                    if let Some(wait) = &nested {
+                        let mut pending = wait.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        pending.retain(|id| !targets.iter().any(|(target, _)| target == id));
+                        for id in ids {
+                            if pending.len() < 8 && !pending.contains(&id) {
+                                pending.push(id);
+                            }
+                        }
+                    } else if output.success_for_logging() {
+                        let mut reminder = reason.reminder(&wait_tool, codex_tools::WaitReminder::Returned);
+                        if !ids.is_empty() {
+                            reminder.push_str(&format!("\nPending thread IDs at last poll: {}", serde_json::json!(ids)));
+                        }
+                        output.add_wait_reminder(reminder);
+                    }
                     Some(output)
                 }
                 Some(response) => response,
@@ -234,31 +251,6 @@ enum DynamicToolOutput {
 }
 
 impl DynamicToolOutput {
-    // Decorate only the model-facing reply, not the completed client item.
-    fn add_wait_reminder(&mut self, reminder: String) {
-        let decorate = |value: &mut Value| {
-            let fields = value.as_object_mut()?;
-            fields.entry("message").or_insert(Value::String(reminder));
-            Some(value.to_string())
-        };
-        match self {
-            Self::ContentItems(output) => {
-                if let [FunctionCallOutputContentItem::InputText { text }] =
-                    output.body.as_mut_slice()
-                    && let Ok(mut value) = serde_json::from_str(text)
-                    && let Some(updated) = decorate(&mut value)
-                {
-                    *text = updated;
-                }
-            }
-            Self::StructuredContent(result) => {
-                if let Some(updated) = result.get_mut("structuredContent").and_then(decorate) {
-                    result["content"][0]["text"] = Value::String(updated);
-                }
-            }
-        }
-    }
-
     fn from_response(
         response: DynamicToolCallResult,
     ) -> (Self, Vec<DynamicToolCallOutputContentItem>) {

@@ -732,6 +732,7 @@ Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, De
 - For MCP, cancel early only marked `codex_tui.wait_threads`. Keep its input and result envelope. Do not persist reminders or change app-server schemas. Apply schema changes after catalog overrides.
 - For Desktop thread waits, require `reason` only in the model-facing schema. Strip it before dispatch. Add guidance to the model reply without changing the client result or saved dynamic tool item.
 - In Code Mode, append one Desktop thread-wait reminder after script output truncation, even when JavaScript filters the result. Combine it with the outer wait reason. On yield, collect the running cell first. On completion, check remaining targets. Do not treat empty polls as completion. Keep pending reasons across yields and retire completed reasons after delivery. Keep at most eight distinct reasons per cell and display at most 500 characters of nested reasons per observation. Do not retain target snapshots.
+- Name up to eight pending thread IDs only for requested targets with a matching active poll, no attention flags and an in-progress latest turn. Use the specified host when present. A wake can return only the finished target. Do not infer the status of missing or failed targets or make extra requests.
 - Exclude environment readiness, other Desktop tools, and initial command execution.
 
 ### Test-only dependencies

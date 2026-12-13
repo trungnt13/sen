@@ -2,11 +2,13 @@
 //! Content is already truncated; only the bounded header changes at completion.
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::WaitReason;
@@ -21,6 +23,8 @@ pub(crate) struct ThreadWait {
     // Overflow calls share a single entry without retaining their text.
     pub(super) reason: Option<String>,
     pub(crate) interrupted: AtomicBool,
+    // Shared across reasons so a later poll can supersede an earlier one.
+    pub(crate) pending: Arc<Mutex<Vec<ThreadId>>>,
 }
 
 pub(super) struct CodeModeToolOutput {
@@ -42,9 +46,13 @@ impl CodeModeToolOutput {
             .get()?
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if waits.is_empty() {
-            return None;
-        }
+        let pending = std::mem::take(
+            &mut *waits
+                .first()?
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         let mut interrupted = false;
         let mut omitted = false;
         let mut remaining = 500;
@@ -77,8 +85,11 @@ impl CodeModeToolOutput {
         message.push_str(if yielded {
             " If work should continue, call wait on this running cell before starting another wait."
         } else {
-            " Verify each target; empty polls do not prove completion. If work should continue and remains pending, give a commentary update and call codex_app.wait_threads again with current arguments."
+            " Verify each target. If work should continue and remains pending, give a commentary update and call codex_app.wait_threads again with current arguments."
         });
+        if !yielded {
+            message.push_str(" Do not infer pending status from poll counts or earlier replies. Unreported targets are unknown.");
+        }
         if let Some(reason) = outer
             && !reason.as_str().is_empty()
         {
@@ -86,6 +97,14 @@ impl CodeModeToolOutput {
                 "\nwait reason (quoted): {}",
                 serde_json::json!(reason.as_str())
             ));
+        }
+        if !pending.is_empty() {
+            message.push_str(&format!(
+                "\nPending thread IDs at last poll: {}",
+                serde_json::json!(pending)
+            ));
+        } else if !yielded && !interrupted {
+            message.push_str("\nNo pending thread IDs confirmed by this result. This does not prove all targets finished.");
         }
         if !reasons.is_empty() {
             message.push_str(&format!(
