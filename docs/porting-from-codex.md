@@ -558,6 +558,14 @@ Top-level `include_web_search_copyright_compliance` defaults to `true`. False re
 
 Update setup-managed profiles for these three settings only after a supporting CLI release.
 
+### Defer built-ins in Code Mode Only
+
+When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
+
+Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.
+
+Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when the TUI serves those tools.
+
 ### Saved forks and upstream sides
 
 - For manual chat forks and model handoffs, select portable history from retained, attributable user and assistant messages after compaction and rollback. Keep supported inline images, order, and role attribution. Reject unsupported authored attachments. Exclude private runtime state, encrypted content, provider reasoning, tool calls and raw results, and source instructions. Never execute inherited tools. Use destination instructions and permissions.
