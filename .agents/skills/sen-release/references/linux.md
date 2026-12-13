@@ -11,9 +11,10 @@ LTO means link-time optimization.
 | Linux local | x86-64-v3 musl | Fat | 1 | Yes |
 | macOS CI | Apple Silicon | Upstream | Upstream | No |
 
-Leave Cargo profiles unchanged. Use one Cargo job for Linux PGO. Build Bubblewrap
-separately without PGO. CI does not need training credentials or histories. Publish the indexed
-profile as a dependency, not as a CLI release.
+Leave Cargo profiles unchanged. Use one Cargo job for Linux CI. Local v3
+uses four jobs but runs Fat LTO for only one executable at a time. Build
+Bubblewrap separately without PGO. CI does not need training credentials or
+histories. Publish the indexed profile as a dependency, not as a CLI release.
 
 [`setup.py`](../../../../scripts/pgo/setup.py) fetches the musl profile pinned
 in `agent-linux-musl.json`. Use Python 3.11+ and
@@ -75,13 +76,34 @@ need Bazel for the GNU voice runtime. Use absolute paths. For `v8_dir`,
 supply the archive, bindings, checksum file, and
 `release.json` from the release used by
 [`setup-rusty-v8`](../../../../.github/actions/setup-rusty-v8/action.yml). The build uses
-only tracked Cargo configuration and a private Cargo cache in `output`.
+only tracked Cargo configuration and a private release cache.
 It ignores host compiler flags and uses the tag's Bubblewrap source.
+
+Follow the [host checks](procedure.md#before-local-release-work). Use
+`SEN_V3_JOBS=1` for constrained builds. Keep the PGO validation report and
+check its job count against the selected setting. Do not change optimization.
+
+For repeat releases, mount a dedicated, local, owner-only (0700) directory
+outside disposable storage. Keep the compiler-visible path stable: mount the
+cache at the former build output path and write each candidate's deliverables
+to a separate directory. Do not lengthen embedded paths.
+Set `SEN_V3_CACHE_DIR` to that path and `SEN_V3_BUILDER_ID` to the actual
+`sha256:…` image ID from `docker image inspect`. Run that exact image with
+`--read-only`. Mount the verified Rust toolchain read-only. Keep native tools
+in the image, not on host mounts. Give the build writable private temporary
+storage, home, diagnostics and output. Start with an empty cache. Never share with development builds,
+seed from another target directory, or edit the cache. Use fresh candidate
+outputs and keep V8 paths stable. The builder locks the cache, checks the
+recipe, toolchain, V8 and PGO inputs and cache contents, and lets locked
+Cargo select matching dependencies. After packaging, it removes workspace
+artifacts before recording the cache digest. If verification fails or a build
+was interrupted, preserve the suspect cache for inspection and use an empty
+one. Without the mount and variables, the build stays private to `output`.
 
 Provision these system packages as root before building; the build does not run APT:
 
 ```bash
-apt-get install ca-certificates curl musl-tools pkg-config libcap-dev g++ clang libc++-dev libc++abi-dev lld xz-utils perl make
+apt-get install ca-certificates curl openssl musl-tools pkg-config libcap-dev g++ clang libc++-dev libc++abi-dev lld xz-utils perl make
 ```
 
 ```bash
