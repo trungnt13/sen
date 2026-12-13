@@ -3733,11 +3733,17 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
                     "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
                     "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}}},
                 {"id": "openai", "name": "OpenAI", "canEdit": false, "baseUrl":null, "settings":{"type":"openai"}},
+                {"id": "openai-api", "name": "OpenAI API", "canEdit": false,
+                    "baseUrl": "https://api.openai.com/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"OPENAI_API_KEY"}}},
                 {
                     "id": "team", "name": name,
                     "canEdit": can_edit, "baseUrl": "https://system.example.test/v1",
                     "settings": {"type": "customGateway", "auth": {"mode": auth_mode, "envKey": "SYSTEM_KEY"}},
-                }
+                },
+                {"id": "together", "name": "Together AI", "canEdit": false,
+                    "baseUrl": "https://api.together.ai/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"TOGETHER_API_KEY"}}},
             ])
         );
     }

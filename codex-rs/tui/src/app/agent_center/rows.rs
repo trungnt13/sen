@@ -36,6 +36,7 @@ fn provider_and_model(thread: &Thread) -> Option<(&str, &str)> {
         OPENAI_PROVIDER_ID => "oai",
         "openai-api" => "api",
         "fireworks" => "fw",
+        "together" => "tog",
         GEMINI_PROVIDER_ID => "gem",
         OLLAMA_OSS_PROVIDER_ID => "oll",
         LMSTUDIO_OSS_PROVIDER_ID => "lms",
@@ -52,7 +53,8 @@ fn model_label(thread: &Thread) -> Option<String> {
     let provider = middle_label(provider, MAX_PROVIDER_WIDTH);
     let model = match model {
         "gemini-4-hydrogen" => "hyd4".to_owned(),
-        "deepseek-v4p1-flash-1017" => "ds41f".to_owned(),
+        "deepseek-v4p1-flash-1017" | "DeepSeek-V4.1-Flash-1017" => "ds41f".to_owned(),
+        "GLM-5.3-Flash" => "glm53f".to_owned(),
         "gpt-daybreak-blue-latest" => "blue".to_owned(),
         "gpt-daybreak-red-latest" => "red".to_owned(),
         _ => compact_model_name(model.strip_prefix("claude-").unwrap_or(model)),

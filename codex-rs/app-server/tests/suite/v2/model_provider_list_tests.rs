@@ -58,6 +58,9 @@ async fn list_without_provider_definitions_returns_shipped_providers() -> Result
                     {"id":"openai-api", "name":"OpenAI API", "canEdit":false,
                         "baseUrl":"https://api.openai.com/v1",
                         "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"OPENAI_API_KEY"}}},
+                    {"id":"together", "name":"Together AI", "canEdit":false,
+                        "baseUrl":"https://api.together.ai/v1",
+                        "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"TOGETHER_API_KEY"}}},
                 ],
                 "defaultProviderId":default_id, "canChangeDefault":true,
             })
@@ -159,6 +162,11 @@ base_url = "https://managed.example.test"
                 {
                     "id":"team", "name":"Team Gateway", "canEdit":true,
                     "baseUrl":"https://gateway.example.test/v1", "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"TEAM_KEY"}},
+                },
+                {
+                    "id":"together", "name":"Together AI", "canEdit":false,
+                    "baseUrl":"https://api.together.ai/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"TOGETHER_API_KEY"}},
                 },
             ],
         })
