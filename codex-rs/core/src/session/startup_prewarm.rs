@@ -37,6 +37,7 @@ use futures::FutureExt;
 
 #[derive(Debug)]
 pub(crate) enum PrewarmInput {
+    FreshChatgpt,
     Base,
     History,
     Restoring(tokio::sync::oneshot::Receiver<()>),
@@ -45,7 +46,7 @@ pub(crate) enum PrewarmInput {
 impl PrewarmInput {
     fn as_str(&self) -> &'static str {
         match self {
-            Self::Base => "base",
+            Self::FreshChatgpt | Self::Base => "base",
             Self::History => "history",
             Self::Restoring(_) => "restored_history",
         }
@@ -431,7 +432,8 @@ async fn schedule_startup_prewarm_inner(
         window_number,
         context_window_id,
     );
-    // Start the handshake with the expected route while capturing tools for generate=false.
+    // Start the handshake with the expected route while capturing tools.
+    let fresh_chatgpt = matches!(input, PrewarmInput::FreshChatgpt);
     let restoring = matches!(input, PrewarmInput::Restoring(_));
     let loaded_history = matches!(input, PrewarmInput::History);
     let ((step_context, base_instructions), ()) = tokio::try_join!(
@@ -498,6 +500,29 @@ async fn schedule_startup_prewarm_inner(
     } else {
         Vec::new()
     };
+    let incremental_tools = session
+        .current_window_uses_incremental_tools(&step_context)
+        .await;
+    // Pin effort even when the first generation will be the first request.
+    let effort = session
+        .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
+        .await;
+    let provider = &step_context.turn.provider;
+    let info = provider.info();
+    if fresh_chatgpt
+        && incremental_tools
+        && provider.runtime_auth().is_none()
+        && info.is_openai()
+        && codex_model_provider::provider_uses_first_party_auth_path(info)
+        && info.base_url.as_deref().is_none_or(|url| {
+            url.trim_end_matches('/') == codex_model_provider::CHATGPT_CODEX_BASE_URL
+        })
+    {
+        // Instructions and tool declarations arrive with the first turn. Keep the
+        // socket without an empty request. Runtime auth requires request admission.
+        tracing::debug!("skipping empty startup request after websocket preconnect");
+        return Ok(client_session);
+    }
     let startup_prompt = build_prompt(
         prompt_input,
         step_context.as_ref(),
@@ -505,9 +530,7 @@ async fn schedule_startup_prewarm_inner(
             text: base_instructions,
             provenance: None,
         },
-        session
-            .current_window_uses_incremental_tools(&step_context)
-            .await,
+        incremental_tools,
     );
     startup_turn_context.session_telemetry.record_startup_phase(
         "startup_prewarm_build_prompt",
@@ -519,15 +542,12 @@ async fn schedule_startup_prewarm_inner(
         .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Prewarm)
         .await;
     let websocket_warmup_started_at = Instant::now();
-    // Prewarm establishes the request baseline before the first turn can change effort.
     client_session
         .prewarm_websocket(
             &Arc::new(startup_prompt),
             &step_context.settings.model_info,
             &step_context.session_telemetry,
-            session
-                .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
-                .await,
+            effort,
             step_context.settings.reasoning_summary,
             step_context.settings.service_tier.clone(),
             &responses_metadata,
