@@ -630,6 +630,10 @@ async fn submit_turn_with_trigger(test: &TestCodex, prompt: &str, trigger: &str)
     Ok(())
 }
 
+fn inherited_by_leaf(item: &Value) -> bool {
+    !matches!(item["content"][0]["text"].as_str(), Some(text) if item["role"] == "developer" && text.starts_with("<multi_agent_guidance>"))
+}
+
 #[derive(Clone, Copy, Debug)]
 enum GrandchildParentContext {
     FullHistory,
@@ -883,7 +887,8 @@ async fn grandchild_full_fork_preserves_context_baseline(
             strip_response_item_ids_from_json(json!(parent_input))
         );
     }
-    let child_input = descendant_requests[0].input();
+    let mut child_input = descendant_requests[0].input();
+    child_input.retain(inherited_by_leaf);
     assert_eq!(
         strip_response_item_ids_from_json(json!(
             &descendant_requests[1].input()[..child_input.len()]
@@ -1150,7 +1155,8 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     let child_request = wait_for_child_request(&child_request_log).await?;
     assert!(child_request.body_contains_text(TURN_0_FORK_PROMPT));
     // Models encode tool declarations and provenance differently; compare inherited messages.
-    let parent_input = parent_request.inputs_of_type("message");
+    let mut parent_input = parent_request.inputs_of_type("message");
+    parent_input.retain(inherited_by_leaf);
     let child_input = child_request.inputs_of_type("message");
     if !reasoning_effort_updates {
         assert_eq!(

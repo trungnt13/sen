@@ -705,7 +705,7 @@ Top-level `continue_when_model_at_capacity = true` enables unlimited `ServerOver
 
 ### Multi-agent V2 depth
 
-Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. Reject deeper creation before child preparation. Keep existing agents and communication available.
+Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Reject deeper creation before child preparation, including requests outside the model tool path.
 
 ### Context budget and compaction
 

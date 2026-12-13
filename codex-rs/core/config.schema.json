@@ -92,7 +92,7 @@
           "type": "integer"
         },
         "max_depth": {
-          "description": "Maximum nesting depth for V1 agent threads. Ignored by V2.",
+          "description": "Maximum agent nesting depth. The root is depth 0. Defaults to 1 (direct children only).",
           "format": "int32",
           "type": "integer"
         }

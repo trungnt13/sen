@@ -51,7 +51,11 @@ pub(super) fn apply(
                 _,
                 "spawn_agent" | "followup_task" | "list_agents" | "interrupt_agent" | "stop_agent",
             ) if agent_namespace && tool.is_trusted => {
-                "Search for agent management tools to list, spawn, follow up with or stop agents."
+                if turn.config.child_spawn_depth(&turn.session_source).is_ok() {
+                    "Search for agent management tools to list, spawn, follow up with or stop agents."
+                } else {
+                    "Search for agent management tools to list, follow up with or stop agents."
+                }
             }
             (_, member)
                 if agent_namespace
