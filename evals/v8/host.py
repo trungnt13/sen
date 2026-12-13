@@ -1,7 +1,6 @@
 """Drive one fresh host with the checkout's wire protocol, not the CLI or a provider."""
 
 import asyncio
-import json
 import re
 import sys
 import tempfile
@@ -25,16 +24,6 @@ with tempfile.TemporaryDirectory() as directory:
         pb, rpc = grpc.protos_and_services("eval_host.proto")
     finally:
         sys.path.pop(0)
-
-TOOLS = [
-    pb.ToolDefinition(
-        name=f"t{i}",
-        tool_name=pb.ToolName(name=f"t{i}"),
-        kind=pb.TOOL_KIND_FUNCTION,
-        description="description " * 80,
-    )
-    for i in range(100)
-]
 
 
 def memory(process):
@@ -66,21 +55,34 @@ async def execute(stub, events, calls, request, phase, held):
     admission = (await stream.read()).started
     if not admission.cell_id or admission.execution_id != request.execution_id:
         raise ValueError(f"Bad admission: {admission}")
-    if phase.reply is not None:
+    # Admit the entire batch before replying: a serialized implementation must
+    # not pass the parallel case. Dispatch order need not match source order.
+    batch = []
+    remaining = list(phase.callbacks)
+    for sequence in range(1, len(phase.callbacks) + 1):
         call = await calls.read()
         if (
             call.session_id != request.session_id
             or call.execution_id != request.execution_id
             or call.cell_id != admission.cell_id
-            or call.tool_name != TOOLS[0].tool_name
-            or call.sequence != 1
+            or call.tool_name != pb.ToolName(name=phase.tool_name)
+            or call.sequence != sequence
         ):
             raise ValueError("Unexpected tool invocation")
+        if len(remaining) > 1:
+            match = next((c for c in remaining if c.matches(call.input_json)), None)
+            if match is None:
+                raise ValueError("Unexpected parallel tool arguments")
+            remaining.remove(match)
+        else:
+            match = remaining.pop()
+        batch.append((call, match))
+    for call, callback in reversed(batch):
         await stub.CompleteToolCall(
             pb.CompleteToolCallRequest(
                 session_id=request.session_id,
                 invocation_id=call.invocation_id,
-                succeeded=pb.ToolCallSucceeded(output_json=phase.reply),
+                succeeded=pb.ToolCallSucceeded(output_json=callback.reply),
             )
         )
     result = (await stream.read()).outcome
@@ -95,23 +97,24 @@ async def execute(stub, events, calls, request, phase, held):
             raise ValueError(f"Expected a pending cell: {result}")
         held.add(result.cell_id)
     else:
-        expected = pb.ContentItem(text=pb.TextContent(text=phase.expected))
+        texts = (phase.expected,) if isinstance(phase.expected, str) else phase.expected
+        expected = [pb.ContentItem(text=pb.TextContent(text=t)) for t in texts]
         if (
             not result.HasField("completed")
             or result.completed.HasField("error_text")
-            or list(result.content_items) != [expected]
+            or list(result.content_items) != expected
         ):
             raise ValueError(f"Wrong result for {phase.name}: {result}")
         closed = (await events.read()).cell_closed
         if (
             closed.cell_id != result.cell_id
             or closed.execution_id != request.execution_id
-            or closed.final_tool_call_sequence != int(phase.reply is not None)
+            or closed.final_tool_call_sequence != len(phase.callbacks)
         ):
             raise ValueError(f"Unexpected cell closure: {closed}")
-    # Do not time a second client-side JSON parse. Accept equivalent key orders.
-    if phase.reply is not None and call.input_json != phase.arguments:
-        if json.loads(call.input_json) != json.loads(phase.arguments):
+    # Validate large single-call arguments outside the measured interval.
+    for call, callback in batch:
+        if not callback.matches(call.input_json):
             raise ValueError("Wrong tool arguments")
     return {"host_ns": result.code_mode_host_duration_ns, "wall_ns": wall}
 
@@ -152,7 +155,7 @@ async def measure(binary, case, smoke):
                 ):
                     raise ValueError("Incompatible session capabilities")
                 calls = None
-                if any(phase.reply is not None for phase in CASES[case]):
+                if any(phase.callbacks for phase in CASES[case]):
                     calls = stub.SubscribeToToolCalls(
                         pb.SubscribeToToolCallsRequest(session_id=sid)
                     )
@@ -179,7 +182,14 @@ async def measure(binary, case, smoke):
                     if case != "mixed" and phase.name != "prime":
                         request.catalog_revision = 1
                         if not samples[phase.name]:
-                            request.enabled_tools.extend(TOOLS)
+                            for i in range(100):
+                                name = phase.tool_name if i == 0 else f"t{i}"
+                                request.enabled_tools.add(
+                                    name=name,
+                                    tool_name=pb.ToolName(name=name),
+                                    kind=pb.TOOL_KIND_FUNCTION,
+                                    description="description " * 80,
+                                )
                     async with asyncio.timeout(15):
                         sample = await execute(
                             stub, events, calls, request, phase, held
