@@ -33,6 +33,7 @@ pub(crate) enum RuntimeConfigRefresh {
 #[serde(default)]
 struct McpRefreshToml {
     features: Option<FeaturesToml>,
+    system1: Option<toml::Value>,
     plugins: codex_config::types::PluginsConfigToml,
     #[serde(rename = "apps")]
     _apps: Option<codex_config::types::AppsConfigToml>,
@@ -219,6 +220,14 @@ impl Config {
                 .clone_from(&incoming.project_doc_fallback_filenames);
         }
         if !matches!(scope, RuntimeConfigRefresh::Mcp) {
+            config.system1.models = cfg
+                .system1
+                .and_then(|system1| system1.get("models").cloned())
+                .map(toml::Value::try_into)
+                .transpose()
+                .map_err(std::io::Error::other)?
+                .unwrap_or_default();
+            config.system1.validate().map_err(std::io::Error::other)?;
             config.tool_suggest = resolve_tool_suggest_config_from_layer_stack(&layers);
         }
         config.config_layer_stack = layers

@@ -656,10 +656,16 @@ impl Session {
                 .extension_data
                 .get::<codex_skills_extension::ShowSettingsSkill>()
                 .is_some();
-        world_state.add_section(MultiAgentGuidanceState {
-            max_concurrency,
-            can_change_concurrency,
-        });
+        if turn_context
+            .config
+            .child_spawn_depth(&turn_context.session_source)
+            .is_ok()
+        {
+            world_state.add_section(MultiAgentGuidanceState {
+                max_concurrency,
+                can_change_concurrency,
+            });
+        }
         if step_context.tool_router.exposes_agent_model_lookup() {
             // Observe mid-turn refreshes without reading the disk cache on every step.
             let listing = agent_model_listing(

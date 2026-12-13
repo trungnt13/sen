@@ -17,8 +17,7 @@
 //! WebSocket prewarm is a v2-only `response.create` with `generate=false`; it waits for completion
 //! so the next request can reuse the same connection and `previous_response_id`.
 //!
-//! Turn execution performs prewarm as a best-effort step before the first stream request so the
-//! subsequent request can reuse the same connection.
+//! Fresh ChatGPT sessions with incremental tools can preconnect without a warmup response ID.
 //!
 //! ## Retry-Budget Tradeoff
 //!
@@ -141,6 +140,7 @@ use crate::client_common::Prompt;
 use crate::client_common::ResponseEvent;
 use crate::client_common::ResponseStream;
 use crate::client_common::SamplingStream;
+use crate::config::SpawnRestriction;
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
 use crate::cyber_access_program;
@@ -445,7 +445,7 @@ pub struct ModelClient {
     event_sender: Option<Sender<ProtocolEvent>>,
     http_client_factory: HttpClientFactory,
     restored_history: bool,
-    subagent_collaboration_disabled: bool,
+    spawn_restriction: Option<SpawnRestriction>,
     continue_when_model_at_capacity: bool,
     request_contributors: Vec<Arc<dyn codex_extension_api::ModelRequestContributor>>,
     budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
@@ -868,7 +868,7 @@ impl ModelClient {
             event_sender: None,
             http_client_factory,
             restored_history: false,
-            subagent_collaboration_disabled: false,
+            spawn_restriction: None,
             continue_when_model_at_capacity: false,
             request_contributors,
             budget_policy: None,
@@ -884,8 +884,8 @@ impl ModelClient {
         self
     }
 
-    pub(crate) fn with_subagent_collaboration_disabled(mut self, disabled: bool) -> Self {
-        self.subagent_collaboration_disabled = disabled;
+    pub(crate) fn with_spawn_restriction(mut self, restriction: Option<SpawnRestriction>) -> Self {
+        self.spawn_restriction = restriction;
         self
     }
 
@@ -1442,10 +1442,10 @@ impl ModelClient {
         include_internal: bool,
     ) -> Result<ResponsesApiRequest> {
         let mut input = prompt.get_formatted_input_for_request(model_info);
-        if self.subagent_collaboration_disabled {
+        if let Some(restriction) = self.spawn_restriction {
             // A preserved fork can advertise an ancestor's tools. Filter the request
             // for sampling and compaction without changing the persisted transcript.
-            crate::session::multi_agents::remove_collaboration_role_instructions(&mut input);
+            crate::session::multi_agents::remove_unavailable_agent_context(&mut input, restriction);
         }
         let gemini = self.state.provider.info().wire_api == WireApi::GeminiInteractions;
         if !self.reasoning_effort_override_enabled(model_info) {

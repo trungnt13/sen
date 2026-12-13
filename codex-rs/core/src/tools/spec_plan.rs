@@ -103,6 +103,8 @@ use std::collections::btree_map::Entry;
 use std::sync::Arc;
 use tracing::instrument;
 
+mod deferred_builtins;
+
 const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 
 #[derive(Clone, Copy)]
@@ -498,6 +500,32 @@ pub(crate) fn finalize_tool_router(
         let name = tool.runtime.tool_name();
         name == tool_search_name || name.namespace.as_deref() == Some(TOOL_SEARCH_TOOL_NAME)
     });
+    let search_enabled = tool_search_enabled(turn_context, model_info, &registry);
+    let nested_search = turn_context
+        .config
+        .features
+        .enabled(Feature::CodeModeToolSearch);
+    let search_route = if nested_search {
+        tool_exposure_with_namespace_override(
+            turn_context,
+            tool_search_name.clone(),
+            ToolExposure::Direct,
+        )
+    } else {
+        ToolExposure::Direct
+    };
+    let discovery_hints = if tool_mode == ToolMode::CodeModeOnly
+        && exec_enabled(tool_mode, &registry)
+        && search_enabled
+        && !search_owned
+        && nested_search
+        && search_route == ToolExposure::Direct
+        && !is_excluded_from_code_mode(turn_context, &tool_search_name)
+    {
+        deferred_builtins::apply(turn_context, model_info, &mut registry)
+    } else {
+        Vec::new()
+    };
     let is_request_tool = |tool: &RegisteredTool| {
         let name = tool.runtime.tool_name();
         tool.is_trusted
@@ -505,28 +533,14 @@ pub(crate) fn finalize_tool_router(
                 crate::tools::handlers::request_tool_namespace(&name.name) == Some(namespace)
             })
     };
-    let search_exposure = if tool_search_enabled(turn_context, model_info, &registry)
+    let search_exposure = if search_enabled
         && registry.entries().any(|tool| {
             tool.runtime.tool_name() != tool_search_name
                 && tool.exposure.is_deferred()
                 && (!search_owned || !is_request_tool(tool))
                 && tool.runtime.search_info().is_some()
         }) {
-        Some(
-            if turn_context
-                .config
-                .features
-                .enabled(Feature::CodeModeToolSearch)
-            {
-                tool_exposure_with_namespace_override(
-                    turn_context,
-                    tool_search_name.clone(),
-                    ToolExposure::Direct,
-                )
-            } else {
-                ToolExposure::Direct
-            },
-        )
+        Some(search_route)
     } else {
         None
     };
@@ -592,8 +606,13 @@ pub(crate) fn finalize_tool_router(
     let indirect_prefixes = registry
         .indirect_namespace_prefixes(model_messages.indirect_description_prefixes())
         .map_err(|error| CodexErrorDetails::InvalidRequest(error.to_string()))?;
-    let (code_mode_tool_names, exec_definitions) =
-        register_code_mode_executors(turn_context, model_info, &mut registry, &indirect_prefixes);
+    let (code_mode_tool_names, exec_definitions) = register_code_mode_executors(
+        turn_context,
+        model_info,
+        &mut registry,
+        &indirect_prefixes,
+        &discovery_hints,
+    );
     assemble_tool_router(
         turn_context,
         model_info,
@@ -1162,6 +1181,7 @@ fn register_code_mode_executors(
     model_info: &ModelInfo,
     registry: &mut ToolRegistry,
     indirect_prefixes: &IndirectNamespacePrefixes<'_>,
+    discovery_hints: &[&str],
 ) -> (
     BTreeMap<String, ToolName>,
     Option<Arc<codex_code_mode::ExecDefinitions>>,
@@ -1228,6 +1248,16 @@ fn register_code_mode_executors(
         exec_prompt_tool_specs.iter(),
         schema_options,
     );
+    if !discovery_hints.is_empty()
+        && let Some(search) = enabled_tools
+            .iter_mut()
+            .find(|tool| tool.name == TOOL_SEARCH_TOOL_NAME)
+    {
+        for hint in discovery_hints {
+            search.description.push('\n');
+            search.description.push_str(hint);
+        }
+    }
     let deferred_tools = collect_code_mode_exec_prompt_tool_definitions(
         deferred_exec_prompt_tool_specs.iter().map(Arc::as_ref),
         schema_options,
@@ -1785,6 +1815,18 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             } else {
                 ToolExposure::DirectModelOnly
             };
+            if turn_context
+                .config
+                .child_spawn_depth(&turn_context.session_source)
+                .is_err()
+            {
+                return register_multi_agent_v2_communication_tools(
+                    turn_context,
+                    model_messages,
+                    exposure,
+                    registry,
+                );
+            }
             let tool_namespace = turn_context.config.multi_agent_v2.tool_namespace.as_deref();
             let native_review = if turn_context
                 .config

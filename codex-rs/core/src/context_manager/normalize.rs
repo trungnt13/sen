@@ -92,16 +92,23 @@ impl PairIndex<'_> {
     }
 }
 
-pub(crate) fn ensure_call_outputs_present(
+pub(super) fn repair_tool_pairs(
     items: &mut Vec<ResponseItemEnvelope>,
     restored_through_sequence: u64,
 ) {
+    let calls = items.iter().filter_map(|entry| call_key(&entry.item));
+    let outputs = items.iter().filter_map(|entry| output_key(&entry.item));
+    // Equal streams prove both repairs are no-ops; unequal streams can still be valid.
+    if calls.eq(outputs) {
+        return;
+    }
     for (index, output) in missing_call_outputs(items, restored_through_sequence)
         .into_iter()
         .rev()
     {
         items.insert(index + 1, output);
     }
+    remove_orphan_outputs(items);
 }
 
 pub(crate) fn missing_call_outputs(
@@ -216,7 +223,7 @@ pub(super) fn orphan_outputs(
     })
 }
 
-pub(crate) fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
+fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
     let mut orphan_positions = Vec::new();
     for (position, key) in orphan_outputs(items) {
         let (kind, call_id) = match key {

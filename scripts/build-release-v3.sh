@@ -41,8 +41,25 @@ for path in "$output"/sen*"-$release_target.tar.gz"{,.provenance}; do
   fi
 done
 
+jobs=${SEN_V3_JOBS:-4}
+[[ $jobs == 1 || $jobs == 4 ]] || { echo 'Set SEN_V3_JOBS to 1 or 4.' >&2; exit 1; }
+
+# A reusable cache is separate from the candidate's immutable output.
+cache=$output
+if [[ -n ${SEN_V3_CACHE_DIR:-} ]]; then
+  [[ $SEN_V3_CACHE_DIR = /* && ${SEN_V3_BUILDER_ID:-} =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    { echo 'Set an absolute v3 cache directory and the builder image ID.' >&2; exit 1; }
+  cache=$(cd -- "$SEN_V3_CACHE_DIR" && pwd -P)
+  [[ $(stat -c '%u:%a' "$cache") == "$UID:700" && $cache/ != "$output/"* && $output/ != "$cache/"* ]] ||
+    { echo 'Use a separate, owner-only (0700) v3 cache.' >&2; exit 1; }
+  [[ $(findmnt -rn -o VFS-OPTIONS -T /) == ro,* ]] ||
+    { echo 'Run the pinned v3 builder image with --read-only for reuse.' >&2; exit 1; }
+  exec 7<"$cache"
+  flock -n 7 || { echo 'The v3 cache is busy.' >&2; exit 1; }
+fi
+
 # Cargo also loads config from the checkout's ancestors and CARGO_HOME.
-cargo_home="$output/cargo-home"
+cargo_home="$cache/cargo-home"
 for config in "$cargo_home"/config{,.toml}; do
   if [[ -e "$config" || -L "$config" ]]; then
     echo "Remove local Cargo configuration from the release build: $config" >&2
@@ -74,7 +91,7 @@ toolchain=$("$python" -I -c 'import tomllib; print(tomllib.load(open("codex-rs/r
 build_env=(
   env -i "HOME=$HOME" "PATH=$(dirname -- "$rustup"):$(dirname -- "$zig"):/usr/bin:/bin"
   "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "RUSTUP_TOOLCHAIN=$toolchain"
-  "CARGO_HOME=$cargo_home" "CARGO_TARGET_DIR=$output/target" CARGO_NET_GIT_FETCH_WITH_CLI=true
+  "CARGO_HOME=$cargo_home" "CARGO_TARGET_DIR=$cache/target" CARGO_NET_GIT_FETCH_WITH_CLI=true
   CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_BUILD_JOBS=1
   CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
   "RUSTFLAGS=-Ctarget-cpu=x86-64-v3 -Clink-arg=-Wl,--no-dynamic-linker -Cforce-unwind-tables=no"
@@ -94,9 +111,42 @@ fi
 v8_version=$("${build_env[@]}" "$python" .github/scripts/rusty_v8_bazel.py resolved-v8-crate-version)
 "${build_env[@]}" "$python" .github/scripts/verify-fork-v8.py "$v8_dir/release.json" "$v8_dir" "$target" "$v8_version"
 
+# Cargo fingerprints do not cover changes to a profile at the same path,
+# external native tools, or corruption of previously compiled dependencies.
+cache_digest() {
+  (
+    cd "$root"
+    printf '%s\n' "$cache" "$SEN_V3_BUILDER_ID" "$jobs"
+    "${build_env[@]}" rustc -Vv
+    "${build_env[@]}" dpkg-query -W
+    "${build_env[@]}" tar -C "$sysroot" --sort=name --format=gnu -cf - bin lib
+    sha256sum codex-rs/{rust-toolchain.toml,.cargo/config.toml} \
+      scripts/{build-release-v3.sh,v3-rustc.sh,local-cargo.py,local-rustc-workspace.sh} \
+      scripts/pgo/{setup.py,agent-linux-musl.json} .github/scripts/install-musl-build-tools.sh
+    cat "$v8_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
+    "${build_env[@]}" tar -C "$cache" --sort=name --format=gnu -cf - cargo-home target tools pgo
+  ) | "${build_env[@]}" openssl dgst -sha256 -r
+}
+
+if [[ $cache != "$output" ]]; then
+  sysroot=$("${build_env[@]}" rustc --print sysroot)
+  [[ $(findmnt -rn -o VFS-OPTIONS -T "$sysroot") == ro,* ]] ||
+    { echo 'Mount the pinned Rust toolchain read-only.' >&2; exit 1; }
+  if [[ -f $cache/verified.sha256 ]]; then
+    cache_digest > "$output/cache-input.sha256"
+    cmp "$output/cache-input.sha256" "$cache/verified.sha256" ||
+      { echo 'v3 cache or build inputs changed. Start with a fresh cache.' >&2; exit 1; }
+    rm -- "$cache/verified.sha256"
+    echo 'Verified Linux v3 dependency cache'
+  elif [[ -n $(find "$cache" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+    echo 'Unverified or interrupted v3 cache. Use an empty directory.' >&2
+    exit 1
+  fi
+fi
+
 musl_settings="$output/musl.env"
 : > "$musl_settings"
-"${build_env[@]}" TARGET="$target" GITHUB_ENV="$musl_settings" RUNNER_TEMP="$output/tools" \
+"${build_env[@]}" TARGET="$target" GITHUB_ENV="$musl_settings" RUNNER_TEMP="$cache/tools" \
   CODEX_MUSL_SKIP_APT=1 CODEX_MUSL_RELEASE_LINK_FLAGS=relr bash .github/scripts/install-musl-build-tools.sh
 while IFS= read -r setting; do
   case "$setting" in
@@ -107,14 +157,15 @@ while IFS= read -r setting; do
 done < "$musl_settings"
 
 cd codex-rs
-echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO"
+echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO, $jobs Cargo jobs"
 : > "$output/pgo.env"
-"${build_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --output "$output/pgo" --env-file "$output/pgo.env"
+"${build_env[@]}" "$python" ../scripts/pgo/setup.py --target "$target" --lto fat --cargo-jobs "$jobs" --output "$cache/pgo" --env-file "$output/pgo.env"
 "${build_env[@]}" "$python" ../scripts/local-cargo.py build --locked --release --target "$target" --bin bwrap 2>&1 | tee "$output/bwrap.log"
-release_dir="$output/target/$target/release"
+release_dir="$cache/target/$target/release"
 digest=$(sha256sum "$release_dir/bwrap")
 mapfile -t pgo_env < "$output/pgo.env"
-"${build_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
+"${build_env[@]}" "${pgo_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
   "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
   --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
 
@@ -132,6 +183,16 @@ attempt=$(mktemp -d "$output/staging/attempt.XXXXXX")
 cd "$root"
 TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/package-sen-release.py "$release_target" "$release_dir" "$attempt"
 TMPDIR="${RUNNER_TEMP:-$attempt}" "$python" .github/scripts/smoke-codex-archive.py "$attempt" "$release_target" | tee "$attempt/smoke.log"
+
+if [[ $cache != "$output" ]]; then
+  # Only external dependencies may survive a change of candidate.
+  mkdir -p "$output/pgo"
+  cp "$cache/pgo/"{validation.json,agent.profdata} "$output/pgo/"
+  (cd codex-rs && "${build_env[@]}" cargo clean --workspace --release --target "$target" --frozen)
+  cache_digest > "$cache/pending.sha256"
+  mv -- "$cache/pending.sha256" "$cache/verified.sha256"
+fi
+
 printf 'Source: %s (%s)\n' "$tag" "$sha"
 for archive in "$attempt"/*.tar.gz; do
   name=${archive##*/}

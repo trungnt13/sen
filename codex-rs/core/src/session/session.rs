@@ -2069,8 +2069,8 @@ impl Session {
             )
             .with_budget_policy(budget_policy.clone())
             .with_executed_tool_calls(executed_tool_calls.clone())
-            .with_subagent_collaboration_disabled(
-                config.subagent_collaboration_disabled(&session_configuration.session_source),
+            .with_spawn_restriction(
+                config.child_spawn_depth(&session_configuration.session_source).err(),
             )
             .with_restored_history(matches!(
                 &initial_history,
@@ -2319,6 +2319,7 @@ impl Session {
                 mcp_auth_changes.mark_unchanged();
             }
             let latest_auth = sess.services.auth_manager.auth().await;
+            let chatgpt_auth = latest_auth.as_ref().is_some_and(CodexAuth::is_chatgpt_auth);
             let resolved_environment_selections = resolved_environments.all_selections();
             let mcp_projection = if startup_auth_changed
                 || mcp_auth_changes.has_changed().unwrap_or(false)
@@ -2368,6 +2369,8 @@ impl Session {
             {
                 let (sender, receiver) = tokio::sync::oneshot::channel();
                 (super::startup_prewarm::PrewarmInput::Restoring(receiver), Some(sender))
+            } else if matches!(initial_history, InitialHistory::New) && chatgpt_auth {
+                (super::startup_prewarm::PrewarmInput::FreshChatgpt, None)
             } else {
                 (super::startup_prewarm::PrewarmInput::Base, None)
             };

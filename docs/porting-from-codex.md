@@ -251,6 +251,10 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 
 ## Intentional behavior differences
 
+### Fresh WebSocket sessions
+
+For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools and keep the startup reasoning-effort baseline. Send the first prompt directly on that socket. Instructions and tool declarations arrive with the first turn, so an empty non-generating request adds a round trip without preparing that prompt. Keep request warmup for resumes, forks, explicit warmups, runtime auth, other providers and non-incremental tools.
+
 ### Retired multi-agent V1 execution
 
 - Remove all V1 execution: tool registration, schema builders, handlers, and V1-only close/resume adapters. Do not advertise tools that only return unsupported.
@@ -367,6 +371,50 @@ Use configured `rubric_instructions` verbatim instead of the built-in rubric. In
 - Use the header `Model: "<name>" - "<description>"` with both values JSON-quoted. Trim descriptions to 1024 UTF-8 bytes at character boundaries. For missing, blank, or fallback metadata, use `unavailable`. Keep the decision-service model and warmup unchanged.
 - Send only allowed main choices with selection guidance capped at 4096 UTF-8 bytes each, not catalog effort descriptions. Keep the synthetic low/medium warmup pair.
 - Reassess the whole next response against the task baseline. Use model capabilities for the task, not a fixed adjustment by name. Enforce allowed choices and runtime limits in code. Keep classifier instructions and results outside the main conversation.
+
+**Per-model policy.** Match the canonical executing model ID, not an alias or the
+Decisions connection model. Resolve each field independently: exact ID, then one
+configured family. A single `*` matches zero or more characters. Match the entire ID,
+case-sensitively. If families overlap, choose the one with the most literal UTF-8 bytes,
+then the lexically first key. Do not fill missing fields from other configured families.
+
+Without a configured model or family minimum, use these built-in choice floors:
+`gpt-*-astra` → low, `gpt-*-sol` → medium, `gpt-*-terra` → high. They replace the
+global minimum even when it is explicit. Other models use the global minimum.
+Missing ceilings and rubrics use the global setting or its built-in default.
+
+```toml
+[system1]
+min_effort = "medium"
+max_effort = "xhigh"
+```
+
+With no model entries, this offers low–xhigh for Astra, medium–xhigh for Sol and
+high–xhigh for Terra, subject to model support. To override one family and version:
+
+```toml
+[system1.models."gpt-*-astra"]
+min_effort = "medium"
+
+[system1.models."gpt-6.3-astra"]
+max_effort = "high"
+```
+
+Here, `gpt-6.3-astra` inherits the configured family floor and gets medium–high.
+Reject empty keys, whitespace, control characters, and multiple stars. Catalog
+membership is not required. Validate configured ranges after exact, family and global
+fallback. Apply built-in floors only when filtering choices: an existing low ceiling
+remains valid even if it leaves no choices. Rubrics must be nonblank and at most
+4096 UTF-8 bytes.
+
+An explicit role bound replaces the global fallback on that side and intersects any
+model, family or built-in limit. A reviewer floor of `"medium"` prevents Astra low
+and retains Terra high. A role rubric wins over all model guidance.
+With fewer than two supported choices, skip adaptation. No configured or fallback effort
+is clamped. Keep choice descriptions and the synthetic warmup payload separate.
+Look up policy again for the executing model on each eligible step. Reload the map
+for future turns against their retained global and role settings; active turns,
+connection, and cadence are unchanged.
 
 **Evidence.** Collect genuine user, assistant, and tool evidence, newest first. Exclude injected user instructions, compaction output, and encrypted reasoning. Give the first evidence slot to this turn’s latest recorded user message, within the text budget. Keep a distinct original task separate and before recent tool output. Do not repeat either as a user history row. Do not label inter-agent assignments as user corrections or borrow another turn’s prompt.
 
@@ -514,6 +562,18 @@ Top-level `include_web_search_copyright_compliance` defaults to `true`. False re
 
 Update setup-managed profiles for these three settings only after a supporting CLI release.
 
+### Defer built-ins in Code Mode Only
+
+Default `code_mode`, `code_mode_only`, `code_mode_tool_search`, `code_mode_prewarm`, `code_mode_only_strict_3p_tools` and `defer_image_generation` to true. Keep their upstream development stage. Default `features.multi_agent_v2.non_code_mode_only` to false so enabled agent tools follow the tool mode. Do not enable agents or the board as a side effect.
+
+Keep model catalog overrides. Without a catalog override, `code_mode_only = false` selects mixed mode. Setting `code_mode = false` alone opts out of both modes; explicit `code_mode_only = true` still requires Code Mode.
+
+When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
+
+Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.
+
+Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when the TUI serves those tools.
+
 ### Saved forks and upstream sides
 
 - For manual chat forks and model handoffs, select portable history from retained, attributable user and assistant messages after compaction and rollback. Keep supported inline images, order, and role attribution. Reject unsupported authored attachments. Exclude private runtime state, encrypted content, provider reasoning, tool calls and raw results, and source instructions. Never execute inherited tools. Use destination instructions and permissions.
@@ -564,7 +624,7 @@ Use SEN in local CLI help/TUI messages and `sen` in command hints, including res
 
 On Linux, set `/proc/self/comm` for normal CLI/app-server/code-mode-host/exec-server to `sen`/`sen-app-server`/`sen-code-host`/`sen-exec-server`, respectively. UI plugin helpers share `sen-code-host`. CLI-dispatched sandbox/filesystem helpers keep upstream labels. Preserve filenames, command arguments, helper dispatch, package discovery, and protocol identity. Leave other platforms unchanged. Warn on label failure without blocking startup.
 
-On Linux, display `sen` as argv[0] for normal CLI and standalone app-server commands. Use `sen-code-mode-host` for Code Mode host (including UI plugin mode) and `sen-exec-server` for standalone executor. Preserve every trailing argument and keep the list visible. Re-exec once at startup before consuming startup environment or creating helper aliases. Retain helper dispatch and canonical help/error names. External name-based monitoring must use the new labels. Executable-path discovery stays unchanged.
+On Linux, display `sen` as argv[0] for normal CLI and standalone app-server commands. Use `sen-code-mode-host` for Code Mode host (including UI plugin mode) and `sen-exec-server` for standalone executor. Preserve every trailing argument and keep the list visible. Set the name at spawn for same-executable managed daemon launches and the packaged Code Mode sibling. Otherwise re-exec if needed at startup before consuming startup environment or creating helper aliases. Retain helper dispatch and canonical help/error names. External name-based monitoring must use the new labels. Executable-path discovery stays unchanged.
 
 ### Background terminal waits
 
@@ -653,7 +713,7 @@ Top-level `continue_when_model_at_capacity = true` enables unlimited `ServerOver
 
 ### Multi-agent V2 depth
 
-Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. Reject deeper creation before child preparation. Keep existing agents and communication available.
+Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Reject deeper creation before child preparation, including requests outside the model tool path.
 
 ### Context budget and compaction
 

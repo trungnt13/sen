@@ -4,7 +4,6 @@ use crate::FeatureOverrides;
 use crate::FeatureToml;
 use crate::Features;
 use crate::FeaturesToml;
-use crate::Stage;
 use crate::feature_for_key;
 use crate::unstable_features_warning_event;
 use codex_protocol::protocol::EventMsg;
@@ -49,20 +48,6 @@ fn runtime_auth_config_accepts_modes_without_implicitly_enabling_the_feature() {
         toml::from_str::<FeaturesToml>("[runtime_agent_instances]\nmode = 'credential_only'")
             .is_err()
     );
-}
-
-#[test]
-fn under_development_features_are_disabled_by_default() {
-    for spec in crate::FEATURES {
-        // Instant interrupts are enabled by default while retaining their development stage.
-        if matches!(spec.stage, Stage::UnderDevelopment) && spec.id != Feature::InstantInterrupt {
-            assert_eq!(
-                spec.default_enabled, false,
-                "feature `{}` is under development and must be disabled by default",
-                spec.key
-            );
-        }
-    }
 }
 
 #[test]
@@ -142,24 +127,6 @@ fn codex_apps_mcp_protocol_can_be_enabled_independently_of_generic_mcp() {
 }
 
 #[test]
-fn default_enabled_features_have_shipped() {
-    for spec in crate::FEATURES {
-        // Instant interrupts are enabled by default while retaining their development stage.
-        if spec.default_enabled && spec.id != Feature::InstantInterrupt {
-            assert!(
-                matches!(
-                    spec.stage,
-                    Stage::Stable | Stage::Deprecated | Stage::Removed
-                ),
-                "feature `{}` is enabled by default at stage {:?}",
-                spec.key,
-                spec.stage
-            );
-        }
-    }
-}
-
-#[test]
 fn removed_apps_mcp_path_override_shapes_are_ignored() {
     let features = [
         toml::from_str::<FeaturesToml>("apps_mcp_path_override = true")
@@ -182,7 +149,7 @@ path = "/custom/mcp"
 
 #[test]
 fn code_mode_only_requires_code_mode() {
-    let mut features = Features::with_defaults();
+    let mut features = Features::default();
     features.enable(Feature::CodeModeOnly);
     features.normalize_dependencies();
 

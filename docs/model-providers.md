@@ -33,13 +33,14 @@ Binding `lab-model-v2` does not duplicate endpoint config, copy context-window m
 
 ```toml
 # =============================================================================
-# 1. BASE CASE (OpenAI + shipped Fireworks / Gemini / Claude / Cursor / Antigravity)
+# 1. BASE CASE (OpenAI + shipped Fireworks / Together AI / Gemini / Claude / Cursor / Antigravity)
 # =============================================================================
 # Nothing below is required for defaults.
 # - Built-in `openai` keeps the active ChatGPT or API-key login.
 # - Opt into `openai-api` with `codex -c 'model_provider="openai-api"'`.
 #   Set OPENAI_API_KEY in the app-server environment; the saved login is unchanged.
-# - Fireworks (deepseek-v4.1-flash, glm-5.3) works by setting FIREWORKS_API_KEY.
+# - Fireworks (DeepSeek V4.1 Flash, GLM 5.3, Inkling 2 Mini) works by setting FIREWORKS_API_KEY.
+# - Together AI works by setting TOGETHER_API_KEY, e.g. for zai-org/GLM-5.3-Flash.
 # - Gemini (gemini-4-neon) works by setting GEMINI_API_KEY.
 # - Claude Code and Antigravity use their official CLIs; Cursor Agent uses the Cursor SDK.
 #
@@ -141,7 +142,7 @@ Defines transport and authentication: `base_url`, `wire_api` for configurable tr
 - **Built-in provider override rules:**
   - `openai` is **not** fully replaceable: its built-in identity, inference routing, and authentication are retained, and `[model_providers.openai]` only accepts an allowed ChatGPT-host `model_catalog_url` and `standalone_web_search_provider` ([lib.rs](../codex-rs/model-provider-info/src/lib.rs)).
   - `openai-api` is an opt-in provider for `https://api.openai.com/v1` using `OPENAI_API_KEY` and Responses WebSocket with HTTP fallback. It uses the bundled Codex catalog rather than the public `/v1/models` list and does not change `openai` or bind any models automatically. An existing `[model_providers.openai-api]` table still replaces the default in full.
-  - Shipped third-party defaults (`fireworks`, `gemini`) are inserted only if not already configured, so a user-defined table for those IDs replaces the shipped definition in full ([config/mod.rs](../codex-rs/core/src/config/mod.rs)).
+  - Shipped third-party defaults (`fireworks`, `together`, `gemini`) are inserted only if not already configured, so a user-defined table for those IDs replaces the shipped definition in full ([config/mod.rs](../codex-rs/core/src/config/mod.rs)).
 - **Native runtimes** (`claude-code/…`, `cursor-agent/…`, `agy/…`) are identified from the canonical slug prefix (`NativeRuntime::for_model`) and cannot specify an HTTP `model_provider` ([external_models.rs](../codex-rs/models-manager/src/external_models.rs)).
 
 ### 2. Catalog (`ModelInfo`, selected by provider configuration)
@@ -176,7 +177,7 @@ Overlays `model_provider` onto bundled routes (`BUNDLED_ROUTES` from [external_m
 Keep these two seams in mind when mixing custom providers with the default OpenAI provider:
 
 1. **Global `model_catalog_json` vs. per-provider `model_catalog_url`:** Top-level `model_catalog_json` applies globally and replaces OpenAI's bundled and remote `/models` discovery unless you include OpenAI models in that file or isolate it in a `--profile`. To keep OpenAI discovery live while using an extra provider, prefer `model_catalog_url` on `[model_providers.<id>]` plus `[external_models."<slug>"]` bindings; note that `model/list` on the default `openai` provider does not aggregate other providers' `model_catalog_url` entries into the OpenAI picker, though bound models remain directly selectable (e.g. `-m lab-model-v2`) and appear when targeting that provider.
-2. **Per-provider override asymmetry:** `[model_providers.openai]` keeps built-in auth/routing, `[model_providers.fireworks]` replaces the shipped definition in full and allows rebinding, and `[model_providers.gemini]` replaces the shipped definition in full while retaining the fixed Gemini transport and requiring an `x-goog-api-key` environment header.
+2. **Per-provider override asymmetry:** `[model_providers.openai]` keeps built-in auth/routing, `[model_providers.fireworks]` and `[model_providers.together]` replace their shipped definitions in full and allow rebinding, and `[model_providers.gemini]` replaces the shipped definition in full while retaining the fixed Gemini transport and requiring an `x-goog-api-key` environment header.
 
 ## Provider implementation rules
 
@@ -196,9 +197,10 @@ Keep credential-specific connections and reasoning replay separate within the lo
 - User `[external_models."<canonical model ID>"]` tables accept only `model_provider`. A routing table does not create a catalog row or change its metadata. Allow definitions in user config and user profiles only, not project config or session overrides.
 - For a custom local catalog, use `model_catalog_json` with complete entries to add models or replace metadata. When using `model_catalog_url`, the provider catalog owns discovery, metadata, and admission.
 - Use exact catalog IDs for model selection and keep native runtime selection separate. Persist the canonical model and provider. If an override rebinds a saved model to a different provider, do not send the existing history there. Preserve managed provider requirements. Do not infer routing from slashes or remote catalog metadata. Keep endpoints and credentials in user provider configuration.
-- SEN ships Fireworks Responses and Gemini Interactions endpoints. Set `FIREWORKS_API_KEY` or `GEMINI_API_KEY` in the app-server environment; no provider table is required. A configured provider table replaces its shipped definition in full. The model picker omits routes blocked by provider config, managed policy, or missing required environment credentials; it does not probe entitlement or service health.
+- SEN ships Fireworks and Together AI Responses endpoints and Gemini Interactions. Set `FIREWORKS_API_KEY`, `TOGETHER_API_KEY`, or `GEMINI_API_KEY` in the app-server environment; no provider table is required. A configured provider table replaces its shipped definition in full. The model picker omits routes blocked by provider config, managed policy, or missing required environment credentials; it does not probe entitlement or service health.
 - DeepSeek V4.1 Flash 1017 selects `fireworks`, without a profile or custom role. Default to 300,000 context tokens; allow explicit overrides through 1,000,000. Use Code Mode only. Encode `exec` as a function only on the Fireworks Responses wire; keep canonical calls and saved history as Code Mode. Default to Standard. Route `ultrafast` through the Ultra-fast router without changing the saved model.
-- GLM 5.3 selects `fireworks`. Use Code Mode only on Responses, with Standard as the only catalog tier. Apply ordinary resume admission, with no exception for chats saved under another provider.
+- GLM 5.3 and Inkling 2 Mini (`accounts/fireworks/models/inkling-2-mini`) select `fireworks`. Use Code Mode only on Responses, with Standard as the only catalog tier. Inkling 2 Mini accepts text and images. Apply ordinary resume admission, with no exception for chats saved under another provider.
+- Together AI: `deepseek-ai/DeepSeek-V4.1-Flash-1017`, `zai-org/GLM-5.3`, `zai-org/GLM-5.3-Flash`, and `thinkingmachines/Inkling-2-Small` select `together`. Use native Responses with freeform Code Mode alongside direct tools and client-side `tool_search`. Default to 300,000 context tokens and allow overrides up to 1,000,000. All except GLM 5.3 accept images. Inkling 2 Small works in live checks but is not on Together’s [supported Responses list](https://docs.together.ai/docs/inference/responses-api#supported-models). Keep these routes separate from Fireworks on resume.
 - Gemini 4 Neon selects `gemini`. A custom `[model_providers.gemini]` must supply the key through the `x-goog-api-key` environment header. Default to direct tools. Honor `code_mode` and `code_mode_only` for SEN-owned execution. Keep the wire text-only. Always send `store: false`: it disables stored Interactions, not provider abuse-monitoring logs. Replay opaque thought steps only on Gemini. Do not send OpenAI credentials or Responses Lite fields.
 - Set `[model_picker_visibility]` by exact catalog slug. For example, `"gemini-4-neon" = false` hides Gemini without disabling explicit selection or resume. `true` shows an eligible hidden catalog entry; it cannot add an entry or bypass access checks. Unlisted slugs retain their catalog visibility.
 - Show catalog display names in the picker; use canonical IDs for Claude Code and Cursor Agent selection. Do not add HTTP bindings or change native selection. Fork context into the selected model when a picker change needs a new runtime. Blank sessions start fresh; existing same-provider in-place changes stay in place.

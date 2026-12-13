@@ -219,6 +219,7 @@ pub(crate) use runtime_refresh::RuntimeConfigRefresh;
 #[cfg(test)]
 mod schema;
 mod subagent_tools;
+pub(crate) use subagent_tools::SpawnRestriction;
 mod token_budget_startup;
 mod windows_sandbox_config;
 pub use crate::statsig::HostIdentity as StatsigHostIdentity;
@@ -1099,7 +1100,7 @@ pub struct Config {
     /// Whether to record a model-visible message when an agent turn is interrupted.
     pub agent_interrupt_message_enabled: bool,
 
-    /// Maximum nesting depth for V1 agent threads. Ignored by V2.
+    /// Maximum agent nesting depth. The root is depth 0. Defaults to 1 (direct children only).
     pub agent_max_depth: i32,
 
     /// User-defined role declarations keyed by role name.
@@ -1180,8 +1181,6 @@ pub struct Config {
     pub system1: codex_config::System1Config,
     /// Retains role restrictions across live-toggle inheritance and child reloads.
     pub(crate) role_system1_disabled: bool,
-    /// Restores inherited bounds before a new child applies its own role.
-    pub(crate) role_system1_base_bounds: Option<(ReasoningEffort, ReasoningEffort)>,
     /// Saves the pre-role rubric, including its absence, for child configuration.
     pub(crate) role_system1_base_rubric: Option<Option<String>>,
     /// Runtime-only revision seed when an evicted child session is reloaded.
@@ -1619,7 +1618,7 @@ impl MultiAgentV2Config {
             disable_direct_message: false,
             message_board_in_memory: false,
             message_board_remote: None,
-            non_code_mode_only: true,
+            non_code_mode_only: false,
         }
     }
 }
@@ -2364,8 +2363,14 @@ impl Config {
     ) -> std::io::Result<Self> {
         let config_layer_stack =
             Self::layer_stack_preserving_session(session_layers, refreshed_layers)?;
-        let cfg = config_toml_from_layers(&config_layer_stack).await?;
-        Self::load_config_with_layer_stack(
+        let mut cfg = config_toml_from_layers(&config_layer_stack).await?;
+        // Retained layers may project role bounds over the global bounds. The
+        // live refresh validates model policies against the owning config instead.
+        let models = cfg
+            .system1
+            .as_mut()
+            .map(|settings| std::mem::take(&mut settings.models));
+        let mut config = Self::load_config_with_layer_stack(
             LOCAL_FS.as_ref(),
             cfg,
             ConfigOverrides {
@@ -2375,7 +2380,9 @@ impl Config {
             codex_home,
             config_layer_stack,
         )
-        .await
+        .await?;
+        config.system1.models = models.unwrap_or_default();
+        Ok(config)
     }
 
     fn layer_stack_preserving_session(
@@ -5240,7 +5247,6 @@ impl Config {
             side_prompt: cfg.side_prompt,
             system1,
             role_system1_disabled: false,
-            role_system1_base_bounds: None,
             role_system1_base_rubric: None,
             system1_initial_revision: 0,
             system1_initial_error: None,
