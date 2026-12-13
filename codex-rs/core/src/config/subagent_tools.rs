@@ -6,7 +6,27 @@ use toml::Value;
 
 use super::Config;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpawnRestriction {
+    CollaborationDisabled,
+    DepthLimit,
+}
+
 impl Config {
+    pub(crate) fn child_spawn_depth(
+        &self,
+        source: &SessionSource,
+    ) -> Result<i32, SpawnRestriction> {
+        if self.subagent_collaboration_disabled(source) {
+            return Err(SpawnRestriction::CollaborationDisabled);
+        }
+        let depth = crate::agent::next_thread_spawn_depth(source);
+        if crate::agent::exceeds_thread_spawn_depth_limit(depth, self.agent_max_depth) {
+            return Err(SpawnRestriction::DepthLimit);
+        }
+        Ok(depth)
+    }
+
     pub(crate) fn subagent_collaboration_disabled(&self, session_source: &SessionSource) -> bool {
         !self.subagent_tools.collaboration
             && matches!(

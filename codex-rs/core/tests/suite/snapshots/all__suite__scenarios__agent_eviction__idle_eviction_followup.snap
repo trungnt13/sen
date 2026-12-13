@@ -6,11 +6,11 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=e7c00dccf6521974):
+00:additional_tools/developer (2; hash=1188d0222ac13882):
         - namespace/functions; hash=fe0fdd89189a8a90
           - custom/exec
           - function/wait
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=9d2da9f5f3a50473
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
@@ -27,10 +27,10 @@ Scenario: A parent with no configured environment delegates an API migration, qu
         </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
-04:message/user:
-    <ENVIRONMENT_CONTEXT>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 2 available concurrency slots, meaning that up to 2 agents can be active at once, including you.</multi_agent_guidance>
+05:message/user:
+    <ENVIRONMENT_CONTEXT>
 06:message/user:
     Run spawn_agent for the API migration.
 -- request 2 (turn) --
@@ -50,18 +50,17 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 14:function_call/collaboration.followup_task:{"message":"Continue the migration with the queued note.","target":"worker"}
 15:function_call_output:
 
-## Window 2 (after request 6: input diverged at item 03)
+## Window 2 (after request 6: input diverged at item 00)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=e7c00dccf6521974):
+00:additional_tools/developer (2; hash=f56ed3b00f825eb0):
         - namespace/functions; hash=fe0fdd89189a8a90
           - custom/exec
           - function/wait
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
+        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f50267045fe56f15
           - function/followup_task
           - function/interrupt_agent
           - function/list_agents
           - function/send_message
-          - function/spawn_agent
           - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -75,25 +74,23 @@ Scenario: A parent with no configured environment delegates an API migration, qu
     <MULTI_AGENT_ROLE>
 04:message/user:
     <ENVIRONMENT_CONTEXT>
-05:message/developer:
-    <multi_agent_guidance>There are 2 available concurrency slots, meaning that up to 2 agents can be active at once, including you.</multi_agent_guidance>
-06:agent_message
+05:agent_message
 -- request 8 (turn) --
-07:function_call/client_echo:{"message":"Mira owns the API migration."}
-08:function_call_output:Mira owns the API migration.
-09:message/user:
+06:function_call/client_echo:{"message":"Mira owns the API migration."}
+07:function_call_output:Mira owns the API migration.
+08:message/user:
     <ENVIRONMENT_CONTEXT>
 -- request 9 (turn) --
-10:message/assistant:
+09:message/assistant:
     Mira owns the API migration.
-11:message/user:
+10:message/user:
     <ENVIRONMENT_CONTEXT>
+11:agent_message
 12:agent_message
-13:agent_message
 -- request 10 (turn) --
-14:function_call/client_echo:{"message":"I will continue with Mira using the new API."}
-15:function_call_output:I will continue with Mira using the new API.
-16:message/user:
+13:function_call/client_echo:{"message":"I will continue with Mira using the new API."}
+14:function_call_output:I will continue with Mira using the new API.
+15:message/user:
     <ENVIRONMENT_CONTEXT>
 
 Resumed worker mailbox:

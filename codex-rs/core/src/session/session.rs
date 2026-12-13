@@ -2069,8 +2069,8 @@ impl Session {
             )
             .with_budget_policy(budget_policy.clone())
             .with_executed_tool_calls(executed_tool_calls.clone())
-            .with_subagent_collaboration_disabled(
-                config.subagent_collaboration_disabled(&session_configuration.session_source),
+            .with_spawn_restriction(
+                config.child_spawn_depth(&session_configuration.session_source).err(),
             )
             .with_restored_history(matches!(
                 &initial_history,

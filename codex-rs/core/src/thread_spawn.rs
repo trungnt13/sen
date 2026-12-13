@@ -6,9 +6,7 @@ use crate::agent::api::AgentInput;
 use crate::agent::api::SpawnRequest;
 use crate::agent::child_config::SpawnConfigOptions;
 use crate::agent::child_config::prepare_agent_spawn_config;
-use crate::agent::exceeds_thread_spawn_depth_limit;
 use crate::agent::helper_daybreak::turn::explicit_program_for_spawn;
-use crate::agent::next_thread_spawn_depth;
 use crate::agent::role::DEFAULT_ROLE_NAME;
 use crate::agent::role::resolve_role_config;
 use crate::agent::types::AgentMessage;
@@ -19,6 +17,7 @@ use crate::agent::types::SpawnAgentOptions;
 use crate::agent::types::SpawnProgramSource;
 use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::Config;
+use crate::config::SpawnRestriction;
 use crate::session::multi_agents::resolve_usage_hints;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -195,20 +194,20 @@ pub(crate) async fn prepare(
     request: ThreadCreateRequest,
 ) -> Result<(ChildSpawnSettings, AgentPath), ThreadSpawnError> {
     let turn = &step_context.turn;
-    if turn
+    let child_depth = turn
         .config
-        .subagent_collaboration_disabled(&turn.session_source)
-    {
-        return Err(ThreadSpawnError::Preparation(
-            "This subagent is not allowed to spawn agents.".to_string(),
-        ));
-    }
-    let child_depth = next_thread_spawn_depth(&turn.session_source);
-    if exceeds_thread_spawn_depth_limit(child_depth, turn.config.agent_max_depth) {
-        return Err(ThreadSpawnError::Preparation(
-            "Agent depth limit reached. Solve the task yourself.".to_string(),
-        ));
-    }
+        .child_spawn_depth(&turn.session_source)
+        .map_err(|restriction| {
+            let message = match restriction {
+                SpawnRestriction::CollaborationDisabled => {
+                    "This subagent is not allowed to spawn agents."
+                }
+                SpawnRestriction::DepthLimit => {
+                    "Agent depth limit reached. Solve the task yourself."
+                }
+            };
+            ThreadSpawnError::Preparation(message.to_owned())
+        })?;
     let ThreadCreateRequest {
         task_name,
         fork_mode,

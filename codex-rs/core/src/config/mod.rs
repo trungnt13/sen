@@ -219,6 +219,7 @@ pub(crate) use runtime_refresh::RuntimeConfigRefresh;
 #[cfg(test)]
 mod schema;
 mod subagent_tools;
+pub(crate) use subagent_tools::SpawnRestriction;
 mod token_budget_startup;
 mod windows_sandbox_config;
 pub use crate::statsig::HostIdentity as StatsigHostIdentity;
@@ -1099,7 +1100,7 @@ pub struct Config {
     /// Whether to record a model-visible message when an agent turn is interrupted.
     pub agent_interrupt_message_enabled: bool,
 
-    /// Maximum nesting depth for V1 agent threads. Ignored by V2.
+    /// Maximum agent nesting depth. The root is depth 0. Defaults to 1 (direct children only).
     pub agent_max_depth: i32,
 
     /// User-defined role declarations keyed by role name.

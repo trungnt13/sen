@@ -2,9 +2,13 @@ use std::sync::Arc;
 
 use crate::agent::types::ResolvedMultiAgentV2UsageHints;
 use crate::config::MultiAgentV2Config;
+use crate::config::SpawnRestriction;
 use crate::context::ContextualUserFragment;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::MultiAgentUsageHint;
+use crate::context::world_state::ModelCatalogChange;
+use crate::context::world_state::ModelCatalogState;
+use crate::context::world_state::MultiAgentGuidanceState;
 use crate::session::step_context::StepContext;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
@@ -16,7 +20,10 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 
-pub(crate) fn remove_collaboration_role_instructions(input: &mut Vec<Arc<ResponseItem>>) {
+pub(crate) fn remove_unavailable_agent_context(
+    input: &mut Vec<Arc<ResponseItem>>,
+    restriction: SpawnRestriction,
+) {
     input.retain_mut(|item| {
         let ResponseItem::Message {
             role,
@@ -37,8 +44,18 @@ pub(crate) fn remove_collaboration_role_instructions(input: &mut Vec<Arc<Respons
         let sources = metadata
             .and_then(|metadata| metadata.content_item_metadata.as_deref())
             .unwrap_or_default();
-        let is_role = |index: usize, content: &ContentItem| {
+        let unavailable = |index: usize, content: &ContentItem| {
             let kind = kinds.get(index).map_or("", |kind| kind.as_str());
+            if matches!(kind, MultiAgentGuidanceState::KIND | "multi_agent.model_catalog" | "multi_agent.model_catalog_change")
+                || matches!(kind, "" | "unknown") && matches!(content, ContentItem::InputText { text }
+                    if ModelCatalogState::matches_text(text) || ModelCatalogChange::matches_text(text)
+                        || text.starts_with("<multi_agent_guidance>") && text.ends_with("</multi_agent_guidance>"))
+            {
+                return true;
+            }
+            if restriction == SpawnRestriction::DepthLimit {
+                return false;
+            }
             kind == MultiAgentRoleInstructions::KIND
                 // Older rollouts could omit provenance. Preserve their known fork
                 // boundary, not the stale role hints that shared its kind.
@@ -58,7 +75,7 @@ pub(crate) fn remove_collaboration_role_instructions(input: &mut Vec<Arc<Respons
         let removed: Vec<_> = content
             .iter()
             .enumerate()
-            .filter_map(|(index, content)| is_role(index, content).then_some(index))
+            .filter_map(|(index, content)| unavailable(index, content).then_some(index))
             .collect();
         if removed.is_empty() {
             return true;
@@ -102,7 +119,7 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         multi_agent_messages,
         !turn_context.config.update_plan_enabled && turn_context.config.model_catalog.is_none(),
     );
-    match &turn_context.session_source {
+    let role = match &turn_context.session_source {
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot.subagent,
         SessionSource::Cli
         | SessionSource::VSCode
@@ -111,7 +128,18 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         | SessionSource::Custom(_)
         | SessionSource::Unknown => snapshot.root,
         SessionSource::Internal(_) | SessionSource::SubAgent(_) => None,
-    }
+    }?;
+    Some(
+        if turn_context
+            .config
+            .child_spawn_depth(&turn_context.session_source)
+            .is_err()
+        {
+            role.at_depth_limit()
+        } else {
+            role
+        },
+    )
 }
 
 pub(crate) fn resolve_usage_hints(

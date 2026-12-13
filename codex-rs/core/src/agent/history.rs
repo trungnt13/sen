@@ -677,6 +677,11 @@ pub(super) async fn prepare_forked_history(
                 .subagent
             })
     {
+        let subagent_usage_hint = if config.child_spawn_depth(session_source).is_err() {
+            subagent_usage_hint.at_depth_limit()
+        } else {
+            subagent_usage_hint
+        };
         let subagent_usage_hint_message = ContextualUserFragment::into(subagent_usage_hint);
         forked_rollout_items.push(RolloutItem::ResponseItem(
             subagent_usage_hint_message.into(),
