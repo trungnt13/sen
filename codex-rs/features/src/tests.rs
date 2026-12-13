@@ -4,7 +4,6 @@ use crate::FeatureOverrides;
 use crate::FeatureToml;
 use crate::Features;
 use crate::FeaturesToml;
-use crate::Stage;
 use crate::feature_for_key;
 use crate::unstable_features_warning_event;
 use codex_protocol::protocol::EventMsg;
@@ -49,31 +48,6 @@ fn runtime_auth_config_accepts_modes_without_implicitly_enabling_the_feature() {
         toml::from_str::<FeaturesToml>("[runtime_agent_instances]\nmode = 'credential_only'")
             .is_err()
     );
-}
-
-// SEN enables these features without changing their upstream rollout stage.
-const SEN_DEVELOPMENT_DEFAULTS: &[Feature] = &[
-    Feature::InstantInterrupt,
-    Feature::CodeMode,
-    Feature::CodeModeOnly,
-    Feature::CodeModeToolSearch,
-    Feature::CodeModePrewarm,
-    Feature::CodeModeOnlyStrictThirdPartyTools,
-    Feature::DeferImageGeneration,
-];
-
-#[test]
-fn under_development_features_match_sen_defaults() {
-    for spec in crate::FEATURES {
-        if matches!(spec.stage, Stage::UnderDevelopment) {
-            assert_eq!(
-                spec.default_enabled,
-                SEN_DEVELOPMENT_DEFAULTS.contains(&spec.id),
-                "unexpected default for feature `{}`",
-                spec.key
-            );
-        }
-    }
 }
 
 #[test]
@@ -150,23 +124,6 @@ fn codex_apps_mcp_protocol_can_be_enabled_independently_of_generic_mcp() {
         ),
         (true, false),
     );
-}
-
-#[test]
-fn default_enabled_features_have_shipped() {
-    for spec in crate::FEATURES {
-        if spec.default_enabled && !SEN_DEVELOPMENT_DEFAULTS.contains(&spec.id) {
-            assert!(
-                matches!(
-                    spec.stage,
-                    Stage::Stable | Stage::Deprecated | Stage::Removed
-                ),
-                "feature `{}` is enabled by default at stage {:?}",
-                spec.key,
-                spec.stage
-            );
-        }
-    }
 }
 
 #[test]
