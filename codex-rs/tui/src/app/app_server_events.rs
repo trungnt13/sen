@@ -18,6 +18,7 @@ use crate::app_server_session::status_account_display_from_auth_mode;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
+use codex_app_server_protocol::AccountUpdateReason;
 use codex_app_server_protocol::AuthMode;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::JSONRPCErrorError;
@@ -553,7 +554,14 @@ impl App {
                     .auth_mode
                     .is_some_and(AuthMode::has_chatgpt_account);
                 self.account_email_request_id = None;
-                self.chat_widget.clear_account_models();
+                // Only the active provider will be refreshed in the background.
+                let selected_catalog = self.chat_widget.model_catalog();
+                let retained_provider = selected_catalog.provider().filter(|_| {
+                    notification.reason == Some(AccountUpdateReason::WorkspaceRoutingReady)
+                        && has_chatgpt_account
+                        && self.chat_widget.has_chatgpt_account()
+                });
+                self.chat_widget.clear_account_models(retained_provider);
                 self.model_catalog = self.chat_widget.model_catalog();
                 self.chat_widget.update_account_state(
                     account_display,
@@ -561,6 +569,14 @@ impl App {
                     has_chatgpt_account,
                     has_codex_backend_auth,
                 );
+                // Empty catalogs are already refreshed by update_account_state. Keep
+                // the startup models usable while checking for updated choices.
+                if retained_provider.is_some()
+                    && !self.model_catalog.models().is_empty()
+                    && app_server_client.thread_params_mode() != crate::ThreadParamsMode::Cloud
+                {
+                    self.chat_widget.refresh_account_scoped_models();
+                }
                 if self.chat_widget.has_chatgpt_account() {
                     self.refresh_account_email(app_server_client);
                     crate::security_setup::prefetch(

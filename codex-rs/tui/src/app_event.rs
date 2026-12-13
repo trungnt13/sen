@@ -434,6 +434,10 @@ pub(crate) enum AppEvent {
     CloseMisalignmentReview,
     /// Open the live command center for recent and locally retained root sessions.
     OpenAgentsOverview,
+    /// Carry the opening motion so a held key cannot act on the highlighted task.
+    OpenAgentsOverviewFromKey(crate::key_hint::KeyBinding),
+    /// Suppress held navigation while the modal hands focus back to a task.
+    GuardAgentsTaskKey(crate::key_hint::KeyBinding),
     ShowMoreAgentsOverview,
     SearchAgentsOverview(Uuid, usize),
     AgentsOverviewSearchPage {
@@ -963,7 +967,10 @@ pub(crate) enum AppEvent {
     /// Show the loss warning for the displayed side chat before archiving.
     RequestSideArchive(ThreadId),
     /// Archive the confirmed side chat, provided it is still displayed.
-    ArchiveSideThread(ThreadId),
+    ArchiveSideThread {
+        thread_id: ThreadId,
+        key: crate::key_hint::KeyBinding,
+    },
     ArchiveFinished {
         backend_id: crate::backend_id::BackendId,
         thread_id: ThreadId,
@@ -1461,6 +1468,16 @@ pub(crate) enum AppEvent {
     FetchMcpInventory {
         detail: McpServerStatusDetail,
         thread_id: Option<ThreadId>,
+    },
+
+    /// Load names only for the originating composer popup, without transcript output.
+    FetchMcpServerNames {
+        request_id: Uuid,
+        environment_id: Option<String>,
+    },
+    McpServerNamesLoaded {
+        request_id: Uuid,
+        names: Option<Vec<String>>,
     },
 
     StartMcpLogin {

@@ -1720,7 +1720,8 @@ impl Session {
             turn_environments,
             NewTurnContextOptions::default(),
             build_mode,
-            self.git_enrichment_policy,
+            // Replay, history injection and shutdown never submit this context to the model.
+            GitEnrichmentPolicy::Skip,
         ))
         .await
     }
