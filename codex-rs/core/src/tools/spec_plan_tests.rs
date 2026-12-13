@@ -208,6 +208,15 @@ async fn probe_with(
     inputs: ToolPlanInputs,
 ) -> ToolPlanProbe {
     let (_session, mut turn) = make_session_and_context().await;
+    // These probes select their own tool mode and discovery policy from a direct baseline.
+    for feature in [
+        Feature::CodeModeOnly,
+        Feature::CodeMode,
+        Feature::CodeModeToolSearch,
+        Feature::CodeModeOnlyStrictThirdPartyTools,
+    ] {
+        set_feature(&mut turn, feature, /*enabled*/ false);
+    }
     configure_turn(&mut turn);
     ToolPlanProbe::from_router(plan_with_model(&turn, turn.model_info(), inputs))
 }
@@ -3911,6 +3920,9 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
     let code_mode_only = probe(|turn| {
         use_chatgpt_auth(turn);
         set_features(turn, &[Feature::CodeModeOnly, Feature::MultiAgentV2]);
+        update_config(turn, |config| {
+            config.multi_agent_v2.non_code_mode_only = true;
+        });
         set_web_search_mode(turn, WebSearchMode::Live);
         update_turn_settings_for_test(turn, |settings| {
             Arc::make_mut(&mut settings.model_info).input_modalities = vec![InputModality::Image];

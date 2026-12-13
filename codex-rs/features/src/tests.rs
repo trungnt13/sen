@@ -51,14 +51,25 @@ fn runtime_auth_config_accepts_modes_without_implicitly_enabling_the_feature() {
     );
 }
 
+// SEN enables these features without changing their upstream rollout stage.
+const SEN_DEVELOPMENT_DEFAULTS: &[Feature] = &[
+    Feature::InstantInterrupt,
+    Feature::CodeMode,
+    Feature::CodeModeOnly,
+    Feature::CodeModeToolSearch,
+    Feature::CodeModePrewarm,
+    Feature::CodeModeOnlyStrictThirdPartyTools,
+    Feature::DeferImageGeneration,
+];
+
 #[test]
-fn under_development_features_are_disabled_by_default() {
+fn under_development_features_match_sen_defaults() {
     for spec in crate::FEATURES {
-        // Instant interrupts are enabled by default while retaining their development stage.
-        if matches!(spec.stage, Stage::UnderDevelopment) && spec.id != Feature::InstantInterrupt {
+        if matches!(spec.stage, Stage::UnderDevelopment) {
             assert_eq!(
-                spec.default_enabled, false,
-                "feature `{}` is under development and must be disabled by default",
+                spec.default_enabled,
+                SEN_DEVELOPMENT_DEFAULTS.contains(&spec.id),
+                "unexpected default for feature `{}`",
                 spec.key
             );
         }
@@ -144,8 +155,7 @@ fn codex_apps_mcp_protocol_can_be_enabled_independently_of_generic_mcp() {
 #[test]
 fn default_enabled_features_have_shipped() {
     for spec in crate::FEATURES {
-        // Instant interrupts are enabled by default while retaining their development stage.
-        if spec.default_enabled && spec.id != Feature::InstantInterrupt {
+        if spec.default_enabled && !SEN_DEVELOPMENT_DEFAULTS.contains(&spec.id) {
             assert!(
                 matches!(
                     spec.stage,
@@ -182,7 +192,7 @@ path = "/custom/mcp"
 
 #[test]
 fn code_mode_only_requires_code_mode() {
-    let mut features = Features::with_defaults();
+    let mut features = Features::default();
     features.enable(Feature::CodeModeOnly);
     features.normalize_dependencies();
 
