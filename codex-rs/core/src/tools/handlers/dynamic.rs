@@ -37,10 +37,6 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-fn is_desktop_wait(tool: &ToolName) -> bool {
-    tool.namespace.as_deref() == Some("codex_app") && tool.name == "wait_threads"
-}
-
 pub struct DynamicToolHandler {
     tool_name: ToolName,
     spec: ToolSpec,
@@ -68,7 +64,7 @@ impl DynamicToolHandler {
             tool.name.clone(),
         );
         let mut output_tool = dynamic_tool_to_responses_api_tool(tool).ok()?;
-        if is_desktop_wait(&tool_name) {
+        if tool_name.namespace.as_deref() == Some("codex_app") && tool.name == "wait_threads" {
             codex_tools::require_wait_reason(&mut output_tool.parameters);
         }
         // Exposure controls deferral; tool search restores this marker for deferred results.
@@ -154,22 +150,19 @@ impl DynamicToolHandler {
         };
 
         let mut args: Value = parse_arguments(&arguments)?;
-        let desktop_wait = is_desktop_wait(&self.tool_name);
-        let wait = if desktop_wait {
-            let reason = super::thread_wait::reason(&args)?;
-            // Desktop rejects unknown arguments. Keep the reason local to this observation.
-            if let Some(fields) = args.as_object_mut() {
-                fields.remove("reason");
-            }
-            Some(("codex_app.wait_threads", reason))
-        } else if self.tool_name.namespace.as_deref() == Some("codex_tui")
-            && self.tool_name.name == "wait_threads"
+        let namespace = self.tool_name.namespace.as_deref();
+        let reason = (matches!(namespace, Some("codex_tui" | "codex_app"))
+            && self.tool_name.name == "wait_threads")
+            .then(|| super::tui_wait::reason(&args))
+            .transpose()?;
+        // Desktop rejects unknown arguments; the TUI consumes the reason itself.
+        if reason.is_some()
+            && namespace == Some("codex_app")
+            && let Value::Object(fields) = &mut args
         {
-            Some(("codex_tui.wait_threads", super::thread_wait::reason(&args)?))
-        } else {
-            None
-        };
-        let observation_cancel = if wait.is_some() {
+            fields.remove("reason");
+        }
+        let observation_cancel = if reason.is_some() {
             cancellation_token.child_token()
         } else {
             cancellation_token.clone()
@@ -182,24 +175,27 @@ impl DynamicToolHandler {
             args,
             observation_cancel.clone(),
         );
-        let output = if let Some((wait_tool, reason)) = wait {
-            match super::thread_wait::observe(
+        let output = if let Some((namespace, reason)) = namespace.zip(reason) {
+            let wait_tool = format!("{namespace}.wait_threads");
+            match super::tui_wait::observe(
                 response,
                 step_context.preempt.as_ref(),
                 &observation_cancel,
             )
             .await
             {
-                Some(Some(mut output)) if desktop_wait && output.success_for_logging() => {
+                Some(Some(mut output))
+                    if namespace == "codex_app" && output.success_for_logging() =>
+                {
                     output.add_wait_reminder(
-                        reason.reminder(wait_tool, codex_tools::WaitReminder::Returned),
+                        reason.reminder(&wait_tool, codex_tools::WaitReminder::Returned),
                     );
                     Some(output)
                 }
                 Some(response) => response,
                 None if !cancellation_token.is_cancelled() => {
                     return Ok(boxed_tool_output(FunctionToolOutput::from_text(
-                        super::thread_wait::interrupted(&reason, wait_tool).to_string(),
+                        super::tui_wait::interrupted(&reason, &wait_tool).to_string(),
                         /*success*/ Some(true),
                     )));
                 }
@@ -227,21 +223,24 @@ enum DynamicToolOutput {
 impl DynamicToolOutput {
     // Decorate only the model-facing reply, not the completed client item.
     fn add_wait_reminder(&mut self, reminder: String) {
+        let decorate = |value: &mut Value| {
+            let fields = value.as_object_mut()?;
+            fields.entry("message").or_insert(Value::String(reminder));
+            Some(value.to_string())
+        };
         match self {
             Self::ContentItems(output) => {
                 if let [FunctionCallOutputContentItem::InputText { text }] =
                     output.body.as_mut_slice()
-                    && let Ok(Value::Object(mut fields)) = serde_json::from_str(text)
+                    && let Ok(mut value) = serde_json::from_str(text)
+                    && let Some(updated) = decorate(&mut value)
                 {
-                    fields.entry("message").or_insert(Value::String(reminder));
-                    *text = Value::Object(fields).to_string();
+                    *text = updated;
                 }
             }
             Self::StructuredContent(result) => {
-                if let Some(Value::Object(fields)) = result.get_mut("structuredContent") {
-                    fields.entry("message").or_insert(Value::String(reminder));
-                    result["content"][0]["text"] =
-                        Value::String(result["structuredContent"].to_string());
+                if let Some(updated) = result.get_mut("structuredContent").and_then(decorate) {
+                    result["content"][0]["text"] = Value::String(updated);
                 }
             }
         }
