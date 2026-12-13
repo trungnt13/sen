@@ -340,6 +340,13 @@ struct HostConnection {
 impl HostConnection {
     fn spawn(host_program: &Path, diagnostic_log_capture: bool) -> io::Result<Self> {
         let mut command = Command::from(background_command(host_program));
+        #[cfg(target_os = "linux")]
+        if let Some(layout) = &codex_install_context::InstallContext::current().package_layout
+            && host_program == layout.bin_dir.join("codex-code-mode-host").as_path()
+            && std::fs::symlink_metadata(host_program).is_ok_and(|meta| meta.is_file())
+        {
+            command.arg0("sen-code-mode-host");
+        }
         #[cfg(unix)]
         command.process_group(/*pgroup*/ 0);
         command
