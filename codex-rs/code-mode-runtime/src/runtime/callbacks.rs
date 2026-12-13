@@ -1,10 +1,11 @@
 use crate::session_runtime::OutputItem;
+use crate::session_runtime::StoredValue;
 use std::sync::Arc;
 
 use super::RuntimeEvent;
 use super::RuntimeState;
 use super::timers;
-use super::value::json_to_v8;
+use super::value::checked_json_text;
 use super::value::normalize_output_audio;
 use super::value::normalize_output_content;
 use super::value::normalize_output_image;
@@ -227,7 +228,11 @@ pub(super) fn store_callback(
         }
     };
     let value = args.get(1);
-    let serialized = match v8_value_to_json(scope, value) {
+    let serialized = match checked_json_text(scope, value).and_then(|json| {
+        json.map(StoredValue::parse)
+            .transpose()
+            .map_err(|err| format!("failed to serialize JavaScript value: {err}"))
+    }) {
         Ok(Some(value)) => value,
         Ok(None) => {
             throw_type_error(
@@ -272,7 +277,7 @@ pub(super) fn load_callback(
         retval.set(v8::undefined(scope).into());
         return;
     };
-    let Some(value) = json_to_v8(scope, &value) else {
+    let Some(value) = value.load(scope) else {
         throw_type_error(scope, "failed to load stored value");
         return;
     };

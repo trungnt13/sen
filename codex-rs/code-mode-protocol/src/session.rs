@@ -16,6 +16,9 @@ use crate::SharedExecuteRequest;
 use crate::TerminateRequest;
 use crate::WaitOutcome;
 use crate::WaitRequest;
+use crate::grpc::ToolCallSucceeded;
+use crate::grpc::ToolResultFormat;
+use crate::validate_json;
 
 pub type CodeModeSessionResultFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -29,13 +32,65 @@ pub type NotificationFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>
 pub enum CodeModeToolResult {
     Json(JsonValue),
     McpCallToolResult(JsonValue),
+    Encoded(EncodedToolResult),
+}
+
+/// Only from_wire constructs this after validating the received bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EncodedToolResult {
+    bytes: Vec<u8>,
+    format: ToolResultFormat,
 }
 
 impl CodeModeToolResult {
+    /// Keep a received payload encoded when the next consumer is V8.
+    pub fn from_wire(result: ToolCallSucceeded) -> serde_json::Result<Self> {
+        let format = result.result_format();
+        let bytes = result.output_json;
+        // SEN v3 builds with preserve_order and arbitrary_precision. Keep the
+        // normal Value decoder for private serde keys, including escaped keys,
+        // whose meaning may differ from a literal JSON.parse.
+        if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo"))
+            && bytes.len() >= 4096
+            && matches!(bytes.first(), Some(b'{' | b'['))
+            && let Ok(json) = std::str::from_utf8(&bytes)
+            && !json.contains("serde_json::private::")
+            && !json.contains(r"\u")
+        {
+            validate_json(json)?;
+            return Ok(Self::Encoded(EncodedToolResult { bytes, format }));
+        }
+        let value = serde_json::from_slice(&bytes)?;
+        Ok(match format {
+            ToolResultFormat::JsonOrUnspecified => Self::Json(value),
+            ToolResultFormat::McpCallToolResult => Self::McpCallToolResult(value),
+        })
+    }
+
+    pub fn into_wire(self) -> serde_json::Result<ToolCallSucceeded> {
+        let (output_json, format) = match self {
+            Self::Json(value) => (
+                serde_json::to_vec(&value)?,
+                ToolResultFormat::JsonOrUnspecified,
+            ),
+            Self::McpCallToolResult(value) => (
+                serde_json::to_vec(&value)?,
+                ToolResultFormat::McpCallToolResult,
+            ),
+            Self::Encoded(result) => (result.bytes, result.format),
+        };
+        Ok(ToolCallSucceeded {
+            output_json,
+            result_format: format as i32,
+        })
+    }
+
     /// Returns the full script-visible value without its format tag.
     pub fn into_json(self) -> JsonValue {
         match self {
             Self::Json(value) | Self::McpCallToolResult(value) => value,
+            Self::Encoded(result) => serde_json::from_slice(&result.bytes)
+                .unwrap_or_else(|err| unreachable!("invalid validated tool result: {err}")),
         }
     }
 }

@@ -1,6 +1,7 @@
 use serde_json::Value as JsonValue;
 
 use crate::session_runtime::OutputItem;
+use crate::session_runtime::StoredValue;
 use codex_code_mode_protocol::DEFAULT_IMAGE_DETAIL;
 use codex_code_mode_protocol::ImageDetail;
 use codex_protocol::models::AudioReference;
@@ -302,6 +303,40 @@ pub(super) fn v8_value_to_json(
     scope: &mut v8::PinScope<'_, '_>,
     value: v8::Local<'_, v8::Value>,
 ) -> Result<Option<JsonValue>, String> {
+    checked_json_text(scope, value)?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(|err| format!("failed to serialize JavaScript value: {err}"))
+}
+
+impl StoredValue {
+    pub(super) fn parse(json: String) -> serde_json::Result<Self> {
+        // Preserve the decoder's ordering and number normalization on builds
+        // without the v3 package's unified serde_json features.
+        if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo")) {
+            codex_code_mode_protocol::validate_json(&json)?;
+            Ok(Self::Encoded(json))
+        } else {
+            serde_json::from_str(&json).map(Self::Decoded)
+        }
+    }
+
+    pub(super) fn load<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Value>> {
+        let json = match self {
+            Self::Decoded(value) => v8::String::new(scope, &serde_json::to_string(value).ok()?)?,
+            Self::Encoded(json) => v8::String::new(scope, json)?,
+        };
+        v8::json::parse(scope, json)
+    }
+}
+
+pub(super) fn checked_json_text(
+    scope: &mut v8::PinScope<'_, '_>,
+    value: v8::Local<'_, v8::Value>,
+) -> Result<Option<String>, String> {
     // Reentering V8 during termination can replace it with a catchable exception.
     if scope.is_execution_terminating() {
         return Err("JavaScript execution terminated".to_string());
@@ -332,18 +367,7 @@ pub(super) fn v8_value_to_json(
     {
         return Err("failed to serialize JavaScript value: reserved JSON object key".to_string());
     }
-    serde_json::from_str(&json)
-        .map(Some)
-        .map_err(|err| format!("failed to serialize JavaScript value: {err}"))
-}
-
-pub(super) fn json_to_v8<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: &JsonValue,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let json = serde_json::to_string(value).ok()?;
-    let json = v8::String::new(scope, &json)?;
-    v8::json::parse(scope, json)
+    Ok(Some(json))
 }
 
 pub(super) fn value_to_error_text(

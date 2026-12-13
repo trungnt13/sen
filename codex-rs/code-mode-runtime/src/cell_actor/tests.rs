@@ -9,7 +9,6 @@ use codex_code_mode_protocol::CodeModeOutputTruncation;
 use codex_code_mode_protocol::CodeModeToolResult;
 use codex_code_mode_protocol::host::BOUNDED_OUTPUT_MAX_IMAGE_BYTES;
 use pretty_assertions::assert_eq;
-use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -49,7 +48,7 @@ impl CellHost for TestHost {
 
     async fn commit_completion(
         &self,
-        _stored_value_writes: HashMap<String, Arc<JsonValue>>,
+        _stored_value_writes: StoredValues,
         event: impl FnOnce() -> CellEvent + Send,
         cell_state: Arc<CellState>,
     ) -> CompletionCommit {
@@ -84,7 +83,7 @@ impl CellHost for RecordingHost {
 
     async fn commit_completion(
         &self,
-        _stored_value_writes: HashMap<String, Arc<JsonValue>>,
+        _stored_value_writes: StoredValues,
         event: impl FnOnce() -> CellEvent + Send,
         cell_state: Arc<CellState>,
     ) -> CompletionCommit {

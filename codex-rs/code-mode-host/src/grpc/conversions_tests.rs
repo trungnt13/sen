@@ -25,7 +25,7 @@ fn missing_and_unknown_tool_result_formats_preserve_plain_json() {
             result_format,
         };
         assert_eq!(
-            tool_result(&reply).unwrap(),
+            tool_result(reply).unwrap(),
             CodeModeToolResult::Json(value.clone())
         );
     }

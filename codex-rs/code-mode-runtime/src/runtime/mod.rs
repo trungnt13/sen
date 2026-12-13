@@ -11,14 +11,17 @@ mod value;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
-use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::mpsc as std_mpsc;
 use std::thread;
+use std::time::Duration;
 
 use crate::TaskFailureHandler;
 use crate::ToolPreload;
 use crate::session_runtime::CreateCellRequest;
 use crate::session_runtime::OutputItem;
+use crate::session_runtime::StoredValues;
 use crate::session_runtime::ToolCatalog;
 use crate::v8_init::ensure_v8_initialized;
 use codex_code_mode_protocol::CodeModeToolKind;
@@ -77,14 +80,14 @@ pub(crate) enum RuntimeEvent {
         text: String,
     },
     Result {
-        stored_value_writes: HashMap<String, Arc<JsonValue>>,
+        stored_value_writes: StoredValues,
         error_text: Option<String>,
     },
     ThreadPanicked,
 }
 
 pub(crate) fn spawn_runtime(
-    stored_values: HashMap<String, Arc<JsonValue>>,
+    stored_values: StoredValues,
     request: CreateCellRequest,
     event_tx: impl Into<RuntimeEventSender>,
     pending_mode: PendingRuntimeMode,
@@ -113,15 +116,22 @@ pub(crate) fn spawn_runtime(
     };
 
     let runtime_handle = tokio::runtime::Handle::current();
-    spawn_supervised_runtime_thread(event_tx.clone(), task_failure_handler, move || {
+    spawn_supervised_runtime_thread(event_tx.clone(), task_failure_handler, move |isolate| {
         let _runtime_guard = runtime_handle.enter();
+        let isolate = isolate.unwrap_or_else(|| v8::Isolate::new(v8::CreateParams::default()));
+        if isolate_handle_tx
+            .send(isolate.thread_safe_handle())
+            .is_err()
+        {
+            return;
+        }
         run_runtime(
+            isolate,
             config,
             event_tx,
             command_rx,
             control_rx,
             pending_mode,
-            isolate_handle_tx,
             runtime_command_tx,
         );
     });
@@ -129,23 +139,63 @@ pub(crate) fn spawn_runtime(
     let isolate_handle = isolate_handle_rx
         .recv()
         .map_err(|_| "failed to initialize code mode runtime".to_string())?;
+    if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo")) {
+        prepare_next_isolate();
+    }
     Ok((command_tx, control_tx, isolate_handle))
 }
 
 fn spawn_supervised_runtime_thread(
     event_tx: impl Into<RuntimeEventSender>,
     task_failure_handler: Option<TaskFailureHandler>,
-    runtime: impl FnOnce() + Send + 'static,
+    runtime: impl FnOnce(Option<v8::OwnedIsolate>) + Send + 'static,
 ) {
     let event_tx = event_tx.into();
-    thread::spawn(move || {
-        if catch_unwind(AssertUnwindSafe(runtime)).is_err() {
+    let mut run: CellJob = Box::new(move |isolate| {
+        if catch_unwind(AssertUnwindSafe(|| runtime(isolate))).is_err() {
             if let Some(task_failure_handler) = task_failure_handler {
                 task_failure_handler("code-mode V8 runtime thread panicked".to_string());
             }
             let _ = event_tx.blocking_send(RuntimeEvent::ThreadPanicked);
         }
     });
+    if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo")) {
+        let next = NEXT_ISOLATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(sender) = next {
+            match sender.send(run) {
+                Ok(()) => return,
+                Err(std_mpsc::SendError(job)) => run = job,
+            }
+        }
+    }
+    thread::spawn(move || run(None));
+}
+
+// Never reuse an isolate. Only the owning thread touches V8; the rendezvous
+// transfers a single cell to that thread or returns it intact on expiry.
+type CellJob = Box<dyn FnOnce(Option<v8::OwnedIsolate>) + Send>;
+static NEXT_ISOLATE: Mutex<Option<std_mpsc::SyncSender<CellJob>>> = Mutex::new(None);
+
+fn prepare_next_isolate() {
+    let mut slot = NEXT_ISOLATE.lock().unwrap_or_else(PoisonError::into_inner);
+    if slot.is_some() {
+        return;
+    }
+    let (tx, rx) = std_mpsc::sync_channel::<CellJob>(/*bound*/ 0);
+    if thread::Builder::new()
+        .spawn(move || {
+            let isolate = v8::Isolate::new(v8::CreateParams::default());
+            if let Ok(run) = rx.recv_timeout(Duration::from_secs(/*secs*/ 30)) {
+                run(Some(isolate));
+            }
+        })
+        .is_ok()
+    {
+        *slot = Some(tx);
+    }
 }
 
 #[derive(Clone)]
@@ -154,15 +204,15 @@ struct RuntimeConfig {
     enabled_tools: ToolCatalog,
     tool_preloads: &'static [ToolPreload],
     source: String,
-    stored_values: HashMap<String, Arc<JsonValue>>,
+    stored_values: StoredValues,
 }
 
 pub(super) struct RuntimeState {
     event_tx: RuntimeEventSender,
     pending_tool_calls: HashMap<String, v8::Global<v8::PromiseResolver>>,
     pending_timeouts: HashMap<u64, timers::ScheduledTimeout>,
-    stored_values: HashMap<String, Arc<JsonValue>>,
-    stored_value_writes: HashMap<String, Arc<JsonValue>>,
+    stored_values: StoredValues,
+    stored_value_writes: StoredValues,
     enabled_tools: ToolCatalog,
     next_tool_call_id: u64,
     next_timeout_id: u64,
@@ -177,19 +227,15 @@ pub(super) enum CompletionState {
 }
 
 fn run_runtime(
+    mut isolate: v8::OwnedIsolate,
     config: RuntimeConfig,
     event_tx: RuntimeEventSender,
     command_rx: std_mpsc::Receiver<RuntimeCommand>,
     control_rx: std_mpsc::Receiver<RuntimeControlCommand>,
     pending_mode: PendingRuntimeMode,
-    isolate_handle_tx: std_mpsc::SyncSender<v8::IsolateHandle>,
     runtime_command_tx: std_mpsc::Sender<RuntimeCommand>,
 ) {
-    let isolate = &mut v8::Isolate::new(v8::CreateParams::default());
-    let isolate_handle = isolate.thread_safe_handle();
-    if isolate_handle_tx.send(isolate_handle).is_err() {
-        return;
-    }
+    let isolate = &mut isolate;
     isolate.set_host_import_module_dynamically_callback(module_loader::dynamic_import_callback);
 
     v8::scope!(let scope, isolate);
@@ -315,17 +361,18 @@ fn send_scope_result(
 ) {
     // Error rendering can itself run JS getters, including exit(). Capture
     // the result only after every call into the exiting isolate has returned.
-    let state = scope.get_slot::<RuntimeState>();
+    let state = scope.get_slot_mut::<RuntimeState>();
+    let error_text =
+        error_text.filter(|_| !state.as_ref().is_some_and(|state| state.exit_requested));
     let stored_value_writes = state
-        .map(|state| state.stored_value_writes.clone())
+        .map(|state| std::mem::take(&mut state.stored_value_writes))
         .unwrap_or_default();
-    let error_text = error_text.filter(|_| !state.is_some_and(|state| state.exit_requested));
     send_result(event_tx, stored_value_writes, error_text);
 }
 
 fn send_result(
     event_tx: &RuntimeEventSender,
-    stored_value_writes: HashMap<String, Arc<JsonValue>>,
+    stored_value_writes: StoredValues,
     error_text: Option<String>,
 ) {
     let _ = event_tx.blocking_send(RuntimeEvent::Result {
@@ -384,7 +431,7 @@ mod tests {
             Some(std::sync::Arc::new(move |reason| {
                 let _ = failure_tx.send(reason);
             })),
-            || panic!("runtime thread panic probe"),
+            |_| panic!("runtime thread panic probe"),
         );
 
         assert_eq!(
@@ -399,7 +446,7 @@ mod tests {
         spawn_supervised_runtime_thread(
             event_tx,
             /*task_failure_handler*/ None,
-            || panic!("runtime thread panic probe"),
+            |_| panic!("runtime thread panic probe"),
         );
 
         assert!(matches!(

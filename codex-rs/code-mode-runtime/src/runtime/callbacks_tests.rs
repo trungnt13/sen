@@ -16,6 +16,7 @@ use super::super::RuntimeEvent;
 use super::super::RuntimeState;
 use super::super::globals;
 use crate::session_runtime::OutputItem;
+use crate::session_runtime::StoredValue;
 use crate::v8_init::ensure_v8_initialized;
 
 // Deliberately leave JS running: the test must verify host-side admission even
@@ -175,7 +176,10 @@ const earlyTimer = setTimeout(() => text("early timer"), 60000);
         let state = tc.get_slot::<RuntimeState>().expect("runtime state");
         assert_eq!(
             state.stored_value_writes,
-            HashMap::from([("phase".to_string(), Arc::new(json!("before")))]),
+            HashMap::from([(
+                "phase".to_string(),
+                Arc::new(StoredValue::parse(r#""before""#.to_string()).unwrap())
+            )]),
             "{label}: stored writes"
         );
         assert_eq!(

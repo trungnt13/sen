@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
@@ -41,6 +40,7 @@ use crate::session_runtime::CellEvent;
 use crate::session_runtime::CreateCellRequest as CellRequest;
 use crate::session_runtime::Observation;
 use crate::session_runtime::ObserveMode;
+use crate::session_runtime::StoredValues;
 use crate::session_runtime::ToolName as CellToolName;
 
 pub(crate) struct CellActor;
@@ -48,7 +48,7 @@ pub(crate) struct CellActor;
 impl CellActor {
     pub(crate) fn prepare<H: CellHost>(
         request: CellRequest,
-        stored_values: HashMap<String, Arc<JsonValue>>,
+        stored_values: StoredValues,
         host: Arc<H>,
         initial_observation: Observation,
         cell_state: Arc<CellState>,

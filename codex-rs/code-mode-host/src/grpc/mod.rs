@@ -194,7 +194,7 @@ impl GrpcCodeModeHost {
         let invocation_id = validation::uuid(&request.invocation_id, "tool invocation ID")?;
         let result = match request.outcome {
             Some(proto::complete_tool_call_request::Outcome::Succeeded(result)) => {
-                Ok(conversions::tool_result(&result)?)
+                Ok(conversions::tool_result(result)?)
             }
             Some(proto::complete_tool_call_request::Outcome::Failed(error)) => Err(error.message),
             None => {

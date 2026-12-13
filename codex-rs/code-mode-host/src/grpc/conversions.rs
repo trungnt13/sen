@@ -92,13 +92,9 @@ fn tool_definition(definition: proto::ToolDefinition) -> Result<ToolDefinition, 
 }
 
 /// Prost defaults missing or unrecognized formats to plain JSON.
-pub(super) fn tool_result(result: &proto::ToolCallSucceeded) -> Result<CodeModeToolResult, Status> {
-    let value = serde_json::from_slice(&result.output_json).map_err(|error| {
+pub(super) fn tool_result(result: proto::ToolCallSucceeded) -> Result<CodeModeToolResult, Status> {
+    CodeModeToolResult::from_wire(result).map_err(|error| {
         Status::invalid_argument(format!("invalid code-mode tool output JSON: {error}"))
-    })?;
-    Ok(match result.result_format() {
-        proto::ToolResultFormat::JsonOrUnspecified => CodeModeToolResult::Json(value),
-        proto::ToolResultFormat::McpCallToolResult => CodeModeToolResult::McpCallToolResult(value),
     })
 }
 
