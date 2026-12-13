@@ -370,36 +370,42 @@ Use configured `rubric_instructions` verbatim instead of the built-in rubric. In
 
 **Per-model policy.** Match the canonical executing model ID, not an alias or the
 Decisions connection model. Resolve each field independently: exact ID, then one
-matching family, then global settings, then built-in defaults. A single `*` matches
-zero or more characters. Match the entire ID, case-sensitively. If families overlap,
-choose the one with the most literal UTF-8 bytes, then the lexically first key.
-Do not fill missing fields from other families.
+configured family. A single `*` matches zero or more characters. Match the entire ID,
+case-sensitively. If families overlap, choose the one with the most literal UTF-8 bytes,
+then the lexically first key. Do not fill missing fields from other configured families.
+
+Without a configured model or family minimum, use these built-in choice floors:
+`gpt-*-astra` → low, `gpt-*-sol` → medium, `gpt-*-terra` → high. They replace the
+global minimum even when it is explicit. Other models use the global minimum.
+Missing ceilings and rubrics use the global setting or its built-in default.
 
 ```toml
 [system1]
 min_effort = "medium"
 max_effort = "xhigh"
+```
 
+With no model entries, this offers low–xhigh for Astra, medium–xhigh for Sol and
+high–xhigh for Terra, subject to model support. To override one family and version:
+
+```toml
 [system1.models."gpt-*-astra"]
-min_effort = "low"
-rubric_instructions = "Choose the lowest offered effort sufficient for the next response."
+min_effort = "medium"
 
 [system1.models."gpt-6.3-astra"]
 max_effort = "high"
-
-[system1.models."gpt-*-terra"]
-min_effort = "high"
 ```
 
-Here, `gpt-6.2-astra` gets low–xhigh and `gpt-6.3-astra` gets low–high with the same
-family rubric. Unmatched models keep medium–xhigh. Reject empty keys, whitespace,
-control characters, and multiple stars. Catalog membership is not required. Validate
-each family against global defaults and each exact entry after family fallback.
-Rubrics must be nonblank and at most 4096 UTF-8 bytes.
+Here, `gpt-6.3-astra` inherits the configured family floor and gets medium–high.
+Reject empty keys, whitespace, control characters, and multiple stars. Catalog
+membership is not required. Validate configured ranges after exact, family and global
+fallback. Apply built-in floors only when filtering choices: an existing low ceiling
+remains valid even if it leaves no choices. Rubrics must be nonblank and at most
+4096 UTF-8 bytes.
 
 An explicit role bound replaces the global fallback on that side and intersects any
-explicit model or family bound. A reviewer floor of `"medium"` keeps Astra at medium
-or above and Terra at high or above. A role rubric wins over all model guidance.
+model, family or built-in limit. A reviewer floor of `"medium"` prevents Astra low
+and retains Terra high. A role rubric wins over all model guidance.
 With fewer than two supported choices, skip adaptation. No configured or fallback effort
 is clamped. Keep choice descriptions and the synthetic warmup payload separate.
 Look up policy again for the executing model on each eligible step. Reload the map

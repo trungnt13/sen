@@ -900,7 +900,14 @@ fn allowed_efforts(
     model: &ModelInfo,
 ) -> impl Iterator<Item = &'static ReasoningEffort> + Clone {
     let (min, max, _) = config.model_policy(&model.slug);
-    let mut min = min.unwrap_or(&config.min_effort);
+    // These are choice defaults, not config constraints. An existing lower ceiling
+    // can leave no choices without invalidating the config or clamping manual effort.
+    let mut min = min.unwrap_or_else(|| match model.slug.strip_prefix("gpt-") {
+        Some(id) if id.ends_with("-astra") => &ReasoningEffort::Low,
+        Some(id) if id.ends_with("-sol") => &ReasoningEffort::Medium,
+        Some(id) if id.ends_with("-terra") => &ReasoningEffort::High,
+        _ => &config.min_effort,
+    });
     let mut max = max.unwrap_or(&config.max_effort);
     let rank =
         |effort: &&ReasoningEffort| ORDINARY_EFFORTS.iter().position(|level| level == *effort);
