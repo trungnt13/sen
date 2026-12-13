@@ -105,6 +105,7 @@ struct System1Cadence {
     step_index: u64,
     last_success_step: Option<u64>,
     stable: u8,
+    pending_results: bool,
     quiet_waits: usize,
 }
 
@@ -517,6 +518,7 @@ impl Session {
                 step_index: 1,
                 last_success_step: None,
                 stable: 0,
+                pending_results: false,
                 quiet_waits: 0,
             })
         });
@@ -548,6 +550,7 @@ impl Session {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cadence.last_success_step = Some(cadence.step_index);
+            cadence.pending_results = false;
             let prior = if unchanged { cadence.stable } else { 0 };
             cadence.stable = (prior + 1).min(/*other*/ 3);
         }
@@ -625,6 +628,7 @@ impl Session {
             }
             // A reset (steering, failure, recovery, etc.) always beats quiet waits.
             if cadence_state.quiet_waits > 0
+                && !cadence_state.pending_results
                 && cadence_state.stable > 0
                 && trigger == System1Trigger::ToolResult
                 && pending_input.is_empty()
@@ -906,13 +910,8 @@ impl TurnContext {
     }
 
     pub(super) fn finish_system1_tool_batch(&self, count: usize) {
-        if count > 1 {
-            self.update_adaptive_cadence(|c| {
-                if c.quiet_waits != count {
-                    c.quiet_waits = 0;
-                }
-            });
-        }
+        // A quiet poll cannot hide an earlier batch skipped by adaptive spacing.
+        self.update_adaptive_cadence(|c| c.pending_results |= c.quiet_waits != count);
     }
 
     pub(crate) fn reset_system1_stability(&self) {
