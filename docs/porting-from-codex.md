@@ -724,13 +724,14 @@ At startup and cold reload, use `$CODEX_HOME/SUBAGENTS.md` instead of global `AG
 
 ### Wait and sleep intent reminders
 
-Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, SEN TUI `wait_threads` including MCP, and empty `write_stdin` polls. Do not change nonempty input. Trim reasons. Reject more than 500 characters. Always name the tool in continuation guidance. Omit only the context line for empty reasons. JSON-quote other reasons outside tool output and truncation limits.
+Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, Desktop `codex_app.wait_threads`, SEN TUI `wait_threads` including MCP, and empty `write_stdin` polls. Do not change nonempty input. Trim reasons. Reject more than 500 characters. Always name the tool in continuation guidance. Omit only the context line for empty reasons. JSON-quote other reasons outside tool output and truncation limits.
 
 - On user interruption, prompt the model to understand intent. A status question alone does not stop work. If work remains, give commentary and call the named wait with current valid arguments. Use neutral guidance for other unidentified returns.
 - Keep children, cells, processes, and collected output. Do not prompt resumption after explicit stop. Reminders do not guarantee resumption or automatic waits.
-- Use `instant_interrupt` for Code Mode, terminal polls, and TUI waits. When off, wait normally. Interrupted TUI waits cancel only observation and return `interrupted: true` without snapshots.
-- Cancel early only marked MCP `codex_tui.wait_threads`. Keep its envelope. Do not rewrite input, persist reminders, or change app-server schemas. Apply schema changes after catalog overrides.
-- Exclude environment readiness, desktop-owned tools, and initial command execution.
+- Use `instant_interrupt` for Code Mode, terminal polls, and thread waits. When off, wait normally. Interrupted thread waits cancel only observation and return `interrupted: true` without snapshots.
+- For MCP, cancel early only marked `codex_tui.wait_threads`. Keep its input and result envelope. Do not persist reminders or change app-server schemas. Apply schema changes after catalog overrides.
+- For Desktop thread waits, require `reason` only in the model-facing schema. Strip it before dispatch. Add guidance to the model reply without changing the client result or saved dynamic tool item.
+- Exclude environment readiness, other Desktop tools, and initial command execution.
 
 ### Test-only dependencies
 

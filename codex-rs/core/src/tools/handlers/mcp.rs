@@ -270,7 +270,7 @@ impl McpHandler {
         let reason = if owned_wait {
             let args: Value = serde_json::from_str(&payload)
                 .map_err(|error| FunctionCallError::RespondToModel(error.to_string()))?;
-            Some(super::tui_wait::reason(&args)?)
+            Some(super::thread_wait::reason(&args)?)
         } else {
             None
         };
@@ -316,7 +316,7 @@ impl McpHandler {
                 self.definition.tool_info.callable_namespace,
                 self.definition.tool_info.callable_name
             );
-            match super::tui_wait::observe(
+            match super::thread_wait::observe(
                 result,
                 step_context.preempt.as_ref(),
                 &observation_cancel,
@@ -345,7 +345,7 @@ impl McpHandler {
                 None if !cancellation_token.is_cancelled() => {
                     Ok(codex_protocol::mcp::CallToolResult {
                         content: vec![
-                            serde_json::json!({"type": "text", "text": super::tui_wait::interrupted(reason, &wait_tool).to_string()}),
+                            serde_json::json!({"type": "text", "text": super::thread_wait::interrupted(reason, &wait_tool).to_string()}),
                         ],
                         structured_content: None,
                         is_error: Some(false),

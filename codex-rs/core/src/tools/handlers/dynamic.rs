@@ -20,6 +20,7 @@ use codex_protocol::items::DynamicToolCallItem;
 use codex_protocol::items::DynamicToolCallStatus;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::FunctionCallOutputBody;
+use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::ResponsesApiNamespace;
@@ -35,6 +36,10 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
+
+fn is_desktop_wait(tool: &ToolName) -> bool {
+    tool.namespace.as_deref() == Some("codex_app") && tool.name == "wait_threads"
+}
 
 pub struct DynamicToolHandler {
     tool_name: ToolName,
@@ -63,6 +68,9 @@ impl DynamicToolHandler {
             tool.name.clone(),
         );
         let mut output_tool = dynamic_tool_to_responses_api_tool(tool).ok()?;
+        if is_desktop_wait(&tool_name) {
+            codex_tools::require_wait_reason(&mut output_tool.parameters);
+        }
         // Exposure controls deferral; tool search restores this marker for deferred results.
         output_tool.defer_loading = None;
         let spec = match namespace {
@@ -145,12 +153,23 @@ impl DynamicToolHandler {
             }
         };
 
-        let args: Value = parse_arguments(&arguments)?;
-        let reason = (self.tool_name.namespace.as_deref() == Some("codex_tui")
-            && self.tool_name.name == "wait_threads")
-            .then(|| super::tui_wait::reason(&args))
-            .transpose()?;
-        let observation_cancel = if reason.is_some() {
+        let mut args: Value = parse_arguments(&arguments)?;
+        let desktop_wait = is_desktop_wait(&self.tool_name);
+        let wait = if desktop_wait {
+            let reason = super::thread_wait::reason(&args)?;
+            // Desktop rejects unknown arguments. Keep the reason local to this observation.
+            if let Some(fields) = args.as_object_mut() {
+                fields.remove("reason");
+            }
+            Some(("codex_app.wait_threads", reason))
+        } else if self.tool_name.namespace.as_deref() == Some("codex_tui")
+            && self.tool_name.name == "wait_threads"
+        {
+            Some(("codex_tui.wait_threads", super::thread_wait::reason(&args)?))
+        } else {
+            None
+        };
+        let observation_cancel = if wait.is_some() {
             cancellation_token.child_token()
         } else {
             cancellation_token.clone()
@@ -163,18 +182,24 @@ impl DynamicToolHandler {
             args,
             observation_cancel.clone(),
         );
-        let output = if let Some(reason) = &reason {
-            match super::tui_wait::observe(
+        let output = if let Some((wait_tool, reason)) = wait {
+            match super::thread_wait::observe(
                 response,
                 step_context.preempt.as_ref(),
                 &observation_cancel,
             )
             .await
             {
+                Some(Some(mut output)) if desktop_wait && output.success_for_logging() => {
+                    output.add_wait_reminder(
+                        reason.reminder(wait_tool, codex_tools::WaitReminder::Returned),
+                    );
+                    Some(output)
+                }
                 Some(response) => response,
                 None if !cancellation_token.is_cancelled() => {
                     return Ok(boxed_tool_output(FunctionToolOutput::from_text(
-                        super::tui_wait::interrupted(reason, "codex_tui.wait_threads").to_string(),
+                        super::thread_wait::interrupted(&reason, wait_tool).to_string(),
                         /*success*/ Some(true),
                     )));
                 }
@@ -200,6 +225,28 @@ enum DynamicToolOutput {
 }
 
 impl DynamicToolOutput {
+    // Decorate only the model-facing reply, not the completed client item.
+    fn add_wait_reminder(&mut self, reminder: String) {
+        match self {
+            Self::ContentItems(output) => {
+                if let [FunctionCallOutputContentItem::InputText { text }] =
+                    output.body.as_mut_slice()
+                    && let Ok(Value::Object(mut fields)) = serde_json::from_str(text)
+                {
+                    fields.entry("message").or_insert(Value::String(reminder));
+                    *text = Value::Object(fields).to_string();
+                }
+            }
+            Self::StructuredContent(result) => {
+                if let Some(Value::Object(fields)) = result.get_mut("structuredContent") {
+                    fields.entry("message").or_insert(Value::String(reminder));
+                    result["content"][0]["text"] =
+                        Value::String(result["structuredContent"].to_string());
+                }
+            }
+        }
+    }
+
     fn from_response(
         response: DynamicToolCallResult,
     ) -> (Self, Vec<DynamicToolCallOutputContentItem>) {
