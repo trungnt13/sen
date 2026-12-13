@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt::Write;
 
 use crate::JsonSchema;
@@ -14,6 +15,7 @@ pub enum WaitReminder {
 
 impl WaitReason {
     pub const MAX_CHARS: usize = 500;
+    pub const THREAD_CONTEXT_BYTES: usize = 512 - "…".len();
 
     pub fn new(reason: &str) -> Result<Self, String> {
         let reason = reason.trim();
@@ -23,6 +25,24 @@ impl WaitReason {
             );
         }
         Ok(Self(reason.to_string()))
+    }
+
+    // Bound the variable part of Desktop guidance without loading a tokenizer.
+    // Charge the JSON representation, not the unescaped UTF-8 length.
+    pub fn thread_context(&self, remaining: &mut usize) -> Cow<'_, Self> {
+        for (index, ch) in self.0.char_indices() {
+            let cost = match ch {
+                '"' | '\\' => 2,
+                '\0'..='\x1f' => 6,
+                _ => ch.len_utf8(),
+            };
+            if cost > *remaining {
+                *remaining = 0;
+                return Cow::Owned(Self(format!("{}…", &self.0[..index])));
+            }
+            *remaining -= cost;
+        }
+        Cow::Borrowed(self)
     }
 
     pub fn quoted(&self) -> Option<serde_json::Value> {

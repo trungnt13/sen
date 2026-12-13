@@ -227,10 +227,16 @@ impl CodeModeWaitHandler {
                 let reminder = match &wait_response {
                     codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => yielded
                         .and_then(|cell| {
-                            ThreadWaits::reminder(&cell.waits, response, Some(&reason))
+                            ThreadWaits::reminder(
+                                &cell.waits,
+                                response,
+                                step_context.preempt.as_ref(),
+                                Some(&reason),
+                            )
                         }),
                     _ => None,
                 };
+                let ordinary_wait = reminder.is_none() && !args.terminate && completed_or_yielded;
                 let mut output = handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),
@@ -238,10 +244,9 @@ impl CodeModeWaitHandler {
                     code_mode.output_truncation(),
                     wall_time,
                     &exec.turn,
+                    reminder,
                 );
-                if let Some(message) = reminder {
-                    output.append_wait_reminder(message);
-                } else if !args.terminate && completed_or_yielded && output.success_for_logging() {
+                if ordinary_wait && output.success_for_logging() {
                     output.append_wait_reminder(
                         reason.reminder(WAIT_TOOL_NAME, codex_tools::WaitReminder::Returned),
                     );

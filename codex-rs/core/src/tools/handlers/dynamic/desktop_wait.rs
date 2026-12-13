@@ -2,8 +2,6 @@ use super::DynamicToolOutput;
 use crate::tools::context::ToolOutput;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem::InputText;
-use codex_tools::WaitReason;
-use codex_tools::WaitReminder;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -46,72 +44,40 @@ struct Turn {
 }
 
 impl DynamicToolOutput {
-    // Skip messages and tool output in nested calls. Only direct text replies
-    // need a mutable JSON object to carry the reminder.
-    pub(super) fn desktop_wait(
-        &mut self,
-        targets: &[Target],
-        direct: Option<&WaitReason>,
-    ) -> Vec<ThreadId> {
-        if !self.success_for_logging() {
+    pub(super) fn pending_threads(&self, targets: &[Target]) -> Vec<ThreadId> {
+        if targets.is_empty() || !self.success_for_logging() {
             return Vec::new();
         }
-        let mut parsed: Value;
-        let value = match self {
-            Self::ContentItems(output) => {
-                let [InputText { text }] = output.body.as_slice() else {
-                    return Vec::new();
-                };
-                if direct.is_none() {
-                    return pending(targets, serde_json::from_str(text).ok());
-                }
-                parsed = serde_json::from_str(text).unwrap_or_default();
-                &mut parsed
+        let reply = match self {
+            Self::ContentItems(output) => match output.body.as_slice() {
+                [InputText { text }] => serde_json::from_str::<Reply>(text).ok(),
+                _ => None,
+            },
+            Self::StructuredContent(result) => {
+                Reply::deserialize(&result["structuredContent"]).ok()
             }
-            Self::StructuredContent(result) => &mut result["structuredContent"],
         };
-        let ids = pending(targets, Reply::deserialize(&*value).ok());
-        if let Some(reason) = direct
-            && let Some(fields) = value.as_object_mut()
-        {
-            let mut message = reason.reminder("codex_app.wait_threads", WaitReminder::Returned);
-            if !ids.is_empty() {
-                let ids = json!(ids);
-                message.push_str(&format!("\nPending thread IDs at last poll: {ids}"));
-            }
-            fields.entry("message").or_insert(Value::String(message));
-            let text = value.to_string();
-            match self {
-                Self::ContentItems(output) => output.body[0] = InputText { text },
-                Self::StructuredContent(result) => {
-                    result["content"][0]["text"] = Value::String(text)
-                }
+        let Some(reply) = reply.filter(|r| !r.interrupted) else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for target in targets {
+            let id = target.thread_id;
+            let mut matches = reply.polls.iter().filter(|p| {
+                p.thread.id == id
+                    && (target.host_id.is_none() || target.host_id == p.thread.host_id)
+            });
+            if let Some(poll) = matches.next()
+                && matches.next().is_none()
+                && poll.thread.status["type"] == "active"
+                && poll.thread.status["activeFlags"] == json!([])
+                && let Some(turn) = &poll.latest_turn
+                && turn.status == "inProgress"
+                && !reply.errors.iter().any(|e| e.thread_id == id)
+            {
+                ids.push(id);
             }
         }
         ids
     }
-}
-
-fn pending(targets: &[Target], reply: Option<Reply>) -> Vec<ThreadId> {
-    let Some(reply) = reply.filter(|r| !r.interrupted) else {
-        return Vec::new();
-    };
-    let mut ids = Vec::new();
-    for target in targets {
-        let id = target.thread_id;
-        let mut matches = reply.polls.iter().filter(|p| {
-            p.thread.id == id && (target.host_id.is_none() || target.host_id == p.thread.host_id)
-        });
-        if let Some(poll) = matches.next()
-            && matches.next().is_none()
-            && poll.thread.status["type"] == "active"
-            && poll.thread.status["activeFlags"] == json!([])
-            && let Some(turn) = &poll.latest_turn
-            && turn.status == "inProgress"
-            && !reply.errors.iter().any(|e| e.thread_id == id)
-        {
-            ids.push(id);
-        }
-    }
-    ids
 }

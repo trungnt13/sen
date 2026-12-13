@@ -13,6 +13,7 @@ use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::WaitReason;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolOutput;
@@ -22,29 +23,34 @@ use crate::tools::context::ToolPayload;
 pub(crate) struct ThreadWaits {
     // Each live call holds its reason until it returns. None groups overflow.
     reasons: Vec<Arc<Option<WaitReason>>>,
-    pub(crate) interrupted: bool,
+    interrupt: Option<CancellationToken>,
     pub(crate) pending: Vec<ThreadId>,
 }
 
 impl ThreadWaits {
-    pub(crate) fn start(&mut self, reason: &WaitReason) -> Arc<Option<WaitReason>> {
+    pub(crate) fn start(
+        &mut self,
+        reason: &WaitReason,
+    ) -> (Arc<Option<WaitReason>>, CancellationToken) {
+        let signal = self.interrupt.get_or_insert_default().clone();
         for entry in &self.reasons {
             if matches!(entry.as_ref(), Some(r) if r == reason) {
-                return Arc::clone(entry);
+                return (Arc::clone(entry), signal);
             }
         }
         let full = self.reasons.len() >= 8;
         if full && let Some(overflow) = self.reasons.iter().find(|r| r.is_none()) {
-            return Arc::clone(overflow);
+            return (Arc::clone(overflow), signal);
         }
         let entry = Arc::new((!full).then(|| reason.clone()));
         self.reasons.push(Arc::clone(&entry));
-        entry
+        (entry, signal)
     }
 
     pub(super) fn reminder(
         waits: &Mutex<Self>,
         response: &RuntimeResponse,
+        preempt: Option<&CancellationToken>,
         outer: Option<&WaitReason>,
     ) -> Option<String> {
         let yielded = matches!(response, RuntimeResponse::Yielded { .. });
@@ -52,7 +58,17 @@ impl ThreadWaits {
         if waits.reasons.is_empty() || matches!(response, RuntimeResponse::Terminated { .. }) {
             return None;
         }
-        let interrupted = std::mem::take(&mut waits.interrupted);
+        // Each observer can interrupt the outstanding calls once. Later calls
+        // in this same cell must not inherit the cancelled signal.
+        let interrupted = yielded
+            && preempt.is_some_and(CancellationToken::is_cancelled)
+            && waits
+                .reasons
+                .iter()
+                .any(|entry| Arc::strong_count(entry) > 1);
+        if interrupted && let Some(signal) = waits.interrupt.take() {
+            signal.cancel();
+        }
         let pending = std::mem::take(&mut waits.pending);
         let start = if interrupted {
             "New input interrupted codex_app.wait_threads. Check whether it changes the task. A status question alone does not cancel it."
@@ -65,8 +81,11 @@ impl ThreadWaits {
             " Verify each target. If work should continue and remains pending, give a commentary update and call codex_app.wait_threads again with current arguments. Do not infer pending status from poll counts or earlier replies. Unreported targets are unknown."
         };
         let mut message = format!("{start}{next}");
+        let mut bytes = WaitReason::THREAD_CONTEXT_BYTES;
         if let Some(reason) = outer {
-            reason.append_context(&mut message, "\nwait reason (quoted)");
+            reason
+                .thread_context(&mut bytes)
+                .append_context(&mut message, "\nwait reason (quoted)");
         }
         if !pending.is_empty() {
             let ids = json!(pending);
@@ -80,9 +99,12 @@ impl ThreadWaits {
         for entry in &waits.reasons {
             match entry.as_ref() {
                 Some(reason) if Some(reason) == outer => (),
-                Some(reason) if let Some(left) = remaining.checked_sub(reason.len_chars()) => {
+                Some(reason)
+                    if bytes > 0
+                        && let Some(left) = remaining.checked_sub(reason.len_chars()) =>
+                {
                     remaining = left;
-                    reasons.extend(reason.quoted());
+                    reasons.extend(reason.thread_context(&mut bytes).quoted());
                 }
                 _ => omitted = true,
             }
@@ -135,6 +157,10 @@ impl CodeModeToolOutput {
 }
 
 impl ToolOutput for CodeModeToolOutput {
+    fn fallback_token_limit_override(&self) -> Option<usize> {
+        self.output.fallback_token_limit_override()
+    }
+
     fn output_budget_applied(&self) -> bool {
         true
     }

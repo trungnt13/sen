@@ -162,6 +162,9 @@ impl WriteStdinHandler {
             {
                 WaitReminder::Interrupted
             } else {
+                if response.is_quiet_wait() {
+                    turn.record_system1_quiet_wait(&invocation.source);
+                }
                 WaitReminder::Returned
             };
             response.wait_reminder = Some(reason.reminder("write_stdin", outcome));

@@ -302,9 +302,13 @@ fn handle_runtime_response(
     output_truncation: CodeModeOutputTruncation,
     wall_time: Duration,
     turn: &TurnContext,
+    reminder: Option<String>,
 ) -> CodeModeToolOutput {
     if matches!(response, RuntimeResponse::Terminated { .. }) {
         turn.reset_system1_stability();
+    } else if matches!(&response, RuntimeResponse::Yielded { content_items, .. } if content_items.is_empty())
+    {
+        turn.record_system1_quiet_wait(&ToolCallSource::Direct);
     }
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);
@@ -332,12 +336,11 @@ fn handle_runtime_response(
         }
         content_items = truncate_code_mode_result(content_items, max_output_tokens);
     }
-    CodeModeToolOutput::new(
-        FunctionToolOutput::from_content(content_items, Some(success)),
-        script_status,
-        wall_time,
-        host_duration,
-    )
+    let mut output = FunctionToolOutput::from_content(content_items, Some(success));
+    if let Some(message) = reminder {
+        output.append_wait_reminder(message, model_info.truncation_policy.into());
+    }
+    CodeModeToolOutput::new(output, script_status, wall_time, host_duration)
 }
 
 // Leave 30 seconds for bridge admission and result delivery.
