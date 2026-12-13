@@ -368,6 +368,37 @@ Use configured `rubric_instructions` verbatim instead of the built-in rubric. In
 - Send only allowed main choices with selection guidance capped at 4096 UTF-8 bytes each, not catalog effort descriptions. Keep the synthetic low/medium warmup pair.
 - Reassess the whole next response against the task baseline. Use model capabilities for the task, not a fixed adjustment by name. Enforce allowed choices and runtime limits in code. Keep classifier instructions and results outside the main conversation.
 
+**Per-model policy.** Optional `[system1.models."<id>"]` entries match the exact canonical
+executing model ID, not an alias or the Decisions connection model. Omitted fields and
+unmatched IDs use the global settings. Keys must be nonempty without whitespace or control
+characters; they need not be present in the current catalog. Validate each model range
+after global fallback. Rubrics use the same nonblank and 4096-byte limits as the global rubric.
+
+```toml
+[system1]
+min_effort = "medium"
+max_effort = "xhigh"
+
+[system1.models."gpt-6.3-astra"]
+min_effort = "low"
+rubric_instructions = "Choose the lowest offered effort sufficient for the next response."
+
+[system1.models."gpt-6.2-sol"]
+min_effort = "medium"
+
+[system1.models."gpt-6.1-terra"]
+min_effort = "high"
+```
+
+An explicit role bound replaces the global fallback on that side and intersects any explicit
+model bound. A reviewer floor of `"medium"` keeps Astra at medium or above and Terra at high
+or above. A role rubric wins over a model rubric, which wins over the global or built-in
+rubric. An empty intersection or a single supported choice skips adaptation; no configured
+or fallback effort is clamped. Choice descriptions and the synthetic warmup payload stay
+separate. Look up policy again for the executing model on each eligible step. Reload the map
+for future turns against their retained global and role settings; active turns, connection,
+and cadence are unchanged.
+
 **Evidence.** Collect genuine user, assistant, and tool evidence, newest first. Exclude injected user instructions, compaction output, and encrypted reasoning. Give the first evidence slot to this turn’s latest recorded user message, within the text budget. Keep a distinct original task separate and before recent tool output. Do not repeat either as a user history row. Do not label inter-agent assignments as user corrections or borrow another turn’s prompt.
 
 Keep both ends of long prompts and results, with a truncation marker inside the byte budget. Share space with older evidence without shortening a tool result that fits alongside it. Use only a supplied tool name or the immediately preceding matching call. Never include call arguments. Report explicit tool success only as an invocation flag, not as the process exit status or task completion.

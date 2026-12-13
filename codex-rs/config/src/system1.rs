@@ -50,6 +50,14 @@ pub struct System1Profile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct System1ModelPolicy {
+    pub min_effort: Option<ReasoningEffort>,
+    pub max_effort: Option<ReasoningEffort>,
+    pub rubric_instructions: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct System1Config {
     pub enabled: bool,
@@ -62,6 +70,8 @@ pub struct System1Config {
     pub decision_every_n_steps: System1StepCadence,
     pub profile: Option<String>,
     pub profiles: BTreeMap<String, System1Profile>,
+    /// Per-field overrides keyed by exact canonical executing model ID.
+    pub models: BTreeMap<String, System1ModelPolicy>,
     pub min_effort: ReasoningEffort,
     pub max_effort: ReasoningEffort,
     #[schemars(range(min = 1, max = 5000))]
@@ -85,6 +95,7 @@ impl Default for System1Config {
             decision_every_n_steps: System1StepCadence::Adaptive(AdaptiveCadence::Adaptive),
             profile: None,
             profiles: BTreeMap::new(),
+            models: BTreeMap::new(),
             min_effort: ReasoningEffort::Low,
             max_effort: ReasoningEffort::Max,
             decision_timeout_ms: 200,
@@ -133,6 +144,13 @@ impl System1Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_model_defaults((&self.min_effort, &self.max_effort))
+    }
+
+    pub fn validate_with_model_defaults(
+        &self,
+        (default_min, default_max): (&ReasoningEffort, &ReasoningEffort),
+    ) -> Result<(), String> {
         let zero_steps = self.decision_every_n_steps == System1StepCadence::Fixed(0);
         if self.decision_every_n_turns == 0 || zero_steps {
             return Err("system1 decision_every_n_turns and decision_every_n_steps must be positive integers".to_string());
@@ -157,6 +175,28 @@ impl System1Config {
         };
         if min > max {
             return Err("system1.min_effort must not exceed max_effort".to_string());
+        }
+        for (id, policy) in &self.models {
+            if id.is_empty() || id.contains(|ch: char| ch.is_whitespace() || ch.is_control()) {
+                return Err("system1.models keys must be nonempty model IDs without whitespace or control characters".to_string());
+            }
+            let rank = |effort| ordinary_efforts.iter().position(|level| level == effort);
+            let min = rank(policy.min_effort.as_ref().unwrap_or(default_min));
+            let max = rank(policy.max_effort.as_ref().unwrap_or(default_max));
+            if !matches!((min, max), (Some(min), Some(max)) if min <= max) {
+                return Err(format!(
+                    "system1.models[{id:?}] requires an ordered range of ordinary efforts"
+                ));
+            }
+            if policy
+                .rubric_instructions
+                .as_ref()
+                .is_some_and(|rubric| rubric.trim().is_empty() || rubric.len() > 4096)
+            {
+                return Err(format!(
+                    "system1.models[{id:?}].rubric_instructions must be nonblank and at most 4096 UTF-8 bytes"
+                ));
+            }
         }
         if self.enabled || self.profile.is_some() {
             self.selected_profile()?;

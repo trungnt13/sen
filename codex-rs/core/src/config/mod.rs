@@ -1181,7 +1181,7 @@ pub struct Config {
     /// Retains role restrictions across live-toggle inheritance and child reloads.
     pub(crate) role_system1_disabled: bool,
     /// Restores inherited bounds before a new child applies its own role.
-    pub(crate) role_system1_base_bounds: Option<(ReasoningEffort, ReasoningEffort)>,
+    pub(crate) role_system1_base_bounds: Option<(Option<ReasoningEffort>, Option<ReasoningEffort>)>,
     /// Saves the pre-role rubric, including its absence, for child configuration.
     pub(crate) role_system1_base_rubric: Option<Option<String>>,
     /// Runtime-only revision seed when an evicted child session is reloaded.
@@ -2364,8 +2364,14 @@ impl Config {
     ) -> std::io::Result<Self> {
         let config_layer_stack =
             Self::layer_stack_preserving_session(session_layers, refreshed_layers)?;
-        let cfg = config_toml_from_layers(&config_layer_stack).await?;
-        Self::load_config_with_layer_stack(
+        let mut cfg = config_toml_from_layers(&config_layer_stack).await?;
+        // Retained layers may project role bounds over the global bounds. The
+        // live refresh validates model policies against the owning config instead.
+        let models = cfg
+            .system1
+            .as_mut()
+            .map(|settings| std::mem::take(&mut settings.models));
+        let mut config = Self::load_config_with_layer_stack(
             LOCAL_FS.as_ref(),
             cfg,
             ConfigOverrides {
@@ -2375,7 +2381,9 @@ impl Config {
             codex_home,
             config_layer_stack,
         )
-        .await
+        .await?;
+        config.system1.models = models.unwrap_or_default();
+        Ok(config)
     }
 
     fn layer_stack_preserving_session(

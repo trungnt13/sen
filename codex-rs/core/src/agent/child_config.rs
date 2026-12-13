@@ -276,6 +276,8 @@ fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
             .without_last_session_section_key("system1", "rubric_instructions");
     }
     if let Some((min, max)) = config.role_system1_base_bounds.take() {
+        let min = min.unwrap_or_else(|| config.system1.min_effort.clone());
+        let max = max.unwrap_or_else(|| config.system1.max_effort.clone());
         let reset = toml::Value::try_from(serde_json::json!({
             "system1": { "min_effort": min, "max_effort": max }
         }))
