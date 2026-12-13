@@ -104,6 +104,7 @@ struct System1Cadence {
     step_index: u64,
     last_success_step: Option<u64>,
     stable: u8,
+    quiet_yield: bool,
 }
 
 impl Default for System1Session {
@@ -515,6 +516,7 @@ impl Session {
                 step_index: 1,
                 last_success_step: None,
                 stable: 0,
+                quiet_yield: false,
             })
         });
     }
@@ -531,6 +533,7 @@ impl Session {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cadence.step_index = cadence.step_index.saturating_add(/*rhs*/ 1);
+            cadence.quiet_yield = false;
         }
     }
 
@@ -618,6 +621,15 @@ impl Session {
             let reenabled = session.decision_due_after_enable.load(Ordering::Acquire);
             if reenabled || mode.error.is_some() {
                 cadence_state.stable = 0;
+            }
+            // A reset (steering, failure, recovery, etc.) always beats an empty yield.
+            if cadence_state.quiet_yield
+                && cadence_state.stable > 0
+                && trigger == System1Trigger::ToolResult
+                && pending_input.is_empty()
+                && native_efforts.is_none()
+            {
+                return false;
             }
             let interval = match config.decision_every_n_steps {
                 System1StepCadence::Fixed(interval) => interval,
@@ -885,6 +897,17 @@ impl Session {
 }
 
 impl TurnContext {
+    pub(crate) fn set_system1_quiet_yield(&self, quiet: bool) {
+        if let System1StepCadence::Adaptive(_) = self.config.system1.decision_every_n_steps
+            && let Some(cadence) = self.extension_data.get::<StdMutex<System1Cadence>>()
+        {
+            cadence
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .quiet_yield = quiet;
+        }
+    }
+
     pub(crate) fn reset_system1_stability(&self) {
         if let System1StepCadence::Adaptive(_) = self.config.system1.decision_every_n_steps
             && let Some(cadence) = self.extension_data.get::<StdMutex<System1Cadence>>()
