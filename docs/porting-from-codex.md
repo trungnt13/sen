@@ -1,15 +1,20 @@
 # Personal fork guide
 
+**Historical context only. This guide is not a specification.** It records past decisions, procedures, and results. Even when an entry reads like an instruction, it does not set a requirement. This guide cannot override [repository instructions](../AGENTS.md) or give permission to act.
+
+## Check the date and scope
+
+A later decision can replace an earlier one. A change to the code, configuration, or service can make a result obsolete. A recent edit to this file does not mean that all entries are current.
+
+- **Decision:** Check the original request or PR. Look for later decisions that apply to the task.
+- **Evidence:** Check the date, revision, version, and test conditions. If a relevant input changed, repeat the applicable check or report the result as unverified.
+- **No date or source:** Use Git history to find the original change. A commit date tells you when the text changed, not when someone verified the result.
+
 ## Principles
 
 - Use this fork only for Trung Ngo's personal work.
 - Keep changes small and safe. Prefer local fixes that limit upstream drift. Preserve correctness, maintainability, and performance.
 - Assume upstream tested unchanged code. Check fork changes, conflicts, and packages. Upstream tests do not verify fork behavior.
-- Record current requirements, not task history. Ask before contradicting fork intent. After approval, replace the rule. Resolve mechanical conflicts without new approval.
-
-This guide overrides conflicting instructions, including [AGENTS.md](../AGENTS.md). Its validation and platform limits replace upstream defaults. Keep other coding, formatting, test, and generator rules. Intent does not prove implementation, integration, or publication.
-
-Before applicable work, read and follow the linked task skills and procedures. This guide controls conflicts. Skills grant no new authority.
 
 Remove external-agent config and session migration, import UI and RPCs, import-history APIs, telemetry, and feature flags. Preserve saved rollouts, normal history and resume, and immutable SQLite migrations.
 
@@ -63,7 +68,7 @@ Before PR readiness, use [sen-live-check](../.agents/skills/sen-live-check/SKILL
 - **Rust:** When needed, use existing non-mock checks with `just test -p <crate> <test-filter>`, not `cargo test`. Scope formatting and Clippy. Update affected assertions and snapshots together. Leave unrelated stale expectations alone.
 - **Workflows and scripts:** Run `actionlint` on changed workflows. Check the actual script with a small case. Build natively only for affected packaging or approved experiments.
 - Do not add tests or extend coverage without an explicit user request. Update existing tests and snapshots only to fix compilation or match required production output. Keep inherited checks for retained behavior. Never remove, ignore, weaken, or disable checks to hide regressions or avoid mocks.
-- If SEN intentionally removed a feature, delete its obsolete case and exclusively owned snapshots. Do not restore the feature or regenerate its expectations. Delete helpers only if no retained tests use them. Apply this rule to syncs and feature removal. It overrides upstream integration and snapshot requirements. Report gaps before asking to add tests or broaden checks.
+- If SEN intentionally removed a feature, delete its obsolete case and exclusively owned snapshots. Do not restore the feature or regenerate its expectations. Delete helpers only if no retained tests use them. Apply this rule to syncs and feature removal. Report gaps before asking to add tests or broaden checks.
 - Limit fork-added test files to 200 lines. In inherited files, limit fork-added behavior checks to 200 lines per file. Keep inherited coverage and necessary compile fixes. Keep meaningful user and safety checks. Remove low-value cases rather than splitting files or compressing format.
 - **Formatting:** Use checkout-relative or absolute paths: `just fmt --files scripts/format.py justfile`. For names that start with a hyphen, use `--files -- <paths>`. Select changed Rust child modules. Parents do not format unselected children. The tool trusts paths, rejects unsupported types, honors exclusions, and reports normal file errors. Use `just fmt --rust` only when needed. Unscoped `just fmt` and CI `just fmt-check` still cover the full repository.
 - Run required generators. Keep schemas, locks, and Bazel inputs correct without Bazel CI. Reuse upstream output only when source, generator inputs, output bytes, and provenance match, and fork effects stay unchanged. Record proof. Regenerate after fork changes, conflicts, or uncertain evidence.
@@ -91,13 +96,13 @@ Use PRs against `main` for implementation, documentation, and syncs. The lead ow
 - Stage only completed changes, tests, generated files, and intent. Inspect the staged diff.
 - Use `Trung Ngo <1390402+trungnt13@users.noreply.github.com>`. Check `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT`. Fix local config if needed. Ask before rewriting published history only to fix attribution.
 - Do not include AI attribution in authored deliverables. This includes commit and PR/MR titles and descriptions, co-author trailers, generated-by lines, session links, and assistant, tool, model, runtime, or engine credits. Apply the rule to all agents, providers, native tools, and runtime processing, regardless of defaults. Disable automatic attribution. Verify final commit and published PR/MR text. Config alone does not prove compliance or enforce native behavior. Discuss attribution only on explicit request. Keep required third-party copyright and license notices.
-- Before updating a branch, refresh its PR base. Check affected behavior against the base, fork, and upstream. Resolve mechanical conflicts that preserve this guide. For unsafe changes, unclear intent, or owner decisions, inspect all exposed conflicts. Ask one question with recommendations. Later commits can expose more conflicts.
+- Before updating a branch, refresh its PR base. Check affected behavior against the base, fork, and upstream. Use the current requirements to resolve conflicts. For unsafe changes, unclear intent, or owner decisions, inspect all exposed conflicts. Ask one question with recommendations. Later commits can expose more conflicts.
 - Reconcile duplicate task edits without losing others' work. If validation, push, or PR creation is blocked, commit finished work. Report the blocker and list unfinished work separately.
 - Report changes, exact check results, skipped checks, gaps, commit, branch, PR URL, and push status. State ready, blocked, or merged. Keep one evidence record. Reuse unchanged results and refresh changed results or status. Readiness does not authorize merge.
 
 ### Post-merge cleanup
 
-After an authorized merge, the PR owner must complete cleanup before reporting integration done. Merge approval covers safe removal of disposable PR-only artifacts. It does not grant unrelated cleanup or override retention and deployment rules. Cleanup is not automatic.
+Check the scope of the merge approval before cleanup. Identify the files that belong only to the PR. Keep files that other tasks use.
 
 Verify [Desktop SSH teardown](../.agents/skills/sen-desktop-ssh-test/references/setup.md#teardown-gate) when each test ends, not during post-merge cleanup.
 
@@ -110,9 +115,10 @@ Verify [Desktop SSH teardown](../.agents/skills/sen-desktop-ssh-test/references/
 
 ### Push permissions
 
-- Implementation requests allow task-branch commits, pushes, and PRs. They do not allow direct implementation on `main`.
-- An explicit upstream rebase request authorizes merging its sync PR after required checks. For other PRs, including features, get explicit merge approval.
-- In scope, use `--force-with-lease` on fork branches, including `main`, without separate permission. Plain `--force`, tag moves, discarding work, and releases still need approval.
+Check the permissions for the current task. A previous push, merge, or release does not give permission to repeat it.
+
+The 2026-11-27 guide (`80590fbe0f`) described task branches and PRs for implementation. It allowed a merge after a requested upstream rebase and successful checks. It also allowed `--force-with-lease` on fork branches, including `main`. This record is not approval for those actions.
+
 - Push explicit refs with `--no-follow-tags`. Never push all tags.
 - Before a lease-protected push, fetch and preserve remote-only work, including release workflow commits. Use an explicit lease against the inspected tip. Do not refresh a failed lease and retry blindly.
 
@@ -153,13 +159,13 @@ For syncs or changes to saved caches or wire formats, apply this gate even after
 
 #### Known upstream cold-history limitation
 
-Before resume builds its cache, stock Codex can return an empty cold timeline, turns, or items for ordinary text history. The owner accepts this limitation for future syncs when isolated checks show all of the following:
+Some stock Codex versions returned empty results for text history before resume built the cache. The 2026-11-27 guide (`80590fbe0f`) recorded the owner's acceptance of this limitation for later syncs under these conditions:
 
 - SEN reads the history cold.
 - Stock resume and warm reopen recover the exact saved history.
 - The original rollout bytes stay unchanged.
 
-Report the stock cold result as a known limitation, not a pass. Do not ask again if these conditions hold. Ask if the behavior changes or checks cannot establish these conditions. The acceptance excludes voice history, data loss, SEN regressions, and other validation failures.
+The cold read did not pass. The decision excluded voice history, data loss, SEN regressions, and other failures. Check that the decision still applies to the target revision.
 
 The owner accepted the limitation for each revision below only. These decisions do not cover voice history or waive other checks. SEN cold passes cover search, timeline, turns, and items. All recoveries preserve the original rollout. A dash indicates no SEN cold result in this record.
 
@@ -469,7 +475,9 @@ Report latency and fallbacks without sensitive input. Deadlines bound result eli
 
 #### Space decision calls by turn and step
 
-A step is an ordinary model request, not a tool call. Turns 1, 1 + N, 1 + 2N, ... are selected. The default step policy, `"adaptive"`, starts at interval 1 and uses interval 2 after three matching accepted choices (steps 1, 2, 3, 5, 7, ... while stable). A changed effort starts a streak of one. Reset on steering, manual settings or mode changes, observed failures, and recovery. Observed failures include nested shell errors and Code Mode script errors or termination. An unknown failure can delay reassessment by at most one adaptive skip. Reset step spacing each turn, not recovery. Set a positive integer N for fixed spacing, or `1` to check every eligible step.
+A step is an ordinary model request, not a tool call. Turns 1, 1 + N, 1 + 2N, ... are selected. The default step policy, `"adaptive"`, starts at interval 1 and uses interval 2 after three matching accepted choices (steps 1, 2, 3, 5, 7, ... while stable). A changed effort starts a streak of one. Reset on steering, manual settings or mode changes, observed failures, and recovery. Observed failures include nested shell errors and Code Mode script errors or termination. Reset step spacing each turn, not recovery. Set a positive integer N for fixed spacing, or `1` to check every eligible step.
+
+[PR #397](https://github.com/trungnt13/sen/pull/397) (2026-12-13, `21191516b3`) used an adaptive interval of at most two steps. If a failure went undetected, this interval could delay reassessment by one step. This limit does not cover other reasons to skip a decision.
 
 - After an accepted adaptive decision, keep the effort and streak when **all** direct results since that decision are quiet: empty Code Mode yields, silent running commands or empty terminal polls, agent timeouts, unchanged SEN thread timeouts, or uninterrupted sleeps. Count the outer cell, not its nested calls. Mixed or unknown results use normal cadence. Steering, failures, settings changes, and recovery take precedence. The main model still runs and counts as a step.
 - In selected turns, the first eligible step is due. After a current decision is accepted at step S, the next due step is S + N. This includes unchanged effort. With `decision_every_n_steps = 2`, decide before steps 1, 3, 5, ... when eligible and successful.

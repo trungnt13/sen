@@ -1,6 +1,6 @@
 # Build procedure
 
-Read the [fork guide](../../../../docs/porting-from-codex.md#build-the-binary-first) for governing requirements.
+Check the [local Cargo wrapper](../../../../scripts/local-cargo.py) and the [build profiles](../../../../codex-rs/Cargo.toml) in the target revision.
 
 - Local `just` recipes default to main's `codex-rs/target`. Preserve explicit `CARGO_TARGET_DIR` and Cargo target-directory options.
 - Keep native host mode, toolchain, profile, features, flags, checkout, and cache stable. Do not add `--target` merely to name the host. Timestamp, source, version, and other input changes can force rebuilds.

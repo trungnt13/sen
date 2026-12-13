@@ -1,6 +1,6 @@
 # Upstream Sync procedure
 
-Read the [fork guide](../../../../docs/porting-from-codex.md#upstream-sync) for governing requirements.
+Use the [sync history](../../../../docs/porting-from-codex.md#upstream-sync) for context only. Verify the recorded baseline against Git history.
 
 - Use the configured backend and authorized sign-in. Follow client path `models?client_version=<client version>`, authentication, account routing, and discovery settings. Never send credentials to an unverified endpoint. This read-only request is not inference.
 - Save successful raw JSON as timestamped private task-owned `models.json` outside tracked source. Validate model-list shape. Record fetch time, backend URL, client version, and returned IDs. Keep credentials/authentication headers out of evidence, logs, and commits.

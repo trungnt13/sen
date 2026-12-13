@@ -1,6 +1,10 @@
 # SEN repository instructions
 
-Read [the fork guide](docs/porting-from-codex.md) first. It is authoritative for fork intent, workflow, validation, platforms, CI, releases, and installation; it overrides conflicting upstream instructions. Keep fork-specific intent there rather than duplicating it here.
+Use the [fork guide](docs/porting-from-codex.md) for historical context only. It is not a specification. It does not set requirements, override instructions, or grant permission.
+
+- Use the current request and applicable instructions to identify the required result.
+- Check for later decisions. Verify the actual behavior at the target revision.
+- A difference from the guide is not sufficient reason to change code or report a defect. If the requirement is unclear and blocks the work, ask the user.
 
 ## Rust
 
@@ -43,15 +47,17 @@ For model-visible context:
 - Avoid frequent context changes that break caching.
 - Flag new individual items that can exceed 1K tokens as P0 for additional manual review.
 
-Preserve inherited Linux, macOS, Windows, and mixed app-server/exec-server OS compatibility unless an approved change is explicitly platform-specific. Local checks, fork CI, and release coverage follow the fork guide; they are not proof of every supported configuration. Use the `remote-tests` skill when writing tests for mixed-OS execution.
+Preserve inherited Linux, macOS, Windows, and mixed app-server/exec-server OS compatibility unless an approved change is explicitly platform-specific. Check the actual CI and release workflows. Report which configurations you verified. Use the `remote-tests` skill when writing tests for mixed-OS execution.
 
 ## Validation and tests
 
-Follow the fork guide's narrow validation rules. Use `just test -p <crate> <test-filter>`, not direct `cargo test`; do not default to whole-crate, workspace, or `--all-features` runs. Explain any coverage gap before asking to expand checks.
+Start with the smallest check that verifies the change. For documentation alone, check the text and links. Run `git diff --check`. Do not rebuild for text changes alone.
 
+- Use `just test -p <crate> <test-filter>`, not `cargo test`. Explain the coverage gap before you ask to run whole-crate, workspace, or `--all-features` checks.
+- Do not add tests or extend coverage unless the user requests it. Report missing coverage.
 - After code changes, run `just fmt` from `codex-rs`. For large Rust changes, use scoped `just fix -p <crate>`; avoid workspace-wide Clippy by default.
 - Allow Rust commands to finish; a build lock can explain a delay. Do not kill them by PID.
-- Prefer integration tests for agent changes. Features changing agent logic require integration coverage; identify the major logic changes and user-visible behaviors to cover.
+- For agent changes, prefer integration tests. Check coverage for the affected logic and user-visible behavior.
 - Reuse existing helpers. Avoid tests for static values or negative tests for removed logic.
 - Prefer `pretty_assertions::assert_eq` on whole objects rather than separate field assertions.
 - Avoid mutating process environment in tests; pass environment-derived flags or dependencies instead.
@@ -60,7 +66,7 @@ Follow the fork guide's narrow validation rules. Use `just test -p <crate> <test
 
 ### UI snapshots
 
-Changes to user-visible UI or text require corresponding `insta` coverage: update an existing snapshot or add a test when none covers the behavior.
+For changes to visible UI or text, update the affected `insta` snapshots. If no snapshot covers the change, report the gap.
 
 - Generate snapshots with the affected focused tests, not the entire TUI suite by default.
 - From the repository root, inspect pending snapshots with `cargo insta pending-snapshots --manifest-path codex-rs/tui/Cargo.toml`; read relevant `*.snap.new` files or use `cargo insta show`.
@@ -124,10 +130,10 @@ These constraints apply especially to `app-server-protocol/src/protocol/common.r
 
 ### Schemas and coverage
 
-After API shape changes, run `just write-app-server-schema`; also use `--experimental` when experimental fixtures are affected. Validate changed behavior with focused `codex-app-server-protocol` checks under the fork guide. Rely on schema generation and behavioral tests, not boilerplate tests checking individual experimental markers.
+After API shape changes, run `just write-app-server-schema`; also use `--experimental` when experimental fixtures are affected. Use focused `codex-app-server-protocol` checks to verify the change. Rely on schema generation and behavioral tests, not boilerplate tests checking individual experimental markers.
 
 ## Python and documentation
 
 Use Python 3; do not add Python 2 compatibility or `__future__` imports. Check the nearest `pyproject.toml` `requires-python` when minimum-version support matters.
 
-Do not add general product/user documentation to `docs/`. Keep fork intent in the fork guide; app-server API documentation is also permitted there.
+Do not add general product or user documentation to `docs/`. You can update the fork guide and the app-server API documentation there. Record each new decision or result with its date, source, and scope. Mark missing information as unknown.

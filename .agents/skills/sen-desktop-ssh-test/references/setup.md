@@ -32,7 +32,7 @@ Verify the new account cannot log in, including through public-key or certificat
 
 **Arm and verify fallback cleanup.** Before enabling test SSH access or staging credentials, schedule bounded cleanup on the test host. It must run even if Desktop, the test SSH session, or the chat disappears. Use separate authorized administrative access to manage it. Confirm the scheduled deadline, the specific host and test UID, and that the job can run the host steps in the [teardown gate](#teardown-gate): withdraw SSH access, stop test processes and end sessions, and clean up staged credentials. Make it safe to run more than once for this run, without affecting a later run or the normal account. If you cannot arm and verify the fallback, do not enable access or stage credentials.
 
-**Install the candidate.** Build and retain the verified binary pair under the repository fork guide. Do not use files from a shared build cache directly. Before an update, finish teardown of any previous run and verify the test backend has stopped. Retain the previous pair and evidence for rollback. Do not overwrite binaries used by a running test.
+**Install the candidate.** Use `sen-build` to build, verify, and keep the binary pair. Do not use files from a shared build cache directly. Before an update, finish teardown of any previous run and verify the test backend has stopped. Retain the previous pair and evidence for rollback. Do not overwrite binaries used by a running test.
 
 Run this block in Bash on the test host. Enter the absolute directory of the retained pair. Both files must come from the same build.
 
