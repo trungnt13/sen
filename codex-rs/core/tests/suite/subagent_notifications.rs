@@ -630,16 +630,8 @@ async fn submit_turn_with_trigger(test: &TestCodex, prompt: &str, trigger: &str)
     Ok(())
 }
 
-// Only the expected prefix changes: a leaf does not receive its parent's spawn guidance.
-fn is_spawn_guidance(item: &Value) -> bool {
-    item["role"] == "developer"
-        && item["content"].as_array().is_some_and(|parts| {
-            parts.len() == 1
-                && parts[0]["text"].as_str().is_some_and(|text| {
-                    text.starts_with("<multi_agent_guidance>")
-                        || text.starts_with("<model_catalog>")
-                })
-        })
+fn inherited_by_leaf(item: &Value) -> bool {
+    !matches!(item["content"][0]["text"].as_str(), Some(text) if item["role"] == "developer" && text.starts_with("<multi_agent_guidance>"))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -896,7 +888,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
         );
     }
     let mut child_input = descendant_requests[0].input();
-    child_input.retain(|item| !is_spawn_guidance(item));
+    child_input.retain(inherited_by_leaf);
     assert_eq!(
         strip_response_item_ids_from_json(json!(
             &descendant_requests[1].input()[..child_input.len()]
@@ -1164,7 +1156,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     assert!(child_request.body_contains_text(TURN_0_FORK_PROMPT));
     // Models encode tool declarations and provenance differently; compare inherited messages.
     let mut parent_input = parent_request.inputs_of_type("message");
-    parent_input.retain(|item| !is_spawn_guidance(item));
+    parent_input.retain(inherited_by_leaf);
     let child_input = child_request.inputs_of_type("message");
     if !reasoning_effort_updates {
         assert_eq!(

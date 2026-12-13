@@ -636,52 +636,6 @@ impl Session {
                 MultiAgentUsageHintState::new(usage_hint_text).with_namespace(v2_namespace.clone());
             world_state.add_section(usage_hint);
         }
-        if turn_context
-            .config
-            .child_spawn_depth(&turn_context.session_source)
-            .is_ok()
-        {
-            self.add_spawn_context(step_context, &mut world_state, v2_namespace)
-                .await;
-        }
-        if !crate::guardian::is_basic_session_source(&turn_context.session_source) {
-            world_state.add_section(ManagedDeveloperInstructionsState::new(
-                turn_context
-                    .config
-                    .config_layer_stack
-                    .requirements()
-                    .additional_developer_instructions
-                    .as_ref(),
-            ));
-        }
-        // A child can see the root's budget through forked history.
-        if !turn_context.root_capabilities_restricted {
-            if let Some(budget) = step_context.persistent_turn_budget()
-                && let Some(deadline) = self.persistent_deadline(turn_context, budget).await?
-            {
-                world_state.add_section(PersistentTurnBudgetState::new(
-                    &turn_context.sub_id,
-                    budget,
-                    &deadline,
-                ));
-            } else if previous_world_state
-                .as_ref()
-                .is_some_and(|previous| previous.state.contains_key(PersistentTurnBudgetState::ID))
-            {
-                world_state.add_section(PersistentTurnBudgetState::default());
-            }
-        }
-        Ok(world_state)
-    }
-
-    #[tracing::instrument(level = "trace", skip_all)]
-    async fn add_spawn_context(
-        &self,
-        step_context: &StepContext,
-        world_state: &mut WorldState,
-        v2_namespace: ContentItemNamespace,
-    ) {
-        let turn_context = step_context.turn.as_ref();
         let max_concurrency = if turn_context.multi_agent_version.uses_v2_runtime() {
             self.services
                 .local_agent_runtime
@@ -702,10 +656,16 @@ impl Session {
                 .extension_data
                 .get::<codex_skills_extension::ShowSettingsSkill>()
                 .is_some();
-        world_state.add_section(MultiAgentGuidanceState {
-            max_concurrency,
-            can_change_concurrency,
-        });
+        if turn_context
+            .config
+            .child_spawn_depth(&turn_context.session_source)
+            .is_ok()
+        {
+            world_state.add_section(MultiAgentGuidanceState {
+                max_concurrency,
+                can_change_concurrency,
+            });
+        }
         if step_context.tool_router.exposes_agent_model_lookup() {
             // Observe mid-turn refreshes without reading the disk cache on every step.
             let listing = agent_model_listing(
@@ -765,5 +725,33 @@ impl Session {
                 MultiAgentVersion::V2 | MultiAgentVersion::V3 => Some(v2_namespace),
             }),
         );
+        if !crate::guardian::is_basic_session_source(&turn_context.session_source) {
+            world_state.add_section(ManagedDeveloperInstructionsState::new(
+                turn_context
+                    .config
+                    .config_layer_stack
+                    .requirements()
+                    .additional_developer_instructions
+                    .as_ref(),
+            ));
+        }
+        // A child can see the root's budget through forked history.
+        if !turn_context.root_capabilities_restricted {
+            if let Some(budget) = step_context.persistent_turn_budget()
+                && let Some(deadline) = self.persistent_deadline(turn_context, budget).await?
+            {
+                world_state.add_section(PersistentTurnBudgetState::new(
+                    &turn_context.sub_id,
+                    budget,
+                    &deadline,
+                ));
+            } else if previous_world_state
+                .as_ref()
+                .is_some_and(|previous| previous.state.contains_key(PersistentTurnBudgetState::ID))
+            {
+                world_state.add_section(PersistentTurnBudgetState::default());
+            }
+        }
+        Ok(world_state)
     }
 }

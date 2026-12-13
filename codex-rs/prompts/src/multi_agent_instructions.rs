@@ -40,46 +40,6 @@ pub enum MultiAgentRoleInstructions {
 }
 
 impl MultiAgentRoleInstructions {
-    /// Keep configured and model-owned role text, but do not teach a leaf to delegate.
-    pub fn at_depth_limit(self) -> Self {
-        let Self::Composed {
-            base,
-            version,
-            omit_update_plan_instructions,
-            ..
-        } = self
-        else {
-            return self;
-        };
-        let bundled = crate::ResolvedMultiAgentMessages::for_roles(version, /*model*/ None);
-        let role = if base == bundled.root.text() {
-            "You are the root agent.".to_owned()
-        } else if base == bundled.subagent.text()
-            && version == codex_protocol::protocol::MultiAgentVersion::V2
-        {
-            "You are an agent in a team of agents collaborating to complete a task.\nYour final response goes to your parent agent.".to_owned()
-        } else {
-            // Some catalog roles include the old delegation instructions in the base itself.
-            let role = base
-                .lines()
-                .filter(|line| {
-                    !line.starts_with("You can spawn sub-agents to handle subtasks,")
-                        && !line.starts_with("You can use `spawn_agent` to create a new agent,")
-                        && *line != "Child agents can also spawn their own sub-agents."
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            if omit_update_plan_instructions {
-                without_update_plan_instructions(&role)
-            } else {
-                role
-            }
-        };
-        Self::Configured(format!(
-            "{role}\nYou cannot spawn agents. Agents share the working directory and can see each other's edits."
-        ))
-    }
-
     /// Content classification shared by role producers and inherited-history filtering.
     pub const KIND: &str = "multi_agent.role_instructions";
     /// Kept separate so restricted children can drop inherited collaboration roles.

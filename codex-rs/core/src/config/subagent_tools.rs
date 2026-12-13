@@ -6,9 +6,11 @@ use toml::Value;
 
 use super::Config;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum SpawnRestriction {
+    #[error("This subagent is not allowed to spawn agents.")]
     CollaborationDisabled,
+    #[error("Agent depth limit reached. Solve the task yourself.")]
     DepthLimit,
 }
 

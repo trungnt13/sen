@@ -17,7 +17,6 @@ use crate::agent::types::SpawnAgentOptions;
 use crate::agent::types::SpawnProgramSource;
 use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::Config;
-use crate::config::SpawnRestriction;
 use crate::session::multi_agents::resolve_usage_hints;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -197,17 +196,7 @@ pub(crate) async fn prepare(
     let child_depth = turn
         .config
         .child_spawn_depth(&turn.session_source)
-        .map_err(|restriction| {
-            let message = match restriction {
-                SpawnRestriction::CollaborationDisabled => {
-                    "This subagent is not allowed to spawn agents."
-                }
-                SpawnRestriction::DepthLimit => {
-                    "Agent depth limit reached. Solve the task yourself."
-                }
-            };
-            ThreadSpawnError::Preparation(message.to_owned())
-        })?;
+        .map_err(|err| ThreadSpawnError::Preparation(err.to_string()))?;
     let ThreadCreateRequest {
         task_name,
         fork_mode,

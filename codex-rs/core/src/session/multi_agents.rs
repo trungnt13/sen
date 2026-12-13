@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::agent::types::ResolvedMultiAgentV2UsageHints;
+use crate::config::Config;
 use crate::config::MultiAgentV2Config;
 use crate::config::SpawnRestriction;
 use crate::context::ContextualUserFragment;
@@ -17,6 +18,7 @@ use codex_prompts::ResolvedMultiAgentMessages;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 
@@ -119,8 +121,10 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         multi_agent_messages,
         !turn_context.config.update_plan_enabled && turn_context.config.model_catalog.is_none(),
     );
-    let role = match &turn_context.session_source {
-        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot.subagent,
+    match &turn_context.session_source {
+        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) => snapshot
+            .subagent
+            .map(|role| child_role(&turn_context.config, &turn_context.session_source, role)),
         SessionSource::Cli
         | SessionSource::VSCode
         | SessionSource::Exec
@@ -128,18 +132,34 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         | SessionSource::Custom(_)
         | SessionSource::Unknown => snapshot.root,
         SessionSource::Internal(_) | SessionSource::SubAgent(_) => None,
-    }?;
-    Some(
-        if turn_context
-            .config
-            .child_spawn_depth(&turn_context.session_source)
-            .is_err()
-        {
-            role.at_depth_limit()
+    }
+}
+
+pub(crate) fn child_role(
+    config: &Config,
+    source: &SessionSource,
+    role: MultiAgentRoleInstructions,
+) -> MultiAgentRoleInstructions {
+    // Select a non-delegating role, without editing user-supplied instructions.
+    if let MultiAgentRoleInstructions::Composed {
+        version: MultiAgentVersion::V2,
+        base,
+        ..
+    } = &role
+        && config.child_spawn_depth(source).is_err()
+    {
+        let default =
+            ResolvedMultiAgentMessages::for_roles(MultiAgentVersion::V2, /*model*/ None);
+        let intro = if config.model_catalog.is_some() && base != default.subagent.text() {
+            base.as_str()
         } else {
-            role
-        },
-    )
+            "You are an agent in a team of agents collaborating to complete a task."
+        };
+        return MultiAgentRoleInstructions::Configured(format!(
+            "{intro}\nYou cannot spawn agents. Agents share the working directory. Your final response goes to your parent."
+        ));
+    }
+    role
 }
 
 pub(crate) fn resolve_usage_hints(
