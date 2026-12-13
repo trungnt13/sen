@@ -202,12 +202,11 @@ impl CodeModeWaitHandler {
                 } else {
                     telemetry.record_cell_timing(&cell_id, CodeModeCellTiming::CellUnavailable);
                 }
-                let still_running = matches!(
-                    &wait_response,
-                    codex_code_mode::WaitOutcome::LiveCell(RuntimeResponse::Yielded { .. })
-                );
                 if let Some(cell) = &yielded
-                    && !still_running
+                    && !matches!(
+                        &wait_response,
+                        codex_code_mode::WaitOutcome::LiveCell(RuntimeResponse::Yielded { .. })
+                    )
                 {
                     cell.collected
                         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -225,6 +224,13 @@ impl CodeModeWaitHandler {
                         RuntimeResponse::Yielded { .. } | RuntimeResponse::Result { .. }
                     )
                 );
+                let reminder = match &wait_response {
+                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => yielded
+                        .and_then(|cell| {
+                            ThreadWaits::reminder(&cell.waits, response, Some(&reason))
+                        }),
+                    _ => None,
+                };
                 let mut output = handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),
@@ -233,16 +239,12 @@ impl CodeModeWaitHandler {
                     wall_time,
                     &exec.turn,
                 );
-                if !args.terminate && completed_or_yielded {
-                    if let Some(message) = yielded.and_then(|cell| {
-                        ThreadWaits::reminder(&cell.waits, still_running, Some(&reason))
-                    }) {
-                        output.append_wait_reminder(message);
-                    } else if output.success_for_logging() {
-                        output.append_wait_reminder(
-                            reason.reminder(WAIT_TOOL_NAME, codex_tools::WaitReminder::Returned),
-                        );
-                    }
+                if let Some(message) = reminder {
+                    output.append_wait_reminder(message);
+                } else if !args.terminate && completed_or_yielded && output.success_for_logging() {
+                    output.append_wait_reminder(
+                        reason.reminder(WAIT_TOOL_NAME, codex_tools::WaitReminder::Returned),
+                    );
                 }
                 Ok(boxed_tool_output(output))
             }

@@ -144,12 +144,8 @@ impl CodeModeExecuteHandler {
         code_cell_trace.record_initial_response(&response);
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
-        let yielded = matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. });
-        let reminder = match response {
-            codex_code_mode::RuntimeResponse::Terminated { .. } => None,
-            _ => ThreadWaits::reminder(&starting.waits, yielded, /*outer*/ None),
-        };
-        if yielded {
+        let reminder = ThreadWaits::reminder(&starting.waits, &response, /*outer*/ None);
+        if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
             starting.record_yield(&exec.session, &call_id);
         } else {
             code_cell_trace.record_ended(&response);

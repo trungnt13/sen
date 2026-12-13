@@ -165,13 +165,10 @@ impl DynamicToolHandler {
         if desktop && let Value::Object(fields) = &mut args {
             // Desktop rejects unknown arguments; the TUI consumes the reason itself.
             fields.remove("reason");
-            if let Some(items) = args["targets"].as_array() {
-                targets.extend(
-                    items
-                        .iter()
-                        .take(8)
-                        .filter_map(|t| desktop_wait::Target::deserialize(t).ok()),
-                );
+            for item in args["targets"].as_array().into_iter().flatten().take(8) {
+                if let Ok(target) = desktop_wait::Target::deserialize(item) {
+                    targets.push(target);
+                }
             }
         }
         let observation_cancel = if reason.is_some() {

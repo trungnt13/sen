@@ -1,7 +1,7 @@
 use super::DynamicToolOutput;
 use crate::tools::context::ToolOutput;
 use codex_protocol::ThreadId;
-use codex_protocol::models::FunctionCallOutputContentItem;
+use codex_protocol::models::FunctionCallOutputContentItem::InputText;
 use codex_tools::WaitReason;
 use codex_tools::WaitReminder;
 use serde::Deserialize;
@@ -59,8 +59,7 @@ impl DynamicToolOutput {
         let mut parsed: Value;
         let value = match self {
             Self::ContentItems(output) => {
-                let [FunctionCallOutputContentItem::InputText { text }] = output.body.as_slice()
-                else {
+                let [InputText { text }] = output.body.as_slice() else {
                     return Vec::new();
                 };
                 if direct.is_none() {
@@ -83,9 +82,7 @@ impl DynamicToolOutput {
             fields.entry("message").or_insert(Value::String(message));
             let text = value.to_string();
             match self {
-                Self::ContentItems(output) => {
-                    output.body[0] = FunctionCallOutputContentItem::InputText { text }
-                }
+                Self::ContentItems(output) => output.body[0] = InputText { text },
                 Self::StructuredContent(result) => {
                     result["content"][0]["text"] = Value::String(text)
                 }

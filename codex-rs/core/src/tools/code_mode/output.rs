@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use codex_code_mode::RuntimeResponse;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
@@ -20,68 +21,52 @@ use crate::tools::context::ToolPayload;
 #[derive(Default)]
 pub(crate) struct ThreadWaits {
     // Each live call holds its reason until it returns. None groups overflow.
-    reasons: Vec<Arc<Option<String>>>,
+    reasons: Vec<Arc<Option<WaitReason>>>,
     pub(crate) interrupted: bool,
     pub(crate) pending: Vec<ThreadId>,
 }
 
 impl ThreadWaits {
-    pub(crate) fn start(&mut self, reason: &WaitReason) -> Arc<Option<String>> {
-        let text = reason.as_str();
-        if let Some(entry) = self.reasons.iter().find(|r| r.as_deref() == Some(text)) {
-            return Arc::clone(entry);
+    pub(crate) fn start(&mut self, reason: &WaitReason) -> Arc<Option<WaitReason>> {
+        for entry in &self.reasons {
+            if matches!(entry.as_ref(), Some(r) if r == reason) {
+                return Arc::clone(entry);
+            }
         }
         let full = self.reasons.len() >= 8;
         if full && let Some(overflow) = self.reasons.iter().find(|r| r.is_none()) {
             return Arc::clone(overflow);
         }
-        let entry = Arc::new((!full).then(|| text.to_owned()));
+        let entry = Arc::new((!full).then(|| reason.clone()));
         self.reasons.push(Arc::clone(&entry));
         entry
     }
 
     pub(super) fn reminder(
         waits: &Mutex<Self>,
-        yielded: bool,
+        response: &RuntimeResponse,
         outer: Option<&WaitReason>,
     ) -> Option<String> {
+        let yielded = matches!(response, RuntimeResponse::Yielded { .. });
         let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
-        if waits.reasons.is_empty() {
+        if waits.reasons.is_empty() || matches!(response, RuntimeResponse::Terminated { .. }) {
             return None;
         }
         let interrupted = std::mem::take(&mut waits.interrupted);
         let pending = std::mem::take(&mut waits.pending);
-        let outer = outer.map(WaitReason::as_str).unwrap_or_default();
-        let mut omitted = false;
-        let mut remaining: usize = 500;
-        let mut reasons = Vec::new();
-        for entry in &waits.reasons {
-            match entry.as_deref() {
-                Some("") => (),
-                Some(reason) if reason == outer => (),
-                Some(reason) => {
-                    if let Some(left) = remaining.checked_sub(reason.chars().count()) {
-                        remaining = left;
-                        reasons.push(reason);
-                    } else {
-                        omitted = true;
-                    }
-                }
-                None => omitted = true,
-            }
-        }
-        let mut message = if interrupted {
-            "New input interrupted codex_app.wait_threads. Check whether it changes the task. A status question alone does not cancel it.".to_string()
+        let start = if interrupted {
+            "New input interrupted codex_app.wait_threads. Check whether it changes the task. A status question alone does not cancel it."
         } else {
-            "This cell called codex_app.wait_threads.".to_string()
+            "This cell called codex_app.wait_threads."
         };
-        message.push_str(if yielded {
+        let next = if yielded {
             " If work should continue, call wait on this running cell before starting another wait."
         } else {
             " Verify each target. If work should continue and remains pending, give a commentary update and call codex_app.wait_threads again with current arguments. Do not infer pending status from poll counts or earlier replies. Unreported targets are unknown."
-        });
-        if !outer.is_empty() {
-            let _ = write!(message, "\nwait reason (quoted): {}", json!(outer));
+        };
+        let mut message = format!("{start}{next}");
+        if let Some(reason) = outer {
+            reason.append_context(&mut message, "\nwait reason (quoted)");
         }
         if !pending.is_empty() {
             let ids = json!(pending);
@@ -89,8 +74,21 @@ impl ThreadWaits {
         } else if !yielded && !interrupted {
             message.push_str("\nNo pending thread IDs confirmed by this result. This does not prove all targets finished.");
         }
+        let mut remaining = WaitReason::MAX_CHARS;
+        let mut reasons = Vec::new();
+        let mut omitted = false;
+        for entry in &waits.reasons {
+            match entry.as_ref() {
+                Some(reason) if Some(reason) == outer => (),
+                Some(reason) if let Some(left) = remaining.checked_sub(reason.len_chars()) => {
+                    remaining = left;
+                    reasons.extend(reason.quoted());
+                }
+                _ => omitted = true,
+            }
+        }
         if !reasons.is_empty() {
-            let reasons = json!(reasons);
+            let reasons = serde_json::Value::Array(reasons);
             let _ = write!(message, "\nThread wait reasons (quoted): {reasons}");
         }
         if omitted {

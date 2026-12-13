@@ -1,7 +1,10 @@
+use std::fmt::Write;
+
 use crate::JsonSchema;
 
 pub const WAIT_REASON_DESCRIPTION: &str = "What you are waiting for and what work you should resume after an interruption. At most 500 characters; use an empty string to omit the reason context. Continuation guidance is still returned.";
 
+#[derive(Clone, PartialEq)]
 pub struct WaitReason(String);
 
 pub enum WaitReminder {
@@ -10,9 +13,11 @@ pub enum WaitReminder {
 }
 
 impl WaitReason {
+    pub const MAX_CHARS: usize = 500;
+
     pub fn new(reason: &str) -> Result<Self, String> {
         let reason = reason.trim();
-        if reason.chars().count() > 500 {
+        if reason.chars().count() > Self::MAX_CHARS {
             return Err(
                 "reason must be at most 500 characters after trimming whitespace".to_string(),
             );
@@ -20,8 +25,12 @@ impl WaitReason {
         Ok(Self(reason.to_string()))
     }
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub fn quoted(&self) -> Option<serde_json::Value> {
+        (!self.0.is_empty()).then(|| serde_json::Value::String(self.0.clone()))
+    }
+
+    pub fn len_chars(&self) -> usize {
+        self.0.chars().count()
     }
 
     pub fn reminder(&self, wait_tool: &str, outcome: WaitReminder) -> String {
@@ -34,13 +43,14 @@ impl WaitReason {
         guidance.push_str(&format!(
             "\n\nIf the task should continue, check whether the awaited work is complete or blocked. If it remains pending, give any status update as commentary, then call {wait_tool} again with valid current arguments. Do not end the turn merely because you answered a status question or a delegated agent is still working."
         ));
-        if !self.0.is_empty() {
-            let reason = serde_json::Value::String(self.0.clone());
-            guidance.push_str(&format!(
-                "\n\nReason for waiting (quoted context): {reason}"
-            ));
-        }
+        self.append_context(&mut guidance, "\n\nReason for waiting (quoted context)");
         guidance
+    }
+
+    pub fn append_context(&self, guidance: &mut String, label: &str) {
+        if let Some(reason) = self.quoted() {
+            let _ = write!(guidance, "{label}: {reason}");
+        }
     }
 }
 
