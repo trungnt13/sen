@@ -68,7 +68,6 @@ pub(super) fn install_globals(scope: &mut v8::PinScope<'_, '_>) -> Result<(), St
 
 pub(super) fn run_tool_preloads(
     scope: &mut v8::PinScope<'_, '_>,
-    queue: &v8::MicrotaskQueue,
     tool_preloads: &[ToolPreload],
 ) -> Result<(), String> {
     for (index, preload) in tool_preloads.iter().enumerate() {
@@ -97,7 +96,6 @@ pub(super) fn run_tool_preloads(
         };
         if enabled {
             run_helpers(scope, preload.source, &label)?;
-            queue.perform_checkpoint(scope);
         }
     }
     Ok(())

@@ -621,6 +621,143 @@ async fn execute(service: &InProcessCodeModeSession, request: ExecuteRequest) ->
 }
 
 #[tokio::test]
+async fn throwing_timer_drains_microtasks_before_reporting_error() {
+    let service = InProcessCodeModeSession::new();
+    let response = execute(
+        &service,
+        ExecuteRequest {
+            yield_time_ms: None,
+            ..execute_request(
+                r#"
+await new Promise(() => setTimeout(() => {
+    Promise.resolve().then(() => {
+        store("k", 1);
+        text("tick");
+    });
+    throw Error("fail");
+}, 0));
+"#,
+            )
+        },
+    )
+    .await;
+    let RuntimeResponse::Result {
+        content_items,
+        error_text,
+        ..
+    } = response
+    else {
+        panic!("expected failed cell result, got {response:?}");
+    };
+    let error = error_text.expect("reported timer failure");
+    assert!(error.starts_with("Error: fail"));
+    assert_eq!(
+        content_items,
+        vec![FunctionCallOutputContentItem::InputText {
+            text: "tick".to_string()
+        }]
+    );
+
+    assert_eq!(
+        execute(
+            &service,
+            ExecuteRequest {
+                yield_time_ms: None,
+                ..execute_request(r#"text(load("k"));"#)
+            },
+        )
+        .await,
+        RuntimeResponse::Result {
+            code_mode_host_duration: None,
+            cell_id: cell_id("2"),
+            content_items: vec![FunctionCallOutputContentItem::InputText {
+                text: "1".to_string()
+            }],
+            result_buffered_for: Duration::ZERO,
+            error_text: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn unfinished_promise_does_not_run_in_the_next_cell() {
+    let service = InProcessCodeModeSession::new();
+    execute(
+        &service,
+        ExecuteRequest {
+            yield_time_ms: None,
+            ..execute_request(
+                r#"
+globalThis.fromFirstRealm = true;
+new Promise(resolve => setTimeout(resolve, 20)).then(() => text("leaked"));
+"#,
+            )
+        },
+    )
+    .await;
+    assert_eq!(
+        execute(
+            &service,
+            ExecuteRequest {
+                yield_time_ms: None,
+                ..execute_request(
+                    r#"await new Promise(resolve => setTimeout(resolve, 50)); text(globalThis.fromFirstRealm);"#,
+                )
+            },
+        )
+        .await,
+        RuntimeResponse::Result {
+            code_mode_host_duration: None,
+            cell_id: cell_id("2"),
+            content_items: vec![FunctionCallOutputContentItem::InputText { text: "undefined".to_string() }],
+            result_buffered_for: Duration::ZERO,
+            error_text: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn session_values_survive_idle_worker_eviction() {
+    let sessions: Vec<_> = (0..6).map(|_| InProcessCodeModeSession::new()).collect();
+    for (i, session) in sessions.iter().enumerate() {
+        let response = execute(
+            session,
+            ExecuteRequest {
+                yield_time_ms: None,
+                ..execute_request(&format!(r#"store("k", {i});"#))
+            },
+        )
+        .await;
+        assert!(matches!(
+            response,
+            RuntimeResponse::Result {
+                error_text: None,
+                ..
+            }
+        ));
+    }
+    assert_eq!(
+        execute(
+            &sessions[0],
+            ExecuteRequest {
+                yield_time_ms: None,
+                ..execute_request(r#"text(load("k"));"#)
+            },
+        )
+        .await,
+        RuntimeResponse::Result {
+            code_mode_host_duration: None,
+            cell_id: cell_id("2"),
+            content_items: vec![FunctionCallOutputContentItem::InputText {
+                text: "0".to_string()
+            }],
+            result_buffered_for: Duration::ZERO,
+            error_text: None,
+        }
+    );
+}
+
+#[tokio::test]
 async fn synchronous_exit_returns_successfully() {
     let service = InProcessCodeModeSession::new();
 
@@ -680,6 +817,14 @@ async fn exit_stops_the_whole_cell_and_preserves_only_prior_writes() {
         (
             "timer callback",
             r#"setTimeout(() => { try { exit(); } catch { text("caught"); } finally { text("finally"); } }, 0); await new Promise(() => {});"#,
+        ),
+        (
+            "exit before a timer callback throws",
+            r#"setTimeout(() => {
+                Promise.resolve().then(() => { store("phase", "late"); text("late"); });
+                exit();
+                throw Error("unreachable");
+            }, 0); await new Promise(() => {});"#,
         ),
         (
             "timer microtask",

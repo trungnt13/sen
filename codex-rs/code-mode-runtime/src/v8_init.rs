@@ -43,7 +43,7 @@ fn initialize_v8_with_mode(jit_mode: V8JitMode) -> Result<V8Initialization, Stri
     v8::icu::set_common_data_78(deno_core_icudata::ICU_DATA)
         .map_err(|error_code| format!("failed to initialize ICU data: {error_code}"))?;
     v8::V8::set_flags_from_string(
-        "--max-opt=2 --max-semi-space-size=2 --no-memory-pool --no-memory-pool-share-memory-on-teardown --single-threaded-gc",
+        "--max-semi-space-size=2 --no-memory-pool --no-memory-pool-share-memory-on-teardown --single-threaded-gc",
     );
     match jit_mode {
         V8JitMode::Enabled => {}

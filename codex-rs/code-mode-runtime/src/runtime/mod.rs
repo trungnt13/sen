@@ -108,7 +108,6 @@ pub(super) enum CompletionState {
 
 fn run_runtime(
     scope: &mut v8::PinScope<'_, '_>,
-    queue: &v8::MicrotaskQueue,
     source: &str,
     event_tx: &RuntimeEventSender,
     command_rx: &std_mpsc::Receiver<RuntimeCommand>,
@@ -124,7 +123,6 @@ fn run_runtime(
         }
     };
 
-    queue.perform_checkpoint(scope);
     match module_loader::completion_state(scope, pending_promise.as_ref()) {
         CompletionState::Completed { error_text } => {
             return Some(error_text);
@@ -158,7 +156,6 @@ fn run_runtime(
             RuntimeCommand::ObservePendingFrontier => {}
         }
 
-        queue.perform_checkpoint(scope);
         match module_loader::completion_state(scope, pending_promise.as_ref()) {
             CompletionState::Completed { error_text } => {
                 return Some(error_text);

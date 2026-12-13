@@ -1,13 +1,16 @@
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::Weak;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use super::PendingRuntimeMode;
 use super::RuntimeCommand;
@@ -23,7 +26,14 @@ use crate::session_runtime::CreateCellRequest;
 use crate::session_runtime::StoredValues;
 use crate::v8_init::ensure_v8_initialized;
 
+const MAX_IDLE_WORKERS: usize = 2;
 const IDLE_GC_DELAY: Duration = Duration::from_millis(/*millis*/ 300);
+const IDLE_RETIRE_DELAY: Duration = Duration::from_secs(/*secs*/ 30);
+const IDLE: u8 = 0;
+const BUSY: u8 = 1;
+const RETIRING: u8 = 2;
+
+static IDLE_WORKERS: Mutex<VecDeque<Weak<WorkerSlot>>> = Mutex::new(VecDeque::new());
 const COLLECT_HEAP_BYTES: usize = 3 * 1024 * 1024;
 const COLLECT_EXTERNAL_BYTES: usize = 1024 * 1024;
 const COLLECT_INTERVAL_CELLS: usize = 16;
@@ -31,11 +41,16 @@ const RECYCLE_HEAP_BYTES: usize = 24 * 1024 * 1024;
 
 /// The session's private V8 worker; only concurrent cells get disposable workers.
 #[derive(Default)]
-pub(crate) struct RuntimeWorker(Mutex<Option<WorkerSlot>>);
+pub(crate) struct RuntimeWorker(Mutex<Option<Arc<WorkerSlot>>>);
 
 struct WorkerSlot {
-    sender: mpsc::Sender<RuntimeJob>,
-    busy: Arc<AtomicBool>,
+    sender: mpsc::Sender<WorkerMessage>,
+    state: AtomicU8,
+}
+
+enum WorkerMessage {
+    Run(RuntimeJob),
+    Retire,
 }
 
 /// An isolate may serve another cell by the time the actor cleans up. Do not
@@ -115,30 +130,47 @@ pub(crate) fn spawn_runtime(
     };
     let mut slot = worker.0.lock().unwrap();
     if let Some(worker) = slot.as_ref() {
-        if worker.busy.swap(true, Ordering::AcqRel) {
-            drop(slot);
-            thread::Builder::new()
-                .spawn(move || worker_loop(job, None))
-                .map_err(|error| error.to_string())?;
-            return Ok((command_tx, control_tx, terminate));
-        }
-        // Channel capacity never blocks the Tokio reactor while V8 initializes.
-        match worker.sender.send(job) {
-            Ok(()) => return Ok((command_tx, control_tx, terminate)),
-            Err(mpsc::SendError(returned)) => job = returned,
+        match worker
+            .state
+            .compare_exchange(IDLE, BUSY, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => {
+                // The mailbox is unbounded, including when a claimed worker is still
+                // collecting garbage or preparing its next context.
+                match worker.sender.send(WorkerMessage::Run(job)) {
+                    Ok(()) => return Ok((command_tx, control_tx, terminate)),
+                    Err(mpsc::SendError(WorkerMessage::Run(returned))) => job = returned,
+                    Err(mpsc::SendError(WorkerMessage::Retire)) => unreachable!(),
+                }
+            }
+            Err(BUSY) => {
+                drop(slot);
+                thread::Builder::new()
+                    .spawn(move || worker_loop(job, None))
+                    .map_err(|error| error.to_string())?;
+                return Ok((command_tx, control_tx, terminate));
+            }
+            Err(RETIRING) => {}
+            Err(_) => unreachable!(),
         }
     }
     let (sender, receiver) = mpsc::channel();
-    let busy = Arc::new(AtomicBool::new(true));
-    let worker_busy = Arc::clone(&busy);
+    let worker = Arc::new(WorkerSlot {
+        sender,
+        state: AtomicU8::new(BUSY),
+    });
+    let worker_ref = Arc::downgrade(&worker);
     thread::Builder::new()
-        .spawn(move || worker_loop(job, Some((worker_busy, receiver))))
+        .spawn(move || worker_loop(job, Some((worker_ref, receiver))))
         .map_err(|error| error.to_string())?;
-    *slot = Some(WorkerSlot { sender, busy });
+    *slot = Some(worker);
     Ok((command_tx, control_tx, terminate))
 }
 
-fn worker_loop(mut job: RuntimeJob, slot: Option<(Arc<AtomicBool>, mpsc::Receiver<RuntimeJob>)>) {
+fn worker_loop(
+    mut job: RuntimeJob,
+    slot: Option<(Weak<WorkerSlot>, mpsc::Receiver<WorkerMessage>)>,
+) {
     let mut isolate = None::<v8::OwnedIsolate>;
     // The global handle is destroyed before replacing or dropping its isolate.
     let mut next_context = None;
@@ -194,17 +226,18 @@ fn worker_loop(mut job: RuntimeJob, slot: Option<(Arc<AtomicBool>, mpsc::Receive
                 || stats.external_memory() >= COLLECT_EXTERNAL_BYTES
                 || cells_since_collection >= COLLECT_INTERVAL_CELLS;
         }
-        if let Some((busy, _)) = &slot {
-            busy.store(false, Ordering::Release);
+        if let Some((worker, _)) = &slot
+            && let Some(worker) = worker.upgrade()
+        {
+            // Let the next sequential call queue on this worker before sending the
+            // result; it need not start a disposable isolate during post-cell cleanup.
+            worker.state.store(IDLE, Ordering::Release);
         }
         if let Some(event) = event {
             let _ = events.blocking_send(event);
         }
         drop(events);
         if let Some(current) = isolate.as_mut() {
-            // The context and its handles have been dropped by run_job.
-            #[cfg(target_os = "linux")]
-            notify_context_disposed(current);
             if recycle {
                 drop(current.remove_slot::<RuntimeState>());
                 current.cancel_terminate_execution();
@@ -219,21 +252,90 @@ fn worker_loop(mut job: RuntimeJob, slot: Option<(Arc<AtomicBool>, mpsc::Receive
                 next_context = fresh_context(current).ok();
             }
         }
-        let Some((_, receiver)) = &slot else { return };
-        job = match receiver.recv_timeout(IDLE_GC_DELAY) {
-            Ok(job) => job,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Some(isolate) = isolate.as_mut() {
-                    isolate.low_memory_notification();
-                    cells_since_collection = 0;
-                }
-                match receiver.recv() {
-                    Ok(job) => job,
-                    Err(_) => return,
-                }
-            }
+        let Some((worker, receiver)) = &slot else {
+            return;
         };
+        register_idle_worker(&mut IDLE_WORKERS.lock().unwrap(), worker);
+        let message = wait_until_claimed(worker, receiver, IDLE_RETIRE_DELAY, || {
+            if let Some(isolate) = isolate.as_mut() {
+                isolate.low_memory_notification();
+                cells_since_collection = 0;
+            }
+        });
+        IDLE_WORKERS
+            .lock()
+            .unwrap()
+            .retain(|entry| !entry.ptr_eq(worker));
+        match message {
+            Some(WorkerMessage::Run(next)) => job = next,
+            Some(WorkerMessage::Retire) | None => return,
+        }
+    }
+}
+
+fn register_idle_worker(idle: &mut VecDeque<Weak<WorkerSlot>>, worker: &Weak<WorkerSlot>) {
+    if !worker
+        .upgrade()
+        .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
+    {
+        return;
+    }
+    idle.retain(|entry| {
+        entry
+            .upgrade()
+            .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
+    });
+    idle.push_back(worker.clone());
+    while idle.len() > MAX_IDLE_WORKERS {
+        if let Some(oldest) = idle.pop_front().and_then(|entry| entry.upgrade())
+            && oldest
+                .state
+                .compare_exchange(IDLE, RETIRING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let _ = oldest.sender.send(WorkerMessage::Retire);
+        }
+    }
+}
+
+fn wait_until_claimed(
+    worker: &Weak<WorkerSlot>,
+    receiver: &mpsc::Receiver<WorkerMessage>,
+    retire_after: Duration,
+    collect: impl FnOnce(),
+) -> Option<WorkerMessage> {
+    let deadline = Instant::now() + retire_after;
+    match receiver.recv_timeout(IDLE_GC_DELAY.min(retire_after)) {
+        Ok(message) => return Some(message),
+        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            if retire_after > IDLE_GC_DELAY
+                && worker
+                    .upgrade()
+                    .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
+            {
+                collect();
+            }
+        }
+    }
+    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(message) => Some(message),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let worker = worker.upgrade()?;
+            let claim =
+                worker
+                    .state
+                    .compare_exchange(IDLE, RETIRING, Ordering::AcqRel, Ordering::Acquire);
+            drop(worker);
+            match claim {
+                // A caller claimed the worker just before the deadline. The
+                // claim is published before its message is sent.
+                Err(BUSY) => receiver.recv().ok(),
+                Ok(_) | Err(RETIRING) => None,
+                Err(_) => unreachable!(),
+            }
+        }
     }
 }
 
@@ -254,31 +356,9 @@ pub(super) fn supervise_runtime<T>(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn notify_context_disposed(isolate: &mut v8::Isolate) {
-    // The pinned rusty_v8 does not wrap this API. Use the directly exported
-    // Itanium C++ ABI symbol on Linux; explicit GC still runs on other platforms.
-    unsafe extern "C" {
-        #[link_name = "_ZN2v87Isolate27ContextDisposedNotificationEb"]
-        fn context_disposed_notification(
-            isolate: v8::UnsafeRawIsolatePtr,
-            dependant_context: bool,
-        ) -> i32;
-    }
-    // SAFETY: this is the live, entered isolate on its owning thread. No other
-    // realm references this independent context, whose handles were just dropped.
-    unsafe {
-        context_disposed_notification(
-            isolate.as_raw_isolate_ptr(),
-            /*dependant_context*/ false,
-        )
-    };
-}
-
 fn new_isolate() -> Result<v8::OwnedIsolate, String> {
     ensure_v8_initialized()?;
     let mut isolate = v8::Isolate::new(v8::CreateParams::default());
-    isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_host_import_module_dynamically_callback(module_loader::dynamic_import_callback);
     Ok(isolate)
 }
@@ -297,7 +377,9 @@ fn run_job(
     job: RuntimeJob,
 ) -> (Option<RuntimeEvent>, bool, usize) {
     let _tokio = job.tokio.enter();
-    let queue = v8::MicrotaskQueue::new(isolate, v8::MicrotasksPolicy::Explicit);
+    // Match V8's default checkpoints, including on a throwing callback.
+    // V8 skips automatic checkpoints while execution is terminating.
+    let queue = v8::MicrotaskQueue::new(isolate, v8::MicrotasksPolicy::Auto);
     {
         let mut termination = job.terminate.0.lock().unwrap();
         if matches!(*termination, Termination::Requested) {
@@ -329,14 +411,12 @@ fn run_job(
         });
         let result = catch_unwind(AssertUnwindSafe(|| {
             if !job.request.tool_preloads.is_empty()
-                && let Err(error) =
-                    globals::run_tool_preloads(scope, &queue, job.request.tool_preloads)
+                && let Err(error) = globals::run_tool_preloads(scope, job.request.tool_preloads)
             {
                 return Some(Some(error));
             }
             run_runtime(
                 scope,
-                &queue,
                 &job.request.source,
                 &job.events,
                 &job.commands,
@@ -359,3 +439,7 @@ fn run_job(
     });
     (event, state.exit_requested, state.external_bytes)
 }
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;
