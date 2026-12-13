@@ -34,11 +34,19 @@ def sha256(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def summarize(runs):
+def summarize(case, runs):
+    if case == "timer":
+        return {
+            "checks": {
+                key: sum(run["checks"][f"{key}_{i}"] for run in runs for i in range(3))
+                for key in ("throw", "output", "write")
+            }
+            | {"trials": 3 * len(runs)}
+        }
     summary = {}
     for phase, samples in runs[0]["samples"].items():
         # Keep setup for load and mixed in the raw results only.
-        if len(samples) == 1:
+        if len(samples) == 1 or case == "sessions":
             continue
         times = [run["samples"][phase] for run in runs]
         warm = [sorted(cell["host_ns"] for cell in cells[1:]) for cells in times]
@@ -54,19 +62,38 @@ def summarize(runs):
         if not summary[phase]["host_ms"]:
             raise ValueError(f"No usable host timing for {phase}")
     end = next(reversed(runs[0]["samples"]))
+    if case == "sessions":
+        end = "live_64"
+    elif case == "sustained":
+        end = "sustained"
     summary["process"] = {"cpu_ms": median(run["cpu_s"] for run in runs) * 1000}
     if runs[0]["cycle_wall_ns"]:
         summary["process"]["cycle_wall_ms"] = (
             median(median(r["cycle_wall_ns"][1:]) for r in runs) / 1e6
         )
-    for point in (end, "allocate", "retired", "idle_0.5s", "idle_32s"):
+    points = [end, "allocate", "retired", "idle_0.5s", "idle_0.65s", "idle_32s"]
+    if case == "sessions":
+        points = [
+            "live_1",
+            "live_8",
+            "live_32",
+            "live_33",
+            "live_64",
+            "back_1",
+            "closed",
+        ]
+    for point in points:
         if point not in runs[0]["memory"]:
             continue
         for key in runs[0]["memory"][point]:
+            if key == "threads" and case in ("sessions", "lifecycle", "sustained"):
+                summary["process"][f"{point}_threads"] = median(
+                    run["memory"][point][key] for run in runs
+                )
             if not key.endswith("_bytes") or (point != end and key == "peak_bytes"):
                 continue
             label = key.removesuffix("_bytes") + "_mib"
-            if point != end:
+            if point != end or (case == "sessions" and key != "peak_bytes"):
                 label = f"{point}_{label}"
             summary["process"][label] = (
                 median(run["memory"][point][key] for run in runs) / 2**20
@@ -75,6 +102,18 @@ def summarize(runs):
 
 
 def report(case, results):
+    if case == "timer":
+        for label, result in results.items():
+            c = result["checks"]
+            print(
+                case,
+                label,
+                *(
+                    f"{key}={c[key]}/{c['trials']}"
+                    for key in ("throw", "output", "write")
+                ),
+            )
+        return
     for phase, metrics in results["baseline"].items():
         label = case if phase in (case, "process") else f"{case}/{phase}"
         for metric, before in metrics.items():
@@ -83,7 +122,7 @@ def report(case, results):
                 after = results["candidate"][phase][metric]
                 if not before or (not after and metric.endswith("_ms")):
                     change = "n/a"
-                elif metric.endswith("_mib"):
+                elif metric.endswith(("_mib", "_threads")):
                     change = f"{after / before - 1:+.1%}"
                 else:
                     change = f"{before / after:.2f}x"
@@ -145,7 +184,7 @@ async def main():
         ).strip()
     pairs = 1 if args.smoke else args.pairs
     record = {
-        "schema": 1,
+        "schema": 2,
         "started_utc": now.isoformat(),
         "smoke": args.smoke,
         "pairs": pairs,
@@ -181,13 +220,20 @@ async def main():
                     {"case": case, "pair": pair + 1, "label": label, **run}
                 )
                 by_label[label].append(run)
-        results = {label: summarize(runs) for label, runs in by_label.items()}
+        results = {label: summarize(case, runs) for label, runs in by_label.items()}
         record["summary"][case] = results
         report(case, results)
     with output.open("x") as file:
         json.dump(record, file, indent=2, allow_nan=False)
         file.write("\n")
     print(f"Saved {output}")
+    failed = [
+        f"{r['label']} pair {r['pair']}: {', '.join(k for k, ok in r['checks'].items() if not ok)}"
+        for r in record["runs"]
+        if not all(r["checks"].values())
+    ]
+    if failed:
+        sys.exit("Timer correctness failure:\n" + "\n".join(failed))
 
 
 if __name__ == "__main__":

@@ -321,3 +321,53 @@ CASES.update(
         ],
     }
 )
+
+
+# Keep accumulator types distinct. Both ordinary sums and half increments are
+# exactly representable here. Compute expected results independently of V8.
+def arithmetic():
+    for millions in (1, 20):
+        n = millions * 1_000_000
+        total = n * (n - 1) // 2
+        for kind, update, value in (
+            ("add", "a+=i", total),
+            ("int32", "a=(a+i)|0", (total + 2**31) % 2**32 - 2**31),
+            ("fraction", "a+=i+0.5", total + n // 2),
+        ):
+            loop = f"let a=0;for(let i=0;i<{n};i++){{{update};}}"
+            for scope, source in (
+                ("module", loop + "text(a)"),
+                ("function", "function sum(){" + loop + "return a}text(sum())"),
+            ):
+                yield Phase(f"{scope}_{kind}_{millions}m", 7, source, str(value))
+
+
+def timer_pairs():
+    # A previous success must not hide a missing write on a later trial.
+    for i in range(3):
+        yield Phase(
+            f"throw_{i}",
+            1,
+            "await new Promise(()=>setTimeout(()=>{Promise.resolve().then(()=>{"
+            f'store("k{i}",{i + 1});text("tick");'
+            '});throw Error("eval-timer");},0))',
+            "tick",
+        )
+        yield Phase(f"read_{i}", 1, f'text(String(load("k{i}")))', str(i + 1))
+
+
+CASES.update(
+    {
+        "arithmetic": list(arithmetic()),
+        "timer": list(timer_pairs()),
+        "sessions": [Phase("activate", 64, "text(1)", "1")],
+        "lifecycle": [
+            Phase("initialize", 1, 'store("sentinel",42);text(42)', "42"),
+            Phase("burst", 32, 'text(load("sentinel"))', "42"),
+            Phase("after_650ms", 32, 'text(load("sentinel"))', "42"),
+            Phase("after_32s", 32, 'text(load("sentinel"))', "42"),
+        ],
+        "overflow": [Phase("busy", 1, HOLD, None), replace(COMMAND, name="overflow")],
+        "sustained": [replace(COMMAND, name="sustained", count=30)],
+    }
+)
