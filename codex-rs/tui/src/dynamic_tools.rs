@@ -69,6 +69,8 @@ use tokio::sync::broadcast;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+#[path = "dynamic_tools_cwd.rs"]
+mod cwd;
 #[path = "dynamic_tools_response.rs"]
 mod response;
 
@@ -111,6 +113,7 @@ struct CreateArguments {
     prompt: String,
     title: Option<String>,
     model: Option<String>,
+    cwd: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -213,10 +216,11 @@ pub(crate) fn tool_specs() -> Vec<DynamicToolSpec> {
         ),
         (
             "create_thread",
-            "Create and start a separate Codex task only when the user explicitly asks for a new task. The task inherits the current working directory; omit model to inherit the current model.",
+            "Create and start a separate Codex task only when the user explicitly asks for a new task. Omit cwd and model to inherit the current working directory and model.",
             json!({
                 "prompt": prompt,
                 "title": {"type": "string", "minLength": 1},
+                "cwd": {"type": "string", "minLength": 1, "description": "Existing directory, absolute or relative to the calling task. A different directory uses its own project and permission settings."},
                 "model": {"type": "string", "minLength": 1}
             }),
             vec!["prompt"],
@@ -539,30 +543,27 @@ async fn execute_inner(
                     "ephemeral tasks cannot create inspectable background tasks".to_string()
                 );
             }
-            thread_start_params.model_provider = Some(source_thread.model_provider.clone());
-            thread_start_params.cwd = Some(source_thread.cwd.as_str().to_owned());
-            thread_start_params.project_id = source_thread.project_id.clone();
-            thread_start_params.ephemeral = Some(source_thread.ephemeral);
+            let destination =
+                cwd::resolve(&handle, source_thread.cwd.as_path(), arguments.cwd).await?;
             if features.enabled(Feature::CliDaybreak)
                 && thread_start_params.daybreak_enabled.is_none()
             {
-                let defaults = crate::config_update::read_effective_config_if_supported(
-                    handle.clone(),
-                    source_thread.cwd.as_path(),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                thread_start_params.daybreak_enabled = defaults.and_then(|defaults| {
-                    defaults
-                        .config
-                        .additional
-                        .get("daybreak")
-                        .and_then(Value::as_bool)
-                });
+                let defaults;
+                let config = if let Some((_, config)) = &destination {
+                    Some(config)
+                } else {
+                    defaults = crate::config_update::read_effective_config_if_supported(
+                        handle.clone(),
+                        source_thread.cwd.as_path(),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    defaults.as_ref()
+                };
+                thread_start_params.daybreak_enabled = config
+                    .and_then(|defaults| defaults.config.additional.get("daybreak"))
+                    .and_then(Value::as_bool);
             }
-            thread_start_params.history_mode = (source_thread.history_mode
-                == ThreadHistoryMode::Paginated)
-                .then_some(ThreadHistoryMode::Paginated);
             let exclude_turns = source_thread.history_mode == ThreadHistoryMode::Paginated;
             let source: ThreadResumeResponse = request_with_history_fallback(
                 &handle,
@@ -577,10 +578,37 @@ async fn execute_inner(
                 },
             )
             .await?;
-            let turn_start_params = crate::app_server_session::inherit_thread_start_settings(
-                &mut thread_start_params,
-                source,
-            )?;
+            let turn_start_params = if let Some((destination, config)) = destination {
+                // Leave roots, approvals and first-turn permissions to the destination.
+                thread_start_params = ThreadStartParams {
+                    sandbox: cwd::sandbox(&destination, config, &source.sandbox).await?,
+                    project_id: cwd::project_id(&handle, &destination).await?,
+                    cwd: Some(
+                        destination
+                            .to_str()
+                            .ok_or("cwd must be valid UTF-8")?
+                            .to_owned(),
+                    ),
+                    config: mcp_config,
+                    thread_source: thread_start_params.thread_source,
+                    daybreak_enabled: thread_start_params.daybreak_enabled,
+                    model: Some(source.model),
+                    service_tier: Some(source.service_tier),
+                    ..ThreadStartParams::default()
+                };
+                TurnStartParams::default()
+            } else {
+                thread_start_params.cwd = Some(source_thread.cwd.as_str().to_owned());
+                thread_start_params.project_id = source_thread.project_id;
+                crate::app_server_session::inherit_thread_start_settings(
+                    &mut thread_start_params,
+                    source,
+                )?
+            };
+            thread_start_params.model_provider = Some(source_thread.model_provider);
+            thread_start_params.ephemeral = Some(source_thread.ephemeral);
+            thread_start_params.history_mode =
+                exclude_turns.then_some(ThreadHistoryMode::Paginated);
             if let Some(model) = arguments.model {
                 thread_start_params.model = Some(model);
             }
