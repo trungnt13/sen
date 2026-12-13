@@ -305,19 +305,13 @@ mod role_overrides {
                 next_config.role_system1_disabled = true;
             }
             if system1.min_effort.is_some() || system1.max_effort.is_some() {
-                let saved_bound = |bound: &Option<ReasoningEffort>, base: &ReasoningEffort| {
-                    bound.as_ref().map(|_| base.clone())
-                };
-                next_config.role_system1_base_bounds.get_or_insert_with(|| {
-                    (
-                        saved_bound(&system1.min_effort, &config.system1.min_effort),
-                        saved_bound(&system1.max_effort, &config.system1.max_effort),
-                    )
-                });
+                let (base_min, base_max) = &mut next_config.system1.role_base_bounds;
                 if let Some(min) = &system1.min_effort {
+                    base_min.get_or_insert_with(|| config.system1.min_effort.clone());
                     next_config.system1.min_effort = min.clone();
                 }
                 if let Some(max) = &system1.max_effort {
+                    base_max.get_or_insert_with(|| config.system1.max_effort.clone());
                     next_config.system1.max_effort = max.clone();
                 }
             }
@@ -327,13 +321,7 @@ mod role_overrides {
                     .get_or_insert_with(|| config.system1.rubric_instructions.clone());
                 next_config.system1.rubric_instructions = Some(rubric.clone());
             }
-            next_config
-                .system1
-                .validate_with_model_defaults((
-                    &config.system1.min_effort,
-                    &config.system1.max_effort,
-                ))
-                .map_err(|err| anyhow!(err))?;
+            next_config.system1.validate().map_err(|err| anyhow!(err))?;
             if system1.rubric_instructions.is_some() {
                 // A managed layer can win even after the role's rubric passes validation.
                 let effective = next_config.config_layer_stack.effective_config();

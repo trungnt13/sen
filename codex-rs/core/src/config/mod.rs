@@ -1180,8 +1180,6 @@ pub struct Config {
     pub system1: codex_config::System1Config,
     /// Retains role restrictions across live-toggle inheritance and child reloads.
     pub(crate) role_system1_disabled: bool,
-    /// Restores inherited bounds before a new child applies its own role.
-    pub(crate) role_system1_base_bounds: Option<(Option<ReasoningEffort>, Option<ReasoningEffort>)>,
     /// Saves the pre-role rubric, including its absence, for child configuration.
     pub(crate) role_system1_base_rubric: Option<Option<String>>,
     /// Runtime-only revision seed when an evicted child session is reloaded.
@@ -5248,7 +5246,6 @@ impl Config {
             side_prompt: cfg.side_prompt,
             system1,
             role_system1_disabled: false,
-            role_system1_base_bounds: None,
             role_system1_base_rubric: None,
             system1_initial_revision: 0,
             system1_initial_error: None,

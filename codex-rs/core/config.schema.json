@@ -5793,7 +5793,7 @@
             "$ref": "#/definitions/System1ModelPolicy"
           },
           "default": {},
-          "description": "Per-field overrides keyed by exact canonical executing model ID.",
+          "description": "Overrides for canonical executing model IDs or families with one wildcard.",
           "type": "object"
         },
         "profile": {

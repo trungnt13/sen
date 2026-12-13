@@ -368,36 +368,43 @@ Use configured `rubric_instructions` verbatim instead of the built-in rubric. In
 - Send only allowed main choices with selection guidance capped at 4096 UTF-8 bytes each, not catalog effort descriptions. Keep the synthetic low/medium warmup pair.
 - Reassess the whole next response against the task baseline. Use model capabilities for the task, not a fixed adjustment by name. Enforce allowed choices and runtime limits in code. Keep classifier instructions and results outside the main conversation.
 
-**Per-model policy.** Optional `[system1.models."<id>"]` entries match the exact canonical
-executing model ID, not an alias or the Decisions connection model. Omitted fields and
-unmatched IDs use the global settings. Keys must be nonempty without whitespace or control
-characters; they need not be present in the current catalog. Validate each model range
-after global fallback. Rubrics use the same nonblank and 4096-byte limits as the global rubric.
+**Per-model policy.** Match the canonical executing model ID, not an alias or the
+Decisions connection model. Resolve each field independently: exact ID, then one
+matching family, then global settings, then built-in defaults. A single `*` matches
+zero or more characters. Match the entire ID, case-sensitively. If families overlap,
+choose the one with the most literal UTF-8 bytes, then the lexically first key.
+Do not fill missing fields from other families.
 
 ```toml
 [system1]
 min_effort = "medium"
 max_effort = "xhigh"
 
-[system1.models."gpt-6.3-astra"]
+[system1.models."gpt-*-astra"]
 min_effort = "low"
 rubric_instructions = "Choose the lowest offered effort sufficient for the next response."
 
-[system1.models."gpt-6.2-sol"]
-min_effort = "medium"
+[system1.models."gpt-6.3-astra"]
+max_effort = "high"
 
-[system1.models."gpt-6.1-terra"]
+[system1.models."gpt-*-terra"]
 min_effort = "high"
 ```
 
-An explicit role bound replaces the global fallback on that side and intersects any explicit
-model bound. A reviewer floor of `"medium"` keeps Astra at medium or above and Terra at high
-or above. A role rubric wins over a model rubric, which wins over the global or built-in
-rubric. An empty intersection or a single supported choice skips adaptation; no configured
-or fallback effort is clamped. Choice descriptions and the synthetic warmup payload stay
-separate. Look up policy again for the executing model on each eligible step. Reload the map
-for future turns against their retained global and role settings; active turns, connection,
-and cadence are unchanged.
+Here, `gpt-6.2-astra` gets low–xhigh and `gpt-6.3-astra` gets low–high with the same
+family rubric. Unmatched models keep medium–xhigh. Reject empty keys, whitespace,
+control characters, and multiple stars. Catalog membership is not required. Validate
+each family against global defaults and each exact entry after family fallback.
+Rubrics must be nonblank and at most 4096 UTF-8 bytes.
+
+An explicit role bound replaces the global fallback on that side and intersects any
+explicit model or family bound. A reviewer floor of `"medium"` keeps Astra at medium
+or above and Terra at high or above. A role rubric wins over all model guidance.
+With fewer than two supported choices, skip adaptation. No configured or fallback effort
+is clamped. Keep choice descriptions and the synthetic warmup payload separate.
+Look up policy again for the executing model on each eligible step. Reload the map
+for future turns against their retained global and role settings; active turns,
+connection, and cadence are unchanged.
 
 **Evidence.** Collect genuine user, assistant, and tool evidence, newest first. Exclude injected user instructions, compaction output, and encrypted reasoning. Give the first evidence slot to this turn’s latest recorded user message, within the text budget. Keep a distinct original task separate and before recent tool output. Do not repeat either as a user history row. Do not label inter-agent assignments as user corrections or borrow another turn’s prompt.
 

@@ -270,7 +270,8 @@ impl Session {
     #[tracing::instrument(skip_all)]
     pub(super) async fn report_reasoning_effort(&self, step: &super::step_context::StepContext) {
         let reasoning_effort = step.settings.effective_reasoning_effort();
-        let eligible = self.system1_model_eligible(&step.turn.config, &step.settings.model_info);
+        let eligible =
+            self.system1_model_eligible(&step.turn.config.system1, &step.settings.model_info);
         self.report_system1_effort(&step.turn, reasoning_effort, eligible)
             .await;
     }
@@ -321,8 +322,8 @@ impl Session {
         .await;
     }
 
-    fn system1_model_eligible(&self, config: &Config, model: &ModelInfo) -> bool {
-        self.system1_model_supported(&config.system1, model)
+    fn system1_model_eligible(&self, config: &System1Config, model: &ModelInfo) -> bool {
+        self.system1_model_supported(config, model)
             && allowed_efforts(config, model).nth(1).is_some()
     }
 
@@ -351,7 +352,7 @@ impl Session {
     ) -> bool {
         let config = &turn.config.system1;
         self.system1_model_supported(config, turn.model_info())
-            && allowed_efforts(&turn.config, turn.model_info())
+            && allowed_efforts(config, turn.model_info())
                 .filter(|effort| native_efforts.contains(&effort.as_str()))
                 .nth(1)
                 .is_some()
@@ -380,7 +381,7 @@ impl Session {
                 .reasoning_effort()
                 .or_else(|| model.default_reasoning_level.clone())
                 .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
-            || allowed_efforts(config, &model).nth(1).is_none()
+            || allowed_efforts(&config.system1, &model).nth(1).is_none()
         {
             return false;
         }
@@ -646,7 +647,7 @@ impl Session {
             {
                 return None;
             }
-            let allowed = allowed_efforts(&turn.config, &expected.model_info).filter(|effort| {
+            let allowed = allowed_efforts(config, &expected.model_info).filter(|effort| {
                 native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
             });
             if allowed.clone().nth(1).is_none() {
@@ -794,11 +795,9 @@ impl Session {
                                 let mut instructions = format!(
                                     "Model: {current_model} - {description}\ntask_baseline_effort: {baseline}\nlast_effort: {last_effort}\n\n"
                                 );
-                                let rubric = config
-                                    .models
-                                    .get(&expected.model_info.slug)
+                                let (_, _, rubric) = config.model_policy(&expected.model_info.slug);
+                                let rubric = rubric
                                     .filter(|_| turn.config.role_system1_base_rubric.is_none())
-                                    .and_then(|policy| policy.rubric_instructions.as_deref())
                                     .or(config.rubric_instructions.as_deref());
                                 if let Some(rubric) = rubric {
                                     instructions.push_str(rubric);
@@ -897,29 +896,19 @@ impl TurnContext {
 }
 
 fn allowed_efforts(
-    config: &Config,
+    config: &System1Config,
     model: &ModelInfo,
 ) -> impl Iterator<Item = &'static ReasoningEffort> + Clone {
-    let settings = &config.system1;
-    let (mut min, mut max) = (&settings.min_effort, &settings.max_effort);
+    let (min, max, _) = config.model_policy(&model.slug);
+    let mut min = min.unwrap_or(&config.min_effort);
+    let mut max = max.unwrap_or(&config.max_effort);
     let rank =
         |effort: &&ReasoningEffort| ORDINARY_EFFORTS.iter().position(|level| level == *effort);
-    if let Some(policy) = settings.models.get(&model.slug) {
-        let role = config.role_system1_base_bounds.as_ref();
-        if let Some(bound) = &policy.min_effort {
-            min = if role.is_some_and(|(min, _)| min.is_some()) {
-                std::cmp::max_by_key(min, bound, rank)
-            } else {
-                bound
-            };
-        }
-        if let Some(bound) = &policy.max_effort {
-            max = if role.is_some_and(|(_, max)| max.is_some()) {
-                std::cmp::min_by_key(max, bound, rank)
-            } else {
-                bound
-            };
-        }
+    if config.role_base_bounds.0.is_some() {
+        min = std::cmp::max_by_key(min, &config.min_effort, rank);
+    }
+    if config.role_base_bounds.1.is_some() {
+        max = std::cmp::min_by_key(max, &config.max_effort, rank);
     }
     let end = rank(&max).map_or(0, |i| i + 1);
     ORDINARY_EFFORTS[..end]

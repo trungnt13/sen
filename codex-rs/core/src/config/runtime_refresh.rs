@@ -227,14 +227,7 @@ impl Config {
                 .transpose()
                 .map_err(std::io::Error::other)?
                 .unwrap_or_default();
-            let (min, max) = config.role_system1_base_bounds.clone().unwrap_or_default();
-            config
-                .system1
-                .validate_with_model_defaults((
-                    min.as_ref().unwrap_or(&config.system1.min_effort),
-                    max.as_ref().unwrap_or(&config.system1.max_effort),
-                ))
-                .map_err(std::io::Error::other)?;
+            config.system1.validate().map_err(std::io::Error::other)?;
             config.tool_suggest = resolve_tool_suggest_config_from_layer_stack(&layers);
         }
         config.config_layer_stack = layers

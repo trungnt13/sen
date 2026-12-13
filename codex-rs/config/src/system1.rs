@@ -70,8 +70,11 @@ pub struct System1Config {
     pub decision_every_n_steps: System1StepCadence,
     pub profile: Option<String>,
     pub profiles: BTreeMap<String, System1Profile>,
-    /// Per-field overrides keyed by exact canonical executing model ID.
+    /// Overrides for canonical executing model IDs or families with one wildcard.
     pub models: BTreeMap<String, System1ModelPolicy>,
+    /// Retain the pre-role value only on sides explicitly restricted by this role.
+    #[serde(skip)]
+    pub role_base_bounds: (Option<ReasoningEffort>, Option<ReasoningEffort>),
     pub min_effort: ReasoningEffort,
     pub max_effort: ReasoningEffort,
     #[schemars(range(min = 1, max = 5000))]
@@ -96,6 +99,7 @@ impl Default for System1Config {
             profile: None,
             profiles: BTreeMap::new(),
             models: BTreeMap::new(),
+            role_base_bounds: (None, None),
             min_effort: ReasoningEffort::Low,
             max_effort: ReasoningEffort::Max,
             decision_timeout_ms: 200,
@@ -143,14 +147,46 @@ impl System1Config {
             .ok_or_else(|| format!("system1.profile references unknown profile {name:?}"))
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        self.validate_with_model_defaults((&self.min_effort, &self.max_effort))
+    /// Return only explicit model limits; the caller applies role and global settings.
+    pub fn model_policy(
+        &self,
+        id: &str,
+    ) -> (
+        Option<&ReasoningEffort>,
+        Option<&ReasoningEffort>,
+        Option<&str>,
+    ) {
+        if self.models.is_empty() {
+            return (None, None, None);
+        }
+        // BTreeMap order breaks equal-length ties lexically. A wildcard key
+        // matches itself most specifically when validating the family alone.
+        let family = self
+            .models
+            .iter()
+            .filter(|(key, _)| {
+                key.split_once('*').is_some_and(|(prefix, suffix)| {
+                    id.strip_prefix(prefix)
+                        .is_some_and(|tail| tail.ends_with(suffix))
+                })
+            })
+            .min_by_key(|(key, _)| std::cmp::Reverse(key.len()))
+            .map(|(_, policy)| policy);
+        let exact = self.models.get(id);
+        (
+            exact
+                .and_then(|p| p.min_effort.as_ref())
+                .or_else(|| family?.min_effort.as_ref()),
+            exact
+                .and_then(|p| p.max_effort.as_ref())
+                .or_else(|| family?.max_effort.as_ref()),
+            exact
+                .and_then(|p| p.rubric_instructions.as_deref())
+                .or_else(|| family?.rubric_instructions.as_deref()),
+        )
     }
 
-    pub fn validate_with_model_defaults(
-        &self,
-        (default_min, default_max): (&ReasoningEffort, &ReasoningEffort),
-    ) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         let zero_steps = self.decision_every_n_steps == System1StepCadence::Fixed(0);
         if self.decision_every_n_turns == 0 || zero_steps {
             return Err("system1 decision_every_n_turns and decision_every_n_steps must be positive integers".to_string());
@@ -177,12 +213,17 @@ impl System1Config {
             return Err("system1.min_effort must not exceed max_effort".to_string());
         }
         for (id, policy) in &self.models {
-            if id.is_empty() || id.contains(|ch: char| ch.is_whitespace() || ch.is_control()) {
-                return Err("system1.models keys must be nonempty model IDs without whitespace or control characters".to_string());
+            if id.is_empty()
+                || id.matches('*').count() > 1
+                || id.contains(|ch: char| ch.is_whitespace() || ch.is_control())
+            {
+                return Err("system1.models keys must be nonempty IDs with at most one * and no whitespace or control characters".to_string());
             }
             let rank = |effort| ordinary_efforts.iter().position(|level| level == effort);
-            let min = rank(policy.min_effort.as_ref().unwrap_or(default_min));
-            let max = rank(policy.max_effort.as_ref().unwrap_or(default_max));
+            let (min, max, _) = self.model_policy(id);
+            let (base_min, base_max) = &self.role_base_bounds;
+            let min = rank(min.or(base_min.as_ref()).unwrap_or(&self.min_effort));
+            let max = rank(max.or(base_max.as_ref()).unwrap_or(&self.max_effort));
             if !matches!((min, max), (Some(min), Some(max)) if min <= max) {
                 return Err(format!(
                     "system1.models[{id:?}] requires an ordered range of ordinary efforts"
