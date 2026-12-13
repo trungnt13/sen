@@ -1844,6 +1844,9 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     assert_ne!(center[2].fg, conversation[2].fg);
     assert_ne!(center[2].bg, conversation[2].bg);
 
+    let previous_mode = app.agents_overview.view().vim_enabled;
+    app.chat_widget.toggle_vim_mode_and_notify();
+
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,
         &mut server,
@@ -1852,6 +1855,8 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     .await?;
     app.render_chat_widget_frame(&mut tui, wide)?;
     assert!(buffer_text(tui.terminal.previous_buffer()).contains("No matching tasks"));
+    assert_eq!(app.agents_overview.view().vim_enabled, !previous_mode);
+    app.chat_widget.toggle_vim_mode_and_notify();
     insta::assert_snapshot!("workspace_responsive_focus", screens.join("\n\n"));
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,

@@ -1694,6 +1694,10 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn on_mcp_server_names(&mut self, id: uuid::Uuid, names: Option<Vec<String>>) {
+        self.bottom_pane.on_mcp_server_names(id, names);
+    }
+
     /// Forward file-search results to the bottom pane.
     pub(crate) fn apply_file_search_result(&mut self, query: String, matches: Vec<FileMatch>) {
         self.bottom_pane.on_file_search_result(query, matches);
@@ -1875,6 +1879,11 @@ impl ChatWidget {
 
     pub(crate) fn queued_prompt_needs_draw(&self) -> bool {
         self.bottom_pane.queued_prompt_needs_draw()
+    }
+
+    /// Keep stale input blocked while a pending terminal drain defers the frame.
+    pub(crate) fn begin_prompt_draw(&mut self) {
+        self.bottom_pane.archive_prompt_needs_redraw = false;
     }
 
     pub(crate) fn show_esc_backtrack_hint(&mut self) {

@@ -260,7 +260,12 @@ pub(crate) fn read_clipboard_images(
     ))
 }
 
-/// WSL can read the Windows clipboard when the Linux desktop has no image.
+// WinForms can read bitmaps in both Windows PowerShell 5.1 and PowerShell 7.
+// Return bytes so no Windows temp files are needed, even for a rejected paste.
+#[cfg(any(target_os = "linux", all(test, windows)))]
+const WSL_IMAGE_SCRIPT: &str = include_str!("../assets/wsl_clipboard_image.ps1");
+
+/// WSL can read the Windows clipboard even when arboard cannot.
 #[cfg(target_os = "linux")]
 fn try_wsl_clipboard_fallback(
     error: PasteImageError,
@@ -280,20 +285,6 @@ fn try_wsl_clipboard_fallback(
     }
 
     tracing::debug!("attempting Windows PowerShell clipboard fallback");
-    // WinForms can read bitmaps in both Windows PowerShell 5.1 and PowerShell 7.
-    // Return bytes so no Windows temp files are needed, even for a rejected paste.
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$img = [System.Windows.Forms.Clipboard]::GetImage()
-if ($null -eq $img) { exit 1 }
-$png = New-Object System.IO.MemoryStream
-$img.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
-if ($png.Length -gt 1GB) { exit 1 }
-$png.WriteTo([Console]::OpenStandardOutput())
-"#;
-
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -333,7 +324,7 @@ exec "$exe" "$@"
         // Avoid workspace-relative assembly loads and excessively long WSL working directories.
         command
             .current_dir("/")
-            .args(["-NoProfile", "-Command", script]);
+            .args(["-NoProfile", "-Command", WSL_IMAGE_SCRIPT]);
         let Some(output) = runtime.block_on(helper_output::read_command(
             command,
             deadline,
