@@ -13,6 +13,7 @@ use super::system1_task::System1DecisionGuard;
 use super::system1_task::run_decision;
 use super::turn_context::TurnContext;
 use crate::config::Config;
+use crate::tools::context::ToolCallSource;
 use codex_api::DecisionsClient;
 use codex_api::DecisionsError;
 use codex_config::System1Backend;
@@ -104,6 +105,8 @@ struct System1Cadence {
     step_index: u64,
     last_success_step: Option<u64>,
     stable: u8,
+    pending_results: bool,
+    quiet_waits: usize,
 }
 
 impl Default for System1Session {
@@ -515,6 +518,8 @@ impl Session {
                 step_index: 1,
                 last_success_step: None,
                 stable: 0,
+                pending_results: false,
+                quiet_waits: 0,
             })
         });
     }
@@ -531,6 +536,7 @@ impl Session {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cadence.step_index = cadence.step_index.saturating_add(/*rhs*/ 1);
+            cadence.quiet_waits = 0;
         }
     }
 
@@ -544,6 +550,7 @@ impl Session {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             cadence.last_success_step = Some(cadence.step_index);
+            cadence.pending_results = false;
             let prior = if unchanged { cadence.stable } else { 0 };
             cadence.stable = (prior + 1).min(/*other*/ 3);
         }
@@ -618,6 +625,16 @@ impl Session {
             let reenabled = session.decision_due_after_enable.load(Ordering::Acquire);
             if reenabled || mode.error.is_some() {
                 cadence_state.stable = 0;
+            }
+            // A reset (steering, failure, recovery, etc.) always beats quiet waits.
+            if cadence_state.quiet_waits > 0
+                && !cadence_state.pending_results
+                && cadence_state.stable > 0
+                && trigger == System1Trigger::ToolResult
+                && pending_input.is_empty()
+                && native_efforts.is_none()
+            {
+                return false;
             }
             let interval = match config.decision_every_n_steps {
                 System1StepCadence::Fixed(interval) => interval,
@@ -885,12 +902,27 @@ impl Session {
 }
 
 impl TurnContext {
+    pub(crate) fn record_system1_quiet_wait(&self, source: &ToolCallSource) {
+        // Nested calls can outlive the step. Only the cell's own result counts.
+        if matches!(source, ToolCallSource::Direct) {
+            self.update_adaptive_cadence(|c| c.quiet_waits += 1);
+        }
+    }
+
+    pub(super) fn finish_system1_tool_batch(&self, count: usize) {
+        // A quiet poll cannot hide an earlier batch skipped by adaptive spacing.
+        self.update_adaptive_cadence(|c| c.pending_results |= c.quiet_waits != count);
+    }
+
     pub(crate) fn reset_system1_stability(&self) {
+        self.update_adaptive_cadence(|c| c.stable = 0);
+    }
+
+    fn update_adaptive_cadence(&self, update: impl FnOnce(&mut System1Cadence)) {
         if let System1StepCadence::Adaptive(_) = self.config.system1.decision_every_n_steps
             && let Some(cadence) = self.extension_data.get::<StdMutex<System1Cadence>>()
         {
-            let mut cadence = cadence.lock().unwrap_or_else(PoisonError::into_inner);
-            cadence.stable = 0;
+            update(&mut cadence.lock().unwrap_or_else(PoisonError::into_inner));
         }
     }
 }

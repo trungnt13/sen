@@ -189,6 +189,21 @@ impl DynamicToolHandler {
             )
         })?;
 
+        if reason.is_some() && output.success_for_logging() {
+            use codex_protocol::models::FunctionCallOutputContentItem::InputText;
+            let record = |v| super::tui_wait::record_result(&turn, &invocation.source, v);
+            match &output {
+                DynamicToolOutput::StructuredContent(v) => record(&v["structuredContent"]),
+                DynamicToolOutput::ContentItems(o) => {
+                    if let [InputText { text }] = o.body.as_slice()
+                        && text.len() <= 8_000
+                        && let Ok(value) = serde_json::from_str(text)
+                    {
+                        record(&value);
+                    }
+                }
+            }
+        }
         Ok(boxed_tool_output(output))
     }
 }

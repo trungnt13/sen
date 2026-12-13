@@ -305,6 +305,9 @@ fn handle_runtime_response(
 ) -> CodeModeToolOutput {
     if matches!(response, RuntimeResponse::Terminated { .. }) {
         turn.reset_system1_stability();
+    } else if matches!(&response, RuntimeResponse::Yielded { content_items, .. } if content_items.is_empty())
+    {
+        turn.record_system1_quiet_wait(&ToolCallSource::Direct);
     }
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);

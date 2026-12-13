@@ -4093,8 +4093,10 @@ async fn try_run_sampling_request(
             conversation.id = %sess.thread_id,
             turn.id = %turn_context.sub_id,
         );
+        let tool_count = completed_tools.len() + in_flight.len();
         let mut outputs = futures::stream::iter(completed_tools).chain(in_flight);
         drain_in_flight(&mut outputs, Arc::clone(&sess), &step_context).await;
+        turn_context.finish_system1_tool_batch(tool_count);
     }
 
     if should_emit_token_count {
