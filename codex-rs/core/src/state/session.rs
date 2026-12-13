@@ -121,7 +121,6 @@ pub(crate) struct SessionState {
     pub(crate) shell_snapshot_prewarm: Option<AbortOnDropHandle<()>>,
     pub(crate) current_time_reminder: CurrentTimeReminderState,
     pub(crate) active_connector_selection: HashSet<String>,
-    next_turn_is_first: bool,
     initial_settings_pending: bool,
 }
 
@@ -170,7 +169,6 @@ impl SessionState {
             shell_snapshot_prewarm: None,
             current_time_reminder: CurrentTimeReminderState::default(),
             active_connector_selection: HashSet::new(),
-            next_turn_is_first: true,
             initial_settings_pending: true,
         }
     }
@@ -186,14 +184,7 @@ impl SessionState {
     }
 
     pub(crate) fn set_next_turn_is_first(&mut self, value: bool) {
-        self.next_turn_is_first = value;
         self.initial_settings_pending = value;
-    }
-
-    pub(crate) fn take_next_turn_is_first(&mut self) -> bool {
-        let is_first_turn = self.next_turn_is_first;
-        self.next_turn_is_first = false;
-        is_first_turn
     }
 
     pub(crate) fn take_initial_settings_pending(&mut self) -> bool {
