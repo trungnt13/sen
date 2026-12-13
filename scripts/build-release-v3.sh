@@ -165,6 +165,7 @@ release_dir="$cache/target/$target/release"
 digest=$(sha256sum "$release_dir/bwrap")
 mapfile -t pgo_env < "$output/pgo.env"
 "${build_env[@]}" "${pgo_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
   "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
   --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
 

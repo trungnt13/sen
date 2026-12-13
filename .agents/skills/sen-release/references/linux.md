@@ -111,8 +111,9 @@ just build-release-v3 "$tag" "$output" "$v8_dir"
 ```
 
 The v3 builder uses explicit LLD RELR packing and checks it on every first-party
-executable before packaging. The v3 PGO release keeps Cargo's normal
-optimization levels and the linker's default text layout.
+executable before packaging. The four v3 SEN executables use Cargo's
+size optimization level `s`; Bubblewrap and other targets keep their existing
+settings. The v3 builder keeps the linker's default text layout.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source

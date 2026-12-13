@@ -5,6 +5,7 @@ use crate::agent::LocalAgentControl;
 use codex_mcp::McpServerKey;
 use codex_protocol::ContextWindowId;
 use codex_protocol::RequestCountry;
+use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_thread_context_ids_test_support::thread_context_ids;
 use codex_thread_store::ThreadPersistenceMetadata;
 #[path = "compaction_replay_tests.rs"]
@@ -10546,7 +10547,7 @@ async fn turn_context_item_preserves_file_system_restrictions() {
     let permission_profile = PermissionProfile::from_runtime_permissions_with_enforcement(
         turn_context.permission_profile().enforcement(),
         &file_system_sandbox_policy,
-        turn_context.network_sandbox_policy(),
+        turn_context.permission_profile().network_sandbox_policy(),
     );
     let TurnEnvironmentState::Ready(environment) =
         &mut turn_context.initial_environments.environments[0]
@@ -10719,7 +10720,7 @@ async fn record_context_updates_and_set_reference_context_item_persists_permissi
     let permission_profile = PermissionProfile::from_runtime_permissions_with_enforcement(
         turn_context.permission_profile().enforcement(),
         &file_system_sandbox_policy,
-        turn_context.network_sandbox_policy(),
+        turn_context.permission_profile().network_sandbox_policy(),
     );
     let TurnEnvironmentState::Ready(environment) =
         &mut turn_context.initial_environments.environments[0]
