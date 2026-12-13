@@ -14,8 +14,8 @@ Settings:
   store: false
   stream: true
   tool_choice: "auto"
-  tools (1; hash=b9a7404c6e611c87):
-    - namespace/mcp__codex_tui: Manage Codex threads and worktrees.; hash=93bf78f98d3e98ff
+  tools (1; hash=90ebc35548d4c4bb):
+    - namespace/mcp__codex_tui: Manage Codex threads and worktrees.; hash=0786c8a57bbd4a41
       - function/create_thread
       - function/create_worktree
       - function/fork_thread

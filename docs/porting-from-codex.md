@@ -616,7 +616,7 @@ Use SEN in local CLI help/TUI messages and `sen` in command hints, including res
 
 On Linux, set `/proc/self/comm` for normal CLI/app-server/code-mode-host/exec-server to `sen`/`sen-app-server`/`sen-code-host`/`sen-exec-server`, respectively. UI plugin helpers share `sen-code-host`. CLI-dispatched sandbox/filesystem helpers keep upstream labels. Preserve filenames, command arguments, helper dispatch, package discovery, and protocol identity. Leave other platforms unchanged. Warn on label failure without blocking startup.
 
-On Linux, display `sen` as argv[0] for normal CLI and standalone app-server commands. Use `sen-code-mode-host` for Code Mode host (including UI plugin mode) and `sen-exec-server` for standalone executor. Preserve every trailing argument and keep the list visible. Re-exec once at startup before consuming startup environment or creating helper aliases. Retain helper dispatch and canonical help/error names. External name-based monitoring must use the new labels. Executable-path discovery stays unchanged.
+On Linux, display `sen` as argv[0] for normal CLI and standalone app-server commands. Use `sen-code-mode-host` for Code Mode host (including UI plugin mode) and `sen-exec-server` for standalone executor. Preserve every trailing argument and keep the list visible. Set the name at spawn for same-executable managed daemon launches and the packaged Code Mode sibling. Otherwise re-exec if needed at startup before consuming startup environment or creating helper aliases. Retain helper dispatch and canonical help/error names. External name-based monitoring must use the new labels. Executable-path discovery stays unchanged.
 
 ### Background terminal waits
 
