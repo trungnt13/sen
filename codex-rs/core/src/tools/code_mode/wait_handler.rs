@@ -16,6 +16,7 @@ use super::DEFAULT_WAIT_YIELD_TIME_MS;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
+use super::output::CodeModeToolOutput;
 use super::telemetry::CodeModeToolCallGuard;
 use super::telemetry::trace_id;
 use super::wait_spec::create_wait_tool;
@@ -201,7 +202,7 @@ impl CodeModeWaitHandler {
                 } else {
                     telemetry.record_cell_timing(&cell_id, CodeModeCellTiming::CellUnavailable);
                 }
-                if let Some(cell) = yielded
+                if let Some(cell) = &yielded
                     && !matches!(
                         &wait_response,
                         codex_code_mode::WaitOutcome::LiveCell(RuntimeResponse::Yielded { .. })
@@ -223,6 +224,10 @@ impl CodeModeWaitHandler {
                         RuntimeResponse::Yielded { .. } | RuntimeResponse::Result { .. }
                     )
                 );
+                let still_running = matches!(
+                    &wait_response,
+                    codex_code_mode::WaitOutcome::LiveCell(RuntimeResponse::Yielded { .. })
+                );
                 let mut output = handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),
@@ -231,10 +236,20 @@ impl CodeModeWaitHandler {
                     wall_time,
                     &exec.turn,
                 );
-                if !args.terminate && completed_or_yielded && output.success_for_logging() {
-                    output.append_wait_reminder(
-                        reason.reminder(WAIT_TOOL_NAME, codex_tools::WaitReminder::Returned),
-                    );
+                if !args.terminate && completed_or_yielded {
+                    if let Some(message) = yielded.and_then(|cell| {
+                        CodeModeToolOutput::thread_wait_reminder(
+                            &cell.state,
+                            still_running,
+                            Some(&reason),
+                        )
+                    }) {
+                        output.append_wait_reminder(message);
+                    } else if output.success_for_logging() {
+                        output.append_wait_reminder(
+                            reason.reminder(WAIT_TOOL_NAME, codex_tools::WaitReminder::Returned),
+                        );
+                    }
                 }
                 Ok(boxed_tool_output(output))
             }

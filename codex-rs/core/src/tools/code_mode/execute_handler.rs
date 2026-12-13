@@ -143,7 +143,13 @@ impl CodeModeExecuteHandler {
         code_cell_trace.record_initial_response(&response);
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
-        if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
+        let yielded = matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. });
+        let terminated = matches!(
+            response,
+            codex_code_mode::RuntimeResponse::Terminated { .. }
+        );
+        let state = starting.state.clone();
+        if yielded {
             starting.record_yield(&exec.session, &call_id);
         } else {
             code_cell_trace.record_ended(&response);
@@ -161,14 +167,21 @@ impl CodeModeExecuteHandler {
         let wall_time = response
             .code_mode_host_duration()
             .unwrap_or_else(|| started_at.elapsed());
-        Ok(handle_runtime_response(
+        let mut output = handle_runtime_response(
             &step_context.settings.model_info,
             response,
             args.max_output_tokens,
             code_mode_service.output_truncation(),
             wall_time,
             &exec.turn,
-        ))
+        );
+        if !terminated
+            && let Some(message) =
+                CodeModeToolOutput::thread_wait_reminder(&state, yielded, /*outer*/ None)
+        {
+            output.append_wait_reminder(message);
+        }
+        Ok(output)
     }
 
     fn prepare_catalog(

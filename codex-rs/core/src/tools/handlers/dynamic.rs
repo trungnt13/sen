@@ -2,6 +2,7 @@ use crate::function_tool::FunctionCallError;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::FunctionToolOutput;
+use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
@@ -137,6 +138,7 @@ impl DynamicToolHandler {
             payload,
             cancellation_token,
             step_context,
+            source,
             ..
         } = invocation;
 
@@ -177,6 +179,11 @@ impl DynamicToolHandler {
         );
         let output = if let Some((namespace, reason)) = namespace.zip(reason) {
             let wait_tool = format!("{namespace}.wait_threads");
+            let nested = match source {
+                ToolCallSource::CodeMode { cell_id, .. } if namespace == "codex_app" =>
+                    session.services.code_mode_service.desktop_wait(cell_id, &reason),
+                _ => None,
+            };
             match super::tui_wait::observe(
                 response,
                 step_context.preempt.as_ref(),
@@ -185,7 +192,7 @@ impl DynamicToolHandler {
             .await
             {
                 Some(Some(mut output))
-                    if namespace == "codex_app" && output.success_for_logging() =>
+                    if namespace == "codex_app" && nested.is_none() && output.success_for_logging() =>
                 {
                     output.add_wait_reminder(
                         reason.reminder(&wait_tool, codex_tools::WaitReminder::Returned),
@@ -194,8 +201,14 @@ impl DynamicToolHandler {
                 }
                 Some(response) => response,
                 None if !cancellation_token.is_cancelled() => {
+                    let reply = if let Some(wait) = &nested {
+                        wait.interrupted.store(true, std::sync::atomic::Ordering::Release);
+                        serde_json::json!({"timedOut": false, "wake": null, "polls": [], "interrupted": true})
+                    } else {
+                        super::tui_wait::interrupted(&reason, &wait_tool)
+                    };
                     return Ok(boxed_tool_output(FunctionToolOutput::from_text(
-                        super::tui_wait::interrupted(&reason, &wait_tool).to_string(),
+                        reply.to_string(),
                         /*success*/ Some(true),
                     )));
                 }

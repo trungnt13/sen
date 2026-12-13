@@ -2,6 +2,7 @@ use codex_extension_api::CodeModeCellTiming;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 
@@ -25,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::PUBLIC_TOOL_NAME;
+use super::output::ThreadWait;
 use super::submit_nested_tool;
 use super::telemetry::DispatchInterruption;
 use super::telemetry::NestedToolDispatchTrace;
@@ -57,6 +59,7 @@ pub(super) struct YieldedCell {
     call_id: String,
     cell_id: CellId,
     pub(super) collected: AtomicBool,
+    pub(super) state: CellState,
 }
 
 impl YieldedCell {
@@ -88,6 +91,7 @@ pub(super) struct StartingCell<'a> {
     broker: &'a CodeModeDispatchBroker,
     cell_id: &'a CellId,
     handed_off: bool,
+    pub(super) state: CellState,
 }
 
 impl StartingCell<'_> {
@@ -97,6 +101,7 @@ impl StartingCell<'_> {
             call_id: call_id.into(),
             cell_id: self.cell_id.clone(),
             collected: AtomicBool::new(false),
+            state: self.state.clone(),
         });
         cell.report(CodeModeCellTiming::ExecYielded);
         // If closure won, dropping the local guard balances the buffered yield.
@@ -106,7 +111,7 @@ impl StartingCell<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(gate) = gates.get_mut(self.cell_id)
-            && *gate.ready.borrow()
+            && gate.ready.borrow().is_some()
         {
             gate.yielded = Some(cell);
             self.handed_off = true;
@@ -122,13 +127,60 @@ impl Drop for StartingCell<'_> {
     }
 }
 
+// Keep the initial and yielded observers attached to the same state even if
+// cell_closed removes the gate before the terminal response is delivered.
+pub(super) type CellState = watch::Sender<Option<ReadyCell>>;
+
+pub(super) struct ReadyCell {
+    originating_call: Option<ToolCallOrigin>,
+    pub(super) waits: OnceLock<Mutex<Vec<Arc<ThreadWait>>>>,
+}
+
 struct CellDispatchGate {
     yielded: Option<Arc<YieldedCell>>,
-    ready: watch::Sender<bool>,
-    // Callbacks may create the gate before exec attaches its origin. None means
-    // no origin is attached; Some retains the original item and window across
-    // waits, even if the best-effort item lookup found no ID.
-    originating_call: Option<ToolCallOrigin>,
+    ready: CellState,
+}
+
+impl super::CodeModeService {
+    pub(crate) fn desktop_wait(
+        &self,
+        cell_id: String,
+        reason: &codex_tools::WaitReason,
+    ) -> Option<Arc<ThreadWait>> {
+        let state = self
+            .dispatch_broker
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&CellId::new(cell_id))?
+            .ready
+            .clone();
+        let ready = state.borrow();
+        let mut waits = ready
+            .as_ref()?
+            .waits
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(wait) = waits
+            .iter()
+            .find(|w| w.reason.as_deref() == Some(reason.as_str()))
+        {
+            return Some(Arc::clone(wait));
+        }
+        let reason = (waits.len() < 8).then(|| reason.as_str().to_owned());
+        if reason.is_none()
+            && let Some(overflow) = waits.iter().find(|w| w.reason.is_none())
+        {
+            return Some(Arc::clone(overflow));
+        }
+        let wait = Arc::new(ThreadWait {
+            reason,
+            interrupted: AtomicBool::new(false),
+        });
+        waits.push(Arc::clone(&wait));
+        Some(wait)
+    }
 }
 
 impl CodeModeDispatchBroker {
@@ -155,16 +207,18 @@ impl CodeModeDispatchBroker {
         let gate = dispatch_gates
             .entry(cell_id.clone())
             .or_insert_with(|| CellDispatchGate {
-                ready: watch::channel(false).0,
+                ready: watch::channel(None).0,
                 yielded: None,
-                originating_call: None,
             });
-        gate.originating_call = originating_call;
-        gate.ready.send_replace(true);
+        gate.ready.send_replace(Some(ReadyCell {
+            originating_call,
+            waits: OnceLock::new(),
+        }));
         StartingCell {
             broker: self,
             cell_id,
             handed_off: false,
+            state: gate.ready.clone(),
         }
     }
 
@@ -173,7 +227,7 @@ impl CodeModeDispatchBroker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(cell_id)
-            .and_then(|gate| gate.originating_call.clone())
+            .and_then(|gate| gate.ready.borrow().as_ref()?.originating_call.clone())
     }
 
     pub(super) fn yielded_cell(&self, cell_id: &CellId) -> Option<Arc<YieldedCell>> {
@@ -356,7 +410,7 @@ impl CodeModeDispatchBroker {
 fn dispatch_gate(
     dispatch_gates: &Mutex<HashMap<CellId, CellDispatchGate>>,
     cell_id: &CellId,
-) -> watch::Sender<bool> {
+) -> CellState {
     let mut dispatch_gates = match dispatch_gates.lock() {
         Ok(dispatch_gates) => dispatch_gates,
         Err(poisoned) => poisoned.into_inner(),
@@ -364,9 +418,8 @@ fn dispatch_gate(
     dispatch_gates
         .entry(cell_id.clone())
         .or_insert_with(|| CellDispatchGate {
-            ready: watch::channel(false).0,
+            ready: watch::channel(None).0,
             yielded: None,
-            originating_call: None,
         })
         .ready
         .clone()
@@ -382,7 +435,7 @@ fn remove_dispatch_gate(
     };
     if dispatch_gates
         .get(cell_id)
-        .is_some_and(|gate| !*gate.ready.borrow())
+        .is_some_and(|gate| gate.ready.borrow().is_none())
     {
         dispatch_gates.remove(cell_id);
     }
@@ -398,7 +451,7 @@ async fn wait_until_cell_ready_for_dispatch(
     }
     let mut ready_rx = dispatch_gate(dispatch_gates, cell_id).subscribe();
     loop {
-        if *ready_rx.borrow_and_update() {
+        if ready_rx.borrow_and_update().is_some() {
             return true;
         }
         tokio::select! {

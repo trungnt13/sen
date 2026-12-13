@@ -20,6 +20,10 @@ impl WaitReason {
         Ok(Self(reason.to_string()))
     }
 
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     pub fn reminder(&self, wait_tool: &str, outcome: WaitReminder) -> String {
         let mut guidance = match outcome {
             WaitReminder::Interrupted => format!(
