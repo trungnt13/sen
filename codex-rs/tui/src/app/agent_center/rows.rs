@@ -9,34 +9,61 @@ use super::render::line;
 use super::render::row;
 use super::*;
 use crate::bottom_pane::selection_style;
+use crate::line_truncation::middle_label;
 use crate::resume_picker::format_relative_time;
 use crate::status::format_directory_display;
 use crate::status_line_labels::compact_model_name;
+use codex_model_provider_info::GEMINI_PROVIDER_ID;
+use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
+use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_protocol::openai_models::NativeRuntime;
 use std::ops::Range;
 
-fn model_label(thread: &Thread) -> Option<String> {
+// Only native model IDs select a runtime. HTTP models can be rebound to a different
+// provider, even if a provider name appears in the model path.
+fn provider_and_model(thread: &Thread) -> Option<(&str, &str)> {
     let model = thread.model.as_deref()?.trim();
-    // Native models carry their runtime in the ID, independent of the thread's HTTP provider.
-    let (provider, model) = match NativeRuntime::for_model(model) {
-        Some((runtime, model)) => (runtime.id(), model),
-        None => (thread.model_provider.as_str(), model.rsplit('/').next()?),
+    if let Some((runtime, model)) = NativeRuntime::for_model(model) {
+        let provider = match runtime {
+            NativeRuntime::Agy => "agy",
+            NativeRuntime::ClaudeCode => "cla",
+            NativeRuntime::CursorAgent => "cur",
+        };
+        return Some((provider, model));
+    }
+    let provider = match thread.model_provider.as_str() {
+        OPENAI_PROVIDER_ID => "oai",
+        "openai-api" => "api",
+        "fireworks" => "fw",
+        GEMINI_PROVIDER_ID => "gem",
+        OLLAMA_OSS_PROVIDER_ID => "oll",
+        LMSTUDIO_OSS_PROVIDER_ID => "lms",
+        "" => "?",
+        id => id,
     };
-    let provider = match provider {
-        OPENAI_PROVIDER_ID => "oai".to_owned(),
-        "openai-api" => "api".to_owned(),
-        "" => "?".to_owned(),
-        id => id.chars().take(3).collect::<String>().to_lowercase(),
+    Some((provider, model.rsplit('/').next()?))
+}
+
+const MAX_PROVIDER_WIDTH: usize = 9;
+
+fn model_label(thread: &Thread) -> Option<String> {
+    let (provider, model) = provider_and_model(thread)?;
+    let provider = middle_label(provider, MAX_PROVIDER_WIDTH);
+    let model = match model {
+        "gemini-4-hydrogen" => "hyd4".to_owned(),
+        "deepseek-v4p1-flash-1017" => "ds41f".to_owned(),
+        "gpt-daybreak-blue-latest" => "blue".to_owned(),
+        "gpt-daybreak-red-latest" => "red".to_owned(),
+        _ => compact_model_name(model.strip_prefix("claude-").unwrap_or(model)),
     };
-    let model = compact_model_name(model.strip_prefix("claude-").unwrap_or(model));
     (!model.is_empty()).then(|| format!("{provider}/{model}"))
 }
 
-fn columns(area: Rect, widths: Option<(u16, u16)>) -> (Rect, Rect, Rect, Rect) {
+fn columns(area: Rect, widths: Option<(u16, u16, u16)>) -> (Rect, Rect, Rect, Rect) {
     let gutter = area.width.min(/*other*/ 4);
     let (model_width, status_width, updated_width, gap) = match widths {
-        Some((status, updated)) => (10, status, updated, 2),
+        Some((model, status, updated)) => (model, status, updated, 2),
         None => (0, 0, 0, 0),
     };
     let updated = Rect::new(
@@ -220,6 +247,7 @@ impl AgentsOverviewView {
         const STARTING_STATUS: &str = "Starting…";
         let wide = state.list_width >= STATUS_COLUMNS_MIN_WIDTH;
         let widths = wide.then(|| {
+            let mut provider_width = 3;
             let mut status_width = if starting_row.is_some() {
                 STARTING_STATUS.width()
             } else {
@@ -227,10 +255,19 @@ impl AgentsOverviewView {
             };
             let mut updated_width = sort.label().width();
             for task in indices.iter().filter_map(|&index| self.rows.get(index)) {
+                if let Some((provider, _)) = provider_and_model(&task.thread) {
+                    provider_width = provider_width.max(provider.width());
+                }
                 status_width = status_width.max(status_for(task).0.width());
                 updated_width = updated_width.max(task_age(task).width());
             }
-            (status_width.min(11) as u16, updated_width.min(9) as u16)
+            // Reserve the separator and six cells for the compact model.
+            let model_width = provider_width.min(MAX_PROVIDER_WIDTH) + 7;
+            (
+                model_width as u16,
+                status_width.min(11) as u16,
+                updated_width.min(9) as u16,
+            )
         });
         let is_selected = |index| starting_row.is_none() && self.selected == index;
         if let Some(task) = starting_row {
