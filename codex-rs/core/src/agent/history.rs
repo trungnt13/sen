@@ -25,6 +25,7 @@ use crate::external_runtime::is_native_model;
 use crate::rollout::truncation::unfinished_turn;
 use crate::session::FileAudioDurations;
 use crate::session::file_audio;
+use crate::session::multi_agents::child_role;
 use crate::session::multi_agents::resolve_usage_hints;
 use crate::tasks::InterruptedTurnHistoryMarker;
 use crate::thread_manager::ThreadManagerState;
@@ -677,7 +678,8 @@ pub(super) async fn prepare_forked_history(
                 .subagent
             })
     {
-        let subagent_usage_hint_message = ContextualUserFragment::into(subagent_usage_hint);
+        let subagent_usage_hint_message =
+            ContextualUserFragment::into(child_role(config, session_source, subagent_usage_hint));
         forked_rollout_items.push(RolloutItem::ResponseItem(
             subagent_usage_hint_message.into(),
         ));

@@ -1785,6 +1785,18 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             } else {
                 ToolExposure::DirectModelOnly
             };
+            if turn_context
+                .config
+                .child_spawn_depth(&turn_context.session_source)
+                .is_err()
+            {
+                return register_multi_agent_v2_communication_tools(
+                    turn_context,
+                    model_messages,
+                    exposure,
+                    registry,
+                );
+            }
             let tool_namespace = turn_context.config.multi_agent_v2.tool_namespace.as_deref();
             let native_review = if turn_context
                 .config
