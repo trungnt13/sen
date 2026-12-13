@@ -674,6 +674,32 @@
       "max_context_window": 1000000
     },
     {
+      "slug": "accounts/fireworks/models/inkling-2-mini",
+      "display_name": "Inkling 2 Mini · Fireworks",
+      "description": "Uses the configured Fireworks provider with SEN tools.",
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        { "effort": "low", "description": "Low reasoning effort" },
+        { "effort": "medium", "description": "Medium reasoning effort" },
+        { "effort": "high", "description": "High reasoning effort" }
+      ],
+      "shell_type": "default",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 113,
+      "include_apps_usage_instructions": false,
+      "support_verbosity": false,
+      "apply_patch_tool_type": "freeform",
+      "truncation_policy": { "mode": "tokens", "limit": 10000 },
+      "experimental_supported_tools": ["clock_on_demand"],
+      "supports_reasoning_summary_parameter": false,
+      "model_provider": "fireworks",
+      "input_modalities": ["text", "image"],
+      "tool_mode": "code_mode_only",
+      "context_window": 300000,
+      "max_context_window": 1000000
+    },
+    {
       "slug": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "display_name": "DS V4.1 Flash · Together AI",
       "description": "Uses the configured Together AI provider with SEN tools.",
