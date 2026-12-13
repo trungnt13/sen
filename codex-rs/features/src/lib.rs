@@ -817,6 +817,12 @@ impl Features {
 
     /// Apply a table of key -> bool toggles (e.g. from TOML).
     pub fn apply_map(&mut self, m: &BTreeMap<String, bool>) {
+        // An inherited Code Mode Only default must not undo an explicit opt-out.
+        if m.get(Feature::CodeMode.key()) == Some(&false)
+            && !m.contains_key(Feature::CodeModeOnly.key())
+        {
+            self.disable(Feature::CodeModeOnly);
+        }
         for (k, v) in m {
             match k.as_str() {
                 "web_search_request" => {
@@ -1465,13 +1471,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeMode,
         key: "code_mode",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::CodeModeToolSearch,
         key: "code_mode_tool_search",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::CodeModeMcpResultDedup,
@@ -1507,7 +1513,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeModePrewarm,
         key: "code_mode_prewarm",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::RestoredHistoryPrewarm,
@@ -1555,13 +1561,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeModeOnly,
         key: "code_mode_only",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::CodeModeOnlyStrictThirdPartyTools,
         key: "code_mode_only_strict_3p_tools",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::JsReplToolsOnly,
@@ -2259,7 +2265,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::DeferImageGeneration,
         key: "defer_image_generation",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ImageGenerationAnimation,

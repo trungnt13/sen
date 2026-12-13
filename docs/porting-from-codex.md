@@ -560,6 +560,10 @@ Update setup-managed profiles for these three settings only after a supporting C
 
 ### Defer built-ins in Code Mode Only
 
+Default `code_mode`, `code_mode_only`, `code_mode_tool_search`, `code_mode_prewarm`, `code_mode_only_strict_3p_tools` and `defer_image_generation` to true. Keep their upstream development stage. Default `features.multi_agent_v2.non_code_mode_only` to false so enabled agent tools follow the tool mode. Do not enable agents or the board as a side effect.
+
+Keep model catalog overrides. Without a catalog override, `code_mode_only = false` selects mixed mode. Setting `code_mode = false` alone opts out of both modes; explicit `code_mode_only = true` still requires Code Mode.
+
 When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
 
 Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.

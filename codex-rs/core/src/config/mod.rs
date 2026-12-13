@@ -1618,7 +1618,7 @@ impl MultiAgentV2Config {
             disable_direct_message: false,
             message_board_in_memory: false,
             message_board_remote: None,
-            non_code_mode_only: true,
+            non_code_mode_only: false,
         }
     }
 }

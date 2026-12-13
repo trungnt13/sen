@@ -74,7 +74,9 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
     let home = tempfile::tempdir()?;
     let responses =
         app_test_support::create_mock_responses_server_repeating_assistant("Ready").await;
-    app_test_support::MockResponsesConfig::new(&responses.uri()).write(home.path())?;
+    app_test_support::MockResponsesConfig::new(&responses.uri())
+        .disable_feature(codex_features::Feature::CodeMode)
+        .write(home.path())?;
     let repository = home.path().join("project");
     fs::create_dir(&repository)?;
     git(&repository, &["init", "--initial-branch=main"]);
