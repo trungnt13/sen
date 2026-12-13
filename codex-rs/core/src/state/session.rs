@@ -183,7 +183,7 @@ impl SessionState {
         self.previous_turn_settings = previous_turn_settings;
     }
 
-    pub(crate) fn set_next_turn_is_first(&mut self, value: bool) {
+    pub(crate) fn set_initial_settings_pending(&mut self, value: bool) {
         self.initial_settings_pending = value;
     }
 

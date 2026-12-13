@@ -2310,7 +2310,7 @@ impl Session {
         let has_prior_user_turns = initial_history_has_prior_user_turns(&conversation_history);
         {
             let mut state = self.state.lock().await;
-            state.set_next_turn_is_first(!has_prior_user_turns);
+            state.set_initial_settings_pending(!has_prior_user_turns);
         }
         let turn_context = match conversation_history {
             InitialHistory::New | InitialHistory::Cleared => {
