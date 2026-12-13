@@ -1,47 +1,42 @@
 # Code Mode V8 host evaluation
 
-Measure `codex-code-mode-host` over loopback gRPC: JSON and nested tool waits included, not CLI, provider or V8 alone.
-Linux/macOS, [uv](https://docs.astral.sh/uv/), Python 3.11–3.14. First run installs pinned dependencies.
-Uses the [local proto](../../codex-rs/code-mode-protocol/src/grpc/codex.code_mode.v1.proto); no build, stubs, credentials or second checkout needed.
+Loopback gRPC to `codex-code-mode-host`: JSON and callbacks, not CLI/provider or V8 alone.
+Linux/macOS, [uv](https://docs.astral.sh/uv/), Python 3.11–3.14. First run installs pinned deps. Uses [local proto](../../codex-rs/code-mode-protocol/src/grpc/codex.code_mode.v1.proto); no build, stubs, credentials or second checkout.
 
 ```sh
-# Repository root; immutable native executables
-old=/old/bin/codex-code-mode-host
-new=/new/bin/codex-code-mode-host
+# Repo root; immutable native binaries
 bench() { uv run --script evals/v8/run.py --baseline "$old" --candidate "$new" "$@"; }
 bench --smoke
 bench --output comparison.json
-bench --cases input control
+bench --cases search search_parallel search_interleave
 ```
 
-Omit `--candidate "$new"` for one build. No overwrites. Default: `evals/v8/results/<timestamp>.json`.
+Set `old`, `new` to host paths; drop `--candidate "$new"` for one. No overwrites; default `results/<timestamp>.json` here.
 `--smoke`: wiring only, one launch/build/case, shorter phases, no 32s sample.
 
 ## Workloads
 
-Start with `command`. Synthetic tools; no shell, session files or simulated delays.
-Fresh process/session per case. JS comments vary per cell. First measured cell installs 100 tools; later cells reuse that revision (`mixed`: none).
+Start with `command`. Synthetic callbacks; no shell, ranking, session data or fake delays. Fresh process/session per case; vary JS comments. First measured cell installs 100 tools; reuse revision (`mixed`: none). RPC, timeout, identity, argument, count or output errors abort.
 
-| Case | Cells | Work |
-|---|---:|---|
-| `command`, `command_tail` | 100 each | Full `exec_command` result: near median (3.8 KB) or p95 (23 KB) |
-| `stdout`, `parallel` | 100 each | Output only (6.4 KB); two calls via `Promise.allSettled` (13.5 KB total) |
-| `poll` | 100 | `write_stdin` (751 bytes) |
-| `tiny`, `call` | 100 each | Number; local tool ({} → short string) |
-| `tools`, `loop` | 100 each | Enumerate bindings; sum 1M integers |
-| `rows`, `text` | 30 each | Receive 25k rows; 2M ASCII characters |
-| `save`, `load` | 30; 31 | Create/store/reload 25k rows; seed once then reload 30 times |
-| `input`, `control` | 15 each | Send 25k rows; stringify same object but send {} (delta includes transport/client) |
-| `hold` | 16 | Yield successive cells; never resume |
-| `mixed` | 105 | 51 short, seed 510,001 JSON bytes, 25 load/stores, 20 sorts of 50k objects, hold eight |
+| Cells each | Cases |
+|---:|---|
+|100|`command`, `command_tail`: full `exec_command` reply near median/p95 (3.8/23 KB); `stdout`: output only (6.4 KB); `poll`: `write_stdin` (751 B)|
+|100|`parallel`: two outputs via allSettled (13.5 KB); `parallel_4`: four commands; `parallel_mixed`: command + poll|
+|100|`search`: `tool_search`, eight declarations; `search_parallel`: + command; `search_pair`: two queries. Reverse parallel replies.|
+|100|`tiny`: number; `call`: {} → short string; `tools`: enumerate; `loop`: sum 1M integers|
+|30|`rows`: receive 25k rows; `text`: 2M ASCII; `save`: create/store/reload rows; `load`: seed once + 30 reloads|
+|15|`input`: send rows; `control`: stringify same object, send {} (delta includes transport/client)|
+|16|`hold`: yield; never resume|
+|105|`mixed`: 51 short, seed 510001 JSON bytes, 25 load/stores, 20 sorts of 50k objects, hold eight|
 
-Bad admissions, outputs, outcomes, arguments, callback counts, RPC errors or timeouts abort the run.
+30 cycles each. `yield_resume`: command yields, Wait releases reply. `repeat_wait`: zero-ms Wait first.
+`interleave`: run another command between; `search_interleave`: search instead; `search_overlap`: both concurrently; `search_pending`: search yields, run command.
+`multi_pending`: yield command/search/poll, resume BCA. `terminate`: touch 8 MiB, yield, terminate; verify missing cell; RSS again 0.5s later.
 
 ## How to compare
 
-- Match hardware, power, build profile and protocol. Run alone on a quiet host. Full A/B default: four pairs (AB/BA/AB/BA) per case, ≥256s idle. Increase `--pairs` by twos for noise.
-- Hash before each launch to warm file cache, not V8. `first_ms`: phase opener, not process startup. Cold cell: `tiny.first_ms`, not `load` or later phases.
-- Exclude openers from median `host_ms` (outcome ready), nearest-rank host p95 (possibly maximum) and median `wall_ms` (through RPC delivery). Report cross-process medians. `cpu_ms`: total through last phase including setup.
-- `rss_mib`: current at final phase end; `mixed` also samples 0.5s and 32s after close. macOS: current only. Linux: anonymous, file, idle `exec_mib` (file-backed executable subset), pre-close `VmHWM` (`peak_mib`, whole process including startup, not launcher/current samples).
-- Time ratio: old/new. RSS change: new/old − 1. Require 2× speed and 30% lower peak **on the same case**. Report cold, tail, compute and idle regressions separately. Never pool unrelated cases or compare machines.
-- Archive JSON (machine, binary/script/protocol SHA-256, ordered runs, raw cell ns including setup, memory bytes, summaries) with revisions and build flags. Rerun both builds after timing/workload changes. Rename changed workloads; bump `schema` for incompatible reports.
+- Match quiet machine, power, build profile and protocol. Default AB/BA/AB/BA per case (≥260s idle); increase `--pairs` by twos.
+- Each launch hashes to warm file cache. `first_ms`: step opener, not startup (cold: `tiny.first_ms`, not `load`). Exclude openers from median `host_ms` (outcome ready), nearest-rank host p95 (possibly max), median RPC `wall_ms` and `cycle_wall_ms` including checks. Take cross-process medians. `cpu_ms` totals include setup.
+- `rss_mib` at final step; `mixed` also 0.5/32s after close. macOS current only. Linux: anonymous, file, idle `exec_mib` (file-backed code), pre-close VmHWM `peak_mib` (whole process including startup, never launcher/current).
+- Require 2× speed (old/new) and −30% peak (new/old − 1) together per case. Separate cold, tail, compute and idle regressions. Never pool cases.
+- Archive JSON (machine, binary/script/proto SHA-256, ordered raw ns including setup, memory bytes, summaries) with revisions/flags. Rerun both after timing or workload changes. Rename changed cases; bump schema for incompatible reports.

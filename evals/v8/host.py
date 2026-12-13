@@ -10,7 +10,7 @@ from pathlib import Path
 import grpc
 import psutil
 
-from workloads import CASES
+from workloads import CASES, Observe, Phase
 
 PROTO = (
     Path(__file__).resolve().parents[2]
@@ -49,74 +49,169 @@ def memory(process):
     }
 
 
-async def execute(stub, events, calls, request, phase, held):
-    start = time.perf_counter_ns()
-    stream = stub.Execute(request)
-    admission = (await stream.read()).started
-    if not admission.cell_id or admission.execution_id != request.execution_id:
-        raise ValueError(f"Bad admission: {admission}")
-    # Admit the entire batch before replying: a serialized implementation must
-    # not pass the parallel case. Dispatch order need not match source order.
+async def receive(calls, request, cell, callbacks):
+    # No replies until the whole batch arrives. Order may differ from JS order.
     batch = []
-    remaining = list(phase.callbacks)
-    for sequence in range(1, len(phase.callbacks) + 1):
+    remaining = list(callbacks)
+    for sequence in range(1, len(callbacks) + 1):
         call = await calls.read()
         if (
             call.session_id != request.session_id
             or call.execution_id != request.execution_id
-            or call.cell_id != admission.cell_id
-            or call.tool_name != pb.ToolName(name=phase.tool_name)
+            or call.cell_id != cell
+            or not call.invocation_id
             or call.sequence != sequence
         ):
             raise ValueError("Unexpected tool invocation")
-        if len(remaining) > 1:
-            match = next((c for c in remaining if c.matches(call.input_json)), None)
-            if match is None:
-                raise ValueError("Unexpected parallel tool arguments")
-            remaining.remove(match)
-        else:
-            match = remaining.pop()
+        match = next(
+            (
+                c
+                for c in remaining
+                if call.tool_name == pb.ToolName(name=c.name)
+                and (len(remaining) == 1 or c.matches(call.input_json))
+            ),
+            None,
+        )
+        if match is None:
+            raise ValueError("Unexpected tool name or arguments")
+        remaining.remove(match)
         batch.append((call, match))
+    return batch
+
+
+async def reply(stub, batch):
     for call, callback in reversed(batch):
         await stub.CompleteToolCall(
             pb.CompleteToolCallRequest(
-                session_id=request.session_id,
+                session_id=call.session_id,
                 invocation_id=call.invocation_id,
                 succeeded=pb.ToolCallSucceeded(output_json=callback.reply),
             )
         )
-    result = (await stream.read()).outcome
-    if await stream.read() is not grpc.aio.EOF:
-        raise ValueError("Unexpected extra execution event")
-    wall = time.perf_counter_ns() - start
 
-    if result.cell_id != admission.cell_id or result.cell_id in held:
-        raise ValueError("Invalid cell identity")
-    if phase.expected is None:
-        if not result.HasField("yielded") or result.content_items:
-            raise ValueError(f"Expected a pending cell: {result}")
-        held.add(result.cell_id)
-    else:
-        texts = (phase.expected,) if isinstance(phase.expected, str) else phase.expected
+
+class Session:
+    def __init__(self, stub, events, calls, sid, names, targets):
+        self.stub, self.events, self.calls = stub, events, calls
+        self.sid, self.names, self.targets = sid, names, targets
+        self.pending = {}
+        self.seen = set()
+        self.installed = False
+
+    def request(self, phase, defer):
+        source = phase.source
+        if defer and phase.callbacks:
+            source = "yield_control();" + source
+        index = len(self.seen)
+        request = pb.ExecuteRequest(
+            session_id=self.sid,
+            execution_id=f"e{index}",
+            tool_call_id=f"t{index}",
+            source=f"{source}\n// {index}",
+            yield_time_ms=30000,
+            max_output_tokens=10000,
+        )
+        if self.names is not None and phase.name != "prime":
+            request.catalog_revision = 1
+            if not self.installed:
+                for j in range(100):
+                    name = self.names[j] if j < len(self.names) else f"t{j}"
+                    request.enabled_tools.add(
+                        name=name,
+                        tool_name=pb.ToolName(name=name),
+                        kind=pb.TOOL_KIND_FUNCTION,
+                        description="description " * 80,
+                    )
+                self.installed = True
+        return request
+
+    async def step(self, phase):
+        if isinstance(phase, Observe):
+            original, cell, work, batch = self.pending[phase.target]
+            outcome = {
+                "poll": "yielded",
+                "terminate": "terminated",
+                "wait": "completed",
+            }[phase.action]
+            start = time.perf_counter_ns()
+            # Keep the callback blocked through polls. On the final Wait, start
+            # both RPCs; only the full cycle clock spans both sides of the yield.
+            if phase.action == "terminate":
+                response = await self.stub.Terminate(
+                    pb.TerminateRequest(
+                        session_id=original.session_id,
+                        cell_id=cell,
+                        max_output_tokens=10000,
+                    )
+                )
+            else:
+                waiting = self.stub.Wait(
+                    pb.WaitRequest(
+                        session_id=original.session_id,
+                        cell_id=cell,
+                        wait_id=f"{original.execution_id}-{phase.name}",
+                        yield_time_ms=0 if phase.action == "poll" else 30000,
+                        max_output_tokens=10000,
+                    )
+                )
+                if phase.action == "wait":
+                    await reply(self.stub, batch)
+                response = await waiting
+            result = response.live_cell
+            wall = time.perf_counter_ns() - start
+            if outcome != "yielded":
+                del self.pending[phase.target]
+        else:
+            work = phase
+            defer = phase.name in self.targets
+            original = self.request(phase, defer)
+            outcome = "yielded" if defer or phase.expected is None else "completed"
+            start = time.perf_counter_ns()
+            stream = self.stub.Execute(original)
+            admission = (await stream.read()).started
+            cell = admission.cell_id
+            if (
+                not cell
+                or admission.execution_id != original.execution_id
+                or cell in self.seen
+            ):
+                raise ValueError(f"Bad admission: {admission}")
+            batch = await receive(self.calls, original, cell, phase.callbacks)
+            if not defer:
+                await reply(self.stub, batch)
+            result = (await stream.read()).outcome
+            if await stream.read() is not grpc.aio.EOF:
+                raise ValueError("Unexpected extra execution event")
+            wall = time.perf_counter_ns() - start
+            self.seen.add(cell)
+            if defer:
+                self.pending[phase.name] = (original, cell, phase, batch)
+            for call, callback in batch:
+                if not callback.matches(call.input_json):
+                    raise ValueError("Wrong tool arguments")
+
+        if result.cell_id != cell or not result.HasField(outcome):
+            raise ValueError(f"Expected {outcome} for {phase.name}: {result}")
+        texts = ()
+        if outcome == "completed":
+            texts = (
+                (work.expected,) if isinstance(work.expected, str) else work.expected
+            )
         expected = [pb.ContentItem(text=pb.TextContent(text=t)) for t in texts]
         if (
-            not result.HasField("completed")
-            or result.completed.HasField("error_text")
+            result.completed.HasField("error_text")
             or list(result.content_items) != expected
         ):
             raise ValueError(f"Wrong result for {phase.name}: {result}")
-        closed = (await events.read()).cell_closed
-        if (
-            closed.cell_id != result.cell_id
-            or closed.execution_id != request.execution_id
-            or closed.final_tool_call_sequence != len(phase.callbacks)
-        ):
-            raise ValueError(f"Unexpected cell closure: {closed}")
-    # Validate large single-call arguments outside the measured interval.
-    for call, callback in batch:
-        if not callback.matches(call.input_json):
-            raise ValueError("Wrong tool arguments")
-    return {"host_ns": result.code_mode_host_duration_ns, "wall_ns": wall}
+        if outcome != "yielded":
+            closed = (await self.events.read()).cell_closed
+            if (
+                closed.cell_id != cell
+                or closed.execution_id != original.execution_id
+                or closed.final_tool_call_sequence != len(work.callbacks)
+            ):
+                raise ValueError(f"Unexpected cell closure: {closed}")
+        return {"host_ns": result.code_mode_host_duration_ns, "wall_ns": wall}
 
 
 async def measure(binary, case, smoke):
@@ -136,7 +231,6 @@ async def measure(binary, case, smoke):
         if not match:
             raise ValueError(f"Bad host endpoint from {binary}: {line!r}")
         address = match[1].decode()
-        samples = {}
         snapshots = {}
         async with grpc.aio.insecure_channel(
             address, options=[("grpc.enable_http_proxy", 0)]
@@ -155,49 +249,61 @@ async def measure(binary, case, smoke):
                 ):
                     raise ValueError("Incompatible session capabilities")
                 calls = None
-                if any(phase.callbacks for phase in CASES[case]):
+                phases = CASES[case]
+                names = list(
+                    dict.fromkeys(
+                        c.name
+                        for p in phases
+                        if isinstance(p, Phase)
+                        for c in p.callbacks
+                    )
+                )
+                if names:
                     calls = stub.SubscribeToToolCalls(
                         pb.SubscribeToToolCallsRequest(session_id=sid)
                     )
                     await calls.initial_metadata()
-            held = set()
+            targets = {p.target for p in phases if isinstance(p, Observe)}
+            session = Session(
+                stub, events, calls, sid, None if case == "mixed" else names, targets
+            )
             snapshots["open"] = memory(process)
-            index = 0
-            for phase in CASES[case]:
-                samples[phase.name] = []
+            samples = {p.name: [] for p in phases}
+            cycles = []
+            groups = [phases] if targets else [[p] for p in phases]
+            for group in groups:
+                first = group[0]
                 count = (
-                    min(3, phase.count)
-                    if smoke and phase.expected is not None
-                    else phase.count
+                    min(3, first.count)
+                    if smoke and (targets or first.expected is not None)
+                    else first.count
                 )
-                for _ in range(count):
-                    request = pb.ExecuteRequest(
-                        session_id=sid,
-                        execution_id=f"e{index}",
-                        tool_call_id=f"t{index}",
-                        source=f"{phase.source}\n// {index}",
-                        yield_time_ms=30000,
-                        max_output_tokens=10000,
-                    )
-                    if case != "mixed" and phase.name != "prime":
-                        request.catalog_revision = 1
-                        if not samples[phase.name]:
-                            for i in range(100):
-                                name = phase.tool_name if i == 0 else f"t{i}"
-                                request.enabled_tools.add(
-                                    name=name,
-                                    tool_name=pb.ToolName(name=name),
-                                    kind=pb.TOOL_KIND_FUNCTION,
-                                    description="description " * 80,
-                                )
-                    async with asyncio.timeout(15):
-                        sample = await execute(
-                            stub, events, calls, request, phase, held
-                        )
-                    samples[phase.name].append(sample)
-                    index += 1
-                snapshots[phase.name] = memory(process)
+                for i in range(count):
+                    start = time.perf_counter_ns()
+                    for phase in group:
+                        async with asyncio.timeout(15):
+                            sample = await session.step(phase)
+                        samples[phase.name].append(sample)
+                        if phase.name == "allocate" and i == count - 1:
+                            cell_to_check = session.pending[phase.name][1]
+                            snapshots["allocate"] = memory(process)
+                    if session.pending:
+                        raise ValueError("Unobserved cell at cycle boundary")
+                    if targets:
+                        cycles.append(time.perf_counter_ns() - start)
+                snapshots[group[-1].name] = memory(process)
             cpu = process.cpu_times()
+            if case == "terminate":
+                retired = await stub.Wait(
+                    pb.WaitRequest(
+                        session_id=sid, cell_id=cell_to_check, wait_id="retired"
+                    ),
+                    timeout=15,
+                )
+                if retired.missing_cell.cell_id != cell_to_check:
+                    raise ValueError("Terminated cell is still live")
+                await asyncio.sleep(0.5)
+                snapshots["retired"] = memory(process)
             await stub.CloseSession(pb.CloseSessionRequest(session_id=sid), timeout=15)
             closed = time.monotonic()
         if case == "mixed":
@@ -216,7 +322,12 @@ async def measure(binary, case, smoke):
                     )
         if child.returncode is not None:
             raise RuntimeError(f"Host exited unexpectedly: {child.returncode}")
-        return {"samples": samples, "memory": snapshots, "cpu_s": cpu.user + cpu.system}
+        return {
+            "samples": samples,
+            "cycle_wall_ns": cycles,
+            "memory": snapshots,
+            "cpu_s": cpu.user + cpu.system,
+        }
     finally:
         if child.returncode is None:
             child.kill()

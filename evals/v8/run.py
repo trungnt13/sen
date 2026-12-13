@@ -55,7 +55,11 @@ def summarize(runs):
             raise ValueError(f"No usable host timing for {phase}")
     end = next(reversed(runs[0]["samples"]))
     summary["process"] = {"cpu_ms": median(run["cpu_s"] for run in runs) * 1000}
-    for point in (end, "idle_0.5s", "idle_32s"):
+    if runs[0]["cycle_wall_ns"]:
+        summary["process"]["cycle_wall_ms"] = (
+            median(median(r["cycle_wall_ns"][1:]) for r in runs) / 1e6
+        )
+    for point in (end, "allocate", "retired", "idle_0.5s", "idle_32s"):
         if point not in runs[0]["memory"]:
             continue
         for key in runs[0]["memory"][point]:

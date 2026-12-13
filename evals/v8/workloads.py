@@ -1,13 +1,19 @@
 """Fixed Code Mode workloads. Generate tool fixtures outside the timing window."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Literal
 
 
 @dataclass(frozen=True)
 class Callback:
     reply: bytes
     arguments: bytes = b"{}"
+    name: str = "t0"
+
+    @property
+    def expression(self):
+        return f"tools.{self.name}({self.arguments.decode()})"
 
     def matches(self, actual):
         return self.arguments == actual or json.loads(self.arguments) == json.loads(
@@ -22,7 +28,13 @@ class Phase:
     source: str
     expected: str | tuple[str, ...] | None  # None means yield and keep the cell alive.
     callbacks: tuple[Callback, ...] = ()
-    tool_name: str = "t0"
+
+
+@dataclass(frozen=True)
+class Observe:
+    name: str
+    target: str
+    action: Literal["wait", "poll", "terminate"] = "wait"
 
 
 ROWS = 'Array.from({length:25000},(_,i)=>({file:"abc.txt",line:i,matches:["foo","bar","baz"]}))'
@@ -76,17 +88,17 @@ def command_result(label, lines):
     )
 
 
-def command_case(name, lines, *, stdout=False):
-    args = command_args("core", 19)
-    reply = command_result("core", lines)
+def command_case(name, lines, *, stdout=False, label="core"):
+    args = command_args(label, 19)
+    reply = command_result(label, lines)
     expr = f"await tools.exec_command({args.decode()})"
     source = f"text(({expr}).output)" if stdout else f"text({expr})"
     expected = json.loads(reply)["output"] if stdout else reply.decode()
-    return Phase(name, 100, source, expected, (Callback(reply, args),), "exec_command")
+    return Phase(name, 100, source, expected, (Callback(reply, args, "exec_command"),))
 
 
 PAIR = tuple(
-    Callback(command_result(label, 107), command_args(label, 14))
+    Callback(command_result(label, 107), command_args(label, 14), "exec_command")
     for label in ("left", "main")
 )
 POLL = encoded(
@@ -97,12 +109,50 @@ POLL = encoded(
         reason="Wait for the build to finish and inspect the exit code.",
     )
 )
-POLL_REPLY = command_result("core", 10)
+POLL_CALL = Callback(command_result("core", 10), POLL, "write_stdin")
+
+
+def search(topic, start):
+    # The host delegates discovery. Supply eight synthetic TypeScript declarations,
+    # not a ranking engine, credentials or tools from the user's catalog.
+    tools = [
+        dict(
+            name=f"t{i}",
+            description=(
+                f"Look up {topic} records in collection {i}. Return matching entries with "
+                "their display names and a cursor for the next page.\n"
+                f"type t{i} = (_: {{ query: string, limit?: number, cursor?: string }}) => any;"
+            ),
+        )
+        for i in range(start, start + 8)
+    ]
+    return Callback(
+        encoded(dict(tools=tools)), encoded(dict(query=topic, limit=8)), "tool_search"
+    )
+
+
+def parallel(name, *callbacks):
+    expressions = ",".join(c.expression for c in callbacks)
+    return Phase(
+        name,
+        100,
+        f"for(const r of await Promise.all([{expressions}]))text(r)",
+        tuple(c.reply.decode() for c in callbacks),
+        callbacks,
+    )
+
+
+SEARCH = search("calendar", 10)
+SECOND = search("contacts", 20)
+COMMAND = command_case("command", 56)
+LOOKUP = Phase(
+    "search", 100, f"text(await {SEARCH.expression})", SEARCH.reply.decode(), (SEARCH,)
+)
 
 
 # Each case has a new process. Only phases within a case share a session.
 CASES = {
-    "command": [command_case("command", 56)],
+    "command": [COMMAND],
     "command_tail": [command_case("command_tail", 343)],
     "stdout": [command_case("stdout", 102, stdout=True)],
     "parallel": [
@@ -110,11 +160,10 @@ CASES = {
             "parallel",
             100,
             "const results=await Promise.allSettled(["
-            + ",".join(f"tools.exec_command({c.arguments.decode()})" for c in PAIR)
+            + ",".join(c.expression for c in PAIR)
             + "]);for(const r of results)text(r.value.output)",
             tuple(json.loads(c.reply)["output"] for c in PAIR),
             PAIR,
-            "exec_command",
         )
     ],
     "poll": [
@@ -122,11 +171,32 @@ CASES = {
             "poll",
             100,
             f"text(await tools.write_stdin({POLL.decode()}))",
-            POLL_REPLY.decode(),
-            (Callback(POLL_REPLY, POLL),),
-            "write_stdin",
+            POLL_CALL.reply.decode(),
+            (POLL_CALL,),
         )
     ],
+    "parallel_4": [
+        parallel(
+            "parallel_4",
+            *PAIR,
+            *(
+                Callback(
+                    command_result(label, 56), command_args(label, 14), "exec_command"
+                )
+                for label in ("data", "docs")
+            ),
+        )
+    ],
+    "parallel_mixed": [
+        parallel(
+            "parallel_mixed",
+            *COMMAND.callbacks,
+            POLL_CALL,
+        )
+    ],
+    "search": [LOOKUP],
+    "search_parallel": [parallel("search_parallel", SEARCH, *COMMAND.callbacks)],
+    "search_pair": [parallel("search_pair", SEARCH, SECOND)],
     "tiny": [Phase("tiny", 100, "text(42)", "42")],
     "call": [Phase("call", 100, CALL, "abc", (Callback(b'"abc"'),))],
     "rows": [
@@ -206,3 +276,48 @@ CASES = {
         Phase("held", 8, HOLD, None),
     ],
 }
+
+# Each cycle repeats the entire script before starting the next round.
+# A targeted Execute yields with its callback outstanding until the final Wait.
+A = replace(command_case("a", 56, label="util"), count=30)
+B = replace(LOOKUP, name="b", count=30)
+RESUME = Observe("resume", "a")
+CASES.update(
+    {
+        "yield_resume": [A, RESUME],
+        "repeat_wait": [A, Observe("poll", "a", "poll"), RESUME],
+        "interleave": [
+            A,
+            replace(command_case("b", 56, label="docs"), count=30),
+            RESUME,
+        ],
+        "search_interleave": [A, B, RESUME],
+        "search_overlap": [
+            A,
+            replace(CASES["search_parallel"][0], name="b", count=30),
+            RESUME,
+        ],
+        "search_pending": [
+            replace(LOOKUP, name="a", count=30),
+            replace(COMMAND, name="b", count=30),
+            RESUME,
+        ],
+        "multi_pending": [
+            A,
+            B,
+            replace(CASES["poll"][0], name="c", count=30),
+            Observe("resume_b", "b"),
+            Observe("resume_c", "c"),
+            RESUME,
+        ],
+        "terminate": [
+            Phase(
+                "allocate",
+                30,
+                "globalThis.buf=new Uint8Array(8*1024*1024).fill(1);" + HOLD,
+                None,
+            ),
+            Observe("stop", "allocate", "terminate"),
+        ],
+    }
+)
