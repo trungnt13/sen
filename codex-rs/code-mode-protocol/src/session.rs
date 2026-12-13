@@ -16,9 +16,9 @@ use crate::SharedExecuteRequest;
 use crate::TerminateRequest;
 use crate::WaitOutcome;
 use crate::WaitRequest;
+use crate::encoded_json::is_plain_json;
 use crate::grpc::ToolCallSucceeded;
 use crate::grpc::ToolResultFormat;
-use crate::validate_json;
 
 pub type CodeModeSessionResultFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -50,14 +50,12 @@ impl CodeModeToolResult {
         // SEN v3 builds with preserve_order and arbitrary_precision. Keep the
         // normal Value decoder for private serde keys, including escaped keys,
         // whose meaning may differ from a literal JSON.parse.
-        if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo"))
-            && bytes.len() >= 4096
-            && matches!(bytes.first(), Some(b'{' | b'['))
-            && let Ok(json) = std::str::from_utf8(&bytes)
-            && !json.contains("serde_json::private::")
-            && !json.contains(r"\u")
+        if matches!(
+            option_env!("ASM_BUILD_VARIANT"),
+            Some("x86-64-v3-pgo" | "pgo")
+        ) && bytes.len() >= 4096
+            && is_plain_json(&bytes)
         {
-            validate_json(json)?;
             return Ok(Self::Encoded(EncodedToolResult { bytes, format }));
         }
         let value = serde_json::from_slice(&bytes)?;
@@ -213,6 +211,34 @@ pub trait CodeModeSessionDelegate: Send + Sync {
         invocation: CodeModeNestedToolCall,
         cancellation_token: CancellationToken,
     ) -> ToolInvocationFuture<'a>;
+
+    /// Receives validated JSON from a cell that can forward it without decoding.
+    /// Existing in-process consumers still receive the same decoded tool input.
+    fn invoke_tool_json<'a>(
+        &'a self,
+        invocation: CodeModeNestedToolCall<String>,
+        cancellation_token: CancellationToken,
+    ) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
+            let input = invocation
+                .input
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|error| format!("invalid code-mode tool input: {error}"))?;
+            self.invoke_tool(
+                CodeModeNestedToolCall {
+                    cell_id: invocation.cell_id,
+                    runtime_tool_call_id: invocation.runtime_tool_call_id,
+                    tool_name: invocation.tool_name,
+                    tool_kind: invocation.tool_kind,
+                    input,
+                },
+                cancellation_token,
+            )
+            .await
+        })
+    }
 
     fn notify<'a>(
         &'a self,

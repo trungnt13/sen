@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::Value as JsonValue;
 
 use crate::session_runtime::OutputItem;
@@ -313,9 +315,15 @@ impl StoredValue {
     pub(super) fn parse(json: String) -> serde_json::Result<Self> {
         // Preserve the decoder's ordering and number normalization on builds
         // without the v3 package's unified serde_json features.
-        if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo")) {
+        if matches!(
+            option_env!("ASM_BUILD_VARIANT"),
+            Some("x86-64-v3-pgo" | "pgo")
+        ) {
             codex_code_mode_protocol::validate_json(&json)?;
-            Ok(Self::Encoded(json))
+            Ok(Self::Encoded {
+                ascii: json.is_ascii(),
+                json: Arc::from(json),
+            })
         } else {
             serde_json::from_str(&json).map(Self::Decoded)
         }
@@ -327,7 +335,35 @@ impl StoredValue {
     ) -> Option<v8::Local<'s, v8::Value>> {
         let json = match self {
             Self::Decoded(value) => v8::String::new(scope, &serde_json::to_string(value).ok()?)?,
-            Self::Encoded(json) => v8::String::new(scope, json)?,
+            Self::Encoded { json, ascii: true } if json.len() >= 4096 => {
+                unsafe extern "C" fn release(data: *mut std::ffi::c_char, length: usize) {
+                    let bytes = std::ptr::slice_from_raw_parts(data.cast::<u8>(), length);
+                    // SAFETY: exactly one matching Arc reference was retained below.
+                    drop(unsafe { Arc::from_raw(bytes as *const str) });
+                }
+                if json.len() > v8::String::MAX_LENGTH {
+                    return None;
+                }
+                let ptr = Arc::into_raw(Arc::clone(json));
+                // SAFETY: the retained Arc keeps the immutable ASCII buffer alive
+                // and V8 invokes release even if it cannot create the string.
+                let string = unsafe {
+                    v8::String::new_external_onebyte_raw(
+                        scope,
+                        ptr.cast_mut().cast(),
+                        json.len(),
+                        release,
+                    )
+                }?;
+                if let Some(state) = scope.get_slot_mut::<RuntimeState>() {
+                    state.external_bytes = state.external_bytes.saturating_add(json.len());
+                }
+                string
+            }
+            Self::Encoded { json, ascii: true } => {
+                v8::String::new_from_one_byte(scope, json.as_bytes(), v8::NewStringType::Normal)?
+            }
+            Self::Encoded { json, ascii: false } => v8::String::new(scope, json)?,
         };
         v8::json::parse(scope, json)
     }

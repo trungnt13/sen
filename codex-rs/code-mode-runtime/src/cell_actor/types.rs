@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use tokio::time::Instant;
 
+use crate::runtime::ToolInput;
 use codex_code_mode_protocol::CodeModeToolResult;
-use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -31,7 +31,7 @@ pub(crate) struct CellToolCall {
     pub(crate) id: String,
     pub(crate) name: ToolName,
     pub(crate) kind: ToolKind,
-    pub(crate) input: Option<JsonValue>,
+    pub(crate) input: ToolInput,
 }
 
 /// Connects a cell actor to session-owned callbacks and stored values.

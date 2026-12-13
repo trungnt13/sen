@@ -34,6 +34,8 @@ use crate::runtime::RuntimeCommand;
 use crate::runtime::RuntimeControlCommand;
 use crate::runtime::RuntimeEvent;
 use crate::runtime::RuntimeEventReceiver;
+use crate::runtime::RuntimeWorker;
+use crate::runtime::TerminateHandle;
 use crate::runtime::runtime_event_channel;
 use crate::runtime::spawn_runtime;
 use crate::session_runtime::CellEvent;
@@ -47,6 +49,7 @@ pub(crate) struct CellActor;
 
 impl CellActor {
     pub(crate) fn prepare<H: CellHost>(
+        runtime_worker: &RuntimeWorker,
         request: CellRequest,
         stored_values: StoredValues,
         host: Arc<H>,
@@ -66,6 +69,7 @@ impl CellActor {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (initial_response_tx, initial_response_rx) = oneshot::channel();
         let (runtime_tx, runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
+            runtime_worker,
             stored_values,
             request,
             event_tx,
@@ -99,7 +103,7 @@ impl CellActor {
 struct CellContext {
     runtime_tx: std::sync::mpsc::Sender<RuntimeCommand>,
     runtime_control_tx: std::sync::mpsc::Sender<RuntimeControlCommand>,
-    runtime_terminate_handle: v8::IsolateHandle,
+    runtime_terminate_handle: TerminateHandle,
     cell_state: Arc<CellState>,
     output: OutputCollector,
 }
@@ -575,7 +579,7 @@ fn resume_for_observation(
 fn begin_termination(
     runtime_tx: &std::sync::mpsc::Sender<RuntimeCommand>,
     runtime_control_tx: &std::sync::mpsc::Sender<RuntimeControlCommand>,
-    runtime_terminate_handle: &v8::IsolateHandle,
+    runtime_terminate_handle: &TerminateHandle,
     cancellation_token: &CancellationToken,
 ) {
     cancellation_token.cancel();

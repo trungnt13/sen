@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::RuntimeEvent;
 use super::RuntimeState;
+use super::ToolInput;
 use super::timers;
 use super::value::checked_json_text;
 use super::value::normalize_output_audio;
@@ -11,24 +12,34 @@ use super::value::normalize_output_content;
 use super::value::normalize_output_image;
 use super::value::serialize_output_text;
 use super::value::throw_type_error;
-use super::value::v8_value_to_json;
 
 pub(super) fn tool_callback(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue<v8::Value>,
 ) {
-    let tool_index = match args.data().to_rust_string_lossy(scope).parse::<usize>() {
-        Ok(tool_index) => tool_index,
-        Err(_) => {
-            throw_type_error(scope, "invalid tool callback data");
-            return;
-        }
+    let Ok(tool_index) = v8::Local::<v8::Integer>::try_from(args.data()) else {
+        throw_type_error(scope, "invalid tool callback data");
+        return;
     };
     let input = if args.length() == 0 {
-        Ok(None)
+        Ok(ToolInput::Decoded(None))
     } else {
-        v8_value_to_json(scope, args.get(0))
+        checked_json_text(scope, args.get(0)).and_then(|json| match json {
+            None => Ok(ToolInput::Decoded(None)),
+            Some(json) => {
+                let result = if matches!(
+                    option_env!("ASM_BUILD_VARIANT"),
+                    Some("x86-64-v3-pgo" | "pgo")
+                ) {
+                    codex_code_mode_protocol::validate_json(&json)
+                        .map(|()| ToolInput::Encoded(json))
+                } else {
+                    serde_json::from_str(&json).map(|value| ToolInput::Decoded(Some(value)))
+                };
+                result.map_err(|error| format!("failed to serialize JavaScript value: {error}"))
+            }
+        })
     };
     let input = match input {
         Ok(input) => input,
@@ -47,7 +58,7 @@ pub(super) fn tool_callback(
         if state.exit_requested {
             return;
         }
-        let Some(tool) = state.enabled_tools.get(tool_index) else {
+        let Some(tool) = state.enabled_tools.get(tool_index.value() as usize) else {
             throw_type_error(scope, "tool callback data is out of range");
             return;
         };

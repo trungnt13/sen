@@ -37,7 +37,6 @@ pub(super) fn evaluate_main_module(
             return Err("unknown code mode exception".to_string());
         }
     };
-    tc.perform_microtask_checkpoint();
 
     if result.is_promise() {
         let promise = v8::Local::<v8::Promise>::try_from(result)
@@ -72,7 +71,7 @@ pub(super) fn resolve_tool_response(
         Ok(CodeModeToolResult::Json(JsonValue::String(text)))
             if text.len() <= (v8::String::MAX_LENGTH - 2) / 6 =>
         {
-            let value = tool_result_string(&tc, text.into_bytes())
+            let value = tool_result_string(&mut tc, text.into_bytes())
                 .ok_or_else(|| "failed to serialize tool response".to_string())?;
             resolver.resolve(&tc, value.into());
         }
@@ -81,7 +80,7 @@ pub(super) fn resolve_tool_response(
                 .into_wire()
                 .map_err(|_| "failed to serialize tool response".to_string())?;
             let is_mcp = result.result_format() == ToolResultFormat::McpCallToolResult;
-            let value = tool_result_string(&tc, result.output_json)
+            let value = tool_result_string(&mut tc, result.output_json)
                 .and_then(|json| v8::json::parse(&tc, json))
                 .ok_or_else(|| "failed to serialize tool response".to_string())?;
             if is_mcp {
@@ -105,7 +104,7 @@ pub(super) fn resolve_tool_response(
 }
 
 fn tool_result_string<'s>(
-    scope: &v8::PinScope<'s, '_>,
+    scope: &mut v8::PinScope<'s, '_>,
     bytes: Vec<u8>,
 ) -> Option<v8::Local<'s, v8::String>> {
     // Transfer large ASCII buffers instead of copying them to the V8 heap.
@@ -114,7 +113,12 @@ fn tool_result_string<'s>(
         return None;
     }
     if bytes.len() >= 4096 && bytes.is_ascii() {
-        v8::String::new_external_onebyte(scope, bytes.into_boxed_slice())
+        let len = bytes.len();
+        let string = v8::String::new_external_onebyte(scope, bytes.into_boxed_slice())?;
+        if let Some(state) = scope.get_slot_mut::<RuntimeState>() {
+            state.external_bytes = state.external_bytes.saturating_add(len);
+        }
+        Some(string)
     } else {
         v8::String::new_from_utf8(scope, &bytes, v8::NewStringType::Normal)
     }

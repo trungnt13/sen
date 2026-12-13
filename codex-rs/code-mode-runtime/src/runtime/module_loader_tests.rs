@@ -34,6 +34,7 @@ fn discarded_tool_response_is_collectible_before_cell_ends() {
         tool_call_id: "cell".to_string(),
         runtime_command_tx,
         exit_requested: false,
+        external_bytes: 0,
     });
 
     let promise = {

@@ -88,10 +88,9 @@ impl GrpcSession {
 
     pub(super) async fn dispatch_tool(
         &self,
-        invocation: CodeModeNestedToolCall,
+        invocation: CodeModeNestedToolCall<Vec<u8>>,
         execution_id: String,
         invocation_id: Uuid,
-        input_json: Option<Vec<u8>>,
         response: oneshot::Sender<Result<CodeModeToolResult, String>>,
         cancellation: &CancellationToken,
     ) -> Result<(), String> {
@@ -143,7 +142,7 @@ impl GrpcSession {
             runtime_tool_call_id: invocation.runtime_tool_call_id,
             tool_name: Some(tool_name.clone()),
             tool_kind: conversions::tool_kind(invocation.tool_kind),
-            input_json,
+            input_json: invocation.input,
             sequence,
             traceparent,
             heartbeat: None,

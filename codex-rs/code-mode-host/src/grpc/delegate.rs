@@ -21,12 +21,11 @@ impl GrpcDelegate {
     pub(super) fn new(session: Weak<GrpcSession>) -> Self {
         Self { session }
     }
-}
 
-impl CodeModeSessionDelegate for GrpcDelegate {
-    fn invoke_tool<'a>(
+    fn dispatch<'a, I: Send + 'a>(
         &'a self,
-        invocation: CodeModeNestedToolCall,
+        invocation: CodeModeNestedToolCall<I>,
+        encode: impl FnOnce(I) -> Result<Vec<u8>, String> + Send + 'a,
         cancellation: CancellationToken,
     ) -> ToolInvocationFuture<'a> {
         Box::pin(async move {
@@ -38,12 +37,13 @@ impl CodeModeSessionDelegate for GrpcDelegate {
             let execution_id = session
                 .execution_id(invocation.cell_id.as_str(), &cancellation)
                 .await?;
-            let input_json = invocation
-                .input
-                .as_ref()
-                .map(serde_json::to_vec)
-                .transpose()
-                .map_err(|error| format!("failed to encode code-mode tool input: {error}"))?;
+            let invocation = CodeModeNestedToolCall {
+                cell_id: invocation.cell_id,
+                runtime_tool_call_id: invocation.runtime_tool_call_id,
+                tool_name: invocation.tool_name,
+                tool_kind: invocation.tool_kind,
+                input: invocation.input.map(encode).transpose()?,
+            };
             let invocation_id = Uuid::new_v4();
             let (response, receiver) = oneshot::channel();
             session
@@ -51,7 +51,6 @@ impl CodeModeSessionDelegate for GrpcDelegate {
                     invocation,
                     execution_id,
                     invocation_id,
-                    input_json,
                     response,
                     &cancellation,
                 )
@@ -76,6 +75,31 @@ impl CodeModeSessionDelegate for GrpcDelegate {
             }
             result
         })
+    }
+}
+
+impl CodeModeSessionDelegate for GrpcDelegate {
+    fn invoke_tool<'a>(
+        &'a self,
+        invocation: CodeModeNestedToolCall,
+        cancellation: CancellationToken,
+    ) -> ToolInvocationFuture<'a> {
+        self.dispatch(
+            invocation,
+            |input| {
+                serde_json::to_vec(&input)
+                    .map_err(|error| format!("failed to encode code-mode tool input: {error}"))
+            },
+            cancellation,
+        )
+    }
+
+    fn invoke_tool_json<'a>(
+        &'a self,
+        invocation: CodeModeNestedToolCall<String>,
+        cancellation: CancellationToken,
+    ) -> ToolInvocationFuture<'a> {
+        self.dispatch(invocation, |input| Ok(input.into_bytes()), cancellation)
     }
 
     fn notify<'a>(

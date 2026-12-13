@@ -64,7 +64,7 @@ async fn tool_callback_panic_rejects_the_js_promise_and_reports_failure() {
                 namespace: None,
             },
             kind: ToolKind::Function,
-            input: None,
+            input: crate::runtime::ToolInput::Decoded(None),
         },
         runtime_tx,
         CancellationToken::new(),
