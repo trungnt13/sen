@@ -7,6 +7,7 @@ use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateUpdate;
 use crate::agent::model_catalog::CONTEXT_WINDOW_SCOPE;
+use crate::agent::model_catalog::append_service_tiers;
 use crate::agent::model_catalog::model_catalog_details;
 use crate::context::ContextualUserFragment;
 use crate::context::environment_context::push_xml_escaped_text;
@@ -88,16 +89,7 @@ impl ModelCatalogState {
                 }
                 line.push('.');
             }
-            if !model.service_tiers.is_empty() {
-                line.push_str(" Service tiers: ");
-                for (index, tier) in model.service_tiers.iter().enumerate() {
-                    if index > 0 {
-                        line.push_str(", ");
-                    }
-                    line.push_str(tier.id.as_str());
-                }
-                line.push('.');
-            }
+            append_service_tiers(&mut line, &model.service_tiers);
             let mut prefix = String::new();
             let mut details = String::new();
             push_xml_escaped_text(&mut prefix, &format!("- `{}`: ", model.model));

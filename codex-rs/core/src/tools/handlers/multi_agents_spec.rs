@@ -1,4 +1,5 @@
 use crate::agent::model_catalog::CONTEXT_WINDOW_SCOPE;
+use crate::agent::model_catalog::append_service_tiers;
 use crate::agent::model_catalog::model_catalog_details;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -595,23 +596,15 @@ pub(crate) fn spawn_agent_models_description(
         } else {
             format!(" Reasoning efforts: {efforts}.")
         };
-        let service_tiers_suffix = if include_service_tiers && !model.service_tiers.is_empty() {
-            let service_tiers = model
-                .service_tiers
-                .iter()
-                .map(|tier| tier.id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(" Service tiers: {service_tiers}.")
-        } else {
-            String::new()
-        };
         let model_slug = &model.model;
         let description = &model.description;
         let details = model_catalog_details(model_details, model_slug);
-        let line = format!(
-            "\n- `{model_slug}`: {description}{reasoning_efforts_suffix}{service_tiers_suffix} {details}"
-        );
+        let mut line = format!("\n- `{model_slug}`: {description}{reasoning_efforts_suffix}");
+        if include_service_tiers {
+            append_service_tiers(&mut line, &model.service_tiers);
+        }
+        line.push(' ');
+        line.push_str(details);
         if catalog.len() + line.len() + OMITTED_NOTICE.len() > MAX_RENDERED_BYTES {
             catalog.push_str(OMITTED_NOTICE);
             break;
