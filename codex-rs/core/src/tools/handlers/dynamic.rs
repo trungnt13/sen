@@ -1,7 +1,10 @@
+mod desktop_wait;
+
 use crate::function_tool::FunctionCallError;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::FunctionToolOutput;
+use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
@@ -30,7 +33,9 @@ use codex_tools::ToolSearchSourceInfo;
 use codex_tools::ToolSpec;
 use codex_tools::default_namespace_description;
 use codex_tools::dynamic_tool_to_responses_api_tool;
+use serde::Deserialize;
 use serde_json::Value;
+use std::sync::PoisonError;
 use std::time::Instant;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -63,6 +68,9 @@ impl DynamicToolHandler {
             tool.name.clone(),
         );
         let mut output_tool = dynamic_tool_to_responses_api_tool(tool).ok()?;
+        if tool_name.namespace.as_deref() == Some("codex_app") && tool.name == "wait_threads" {
+            codex_tools::require_wait_reason(&mut output_tool.parameters);
+        }
         // Exposure controls deferral; tool search restores this marker for deferred results.
         output_tool.defer_loading = None;
         let spec = match namespace {
@@ -145,11 +153,23 @@ impl DynamicToolHandler {
             }
         };
 
-        let args: Value = parse_arguments(&arguments)?;
-        let reason = (self.tool_name.namespace.as_deref() == Some("codex_tui")
+        let mut args: Value = parse_arguments(&arguments)?;
+        let namespace = self.tool_name.namespace.as_deref();
+        let reason = (matches!(namespace, Some("codex_tui" | "codex_app"))
             && self.tool_name.name == "wait_threads")
             .then(|| super::tui_wait::reason(&args))
             .transpose()?;
+        let desktop = reason.is_some() && namespace == Some("codex_app");
+        let mut targets = Vec::new();
+        if desktop && let Value::Object(fields) = &mut args {
+            // Desktop rejects unknown arguments; the TUI consumes the reason itself.
+            fields.remove("reason");
+            for item in args["targets"].as_array().into_iter().flatten().take(8) {
+                if let Ok(target) = desktop_wait::Target::deserialize(item) {
+                    targets.push(target);
+                }
+            }
+        }
         let observation_cancel = if reason.is_some() {
             cancellation_token.child_token()
         } else {
@@ -163,18 +183,61 @@ impl DynamicToolHandler {
             args,
             observation_cancel.clone(),
         );
-        let output = if let Some(reason) = &reason {
-            match super::tui_wait::observe(
-                response,
-                step_context.preempt.as_ref(),
-                &observation_cancel,
-            )
-            .await
-            {
+        let output = if let (Some(reason), Some(namespace)) = (&reason, namespace) {
+            let nested = match &invocation.source {
+                ToolCallSource::CodeMode { cell_id, .. } if desktop => {
+                    session.services.code_mode_service.desktop_waits(cell_id.clone())
+                }
+                _ => None,
+            };
+            let mut budget = codex_tools::WaitReason::THREAD_CONTEXT_BYTES;
+            let direct = (desktop && nested.is_none()).then(|| reason.thread_context(&mut budget));
+            let reason = direct.as_deref().unwrap_or(reason);
+            // The launching step's preempt signal goes stale after a cell yields.
+            let active = nested.as_ref().map(|waits| {
+                waits.lock().unwrap_or_else(PoisonError::into_inner).start(reason)
+            });
+            let preempt = active.as_ref()
+                .map(|(_, token)| token)
+                .or(step_context.preempt.as_ref());
+            match super::tui_wait::observe(response, preempt, &observation_cancel).await {
+                Some(Some(output)) if desktop => {
+                    let ids = output.pending_threads(&targets);
+                    if let Some(waits) = nested {
+                        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+                        // Partial wakes supersede earlier observations for all requested targets.
+                        waits.pending.retain(|id| !targets.iter().any(|t| t.thread_id == *id));
+                        for id in ids {
+                            if waits.pending.len() < 8 && !waits.pending.contains(&id) {
+                                waits.pending.push(id);
+                            }
+                        }
+                        drop(active);
+                    } else if output.success_for_logging() {
+                        let mut reminder = reason.reminder("codex_app.wait_threads", codex_tools::WaitReminder::Returned);
+                        if !ids.is_empty() {
+                            reminder.push_str(&format!("\nPending thread IDs at last poll: {}", serde_json::json!(ids)));
+                        }
+                        // Keep the client's message and result intact. Only the model gets this block.
+                        let mut result = match output {
+                            DynamicToolOutput::ContentItems(result) => result,
+                            DynamicToolOutput::StructuredContent(value) => FunctionToolOutput::from_text(
+                                DynamicToolOutput::native_text(&value), /*success*/ Some(true)),
+                        };
+                        result.append_wait_reminder(reminder, step_context.settings.model_info.truncation_policy.into());
+                        return Ok(boxed_tool_output(result));
+                    }
+                    Some(output)
+                }
                 Some(response) => response,
                 None if !cancellation_token.is_cancelled() => {
+                    let reply = if nested.is_some() {
+                        serde_json::json!({"timedOut": false, "wake": null, "polls": [], "interrupted": true})
+                    } else {
+                        super::tui_wait::interrupted(reason, &format!("{namespace}.wait_threads"))
+                    };
                     return Ok(boxed_tool_output(FunctionToolOutput::from_text(
-                        super::tui_wait::interrupted(reason, "codex_tui.wait_threads").to_string(),
+                        reply.to_string(),
                         /*success*/ Some(true),
                     )));
                 }
@@ -189,7 +252,7 @@ impl DynamicToolHandler {
             )
         })?;
 
-        if reason.is_some() && output.success_for_logging() {
+        if reason.is_some() && !desktop && output.success_for_logging() {
             use codex_protocol::models::FunctionCallOutputContentItem::InputText;
             let record = |v| super::tui_wait::record_result(&turn, &invocation.source, v);
             match &output {

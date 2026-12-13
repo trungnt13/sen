@@ -1,14 +1,125 @@
 //! Code-mode response headers use the host measurement and completed handler timing.
 //! Content is already truncated; only the bounded header changes at completion.
 
+use std::fmt::Write;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
+use codex_code_mode::RuntimeResponse;
+use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseInputItem;
+use codex_tools::WaitReason;
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
+
+#[derive(Default)]
+pub(crate) struct ThreadWaits {
+    // Each live call holds its reason until it returns. None groups overflow.
+    reasons: Vec<Arc<Option<WaitReason>>>,
+    interrupt: Option<CancellationToken>,
+    pub(crate) pending: Vec<ThreadId>,
+}
+
+impl ThreadWaits {
+    pub(crate) fn start(
+        &mut self,
+        reason: &WaitReason,
+    ) -> (Arc<Option<WaitReason>>, CancellationToken) {
+        let signal = self.interrupt.get_or_insert_default().clone();
+        for entry in &self.reasons {
+            if matches!(entry.as_ref(), Some(r) if r == reason) {
+                return (Arc::clone(entry), signal);
+            }
+        }
+        let full = self.reasons.len() >= 8;
+        if full && let Some(overflow) = self.reasons.iter().find(|r| r.is_none()) {
+            return (Arc::clone(overflow), signal);
+        }
+        let entry = Arc::new((!full).then(|| reason.clone()));
+        self.reasons.push(Arc::clone(&entry));
+        (entry, signal)
+    }
+
+    pub(super) fn reminder(
+        waits: &Mutex<Self>,
+        response: &RuntimeResponse,
+        preempt: Option<&CancellationToken>,
+        outer: Option<&WaitReason>,
+    ) -> Option<String> {
+        let yielded = matches!(response, RuntimeResponse::Yielded { .. });
+        let mut waits = waits.lock().unwrap_or_else(PoisonError::into_inner);
+        if waits.reasons.is_empty() || matches!(response, RuntimeResponse::Terminated { .. }) {
+            return None;
+        }
+        // Each observer can interrupt the outstanding calls once. Later calls
+        // in this same cell must not inherit the cancelled signal.
+        let interrupted = yielded
+            && preempt.is_some_and(CancellationToken::is_cancelled)
+            && waits
+                .reasons
+                .iter()
+                .any(|entry| Arc::strong_count(entry) > 1);
+        if interrupted && let Some(signal) = waits.interrupt.take() {
+            signal.cancel();
+        }
+        let pending = std::mem::take(&mut waits.pending);
+        let start = if interrupted {
+            "New input interrupted codex_app.wait_threads. Check whether it changes the task. A status question alone does not cancel it."
+        } else {
+            "This cell called codex_app.wait_threads."
+        };
+        let next = if yielded {
+            " If work should continue, call wait on this running cell before starting another wait."
+        } else {
+            " Verify each target. If work should continue and remains pending, give a commentary update and call codex_app.wait_threads again with current arguments. Do not infer pending status from poll counts or earlier replies. Unreported targets are unknown."
+        };
+        let mut message = format!("{start}{next}");
+        let mut bytes = WaitReason::THREAD_CONTEXT_BYTES;
+        if let Some(reason) = outer {
+            reason
+                .thread_context(&mut bytes)
+                .append_context(&mut message, "\nwait reason (quoted)");
+        }
+        if !pending.is_empty() {
+            let ids = json!(pending);
+            let _ = write!(message, "\nPending thread IDs at last poll: {ids}");
+        } else if !yielded && !interrupted {
+            message.push_str("\nNo pending thread IDs confirmed by this result. This does not prove all targets finished.");
+        }
+        let mut remaining = WaitReason::MAX_CHARS;
+        let mut reasons = Vec::new();
+        let mut omitted = false;
+        for entry in &waits.reasons {
+            match entry.as_ref() {
+                Some(reason) if Some(reason) == outer => (),
+                Some(reason)
+                    if bytes > 0
+                        && let Some(left) = remaining.checked_sub(reason.len_chars()) =>
+                {
+                    remaining = left;
+                    reasons.extend(reason.thread_context(&mut bytes).quoted());
+                }
+                _ => omitted = true,
+            }
+        }
+        if !reasons.is_empty() {
+            let reasons = serde_json::Value::Array(reasons);
+            let _ = write!(message, "\nThread wait reasons (quoted): {reasons}");
+        }
+        if omitted {
+            message.push_str("\nAdditional wait reasons omitted.");
+        }
+        waits.reasons.retain(|entry| Arc::strong_count(entry) > 1);
+        Some(message)
+    }
+}
 
 pub(super) struct CodeModeToolOutput {
     output: FunctionToolOutput,
@@ -46,6 +157,10 @@ impl CodeModeToolOutput {
 }
 
 impl ToolOutput for CodeModeToolOutput {
+    fn fallback_token_limit_override(&self) -> Option<usize> {
+        self.output.fallback_token_limit_override()
+    }
+
     fn output_budget_applied(&self) -> bool {
         true
     }

@@ -23,6 +23,8 @@ use codex_tools::LoadableToolSpec;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens;
 use codex_utils_output_truncation::TruncationPolicy;
+use codex_utils_output_truncation::approx_token_count;
+use codex_utils_output_truncation::mixed_output_at_token_boundaries;
 use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
 use serde::Serialize;
@@ -292,6 +294,7 @@ impl ToolOutput for ToolSearchOutput {
 pub struct FunctionToolOutput {
     pub body: Vec<FunctionCallOutputContentItem>,
     pub success: Option<bool>,
+    history_limit: Option<std::num::NonZeroUsize>,
 }
 
 impl FunctionToolOutput {
@@ -299,6 +302,7 @@ impl FunctionToolOutput {
         Self {
             body: vec![FunctionCallOutputContentItem::InputText { text }],
             success,
+            history_limit: None,
         }
     }
 
@@ -309,11 +313,32 @@ impl FunctionToolOutput {
         Self {
             body: content,
             success,
+            history_limit: None,
         }
+    }
+
+    // Apply history's limit to the result before appending the separately bounded
+    // reminder. Leave room for generated omission notices and final timing text.
+    pub(crate) fn append_wait_reminder(&mut self, text: String, policy: TruncationPolicy) {
+        let limit = with_serialization_allowance(policy).token_budget();
+        self.body = mixed_output_at_token_boundaries(
+            std::mem::take(&mut self.body),
+            limit,
+            codex_utils_audio::estimate_tool_audio_tokens_without_cache,
+            &mut [],
+        );
+        self.history_limit =
+            std::num::NonZeroUsize::new(limit.saturating_add(approx_token_count(&text) + 64));
+        self.body
+            .push(FunctionCallOutputContentItem::InputText { text });
     }
 }
 
 impl ToolOutput for FunctionToolOutput {
+    fn fallback_token_limit_override(&self) -> Option<usize> {
+        self.history_limit.map(std::num::NonZeroUsize::get)
+    }
+
     fn log_output(&self) -> String {
         function_call_output_content_items_to_text(&self.body).unwrap_or_default()
     }
