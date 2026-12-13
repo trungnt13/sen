@@ -243,6 +243,11 @@ impl ExecCommandHandler {
         };
         match result {
             Ok(response) => {
+                if response.is_quiet_wait() {
+                    invocation
+                        .turn
+                        .record_system1_quiet_wait(&invocation.source);
+                }
                 let tags = [shell_snapshot_mode_tag(&session)];
                 step_context.session_telemetry.counter(
                     EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,

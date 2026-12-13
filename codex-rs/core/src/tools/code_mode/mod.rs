@@ -307,7 +307,7 @@ fn handle_runtime_response(
         turn.reset_system1_stability();
     } else if matches!(&response, RuntimeResponse::Yielded { content_items, .. } if content_items.is_empty())
     {
-        turn.set_system1_quiet_yield(/*quiet*/ true);
+        turn.record_system1_quiet_wait(&ToolCallSource::Direct);
     }
     let script_status = format_script_status(&response);
     let supports_original = can_request_original_image_detail(model_info);

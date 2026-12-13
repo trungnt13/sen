@@ -501,6 +501,13 @@ impl ToolOutput for ExecCommandToolOutput {
 }
 
 impl ExecCommandToolOutput {
+    pub(crate) fn is_quiet_wait(&self) -> bool {
+        self.process_id.is_some()
+            && self.exit_code.is_none()
+            && self.raw_output.text.is_empty()
+            && self.raw_output.omitted_bytes == 0
+    }
+
     fn model_output_policy(&self) -> TruncationPolicy {
         let requested_policy = TruncationPolicy::Tokens(resolve_max_tokens(self.max_output_tokens));
         if requested_policy.byte_budget() < self.truncation_policy.byte_budget() {

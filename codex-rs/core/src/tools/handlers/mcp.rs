@@ -324,6 +324,7 @@ impl McpHandler {
             .await
             {
                 Some(Ok(mut result)) => {
+                    let single = result.content.len() == 1 && result.structured_content.is_none();
                     for content in &mut result.content {
                         if let Some(text) = content
                             .get("text")
@@ -333,6 +334,9 @@ impl McpHandler {
                             && value.get("timedOut").is_some()
                             && value.get("polls").is_some()
                         {
+                            if single {
+                                super::tui_wait::record_result(&step_context.turn, &source, &value);
+                            }
                             value["message"] = serde_json::json!(
                                 reason.reminder(&wait_tool, codex_tools::WaitReminder::Returned)
                             );

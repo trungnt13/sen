@@ -158,6 +158,7 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
             let message = if interrupted {
                 "Sleep interrupted by new input."
             } else {
+                turn.record_system1_quiet_wait(&invocation.source);
                 "Sleep completed."
             };
             let wall_time_seconds = started.elapsed().as_secs_f64();

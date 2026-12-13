@@ -115,6 +115,9 @@ impl Handler {
             mailbox.notify_wait();
         }
         let mut result = WaitAgentResult::from_outcome(outcome, requested_timeout_ms, timeout_ms);
+        if result.timed_out {
+            turn.record_system1_quiet_wait(&invocation.source);
+        }
         let reminder = match outcome {
             WaitOutcome::Steered => codex_tools::WaitReminder::Interrupted,
             WaitOutcome::MailboxActivity | WaitOutcome::TimedOut => {
