@@ -3283,13 +3283,6 @@
       ],
       "type": "object"
     },
-    "McpResourceTools": {
-      "enum": [
-        "defer",
-        "direct"
-      ],
-      "type": "string"
-    },
     "McpServerAuth": {
       "description": "Authentication flow for an HTTP MCP server. Explicit credentials take precedence for OAuth and ChatGPT; EMA rejects alternate credentials and fallback.",
       "oneOf": [
@@ -9942,14 +9935,6 @@
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"
-    },
-    "mcp_resource_tools": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/McpResourceTools"
-        }
-      ],
-      "description": "Exposure of enabled MCP resource helpers. Defaults to defer in Code Mode Only with nested tool search, and direct when discovery is unavailable."
     },
     "mcp_resource_tools_enabled": {
       "description": "Enable the built-in MCP resource listing and reading tools. Defaults to true. Disabling them leaves MCP server connections and other tools unchanged.",

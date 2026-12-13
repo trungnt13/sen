@@ -6,7 +6,6 @@ use super::is_excluded_from_code_mode;
 use crate::session::turn_context::TurnContext;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
-use codex_config::config_toml::McpResourceTools;
 use codex_message_board::MessageBoardTool;
 use codex_protocol::openai_models::ModelInfo;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
@@ -42,9 +41,7 @@ pub(super) fn apply(
         }
         let agent_namespace = name.namespace == turn.config.multi_agent_v2.tool_namespace;
         let hint = match (name.namespace.as_deref(), name.name.as_str()) {
-            (None, "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource")
-                if turn.config.mcp_resource_tools == McpResourceTools::Defer =>
-            {
+            (None, "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource") => {
                 "Search for MCP resources to list or read server resources and templates."
             }
             (Some("web"), "run") | (None, "web_run") => {
