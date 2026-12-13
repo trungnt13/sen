@@ -648,6 +648,8 @@ fn response_items_equal_ignoring_internal_metadata(
     previous: &ResponseItem,
     current: &ResponseItem,
 ) -> bool {
+    // NOTE: Pointer identity assumes each ResponseItem equals itself. JSON numbers exclude NaN;
+    // revisit this shortcut if a field can compare unequal to itself (e.g. a raw float).
     if std::ptr::eq(previous, current) || previous == current {
         return true;
     }
