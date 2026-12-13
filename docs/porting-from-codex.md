@@ -251,6 +251,10 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 
 ## Intentional behavior differences
 
+### Fresh WebSocket sessions
+
+For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools and keep the startup reasoning-effort baseline. Send the first prompt directly on that socket. Instructions and tool declarations arrive with the first turn, so an empty non-generating request adds a round trip without preparing that prompt. Keep request warmup for resumes, forks, explicit warmups, runtime auth, other providers and non-incremental tools.
+
 ### Retired multi-agent V1 execution
 
 - Remove all V1 execution: tool registration, schema builders, handlers, and V1-only close/resume adapters. Do not advertise tools that only return unsupported.

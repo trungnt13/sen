@@ -17,8 +17,7 @@
 //! WebSocket prewarm is a v2-only `response.create` with `generate=false`; it waits for completion
 //! so the next request can reuse the same connection and `previous_response_id`.
 //!
-//! Turn execution performs prewarm as a best-effort step before the first stream request so the
-//! subsequent request can reuse the same connection.
+//! Fresh ChatGPT sessions with incremental tools can preconnect without a warmup response ID.
 //!
 //! ## Retry-Budget Tradeoff
 //!
