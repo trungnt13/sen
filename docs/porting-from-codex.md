@@ -552,11 +552,19 @@ Top-level `include_model_catalog_in_spawn_agent_list` defaults to `true`.
 
 Top-level `mcp_resource_tools_enabled` defaults to `true`. False removes `list_mcp_resources`, `list_mcp_resource_templates`, and `read_mcp_resource` registration, calls, and declarations from direct tools, Code Mode, and `ALL_TOOLS`. True keeps existing registration conditions. Keep MCP connections, other server tools, apps/plugins, and the shared TypeScript preamble independent. Apply at config load. Do not add live reload or rewrite history.
 
+Top-level `mcp_resource_tools = "defer"` (default) defers enabled helpers in Code Mode Only when nested ranked search is available. Otherwise they stay direct. Use `"direct"` to keep their declarations in the initial prompt. Neither setting overrides `mcp_resource_tools_enabled = false` or a disabled MCP backend for subagents.
+
 ### Web search copyright instruction visibility
 
 Top-level `include_web_search_copyright_compliance` defaults to `true`. False removes only terminal Copyright compliance from local `web.run` descriptions. Keep preceding quotation/word limits, arguments, execution, search modes, history, hosted `web_search` instructions, and model safeguards. If the subsection changes or is not terminal, warn and keep the full description. Apply to standalone cached/indexed/live modes.
 
 Update setup-managed profiles for these three settings only after a supporting CLI release.
+
+### Defer built-ins in Code Mode Only
+
+When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
+
+Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.
 
 ### Saved forks and upstream sides
 

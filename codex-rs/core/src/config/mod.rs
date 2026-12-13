@@ -32,6 +32,7 @@ use codex_config::config_toml::CircuitBreakAction;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::DEFAULT_PROJECT_DOC_MAX_BYTES;
 use codex_config::config_toml::HandoffConfig;
+use codex_config::config_toml::McpResourceTools;
 use codex_config::config_toml::ProjectConfig;
 use codex_config::config_toml::RealtimeAudioConfig;
 use codex_config::config_toml::RealtimeConfig;
@@ -1040,6 +1041,9 @@ pub struct Config {
 
     /// Enable built-in MCP resource helpers without changing server connections.
     pub mcp_resource_tools_enabled: bool,
+
+    /// How to expose the helpers when enabled.
+    pub mcp_resource_tools: McpResourceTools,
 
     /// Trusted IdP shared by all permitted EMA MCP registrations.
     pub mcp_enterprise_managed_auth: Option<McpEnterpriseManagedAuthConfig>,
@@ -5140,6 +5144,7 @@ impl Config {
             },
             mcp_servers,
             mcp_resource_tools_enabled: cfg.mcp_resource_tools_enabled.unwrap_or(true),
+            mcp_resource_tools: cfg.mcp_resource_tools.unwrap_or_default(),
             non_prefixed_mcp_tool_servers,
             mcp_enterprise_managed_auth,
             // The config.toml omits "_mode" because it's a config file. However, "_mode"

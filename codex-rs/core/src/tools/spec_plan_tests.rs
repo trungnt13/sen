@@ -1857,6 +1857,7 @@ async fn code_mode_tool_search_respects_exclusions_and_requires_deferred_tools()
             |turn| {
                 update_config(turn, |config| {
                     config.experimental_request_user_input_enabled = false;
+                    config.mcp_resource_tools_enabled = false;
                 });
                 set_features(
                     turn,

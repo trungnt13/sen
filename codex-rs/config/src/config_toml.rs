@@ -464,6 +464,10 @@ pub struct ConfigToml {
     /// Disabling them leaves MCP server connections and other tools unchanged.
     pub mcp_resource_tools_enabled: Option<bool>,
 
+    /// Exposure of enabled MCP resource helpers. Defaults to defer in Code Mode
+    /// Only with nested tool search, and direct when discovery is unavailable.
+    pub mcp_resource_tools: Option<McpResourceTools>,
+
     /// Trusted enterprise IdP shared by EMA-enabled MCP servers and plugins.
     #[serde(default)]
     pub mcp_enterprise_managed_auth: Option<McpEnterpriseManagedAuthConfig>,
@@ -864,6 +868,14 @@ pub struct RealtimeAudioConfig {
     pub microphone_channel: Option<MicrophoneChannels>,
     pub microphone: Option<String>,
     pub speaker: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpResourceTools {
+    #[default]
+    Defer,
+    Direct,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
