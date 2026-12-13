@@ -564,6 +564,8 @@ When `code_mode_tool_search` provides nested ranked search in Code Mode Only, de
 
 Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.
 
+Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when the TUI serves those tools.
+
 ### Saved forks and upstream sides
 
 - For manual chat forks and model handoffs, select portable history from retained, attributable user and assistant messages after compaction and rollback. Keep supported inline images, order, and role attribution. Reject unsupported authored attachments. Exclude private runtime state, encrypted content, provider reasoning, tool calls and raw results, and source instructions. Never execute inherited tools. Use destination instructions and permissions.

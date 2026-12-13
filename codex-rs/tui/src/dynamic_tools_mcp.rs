@@ -220,7 +220,13 @@ struct DynamicToolMcpHandler {
 
 impl ServerHandler for DynamicToolMcpHandler {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+            if self.worktrees.is_some() {
+                "Manage Codex threads and worktrees."
+            } else {
+                "Manage Codex threads."
+            },
+        )
     }
 
     async fn list_tools(

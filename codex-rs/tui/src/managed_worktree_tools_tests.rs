@@ -42,7 +42,15 @@ async fn start_server(
     config: &Config,
 ) -> color_eyre::Result<crate::app_server_session::AppServerSession> {
     let mut server = crate::start_embedded_app_server_for_picker(config).await?;
-    let (events, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    // The test has no TUI event loop or automatic title worker to stop.
+    tokio::spawn(async move {
+        while let Some(event) = events_rx.recv().await {
+            if let crate::app_event::AppEvent::StopAutomaticThreadTitles { stopped, .. } = event {
+                let _ = stopped.send(Ok(()));
+            }
+        }
+    });
     let (status, _status_rx) = tokio::sync::broadcast::channel(16);
     server
         .start_dynamic_tool_mcp(
