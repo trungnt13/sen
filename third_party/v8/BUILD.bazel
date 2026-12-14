@@ -790,23 +790,6 @@ v8_artifact_files(
     v8_cpu = "x64",
 )
 
-# Keep the portable release pair unchanged. This archive can execute only on
-# x86-64-v3 hosts and is not suitable for the standard musl release asset.
-v8_artifact_files(
-    name = "rusty_v8_sandbox_release_pair_x86_64_unknown_linux_musl_v3",
-    srcs = [
-        ":_v8_152_2_0_x86_64_unknown_linux_musl_release",
-        ":binding_generated_152_2_0",
-    ],
-    profile = "sandbox_release_x86_64_v3",
-    tags = ["manual"],
-    target_compatible_with = select({
-        "@llvm//platforms/config:linux_x86_64_musl": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    v8_cpu = "x64",
-)
-
 v8_artifact_files(
     name = "rusty_v8_sandbox_release_pair_aarch64_unknown_linux_musl",
     srcs = [

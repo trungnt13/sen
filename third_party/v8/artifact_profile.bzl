@@ -18,22 +18,6 @@ _MSVC_PROFILE = "@v8//:v8_windows_msvc_profile"
 _MSVC_NATIVE_STDIO_COPT = "-U_CRT_STDIO_ISO_WIDE_SPECIFIERS"
 
 _COPT = "//command_line_option:copt"
-_CXXOPT = "//command_line_option:cxxopt"
-_PER_FILE_COPT = "//command_line_option:per_file_copt"
-_V3_PROFILE = "sandbox_release_x86_64_v3"
-
-# The optimized LLVM toolchain already enables function and data sections.
-_V3_CXXOPTS = [
-    "-march=x86-64-v3",
-    "-fvisibility=hidden",
-    "-fno-semantic-interposition",
-    "-fno-asynchronous-unwind-tables",
-    "-fno-unwind-tables",
-]
-_V3_PER_FILE_COPTS = [
-    "[+/]v8/src/(compiler|maglev|inspector|diagnostics|wasm)/.*[.](cc|cpp)$@-Oz",
-    "[+/]v8/src/(runtime|parsing|json|interpreter|heap|objects)/.*[.]cc$@-O3",
-]
 _NOSTDINCXX = "@llvm//config:nostdincxx"
 _NOSTDLIBXX = "@llvm//config:nostdlibxx"
 _CPU_CONSTRAINTS = {
@@ -45,17 +29,10 @@ def _artifact_profile_impl(settings, attr):
     sandbox = attr.profile != "release"
     use_chromium_libcxx = attr.native_windows or attr.profile != "source"
     copts = settings[_COPT]
-    cxxopts = settings[_CXXOPT]
-    per_file_copts = settings[_PER_FILE_COPT]
-    if attr.profile == _V3_PROFILE:
-        cxxopts = cxxopts + _V3_CXXOPTS
-        per_file_copts = per_file_copts + _V3_PER_FILE_COPTS
     if attr.native_windows and attr.profile != "source":
         copts = copts + [_MSVC_NATIVE_STDIO_COPT]
     return {
         _COPT: copts,
-        _CXXOPT: cxxopts,
-        _PER_FILE_COPT: per_file_copts,
         _POINTER_COMPRESSION: "True" if sandbox else "False",
         _SANDBOX: sandbox,
         _LIBCXX: use_chromium_libcxx,
@@ -70,8 +47,8 @@ def _artifact_profile_impl(settings, attr):
 
 _artifact_profile = transition(
     implementation = _artifact_profile_impl,
-    inputs = [_COPT, _CXXOPT, _PER_FILE_COPT, _NOSTDINCXX, _NOSTDLIBXX],
-    outputs = [_COPT, _CXXOPT, _PER_FILE_COPT, _POINTER_COMPRESSION, _SANDBOX, _LIBCXX, _TARGET_CPU, _TARGET_OS, _MSVC_PROFILE, _NOSTDINCXX, _NOSTDLIBXX],
+    inputs = [_COPT, _NOSTDINCXX, _NOSTDLIBXX],
+    outputs = [_COPT, _POINTER_COMPRESSION, _SANDBOX, _LIBCXX, _TARGET_CPU, _TARGET_OS, _MSVC_PROFILE, _NOSTDINCXX, _NOSTDLIBXX],
 )
 
 def _profiled_files_impl(ctx):
@@ -97,7 +74,7 @@ _v8_artifact_files = rule(
         "target_os": attr.string(mandatory = True),
         "profile": attr.string(
             mandatory = True,
-            values = ["source", "release", "sandbox_release", _V3_PROFILE],
+            values = ["source", "release", "sandbox_release"],
         ),
         "srcs": attr.label_list(allow_files = True, cfg = _artifact_profile, mandatory = True),
         "v8_cpu": attr.string(mandatory = True, values = ["arm64", "x64"]),
