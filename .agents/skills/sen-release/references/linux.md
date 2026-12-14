@@ -113,14 +113,7 @@ just build-release-v3 "$tag" "$output" "$v8_dir"
 The v3 builder uses explicit LLD RELR packing and checks it on every first-party
 executable before packaging. The four v3 SEN executables use Cargo's
 size optimization level `s`; Bubblewrap and other targets keep their existing
-settings. Only the v3 Code Mode host groups V8 startup functions at link time.
-The [order file](../../../../scripts/pgo/v8.order.xz) is compressed text, one
-symbol per line. It came from a V8 152.2.0 tool call, a second cell reading
-the saved result, idle collection and teardown. Keep the default layout for
-other archives until retraining. To refresh, intersect the V8 link map with
-resident 4 KiB instruction pages from this sequence, excluding fault-around.
-Keep symbols present in at least eight of ten shuffled layouts in their
-original link order. Recheck the short V8 comparison before changing the pin.
+settings. The v3 builder keeps the linker's default text layout.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source
