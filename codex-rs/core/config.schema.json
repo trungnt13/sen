@@ -5773,7 +5773,7 @@
           "default": "max"
         },
         "max_effort_description": {
-          "default": "Exceptionally difficult problems requiring the maximum supported reasoning budget.",
+          "default": "Exceptional judgment where a mistaken objective, interpretation, or approach could invalidate substantial subsequent work. Resolve consequential technical uncertainty and competing architectural trade-offs when deeper reasoning could materially improve the outcome. Do not select solely because the task is large or technical.",
           "type": "string"
         },
         "medium_effort_description": {

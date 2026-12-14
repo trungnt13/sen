@@ -109,7 +109,7 @@ impl Default for System1Config {
             medium_effort_description: "Settled work that still needs care: make a scoped edit or verify a result.".to_string(),
             high_effort_description: "Substantive work within the model’s normal range, including implementation or interpretation that requires care.".to_string(),
             xhigh_effort_description: "Distinguishing plausible causes, reconciling interacting constraints, or catching subtle, consequential errors.".to_string(),
-            max_effort_description: "Exceptionally difficult problems requiring the maximum supported reasoning budget.".to_string(),
+            max_effort_description: "Exceptional judgment where a mistaken objective, interpretation, or approach could invalidate substantial subsequent work. Resolve consequential technical uncertainty and competing architectural trade-offs when deeper reasoning could materially improve the outcome. Do not select solely because the task is large or technical.".to_string(),
             rubric_instructions: None,
         }
     }

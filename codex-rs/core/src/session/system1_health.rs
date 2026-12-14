@@ -203,6 +203,7 @@ impl Session {
             || super::allowed_efforts(
                 &configuration.original_config_do_not_use.system1,
                 &settings.model_info,
+                &turn.session_source,
             )
             .nth(1)
             .is_none()

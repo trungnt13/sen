@@ -358,7 +358,7 @@ low_effort_description = "Direct execution or reporting a verified result when n
 medium_effort_description = "Settled work that still needs care: make a scoped edit or verify a result."
 high_effort_description = "Substantive work within the model’s normal range, including implementation or interpretation that requires care."
 xhigh_effort_description = "Distinguishing plausible causes, reconciling interacting constraints, or catching subtle, consequential errors."
-max_effort_description = "Exceptionally difficult problems requiring the maximum supported reasoning budget."
+max_effort_description = "Exceptional judgment where a mistaken objective, interpretation, or approach could invalidate substantial subsequent work. Resolve consequential technical uncertainty and competing architectural trade-offs when deeper reasoning could materially improve the outcome. Do not select solely because the task is large or technical."
 ```
 
 Before the first model request, weigh the reasoning needed to understand the task and choose an approach. On later requests, budget for work the current evidence allows, not for completed work or analysis that must wait. For direct execution, use the lowest sufficient offered level. For settled work that still needs care, use the matching choice description.
@@ -382,6 +382,14 @@ Without a configured model or family minimum, use these built-in choice floors:
 `gpt-*-astra` → low, `gpt-*-sol` → medium, `gpt-*-terra` → high. They replace the
 global minimum even when it is explicit. Other models use the global minimum.
 Missing ceilings and rubrics use the global setting or its built-in default.
+
+For `gpt-*-astra` and `gpt-*-sol`, offer Max only on the first ordinary request
+of a user-initiated root turn. After System1 raises effort to Max,
+reassess at the next eligible step even on a quiet wait or fixed interval.
+Keep normal settings and fallback behavior: Max can persist if reassessment
+fails or is unavailable. Steering, heartbeats and subagent assignments do not
+make Max eligible. Terra and other models retain Max on every eligible step.
+Respect model support, configured ceilings and manual settings.
 
 ```toml
 [system1]
