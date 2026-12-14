@@ -604,7 +604,7 @@ pub(crate) async fn run_turn(
         }
 
         // Capture once so context, advertised tools, and tool calls share one request view.
-        let mut step_context = match next_step_context.take() {
+        let step_context = match next_step_context.take() {
             Some(step_context) if pending_input.is_empty() => step_context,
             None if pending_input.is_empty() => {
                 sess.capture_step_context_with_required_mcp_servers(
@@ -642,15 +642,6 @@ pub(crate) async fn run_turn(
                 .await?
             }
         };
-        // Consume once per model step, not per transport attempt. A newer manual
-        // setting captured in the meantime takes precedence.
-        if let Some(opening) = turn_context
-            .extension_data
-            .remove::<super::system1::OpeningMax>()
-            && Arc::ptr_eq(&step_context.settings, &opening.base)
-        {
-            Arc::make_mut(&mut step_context).settings = Arc::clone(&opening.settings);
-        }
         // A decision can arrive while the model is writing a text-only reply.
         let prompt_pending_before_sampling = turn_context
             .retained_prompts

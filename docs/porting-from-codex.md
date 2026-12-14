@@ -384,11 +384,12 @@ global minimum even when it is explicit. Other models use the global minimum.
 Missing ceilings and rubrics use the global setting or its built-in default.
 
 For `gpt-*-astra` and `gpt-*-sol`, offer Max only on the first ordinary request
-of a user-initiated root turn. An automatic Max applies to that request only,
-including its transport retries. Do not carry it to follow-ups, even on a skip
-or error. Steering, heartbeats and subagent assignments do not open this window.
-Terra and other models retain Max on every eligible step. Always respect model
-support and configured ceilings. Do not expire manual Max.
+of a user-initiated root turn. After System1 raises effort to Max,
+reassess at the next eligible step even on a quiet wait or fixed interval.
+Keep normal settings and fallback behavior: Max can persist if reassessment
+fails or is unavailable. Steering, heartbeats and subagent assignments do not
+make Max eligible. Terra and other models retain Max on every eligible step.
+Respect model support, configured ceilings and manual settings.
 
 ```toml
 [system1]

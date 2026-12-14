@@ -6,7 +6,6 @@ use super::input_queue::InputQueueEntry;
 use super::input_queue::TurnInput;
 use super::session::Session;
 use super::session::SessionConfiguration;
-use super::step_settings::ResolvedStepSettings;
 use super::system1_evidence::System1Evidence;
 use super::system1_task::DecisionRequest;
 use super::system1_task::DecisionTarget;
@@ -106,13 +105,7 @@ struct ResolvedSystem1Profile {
 
 pub(super) struct System1ModelStepStarted(Option<ReasoningEffort>);
 
-// Keep the validated override out of the settings inherited by later requests.
-pub(super) struct OpeningMax {
-    pub(super) base: Arc<ResolvedStepSettings>,
-    pub(super) settings: Arc<ResolvedStepSettings>,
-}
-
-pub(super) fn opening_max_only(model: &ModelInfo) -> bool {
+fn opening_max_only(model: &ModelInfo) -> bool {
     model
         .slug
         .strip_prefix("gpt-")
@@ -123,7 +116,7 @@ pub(super) fn opening_max_only(model: &ModelInfo) -> bool {
 struct System1Cadence {
     turn_index: u64,
     step_index: u64,
-    last_success: Option<(u64, ReasoningEffort)>,
+    last_success_step: Option<u64>,
     stable: u8,
     pending_results: bool,
     quiet_waits: usize,
@@ -546,7 +539,7 @@ impl Session {
             StdMutex::new(System1Cadence {
                 turn_index: session.turns_started.fetch_add(/*val*/ 1, Ordering::AcqRel),
                 step_index: 1,
-                last_success: None,
+                last_success_step: None,
                 stable: 0,
                 pending_results: false,
                 quiet_waits: 0,
@@ -571,7 +564,7 @@ impl Session {
     }
 
     // Called only after guarded settings acceptance, while its publication permit is held.
-    pub(super) fn accept_system1_decision(&self, turn: &TurnContext, effort: ReasoningEffort) {
+    pub(super) fn accept_system1_decision(&self, turn: &TurnContext, unchanged: bool) {
         let Some(session) = self.services.thread_extension_data.get::<System1Session>() else {
             return;
         };
@@ -579,15 +572,20 @@ impl Session {
             let mut cadence = cadence
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // An expiring Max can leave the live settings unchanged on a different choice.
-            let unchanged = cadence
-                .last_success
-                .as_ref()
-                .is_some_and(|(_, last)| *last == effort);
-            cadence.last_success = Some((cadence.step_index, effort));
             cadence.pending_results = false;
+            // Do not space out or skip the next decision after an automatic opening Max.
+            let reassess = !unchanged && {
+                let settings = turn.next_step_settings.load();
+                settings.reasoning_effort() == Some(&ReasoningEffort::Max)
+                    && opening_max_only(&settings.model_info)
+            };
+            cadence.last_success_step = (!reassess).then_some(cadence.step_index);
             let prior = if unchanged { cadence.stable } else { 0 };
-            cadence.stable = (prior + 1).min(/*other*/ 3);
+            cadence.stable = if reassess {
+                0
+            } else {
+                (prior + 1).min(/*other*/ 3)
+            };
         }
         let mut recovery = session
             .recovery
@@ -677,8 +675,8 @@ impl Session {
             };
             reenabled
                 || (cadence_state.turn_index % config.decision_every_n_turns == 0
-                    && cadence_state.last_success.as_ref().is_none_or(|(step, _)| {
-                        cadence_state.step_index.saturating_sub(*step) >= interval
+                    && cadence_state.last_success_step.is_none_or(|step| {
+                        cadence_state.step_index.saturating_sub(step) >= interval
                     }))
         };
         if !mode.enabled {
