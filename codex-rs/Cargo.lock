@@ -2045,7 +2045,6 @@ dependencies = [
  "prost",
  "serde_json",
  "tempfile",
- "tikv-jemallocator",
  "tokio",
  "tokio-stream",
  "tokio-util",

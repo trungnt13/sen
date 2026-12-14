@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
 use std::sync::atomic::AtomicU8;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
@@ -24,12 +25,11 @@ use super::run_runtime;
 use crate::TaskFailureHandler;
 use crate::session_runtime::CreateCellRequest;
 use crate::session_runtime::StoredValues;
-use crate::session_runtime::ToolCatalog;
 use crate::v8_init::ensure_v8_initialized;
 
 const MAX_IDLE_WORKERS: usize = 4;
-const MAX_BURST_WORKERS: usize = 64;
-const BURST_DELAY: Duration = Duration::from_millis(/*millis*/ 32);
+const SERIAL_IDLE_WORKERS: usize = 8;
+const BURST_IDLE_WORKERS: usize = 32;
 const IDLE_GC_DELAY: Duration = Duration::from_millis(/*millis*/ 300);
 const IDLE_RETIRE_DELAY: Duration = Duration::from_secs(/*secs*/ 30);
 const IDLE: u8 = 0;
@@ -37,29 +37,10 @@ const BUSY: u8 = 1;
 const RETIRING: u8 = 2;
 
 static IDLE_WORKERS: Mutex<VecDeque<Weak<WorkerSlot>>> = Mutex::new(VecDeque::new());
-const COLLECT_HEAP_BYTES: usize = 1152 * 1024;
+const COLLECT_HEAP_BYTES: usize = 2 * 1024 * 1024;
 const COLLECT_EXTERNAL_BYTES: usize = 512 * 1024;
 const COLLECT_INTERVAL_CELLS: usize = 16;
 const RECYCLE_HEAP_BYTES: usize = 24 * 1024 * 1024;
-
-// A large reply can occupy both the wire buffer and a materialized JS
-// tree. Give those allocations priority over speculative worker retention.
-static LAST_LARGE_RESULT: Mutex<Option<Instant>> = Mutex::new(None);
-
-pub(super) fn note_result(bytes: usize) {
-    if option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo") && bytes >= COLLECT_EXTERNAL_BYTES
-    {
-        *LAST_LARGE_RESULT.lock().unwrap() = Some(Instant::now());
-    }
-}
-
-pub(crate) fn recent_large_result() -> bool {
-    option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo")
-        && LAST_LARGE_RESULT
-            .lock()
-            .unwrap()
-            .is_some_and(|last| last.elapsed() < IDLE_GC_DELAY)
-}
 
 /// A session's private V8 workers. Each isolate serves only one live cell.
 #[derive(Default)]
@@ -123,6 +104,7 @@ impl Drop for TerminateHandle {
 
 struct RuntimeJob {
     request: CreateCellRequest,
+    repeat: bool,
     stored_values: StoredValues,
     events: RuntimeEventSender,
     commands: mpsc::Receiver<RuntimeCommand>,
@@ -156,8 +138,17 @@ pub(crate) fn spawn_runtime(
         commands: command_tx.clone(),
         controls: control_tx.clone(),
     };
+    let mut slots = worker.0.lock().unwrap();
+    // Only expand the global idle budget for repeated, non-overlapping
+    // calls. A burst of parked cells is not evidence of future reuse.
+    let repeat = option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo")
+        && !slots.is_empty()
+        && !slots
+            .iter()
+            .any(|slot| slot.state.load(Ordering::Acquire) == BUSY);
     let mut job = RuntimeJob {
         request,
+        repeat,
         stored_values,
         events: events.into(),
         commands,
@@ -168,7 +159,6 @@ pub(crate) fn spawn_runtime(
         task_failure_handler,
         tokio: tokio::runtime::Handle::current(),
     };
-    let mut slots = worker.0.lock().unwrap();
     slots.retain(|worker| worker.state.load(Ordering::Acquire) != RETIRING);
     for worker in &*slots {
         if worker
@@ -211,12 +201,16 @@ fn worker_loop(
     mut job: RuntimeJob,
     slot: Option<(Weak<WorkerSlot>, mpsc::Receiver<WorkerMessage>)>,
 ) {
+    static ACTIVE: AtomicUsize = AtomicUsize::new(/*v*/ 0);
+    let v3 = option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo");
     let mut isolate = None::<v8::OwnedIsolate>;
     // The global handle is destroyed before replacing or dropping its isolate.
     let mut next_context = None;
     let mut cells_since_collection = 0;
     loop {
-        let catalog = Arc::clone(&job.request.enabled_tools);
+        let was_idle = v3 && ACTIVE.fetch_add(/*val*/ 1, Ordering::Relaxed) == 0;
+        let repeat = job.repeat;
+        let cold = isolate.is_none();
         let events = job.events.clone();
         let termination = Arc::clone(&job.termination);
         let failure = job.task_failure_handler.clone();
@@ -226,19 +220,19 @@ fn worker_loop(
             }
             let isolate = isolate.as_mut().unwrap();
             let context = match next_context.take() {
-                Some((context, None)) => context,
-                Some((context, Some(previous)))
-                    if Weak::ptr_eq(&previous, &Arc::downgrade(&catalog)) =>
-                {
-                    context
-                }
-                _ => fresh_context(isolate, /*tools*/ None)?,
+                Some(context) => context,
+                None => fresh_context(isolate)?,
             };
             Ok(run_job(isolate, context, job))
         });
         let termination = {
             let mut state = termination.lock().unwrap();
             std::mem::replace(&mut *state, Termination::Finished)
+        };
+        let concurrent = if v3 {
+            ACTIVE.fetch_sub(/*val*/ 1, Ordering::Relaxed)
+        } else {
+            1
         };
         let panicked = result.is_none();
         let (event, exited, external_bytes) = match result {
@@ -253,34 +247,43 @@ fn worker_loop(
             ),
             None => (None, false, 0),
         };
+        // This is a cache admission hint, never a limit on running cells.
+        let idle_limit = if !repeat || external_bytes >= COLLECT_EXTERNAL_BYTES {
+            MAX_IDLE_WORKERS
+        } else if was_idle && concurrent == 1 {
+            SERIAL_IDLE_WORKERS
+        } else {
+            BURST_IDLE_WORKERS
+        };
         let mut collect = false;
         let mut recycle = false;
         let requested = matches!(termination, Termination::Requested);
         let interrupted = matches!(termination, Termination::Interrupted);
-
-        let idle_limit = if recent_large_result() {
-            1
-        } else if option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo")
-            && Arc::strong_count(&catalog) > 1
-        {
-            MAX_BURST_WORKERS
-        } else {
-            MAX_IDLE_WORKERS
-        };
         if let Some(current) = isolate.as_mut() {
             let stats = current.get_heap_statistics();
             // V8 does not count external JSON strings in used_heap_size.
             let used = stats
                 .used_heap_size()
                 .saturating_add(stats.external_memory());
-            recycle =
-                panicked || interrupted || exited || used > RECYCLE_HEAP_BYTES || slot.is_none();
+            recycle = panicked
+                || interrupted
+                || exited
+                || used > RECYCLE_HEAP_BYTES
+                || slot.is_none()
+                || (concurrent > MAX_IDLE_WORKERS
+                    && external_bytes >= COLLECT_EXTERNAL_BYTES
+                    && used >= COLLECT_HEAP_BYTES);
             cells_since_collection += 1;
+            // Bound discarded realms when a larger working set stays warm.
             collect = stats.used_heap_size() >= COLLECT_HEAP_BYTES
+                || (idle_limit > MAX_IDLE_WORKERS
+                    && cells_since_collection >= 2
+                    && (concurrent > MAX_IDLE_WORKERS
+                        || concurrent + IDLE_WORKERS.lock().unwrap().len() > MAX_IDLE_WORKERS))
                 || external_bytes >= COLLECT_EXTERNAL_BYTES
                 || stats.external_memory() >= COLLECT_EXTERNAL_BYTES
                 || cells_since_collection >= COLLECT_INTERVAL_CELLS;
-            if requested && !recycle && collect {
+            if requested && !recycle && (!v3 || collect) {
                 // Release large parked buffers before acknowledging termination.
                 current.low_memory_notification();
                 cells_since_collection = 0;
@@ -306,22 +309,19 @@ fn worker_loop(
                 cells_since_collection = 0;
             } else {
                 if collect {
-                    current.low_memory_notification();
+                    if !v3 || external_bytes >= COLLECT_EXTERNAL_BYTES {
+                        current.low_memory_notification();
+                    } else {
+                        current.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+                    }
                     cells_since_collection = 0;
                 }
-                if idle_limit > 1 {
-                    // Pre-bind only a shared catalog. A replacement gets a fresh
-                    // realm; a weak reference cannot keep stale definitions alive.
-                    let tools = (idle_limit == MAX_BURST_WORKERS
-                        && catalog.len() <= globals::MAX_CACHED_TOOLS)
-                        .then_some(&catalog);
-                    next_context = fresh_context(current, tools)
-                        .ok()
-                        .map(|context| (context, tools.map(Arc::downgrade)));
+                // An evicted lane must show reuse before we build another spare.
+                if !cold || collect || (!repeat && concurrent <= SERIAL_IDLE_WORKERS) {
+                    next_context = fresh_context(current).ok();
                 }
             }
         }
-        drop(catalog);
         let Some((worker, receiver)) = &slot else {
             return;
         };
@@ -374,12 +374,13 @@ fn wait_until_claimed(
     receiver: &mpsc::Receiver<WorkerMessage>,
     collect: impl FnOnce(),
 ) -> Option<WorkerMessage> {
-    // After one round of calls, retain only the most recent idle workers.
     let deadline = Instant::now() + IDLE_RETIRE_DELAY;
-    match receiver.recv_timeout(BURST_DELAY) {
+    match receiver.recv_timeout(IDLE_GC_DELAY) {
         Ok(message) => return Some(message),
         Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            // End the burst without making the four normal warm slots cold.
+            let slot = worker.upgrade()?;
             if !IDLE_WORKERS
                 .lock()
                 .unwrap()
@@ -387,24 +388,14 @@ fn wait_until_claimed(
                 .rev()
                 .take(MAX_IDLE_WORKERS)
                 .any(|entry| entry.ptr_eq(worker))
-                && worker
-                    .upgrade()?
+                && slot
                     .state
                     .compare_exchange(IDLE, RETIRING, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
             {
                 return None;
             }
-        }
-    }
-    match receiver.recv_timeout(IDLE_GC_DELAY - BURST_DELAY) {
-        Ok(message) => return Some(message),
-        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            if worker
-                .upgrade()
-                .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
-            {
+            if slot.state.load(Ordering::Acquire) == IDLE {
                 collect();
             }
         }
@@ -454,23 +445,11 @@ fn new_isolate() -> Result<v8::OwnedIsolate, String> {
     Ok(isolate)
 }
 
-fn fresh_context(
-    isolate: &mut v8::OwnedIsolate,
-    tools: Option<&ToolCatalog>,
-) -> Result<v8::Global<v8::Context>, String> {
+fn fresh_context(isolate: &mut v8::OwnedIsolate) -> Result<v8::Global<v8::Context>, String> {
     v8::scope!(let scope, isolate);
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     globals::install_globals(scope)?;
-    if let Some(tools) = tools {
-        let global = context.global(scope);
-        let key = v8::String::new(scope, "tools")
-            .ok_or_else(|| "failed to allocate tools key".to_string())?;
-        let tools = globals::build_tools_object(scope, tools)?;
-        if global.set(scope, key.into(), tools.into()) != Some(true) {
-            return Err("failed to install tools".to_string());
-        }
-    }
     Ok(v8::Global::new(scope, context))
 }
 

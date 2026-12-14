@@ -51,10 +51,9 @@ impl CodeModeToolResult {
         // normal Value decoder for private serde keys, including escaped keys,
         // whose meaning may differ from a literal JSON.parse.
         if matches!(
-            option_env!("ASM_BUILD_VARIANT"),
-            Some("x86-64-v3-pgo" | "pgo")
-        ) && bytes.len() >= 512
-            && is_plain_json(&bytes)
+            (option_env!("ASM_BUILD_VARIANT"), bytes.len()),
+            (Some("x86-64-v3-pgo"), 512..) | (Some("pgo"), 4096..)
+        ) && is_plain_json(&bytes)
         {
             return Ok(Self::Encoded(EncodedToolResult { bytes, format }));
         }

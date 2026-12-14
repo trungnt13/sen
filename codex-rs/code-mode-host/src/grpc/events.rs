@@ -10,7 +10,6 @@ use tokio::sync::TryAcquireError;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tonic::Status;
 
 use crate::MAX_ACTIVE_CELLS;
 
@@ -25,14 +24,16 @@ pub(super) struct EventSender {
 }
 
 struct QueuedEvent {
-    message: proto::SessionEvent,
+    // Tokio allocates both queues in blocks of slots. Keep only a pointer
+    // to the payload in each slot, including for mostly idle sessions.
+    message: Box<proto::SessionEvent>,
     _queue_permit: OwnedSemaphorePermit,
     _cell_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl EventSender {
     pub(super) fn new(
-        output: mpsc::Sender<Result<proto::SessionEvent, Status>>,
+        output: mpsc::Sender<Box<proto::SessionEvent>>,
         closed: CancellationToken,
     ) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel::<QueuedEvent>();
@@ -54,7 +55,7 @@ impl EventSender {
                 } = event;
                 tokio::select! {
                     _ = writer_closed.cancelled() => return,
-                    result = output.send(Ok(message)) => {
+                    result = output.send(message) => {
                         if result.is_err() {
                             writer_closed.cancel();
                             return;
@@ -62,13 +63,6 @@ impl EventSender {
                     }
                 }
                 drop(_queue_permit);
-                #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
-                if option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo")
-                    && let Some(permit) = &_cell_permit
-                    && permit.semaphore().available_permits() == MAX_ACTIVE_CELLS - 1
-                {
-                    crate::idle::last_cell_closed(permit.semaphore());
-                }
                 drop(_cell_permit);
             }
         });
@@ -136,7 +130,7 @@ impl EventSender {
     ) -> Result<(), String> {
         self.sender
             .send(QueuedEvent {
-                message,
+                message: Box::new(message),
                 _queue_permit: permit,
                 _cell_permit: cell_permit,
             })
