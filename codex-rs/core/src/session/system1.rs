@@ -58,7 +58,13 @@ const TURN_START_GUIDANCE: &str = "Weigh the reasoning needed to understand the 
 const STEERING_GUIDANCE: &str = "Compare the latest user message with the original task and recent evidence. If the steer changes the goal, constraints, or approach, budget for revising the plan. A steer about presentation does not make the underlying work easier. If analysis or synthesis still remains, choose for that work, not the simplicity of the steer. Do not budget to redo completed work that still applies.";
 const TOOL_RESULT_GUIDANCE: &str = "Use the latest evidence to identify the next unfinished action. If the model only needs to retrieve a known input, defer the analysis until the input arrives. If the evidence is available, budget for the interpretation or synthesis now required, not for the completed retrieval. When the next answer requires substantive analysis, use a choice suited to analysis, not direct execution.";
 
-const RUBRIC_END: &str = "\n\nJudge the whole next response, not the whole task. Use the lowest sufficient offered level when only direct execution or reporting a verified result remains. For settled work that still needs care, such as a scoped edit or verification, use the matching choice description. Raise effort when deeper reasoning is likely to materially improve the outcome.
+const RUBRIC_END: &str = "\n\nJudge the whole next response, not the whole task. Match effort to unresolved judgment, not the apparent size or simplicity of the action.
+
+Work is settled when the intended outcome, constraints, and approach are clear. Deciding what to preserve, remove, reuse, or whether evidence supports a conclusion requires judgment.
+
+When the user challenges a result, account for reassessing the original objective and mistaken assumptions. Do not assume the previous approach remains valid.
+
+Use the lowest sufficient offered level once the remaining work is mechanical or the result is verified.
 
 Use the offered choice descriptions and the model’s capabilities for this work. Do not apply a fixed adjustment by model name.
 
