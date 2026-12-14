@@ -24,6 +24,7 @@ from pathlib import Path
 from statistics import median
 
 from host import PROTO, measure
+from swarm import SWEEPS, WAVES, measure_load
 from workloads import CASES
 
 HERE = Path(__file__).resolve().parent
@@ -43,91 +44,67 @@ def summarize(case, runs):
             }
             | {"trials": 3 * len(runs)}
         }
-    summary = {}
-    for phase, samples in runs[0]["samples"].items():
-        # Keep setup for load and mixed in the raw results only.
-        if len(samples) == 1 or case == "sessions":
-            continue
-        times = [run["samples"][phase] for run in runs]
-        warm = [sorted(cell["host_ns"] for cell in cells[1:]) for cells in times]
-        summary[phase] = {
-            "first_ms": median(cells[0]["host_ns"] for cells in times) / 1e6,
-            "host_ms": median(map(median, warm)) / 1e6,
-            "p95_ms": median(t[math.ceil(0.95 * len(t)) - 1] for t in warm) / 1e6,
-            "wall_ms": median(
-                median(c["wall_ns"] for c in cells[1:]) for cells in times
+    rows = {}
+
+    def latency(label, series):
+        values = [sorted(v) for v in series]
+        rows[label] = {"p50_ms": median(map(median, values)) / 1e6}
+        for q in (95, 99):
+            rows[label][f"p{q}_ms"] = (
+                median(v[math.ceil(q * len(v) / 100) - 1] for v in values) / 1e6
             )
-            / 1e6,
-        }
-        if not summary[phase]["host_ms"]:
-            raise ValueError(f"No usable host timing for {phase}")
-    end = next(reversed(runs[0]["samples"]))
-    if case == "sessions":
-        end = "live_64"
-    elif case == "sustained":
-        end = "sustained"
-    summary["process"] = {"cpu_ms": median(run["cpu_s"] for run in runs) * 1000}
-    if runs[0]["cycle_wall_ns"]:
-        summary["process"]["cycle_wall_ms"] = (
-            median(median(r["cycle_wall_ns"][1:]) for r in runs) / 1e6
-        )
-    points = [end, "allocate", "retired", "idle_0.5s", "idle_0.65s", "idle_32s"]
-    if case == "sessions":
-        points = [
-            "live_1",
-            "live_8",
-            "live_32",
-            "live_33",
-            "live_64",
-            "back_1",
-            "closed",
-        ]
-    for point in points:
-        if point not in runs[0]["memory"]:
-            continue
-        for key in runs[0]["memory"][point]:
-            if key == "threads" and case in ("sessions", "lifecycle", "sustained"):
-                summary["process"][f"{point}_threads"] = median(
-                    run["memory"][point][key] for run in runs
+
+    if case in SWEEPS:
+        if case in WAVES:
+            latency("park", [[v["park_ns"] for v in r["samples"]] for r in runs])
+        ops = sorted({v["op"] for v in runs[0]["samples"]})
+        for op in ops:
+            latency(
+                op,
+                [[v["wall_ns"] for v in r["samples"] if v["op"] == op] for r in runs],
+            )
+        units = [len(r["samples"]) for r in runs]
+    else:
+        for phase, seq in runs[0]["samples"].items():
+            if len(seq) > 1 and case != "sessions":
+                latency(
+                    phase,
+                    [[v["wall_ns"] for v in r["samples"][phase][1:]] for r in runs],
                 )
-            if not key.endswith("_bytes") or (point != end and key == "peak_bytes"):
-                continue
-            label = key.removesuffix("_bytes") + "_mib"
-            if point != end or (case == "sessions" and key != "peak_bytes"):
-                label = f"{point}_{label}"
-            summary["process"][label] = (
-                median(run["memory"][point][key] for run in runs) / 2**20
-            )
-    return summary
+        if runs[0]["cycle_wall_ns"]:
+            latency("cycle", [r["cycle_wall_ns"][1:] for r in runs])
+        units = [
+            len(r["cycle_wall_ns"]) or sum(map(len, r["samples"].values()))
+            for r in runs
+        ]
+    process = {}
+    if case != "sessions":
+        process["ops_s"] = median(
+            n * 1e9 / r["elapsed_ns"] for n, r in zip(units, runs, strict=True)
+        )
+        process["cpu_ms_op"] = median(
+            r["cpu_s"] * 1000 / n for n, r in zip(units, runs, strict=True)
+        )
+
+    # Never sum process high-water marks: they need not coincide.
+    def peak(run):
+        return max(
+            m.get("peak_bytes", m["rss_bytes"])
+            for key, m in run["memory"].items()
+            if key not in ("closed", "retired", "back_1")
+            and not (case == "mixed" and key.startswith("idle_"))
+        )
+
+    process["peak_rss_mib"] = median(map(peak, runs)) / 2**20
+    rows["process"] = process
+    return rows
 
 
 def report(case, results):
-    if case == "timer":
-        for label, result in results.items():
-            c = result["checks"]
-            print(
-                case,
-                label,
-                *(
-                    f"{key}={c[key]}/{c['trials']}"
-                    for key in ("throw", "output", "write")
-                ),
-            )
-        return
-    for phase, metrics in results["baseline"].items():
-        label = case if phase in (case, "process") else f"{case}/{phase}"
-        for metric, before in metrics.items():
-            row = f"{label:18} {metric:22} {before:10.3f}"
-            if "candidate" in results:
-                after = results["candidate"][phase][metric]
-                if not before or (not after and metric.endswith("_ms")):
-                    change = "n/a"
-                elif metric.endswith(("_mib", "_threads")):
-                    change = f"{after / before - 1:+.1%}"
-                else:
-                    change = f"{before / after:.2f}x"
-                row += f" {after:10.3f} {change:>9}"
-            print(row)
+    for label, rows in results.items():
+        for phase, metrics in rows.items():
+            values = " ".join(f"{key}={value:.4g}" for key, value in metrics.items())
+            print(f"{case}/{phase} {label} {values}")
 
 
 async def main():
@@ -138,7 +115,8 @@ async def main():
     parser.add_argument(
         "--candidate", type=Path, help="Second host for alternating A/B runs"
     )
-    parser.add_argument("--cases", choices=CASES, nargs="+", default=list(CASES))
+    names = [*CASES, *SWEEPS]
+    parser.add_argument("--cases", choices=names, nargs="+", default=names)
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
         "--pairs", type=int, default=4, help="Even repetitions per binary (default: 4)"
@@ -184,7 +162,7 @@ async def main():
         ).strip()
     pairs = 1 if args.smoke else args.pairs
     record = {
-        "schema": 2,
+        "schema": 3,
         "started_utc": now.isoformat(),
         "smoke": args.smoke,
         "pairs": pairs,
@@ -194,7 +172,13 @@ async def main():
         "python": platform.python_version(),
         "suite_sha256": {
             p.name: sha256(p)
-            for p in (Path(__file__), HERE / "host.py", HERE / "workloads.py", PROTO)
+            for p in (
+                Path(__file__),
+                HERE / "host.py",
+                HERE / "workloads.py",
+                HERE / "swarm.py",
+                PROTO,
+            )
         },
         "binary_sha256": {label: sha256(path) for label, path in paths.items()},
         "runs": [],
@@ -202,27 +186,48 @@ async def main():
     }
     if args.smoke:
         print("SMOKE ONLY — do not use for performance comparisons")
-    print(
-        f"{'case':18} {'metric':22} {'baseline':>10}"
-        + ("  candidate    change" if args.candidate else "")
-    )
     for case in args.cases:
-        by_label = {label: [] for label in paths}
-        for pair in range(pairs):
-            order = paths if pair % 2 == 0 else reversed(paths)
-            for label in order:
-                print(f"{case} {pair + 1}/{pairs} {label}", file=sys.stderr, flush=True)
-                # Read the entire executable before each launch, symmetrically warming the file cache.
-                if sha256(paths[label]) != record["binary_sha256"][label]:
-                    raise ValueError(f"{label} binary changed during evaluation")
-                run = await measure(paths[label], case, args.smoke)
-                record["runs"].append(
-                    {"case": case, "pair": pair + 1, "label": label, **run}
-                )
-                by_label[label].append(run)
-        results = {label: summarize(case, runs) for label, runs in by_label.items()}
-        record["summary"][case] = results
-        report(case, results)
+        for size in SWEEPS.get(case, (None,)):
+            point = f"{case}/{size}" if size is not None else case
+            by_label = {label: [] for label in paths}
+            for pair in range(pairs):
+                order = paths if pair % 2 == 0 else reversed(paths)
+                for label in order:
+                    print(
+                        f"{point} {pair + 1}/{pairs} {label}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    # Read the entire executable before each launch, symmetrically warming the file cache.
+                    if sha256(paths[label]) != record["binary_sha256"][label]:
+                        raise ValueError(f"{label} binary changed during evaluation")
+                    if size is None:
+                        run = await measure(paths[label], case, args.smoke)
+                    else:
+                        run = await measure_load(paths[label], case, size, args.smoke)
+                    record["runs"].append(
+                        {"case": point, "pair": pair + 1, "label": label, **run}
+                    )
+                    by_label[label].append(run)
+            if case in SWEEPS:
+                # Match ordered work per lane, not completion order across lanes.
+                def schedule(run):
+                    lanes = {}
+                    for sample in run["samples"]:
+                        key = (sample["lane"], sample.get("slot"))
+                        lanes.setdefault(key, []).append(
+                            (sample["op"], sample.get("scheduled_ns"))
+                        )
+                    return lanes
+
+                reference = schedule(by_label["baseline"][0])
+                if any(
+                    schedule(r) != reference for runs in by_label.values() for r in runs
+                ):
+                    raise ValueError(f"Different schedules for {point}")
+            results = {label: summarize(case, runs) for label, runs in by_label.items()}
+            record["summary"][point] = results
+            report(point, results)
     with output.open("x") as file:
         json.dump(record, file, indent=2, allow_nan=False)
         file.write("\n")

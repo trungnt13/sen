@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import grpc
@@ -126,7 +127,7 @@ class Session:
                 self.installed = True
         return request
 
-    async def step(self, phase, *, barrier=None):
+    async def step(self, phase, *, barrier=None, closures=None, delay=0):
         if isinstance(phase, Observe):
             original, cell, work, batch = self.pending[phase.target]
             outcome = {
@@ -180,6 +181,8 @@ class Session:
             batch = await receive(self.calls, original, cell, phase.callbacks)
             if barrier is not None:
                 await barrier.wait()
+            if delay:
+                await asyncio.sleep(delay)
             if not defer:
                 await reply(self.stub, batch)
             result = (await stream.read()).outcome
@@ -224,7 +227,9 @@ class Session:
             or list(result.content_items) != expected
         ):
             raise ValueError(f"Wrong result for {phase.name}: {result}")
-        if outcome != "yielded":
+        if closures is not None:
+            closures[cell] = (original.execution_id, len(work.callbacks))
+        elif outcome != "yielded":
             closed = (await self.events.read()).cell_closed
             if (
                 closed.cell_id != cell
@@ -348,7 +353,8 @@ async def run_phases(session, phases, process, snapshots, smoke):
     return samples, cycles, cell_to_check
 
 
-async def measure(binary, case, smoke):
+@asynccontextmanager
+async def running_host(binary):
     child = await asyncio.create_subprocess_exec(
         "sen-code-mode-host",
         "--listen",
@@ -365,53 +371,70 @@ async def measure(binary, case, smoke):
         if not match:
             raise ValueError(f"Bad host endpoint from {binary}: {line!r}")
         address = match[1].decode()
-        snapshots = {}
         async with grpc.aio.insecure_channel(
             address, options=[("grpc.enable_http_proxy", 0)]
         ) as channel:
             stub = rpc.CodeModeHostStub(channel)
-            phases = CASES[case]
-            if case == "lifecycle" and smoke:
-                phases = phases[:-1]
-            names = list(
-                dict.fromkeys(
-                    c.name for p in phases if isinstance(p, Phase) for c in p.callbacks
-                )
+            yield stub, process
+        if child.returncode is not None:
+            raise RuntimeError(f"Host exited unexpectedly: {child.returncode}")
+    finally:
+        if child.returncode is None:
+            child.kill()
+        await child.wait()
+
+
+async def measure(binary, case, smoke):
+    async with running_host(binary) as (stub, process):
+        snapshots = {}
+        phases = CASES[case]
+        if case == "lifecycle" and smoke:
+            phases = phases[:-1]
+        names = list(
+            dict.fromkeys(
+                c.name for p in phases if isinstance(p, Phase) for c in p.callbacks
             )
-            targets = {p.target for p in phases if isinstance(p, Observe)}
-            if case in ("mixed", "arithmetic", "timer", "sessions", "lifecycle"):
-                names = None
-            session = await open_session(stub, names, targets)
-            if case == "timer":
-                session.checks = {}
-            sid = session.sid
-            snapshots["open"] = memory(process)
-            others = []
-            if case == "sessions":
-                samples, cycles = await scale(session, phases[0], process, snapshots)
-            elif case == "sustained":
-                samples, cycles, others = await sustained(session, phases[0], smoke)
-                snapshots["sustained"] = memory(process)
-            else:
-                samples, cycles, cell_to_check = await run_phases(
-                    session, phases, process, snapshots, smoke
-                )
-            cpu = process.cpu_times()
-            if case == "terminate":
-                retired = await stub.Wait(
-                    pb.WaitRequest(
-                        session_id=sid, cell_id=cell_to_check, wait_id="retired"
-                    ),
-                    timeout=15,
-                )
-                if retired.missing_cell.cell_id != cell_to_check:
-                    raise ValueError("Terminated cell is still live")
-                await asyncio.sleep(0.5)
-                snapshots["retired"] = memory(process)
-            for other in others:
-                await close(other)
-            await close(session)
-            closed = time.monotonic()
+        )
+        targets = {p.target for p in phases if isinstance(p, Observe)}
+        if case in ("mixed", "arithmetic", "timer", "sessions", "lifecycle"):
+            names = None
+        session = await open_session(stub, names, targets)
+        if case == "timer":
+            session.checks = {}
+        sid = session.sid
+        snapshots["open"] = memory(process)
+        others = []
+        before = process.cpu_times()
+        start = time.perf_counter_ns()
+        if case == "sessions":
+            samples, cycles = await scale(session, phases[0], process, snapshots)
+        elif case == "sustained":
+            samples, cycles, others = await sustained(session, phases[0], smoke)
+            snapshots["sustained"] = memory(process)
+        else:
+            samples, cycles, cell_to_check = await run_phases(
+                session, phases, process, snapshots, smoke
+            )
+        elapsed = time.perf_counter_ns() - start
+        cpu = process.cpu_times()
+        # Exclude deliberate open-session pauses, not first executions.
+        for point in snapshots.values():
+            elapsed -= round(point.get("elapsed_s", 0) * 1e9)
+        if case == "terminate":
+            retired = await stub.Wait(
+                pb.WaitRequest(
+                    session_id=sid, cell_id=cell_to_check, wait_id="retired"
+                ),
+                timeout=15,
+            )
+            if retired.missing_cell.cell_id != cell_to_check:
+                raise ValueError("Terminated cell is still live")
+            await asyncio.sleep(0.5)
+            snapshots["retired"] = memory(process)
+        for other in others:
+            await close(other)
+        await close(session)
+        closed = time.monotonic()
         if case == "sessions":
             await asyncio.sleep(0.65)
             snapshots["closed"] = memory(process)
@@ -429,16 +452,12 @@ async def measure(binary, case, smoke):
                         for entry in process.memory_maps(grouped=False)
                         if "x" in entry.perms and entry.path.startswith("/")
                     )
-        if child.returncode is not None:
-            raise RuntimeError(f"Host exited unexpectedly: {child.returncode}")
+
         return {
             "samples": samples,
             "checks": session.checks or {},
             "cycle_wall_ns": cycles,
             "memory": snapshots,
-            "cpu_s": cpu.user + cpu.system,
+            "cpu_s": cpu.user + cpu.system - (before.user + before.system),
+            "elapsed_ns": elapsed,
         }
-    finally:
-        if child.returncode is None:
-            child.kill()
-        await child.wait()

@@ -1,48 +1,64 @@
 # Code Mode V8 host evaluation
 
-Loopback gRPC, synthetic tools. No CLI/provider, shell or ranking.
-Linux/macOS, [uv](https://docs.astral.sh/uv/), Python 3.11–3.14. Auto-installs pinned deps. [Local proto](../../codex-rs/code-mode-protocol/src/grpc/codex.code_mode.v1.proto); no build, stubs, credentials or logs.
+Loopback gRPC; synthetic tools, no shell/provider/ranking.
+Linux/macOS, [uv](https://docs.astral.sh/uv/), Python 3.11–3.14. Pinned deps, [local proto](../../codex-rs/code-mode-protocol/src/grpc/codex.code_mode.v1.proto). No build/credentials/logs.
 
 ```sh
-# Repo root; old/new = immutable native codex-code-mode-host paths
+# Repo root; immutable codex-code-mode-host paths
 bench() { uv run --script evals/v8/run.py --baseline "$old" --candidate "$new" "$@"; }
 bench --smoke
+bench --cases mixed_swarm pool_cliff
 bench --output comparison.json
-bench --cases arithmetic timer
 ```
 
-Single: omit `--candidate`. No overwrites; default `results/<timestamp>.json`.
-`--smoke`: wiring only, one short launch/build/case, no 32s waits.
+Omit `--candidate` for single. Default `results/<timestamp>.json`; no overwrite.
+`--smoke`: wiring only. Full paired: **90+ min** (80 soak).
 
-## Workloads
+## [Contention](swarm.py)
 
-Fresh host/case; vary JS comments. First measured cell sets 100 tools except mixed and first four below.
+Synthetic sessions, independent unless synchronized.
 
-- `arithmetic`: 7 cells per module/function × 1M/20M × add/int32/fractional sum.
-- `timer`: 3 throws: verify error, microtask output and next-cell load. Mismatch exits 1 **after saving**; other mismatches/RPC errors abort.
-- `sessions`: RSS/threads 650ms after scaling 1/8/32/33/64 → 1 → 0.
-- `lifecycle`: seed; 32 reads now, after 650ms, after 32s idle.
-- `overflow`: 100 commands with a pending cell. `sustained`: 30 four-session batches; synchronize replies.
+|Case|Work|
+|---|---|
+|agent_swarm|8/16/32 sessions × 64 commands|
+|pool_cliff|1/2/3/4/5/8/16/32/64 sessions round-robin ×16|
+|parallel_cliff|1/2/4/5/8/16 cells/session, resume + 1M sum|
+|noisy_neighbor|7 lanes/5ms; eighth idle vs 20M sum/25ms|
+|parked_swarm|16×4 cells held 650ms|
+|resume_storm, cancel_storm|16×4 released together; cancel half in latter|
+|agent_churn|10×100 open/check/close|
+|session_isolation|16 lanes, same keys/tools, distinct values|
+|mixed_swarm, long_soak|16 bursty vs 8×2400 paced (250ms). Seeded commands/search/poll/parallel/JSON/compute, two parked, reverse waits|
+|gc_cliff, gc_collision|32 cells/size vs 8 synchronized lanes alternating ASCII/arrays. Input sizes, not heap|
+|multi_host|16 sessions across 1/2/4/8 hosts|
 
-|Cells each|Cases|
+Storms and parallel_cliff: eight waves; park serially/session, release together.
+
+## [Other fixtures](workloads.py)
+
+Vary JS comments. Install 100 tools except arithmetic, timer, sessions, lifecycle and mixed.
+
+|Count|Cases|
 |---:|---|
-|100|Start: `command`, `command_tail`: exec_command median/p95 (3.8/23 KB); `stdout`: output only (6.4 KB); `poll`: write_stdin (751 B)|
-|100|`parallel`: two allSettled outputs (13.5 KB); `parallel_4`: 4 commands; `parallel_mixed`: command + poll|
-|100|`search`: tool_search, 8 declarations; `search_parallel`: + command; `search_pair`: two queries. Reverse replies.|
-|100|`tiny`: number; `call`: {} → string; `tools`: enumerate; `loop`: sum 1M integers|
-|30|`rows`: receive 25k rows; `text`: 2M ASCII; `save`: create/store/reload rows; `load`: seed + 30 reloads|
-|15|`input`: send rows; `control`: stringify same, send {} (delta includes transport/client)|
-|16|`hold`: yield; never resume|
-|105|`mixed`: 51 short, seed 510001 JSON bytes, 25 load/stores, 20 sorts of 50k objects, hold eight|
+|100|command/command_tail (3.8/23KB), stdout (6.4KB), poll (731B)|
+|100|parallel (two outputs, 13.5KB), parallel_4, parallel_mixed (+poll)|
+|100|search (8 declarations), search_parallel (+command), search_pair (two queries); reverse replies|
+|100|tiny, call, tools, loop (1M sum), overflow (one pending)|
+|30|rows/save/load (25k received/stored/reloaded), text (2M ASCII), sustained (four synchronized sessions)|
+|15|input (send rows), control (stringify, send {})|
+|16|hold pending|
+|105|mixed: 51 short, seed, 25 load/stores, 20 sorts, eight pending|
+|7|arithmetic: module/function × 1M/20M × add/int32/fraction|
+|3|timer throws: check error, microtask output, next-cell read|
+|64|sessions: RSS/threads after 650ms at 1/8/32/33/64→1→0|
+|32|lifecycle reads now, after 650ms/32s idle|
 
-30 cycles: `yield_resume`: command yields, Wait releases reply. `repeat_wait`: 0ms Wait first.
-`interleave`: run command between; `search_interleave`: search instead; `search_overlap`: both parallel; `search_pending`: search yields, run command.
-`multi_pending`: yield command/search/poll, resume BCA. `terminate`: touch 8 MiB, yield, stop; verify gone; RSS after 0.5s.
+30 cycles: yield_resume, repeat_wait (poll first), interleave, search_interleave, search_overlap, search_pending, multi_pending (resume BCA), terminate (8MiB, verify gone).
 
 ## How to compare
 
-- Match quiet machine, power, build profile and protocol. AB/BA/AB/BA per case (≥557s idle); raise `--pairs` by twos.
-- Hashing warms file cache. Exclude step opener (`first_ms`, not startup; cold: tiny, not load) from median host (outcome ready), nearest-rank host p95 (possibly max), median `wall_ms` (RPC) and `cycle_wall_ms` including checks. Take medians across runs. CPU totals include setup.
-- RSS at final step; mixed also 0.5/32s after close. macOS current only. Linux: anonymous, file, idle executable subset, pre-close VmHWM (whole process including startup, not launcher/current).
-- Target 2× speed (old/new) and −30% peak (new/old − 1) per case. Separate cold, tail, compute and idle regressions. Never pool cases.
-- Archive v2 JSON (machine, binary/script/proto SHA-256, ordered raw ns including setup, memory bytes, summaries) with revisions/flags. Rerun both after timing/workload changes. New work: new name. Incompatible JSON: bump schema.
+- Match machine/power/build/protocol. Fresh hosts, hash-warmed cache, AB/BA/AB/BA.
+- **ops/s, wall p50/p95/p99 ms, host CPU ms/op, peak RSS MiB**. Median across runs; nearest-rank tails may equal maxima. CPU tick-limited.
+- Rates count cells/cycles/batches/churn sessions/mixed actions including checks and pacing except lifecycle pauses. Contention: include backlog; time from wave release; other latencies omit openers. Timer checks only; sessions memory only.
+- Linux VmHWM before teardown. macOS/multi_host: max sampled RSS (sum concurrent samples; shared pages repeat). Raw Linux PSS where available.
+- Archive v3 JSON with revisions/flags. Timer mismatch exits 1 after saving; other mismatches abort. Compare matching points only.
