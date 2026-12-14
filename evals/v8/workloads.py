@@ -1,330 +1,61 @@
-"""Fixed Code Mode workloads. Generate tool fixtures outside the timing window."""
+"""Synthetic fixtures. Build all payloads before timing the host."""
 
 import json
-from dataclasses import dataclass, replace
-from typing import Literal
+from collections import namedtuple
 
 
-@dataclass(frozen=True)
-class Callback:
-    reply: bytes
-    arguments: bytes = b"{}"
-    name: str = "t0"
-
-    @property
-    def expression(self):
-        return f"tools.{self.name}({self.arguments.decode()})"
-
-    def matches(self, actual):
-        return self.arguments == actual or json.loads(self.arguments) == json.loads(
-            actual
-        )
-
-
-@dataclass(frozen=True)
-class Phase:
-    name: str
-    count: int
-    source: str
-    expected: str | tuple[str, ...] | None  # None means yield and keep the cell alive.
-    callbacks: tuple[Callback, ...] = ()
-
-
-@dataclass(frozen=True)
-class Observe:
-    name: str
-    target: str
-    action: Literal["wait", "poll", "terminate"] = "wait"
-
-
-ROWS = 'Array.from({length:25000},(_,i)=>({file:"abc.txt",line:i,matches:["foo","bar","baz"]}))'
-ROW_JSON = json.dumps(
-    [
-        {"file": "abc.txt", "line": i, "matches": ["foo", "bar", "baz"]}
-        for i in range(25000)
-    ],
-    separators=(",", ":"),
-).encode()
-INPUT = b'{"rows":' + ROW_JSON + b"}"
-LOAD = 'const r=load("rows");text([r.length,r[24999].line,r[0].matches[2]].join(":"))'
-CALL = "text(await tools.t0({}))"
-HOLD = "yield_control();await new Promise(()=>{})"
-
-
-# Synthetic fixtures; never replay commands or require session files. For cells
-# emitting a single completed command result, the median source/argument/result
-# sizes were 485/448/3796 bytes; p95 result size was 23276. Vary only the reply
-# for command_tail. Stdout, paired outputs and polls target their own medians
-# (6439, 13504 combined and 731 visible bytes, excluding the cell header).
 def encoded(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
 
 
-def command_args(label, files):
+Callback = namedtuple("Callback", "reply arguments name", defaults=[b"{}", "t0"])
+# A missing expected result keeps the cell pending.
+Phase = namedtuple("Phase", "name count source expected callbacks", defaults=[()])
+Observe = namedtuple("Observe", "name target action", defaults=["wait"])
+
+
+# 485/448/3796 median source/arguments/result bytes; 23276 p95 result.
+# Stdout, paired outputs and polls target 6439, 13504 and 731 visible bytes.
+def command(label="core", lines=56, files=19):
     paths = " ".join(f"src/{label}/part{i:02}.rs" for i in range(files))
-    return encoded(
-        dict(
-            cmd=f"rg -n 'fn ' {paths}",
-            workdir="/workspace",
-            max_output_tokens=10000,
-            yield_time_ms=1000,
-        )
-    )
-
-
-def command_result(label, lines):
+    args = dict(workdir="/workspace", max_output_tokens=10000, yield_time_ms=1000)
+    args["cmd"] = f"rg -n 'fn ' {paths}"
     output = "".join(
         f'src/{label}/part{i:02}.rs:{i + 1}: fn visit() {{ log("sample item {i:04}"); }}\n'
         for i in range(lines)
     )
-    return encoded(
-        dict(
-            chunk_id="a1b2c3",
-            exit_code=0,
-            original_token_count=len(output) // 4,
-            output=output,
-            wall_time_seconds=0.125,
-        )
-    )
-
-
-def command_case(name, lines, *, stdout=False, label="core"):
-    args = command_args(label, 19)
-    reply = command_result(label, lines)
-    expr = f"await tools.exec_command({args.decode()})"
-    source = f"text(({expr}).output)" if stdout else f"text({expr})"
-    expected = json.loads(reply)["output"] if stdout else reply.decode()
-    return Phase(name, 100, source, expected, (Callback(reply, args, "exec_command"),))
-
-
-PAIR = tuple(
-    Callback(command_result(label, 107), command_args(label, 14), "exec_command")
-    for label in ("left", "main")
-)
-POLL = encoded(
-    dict(
-        session_id=12345,
-        chars="",
-        yield_time_ms=1000,
-        reason="Wait for the build to finish and inspect the exit code.",
-    )
-)
-POLL_CALL = Callback(command_result("core", 10), POLL, "write_stdin")
+    result = dict(chunk_id="a1b2c3", exit_code=0, wall_time_seconds=0.125)
+    result.update(output=output, original_token_count=len(output) // 4)
+    return Callback(encoded(result), encoded(args), "exec_command")
 
 
 def search(topic, start):
-    # The host delegates discovery. Supply eight synthetic TypeScript declarations,
-    # not a ranking engine, credentials or tools from the user's catalog.
-    tools = [
-        dict(
-            name=f"t{i}",
-            description=(
-                f"Look up {topic} records in collection {i}. Return matching entries with "
-                "their display names and a cursor for the next page.\n"
-                f"type t{i} = (_: {{ query: string, limit?: number, cursor?: string }}) => any;"
-            ),
+    tools = []
+    for i in range(start, start + 8):
+        description = (
+            f"Look up {topic} records in collection {i}. Return matching entries with "
+            "their display names and a cursor for the next page.\n"
+            f"type t{i} = (_: {{ query: string, limit?: number, cursor?: string }}) => any;"
         )
-        for i in range(start, start + 8)
-    ]
-    return Callback(
-        encoded(dict(tools=tools)), encoded(dict(query=topic, limit=8)), "tool_search"
-    )
+        tools.append(dict(name=f"t{i}", description=description))
+    args = encoded(dict(query=topic, limit=8))
+    return Callback(encoded(dict(tools=tools)), args, "tool_search")
 
 
-def parallel(name, *callbacks):
-    expressions = ",".join(c.expression for c in callbacks)
-    return Phase(
-        name,
-        100,
-        f"for(const r of await Promise.all([{expressions}]))text(r)",
-        tuple(c.reply.decode() for c in callbacks),
-        callbacks,
-    )
+def tool(name, *calls, stdout=False):
+    expr = ",".join(f"tools.{c.name}({c.arguments.decode()})" for c in calls)
+    if len(calls) == 1:
+        js = f"text((await {expr}).output)" if stdout else f"text(await {expr})"
+    elif stdout:
+        js = f"const results=await Promise.allSettled([{expr}]);for(const r of results)text(r.value.output)"
+    else:
+        js = f"for(const r of await Promise.all([{expr}]))text(r)"
+    outputs = tuple(c.reply.decode() for c in calls)
+    if stdout:
+        outputs = tuple(json.loads(x)["output"] for x in outputs)
+    return Phase(name, 100, js, outputs[0] if len(calls) == 1 else outputs, calls)
 
 
-SEARCH = search("calendar", 10)
-SECOND = search("contacts", 20)
-COMMAND = command_case("command", 56)
-LOOKUP = Phase(
-    "search", 100, f"text(await {SEARCH.expression})", SEARCH.reply.decode(), (SEARCH,)
-)
-
-
-# Each case has a new process. Only phases within a case share a session.
-CASES = {
-    "command": [COMMAND],
-    "command_tail": [command_case("command_tail", 343)],
-    "stdout": [command_case("stdout", 102, stdout=True)],
-    "parallel": [
-        Phase(
-            "parallel",
-            100,
-            "const results=await Promise.allSettled(["
-            + ",".join(c.expression for c in PAIR)
-            + "]);for(const r of results)text(r.value.output)",
-            tuple(json.loads(c.reply)["output"] for c in PAIR),
-            PAIR,
-        )
-    ],
-    "poll": [
-        Phase(
-            "poll",
-            100,
-            f"text(await tools.write_stdin({POLL.decode()}))",
-            POLL_CALL.reply.decode(),
-            (POLL_CALL,),
-        )
-    ],
-    "parallel_4": [
-        parallel(
-            "parallel_4",
-            *PAIR,
-            *(
-                Callback(
-                    command_result(label, 56), command_args(label, 14), "exec_command"
-                )
-                for label in ("data", "docs")
-            ),
-        )
-    ],
-    "parallel_mixed": [
-        parallel(
-            "parallel_mixed",
-            *COMMAND.callbacks,
-            POLL_CALL,
-        )
-    ],
-    "search": [LOOKUP],
-    "search_parallel": [parallel("search_parallel", SEARCH, *COMMAND.callbacks)],
-    "search_pair": [parallel("search_pair", SEARCH, SECOND)],
-    "tiny": [Phase("tiny", 100, "text(42)", "42")],
-    "call": [Phase("call", 100, CALL, "abc", (Callback(b'"abc"'),))],
-    "rows": [
-        Phase(
-            "rows",
-            30,
-            'const r=await tools.t0({});text([r.length,r[24999].line,r[0].matches[2]].join(":"))',
-            "25000:24999:baz",
-            (Callback(ROW_JSON),),
-        )
-    ],
-    "save": [Phase("save", 30, f'store("rows",{ROWS});' + LOAD, "25000:24999:baz")],
-    "text": [
-        Phase(
-            "text",
-            30,
-            'const s=await tools.t0({});text([s.length,s.charCodeAt(0),s.charCodeAt(s.length-1)].join(":"))',
-            "2000000:97:10",
-            (Callback(json.dumps(("a" * 79 + "\n") * 25000).encode()),),
-        )
-    ],
-    "load": [
-        Phase("prime", 1, f'store("rows",{ROWS});text("ok")', "ok"),
-        Phase("load", 30, LOAD, "25000:24999:baz"),
-    ],
-    "tools": [Phase("tools", 100, "text(Object.keys(tools).length)", "100")],
-    "loop": [
-        Phase(
-            "loop",
-            100,
-            "let s=0;for(let i=0;i<1000000;i++)s+=i;text(s)",
-            "499999500000",
-        )
-    ],
-    "hold": [Phase("hold", 16, HOLD, None)],
-    "control": [
-        Phase(
-            "control",
-            15,
-            f'const rows={ROWS};if(JSON.stringify({{rows}}).length!==1538900)throw Error("size");'
-            + CALL,
-            "abc",
-            (Callback(b'"abc"'),),
-        )
-    ],
-    "input": [
-        Phase(
-            "input",
-            15,
-            f"const rows={ROWS};text(await tools.t0({{rows}}))",
-            "abc",
-            (Callback(b'"abc"', INPUT),),
-        )
-    ],
-    "mixed": [
-        Phase("short", 51, 'text("ok")', "ok"),
-        Phase(
-            "seed",
-            1,
-            'const x=Array.from({length:5000},(_,i)=>({id:String(i).padStart(4,"0"),s:"a".repeat(81)}));'
-            'store("rows",x);text(JSON.stringify(x).length)',
-            "510001",
-        ),
-        Phase(
-            "loadstore",
-            25,
-            'const x=load("rows");store("rows",x);text(x.length+":"+x[4999].id)',
-            "5000:4999",
-        ),
-        Phase(
-            "sort",
-            20,
-            "const a=Array.from({length:50000},(_,i)=>({id:i,k:(i*16807)%50000}));"
-            'a.sort((a,b)=>a.k-b.k);text([a[0].k,a[27182].k,a[49999].k].join(":"))',
-            "0:27182:49999",
-        ),
-        Phase("held", 8, HOLD, None),
-    ],
-}
-
-# Each cycle repeats the entire script before starting the next round.
-# A targeted Execute yields with its callback outstanding until the final Wait.
-A = replace(command_case("a", 56, label="util"), count=30)
-B = replace(LOOKUP, name="b", count=30)
-RESUME = Observe("resume", "a")
-CASES.update(
-    {
-        "yield_resume": [A, RESUME],
-        "repeat_wait": [A, Observe("poll", "a", "poll"), RESUME],
-        "interleave": [
-            A,
-            replace(command_case("b", 56, label="docs"), count=30),
-            RESUME,
-        ],
-        "search_interleave": [A, B, RESUME],
-        "search_overlap": [
-            A,
-            replace(CASES["search_parallel"][0], name="b", count=30),
-            RESUME,
-        ],
-        "search_pending": [
-            replace(LOOKUP, name="a", count=30),
-            replace(COMMAND, name="b", count=30),
-            RESUME,
-        ],
-        "multi_pending": [
-            A,
-            B,
-            replace(CASES["poll"][0], name="c", count=30),
-            Observe("resume_b", "b"),
-            Observe("resume_c", "c"),
-            RESUME,
-        ],
-        "terminate": [
-            Phase(
-                "allocate",
-                30,
-                "globalThis.buf=new Uint8Array(8*1024*1024).fill(1);" + HOLD,
-                None,
-            ),
-            Observe("stop", "allocate", "terminate"),
-        ],
-    }
-)
-
-
-# Keep accumulator types distinct. Both ordinary sums and half increments are
-# exactly representable here. Compute expected results independently of V8.
 def arithmetic():
     for millions in (1, 20):
         n = millions * 1_000_000
@@ -335,39 +66,110 @@ def arithmetic():
             ("fraction", "a+=i+0.5", total + n // 2),
         ):
             loop = f"let a=0;for(let i=0;i<{n};i++){{{update};}}"
-            for scope, source in (
-                ("module", loop + "text(a)"),
-                ("function", "function sum(){" + loop + "return a}text(sum())"),
-            ):
-                yield Phase(f"{scope}_{kind}_{millions}m", 7, source, str(value))
+            suffix = f"{kind}_{millions}m"
+            fn = "function sum(){" + loop + "return a}text(sum())"
+            yield Phase("module_" + suffix, 7, loop + "text(a)", str(value))
+            yield Phase("function_" + suffix, 7, fn, str(value))
 
 
-def timer_pairs():
-    # A previous success must not hide a missing write on a later trial.
-    for i in range(3):
-        yield Phase(
-            f"throw_{i}",
-            1,
-            "await new Promise(()=>setTimeout(()=>{Promise.resolve().then(()=>{"
-            f'store("k{i}",{i + 1});text("tick");'
-            '});throw Error("eval-timer");},0))',
-            "tick",
-        )
-        yield Phase(f"read_{i}", 1, f'text(String(load("k{i}")))', str(i + 1))
+timer = []
+for i in range(3):
+    js = (
+        "await new Promise(()=>setTimeout(()=>{Promise.resolve().then(()=>{"
+        f'store("k{i}",{i + 1});text("tick");'
+        '});throw Error("eval-timer");},0))'
+    )
+    timer.append(Phase(f"throw_{i}", 1, js, "tick"))
+    timer.append(Phase(f"read_{i}", 1, f'text(String(load("k{i}")))', str(i + 1)))
+
+cmd, lookup = command(), search("calendar", 10)
+pair = command("left", 107, 14), command("main", 107, 14)
+reason = "Wait for the build to finish and inspect the exit code."
+poll_args = dict(session_id=12345, chars="", yield_time_ms=1000, reason=reason)
+poll = Callback(command(lines=10).reply, encoded(poll_args), "write_stdin")
+rows = 'Array.from({length:25000},(_,i)=>({file:"abc.txt",line:i,matches:["foo","bar","baz"]}))'
+row = dict(file="abc.txt", matches=["foo", "bar", "baz"])
+payload = encoded([dict(row, line=i) for i in range(25000)])
+read = 'text([r.length,r[24999].line,r[0].matches[2]].join(":"))'
+load = 'const r=load("rows");' + read
+save = f'store("rows",{rows});'
+result = "25000:24999:baz"
+receive = "const r=await tools.t0({});" + read
+outbound = Callback(b'"abc"', b'{"rows":' + payload + b"}")
+ascii_text = Callback(encoded(("a" * 79 + "\n") * 25000))
+inspect_text = 'const s=await tools.t0({});text([s.length,s.charCodeAt(0),s.charCodeAt(s.length-1)].join(":"))'
+call = "text(await tools.t0({}))"
+control = f'const rows={rows};if(JSON.stringify({{rows}}).length!==1538900)throw Error("size");'
+send = f"const rows={rows};text(await tools.t0({{rows}}))"
+abc = Callback(b'"abc"')
+hold = "yield_control();await new Promise(()=>{})"
+seed = 'const x=Array.from({length:5000},(_,i)=>({id:String(i).padStart(4,"0"),s:"a".repeat(81)}));store("rows",x);text(JSON.stringify(x).length)'
+copy = 'const x=load("rows");store("rows",x);text(x.length+":"+x[4999].id)'
+sort = 'const a=Array.from({length:50000},(_,i)=>({id:i,k:(i*16807)%50000}));a.sort((a,b)=>a.k-b.k);text([a[0].k,a[27182].k,a[49999].k].join(":"))'
+loop = "let s=0;for(let i=0;i<1000000;i++)s+=i;text(s)"
+
+COMMAND, LOOKUP = tool("command", cmd), tool("search", lookup)
+single = [
+    COMMAND,
+    tool("command_tail", command(lines=343)),
+    tool("stdout", command(lines=102), stdout=True),
+    tool("parallel", *pair, stdout=True),
+    tool("poll", poll),
+    tool("parallel_4", *pair, command("data", 56, 14), command("docs", 56, 14)),
+    tool("parallel_mixed", cmd, poll),
+    LOOKUP,
+    tool("search_parallel", lookup, cmd),
+    tool("search_pair", lookup, search("contacts", 20)),
+    Phase("tiny", 100, "text(42)", "42"),
+    Phase("call", 100, call, "abc", (abc,)),
+    Phase("rows", 30, receive, result, (Callback(payload),)),
+    Phase("save", 30, save + load, result),
+    Phase("text", 30, inspect_text, "2000000:97:10", (ascii_text,)),
+    Phase("load", 30, load, result),
+    Phase("tools", 100, "text(Object.keys(tools).length)", "100"),
+    Phase("loop", 100, loop, "499999500000"),
+    Phase("hold", 16, hold, None),
+    Phase("control", 15, control + call, "abc", (abc,)),
+    Phase("input", 15, send, "abc", (outbound,)),
+]
+CASES = {p.name: [p] for p in single}
+CASES["load"].insert(0, Phase("prime", 1, save + 'text("ok")', "ok"))
 
 
+# Observe targets stay pending across the other steps in the cycle.
+def step(name, phase):
+    return phase._replace(name=name, count=30)
+
+
+a = step("a", tool("command", command("util")))
+b, c = step("b", LOOKUP), step("c", CASES["poll"][0])
+resume = Observe("resume", "a")
+buffer = "globalThis.buf=new Uint8Array(8*1024*1024).fill(1);" + hold
+allocate = Phase("allocate", 30, buffer, None)
+reads = ("burst", "after_650ms", "after_32s")
 CASES.update(
-    {
-        "arithmetic": list(arithmetic()),
-        "timer": list(timer_pairs()),
-        "sessions": [Phase("activate", 64, "text(1)", "1")],
-        "lifecycle": [
-            Phase("initialize", 1, 'store("sentinel",42);text(42)', "42"),
-            Phase("burst", 32, 'text(load("sentinel"))', "42"),
-            Phase("after_650ms", 32, 'text(load("sentinel"))', "42"),
-            Phase("after_32s", 32, 'text(load("sentinel"))', "42"),
-        ],
-        "overflow": [Phase("busy", 1, HOLD, None), replace(COMMAND, name="overflow")],
-        "sustained": [replace(COMMAND, name="sustained", count=30)],
-    }
+    mixed=[
+        Phase("short", 51, 'text("ok")', "ok"),
+        Phase("seed", 1, seed, "510001"),
+        Phase("loadstore", 25, copy, "5000:4999"),
+        Phase("sort", 20, sort, "0:27182:49999"),
+        Phase("held", 8, hold, None),
+    ],
+    yield_resume=[a, resume],
+    repeat_wait=[a, Observe("poll", "a", "poll"), resume],
+    interleave=[a, step("b", tool("command", command("docs"))), resume],
+    search_interleave=[a, b, resume],
+    search_overlap=[a, step("b", CASES["search_parallel"][0]), resume],
+    search_pending=[step("a", LOOKUP), step("b", COMMAND), resume],
+    multi_pending=[a, b, c, Observe("resume_b", "b"), Observe("resume_c", "c"), resume],
+    terminate=[allocate, Observe("stop", "allocate", "terminate")],
+    arithmetic=list(arithmetic()),
+    timer=timer,
+    sessions=[Phase("activate", 64, "text(1)", "1")],
+    lifecycle=[
+        Phase("initialize", 1, 'store("sentinel",42);text(42)', "42"),
+        *(Phase(k, 32, 'text(load("sentinel"))', "42") for k in reads),
+    ],
+    overflow=[Phase("busy", 1, hold, None), COMMAND._replace(name="overflow")],
+    sustained=[step("sustained", COMMAND)],
 )

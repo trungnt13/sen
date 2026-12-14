@@ -1,32 +1,33 @@
 # /// script
 # requires-python = ">=3.11,<3.15"
 # dependencies = [
-#     "grpcio==1.86.0",
-#     "grpcio-tools==1.86.0",
-#     "protobuf==7.37.0",
-#     "psutil==7.2.2",
-#     "typing-extensions==4.16.0",
+#     "grpcio==1.86.0", "grpcio-tools==1.86.0", "protobuf==7.37.0",
+#     "psutil==7.2.2", "typing-extensions==4.16.0"
 # ]
 # ///
-"""Measure the Code Mode host. See README.md for measurement and comparison rules."""
+"""Measure Code Mode hosts. Default: two pairs, two minutes per soak."""
 
 import argparse
 import asyncio
 import fcntl
 import hashlib
 import json
-import math
 import os
 import platform
+import re
 import subprocess
 import sys
+from collections import defaultdict
+from contextlib import AsyncExitStack, suppress
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
+from time import monotonic
 
-from host import PROTO, measure
-from swarm import SWEEPS, WAVES, measure_load
+from host import PROTO, clock, host, require
+from swarm import SWEEPS, core, swarm
 from workloads import CASES
 
 HERE = Path(__file__).resolve().parent
@@ -37,298 +38,253 @@ def sha256(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def proc_bytes(proc, filename):
+    data = Path(f"/proc/{proc.pid}/{filename}").read_text()
+    fields = re.findall(r"^(\w+):\s+(\d+) kB$", data, re.M)
+    return {k: int(v) * 1024 for k, v in fields}
+
+
+class Recorder:
+    def __init__(self, procs, case):
+        self.procs, self.case, self.opened = procs, case, clock()
+        self.memory = {}
+
+    def cpu(self):
+        return sum(t.user + t.system for t in (p.cpu_times() for p in self.procs))
+
+    def snapshot(self, key, **entry):
+        self.memory[key] = entry
+        procs, case = self.procs, self.case
+        entry["threads"] = sum(p.num_threads() for p in procs)
+        if sys.platform == "linux":
+            pages = [proc_bytes(p, "status") for p in procs]
+            entry["rss_bytes"] = sum(m["VmRSS"] for m in pages)
+            page = pages[0]
+            if case in CASES:
+                entry.update(anon_bytes=page["RssAnon"], file_bytes=page["RssFile"])
+            if case != "multi_host":
+                entry["peak_bytes"] = page["VmHWM"]
+            elif key in ("open", "end", "closed"):
+                with suppress(PermissionError, FileNotFoundError):
+                    pss = (proc_bytes(p, "smaps_rollup")["Pss"] for p in procs)
+                    entry["pss_bytes"] = sum(pss)
+        else:
+            entry["rss_bytes"] = sum(p.memory_info().rss for p in procs)
+        if case in SWEEPS:
+            entry["offset_ns"] = clock() - self.opened
+        return entry
+
+    async def monitor(self):
+        for i in count(1):
+            await asyncio.sleep(30 if self.case == "long_soak" else 0.05)
+            self.snapshot(f"sample_{i}")
+
+    async def idle(self, delay, since):
+        await asyncio.sleep(max(0, delay + since - monotonic()))
+        point = self.snapshot(f"idle_{delay}s", elapsed_s=monotonic() - since)
+        if self.case == "mixed" and sys.platform == "linux":
+            maps = self.procs[0].memory_maps(grouped=False)
+            point["exec_bytes"] = sum(
+                m.rss for m in maps if "x" in m.perms and m.path.startswith("/")
+            )
+
+    def start(self):
+        self.snapshot("open")
+        self.before, self.started = self.cpu(), clock()
+        return self.started
+
+    def finish(self, samples, checks, **extra):
+        elapsed, used = clock() - self.started, self.cpu() - self.before
+        elapsed -= sum(round(x.get("elapsed_s", 0) * 1e9) for x in self.memory.values())
+        extra.update(samples=samples, checks=checks, memory=self.memory)
+        return dict(extra, elapsed_ns=elapsed, cpu_s=used)
+
+
+async def measure(binary, case, size, config):
+    async with AsyncExitStack() as stack:
+        n = size if case == "multi_host" else 1
+        servers = [await stack.enter_async_context(host(binary)) for _ in range(n)]
+        stubs, procs = zip(*servers)
+        rec = Recorder(procs, case)
+        if size is None:
+            return await core(rec, stubs[0], config["smoke"])
+        return await swarm(rec, stubs, size, config["smoke"], config["soak_seconds"])
+
+
 def summarize(case, runs):
     if case == "timer":
-        return {
-            "checks": {
-                key: sum(run["checks"][f"{key}_{i}"] for run in runs for i in range(3))
-                for key in ("throw", "output", "write")
-            }
-            | {"trials": 3 * len(runs)}
-        }
-    rows = {}
-
-    def latency(label, series):
-        values = [sorted(v) for v in series]
-        rows[label] = {"p50_ms": median(map(median, values)) / 1e6}
-        for q in (95, 99):
-            rows[label][f"p{q}_ms"] = (
-                median(v[math.ceil(q * len(v) / 100) - 1] for v in values) / 1e6
-            )
-
-    if case in SWEEPS:
-        if case in WAVES:
-            latency("park", [[v["park_ns"] for v in r["samples"]] for r in runs])
-        ops = sorted({v["op"] for v in runs[0]["samples"]})
-        for op in ops:
-            latency(
-                op,
-                [[v["wall_ns"] for v in r["samples"] if v["op"] == op] for r in runs],
-            )
-        units = [len(r["samples"]) for r in runs]
-    else:
-        for phase, seq in runs[0]["samples"].items():
-            if len(seq) > 1 and case != "sessions":
-                latency(
-                    phase,
-                    [[v["wall_ns"] for v in r["samples"][phase][1:]] for r in runs],
-                )
-        if runs[0]["cycle_wall_ns"]:
-            latency("cycle", [r["cycle_wall_ns"][1:] for r in runs])
-        units = [
-            len(r["cycle_wall_ns"]) or sum(map(len, r["samples"].values()))
-            for r in runs
-        ]
-    process = {}
-    if case != "sessions":
-        process["ops_s"] = median(
-            n * 1e9 / r["elapsed_ns"] for n, r in zip(units, runs, strict=True)
+        totals = {"trials": 3 * len(runs)}
+        for key in ("throw", "output", "write"):
+            totals[key] = sum(r["checks"][f"{key}_{i}"] for r in runs for i in range(3))
+        return {"checks": totals}
+    metrics = defaultdict(list)
+    for r in runs:
+        samples = r["samples"]
+        times = defaultdict(list)
+        if case in SWEEPS:
+            units = len(samples)
+            for t in samples:
+                if "park_ns" in t:
+                    times["park"].append(t["park_ns"])
+                times[t["op"]].append(t["wall_ns"])
+        else:
+            cycles = r["cycle_wall_ns"]
+            units = len(cycles) or sum(map(len, samples.values()))
+            if cycles:
+                times["cycle"] = cycles[1:]
+            for op, seq in samples.items():
+                if len(seq) > 1 and case != "sessions":
+                    times[op] = [t["wall_ns"] for t in seq[1:]]
+        for op, series in times.items():
+            v = sorted(series)
+            metrics[op, "p50_ms"].append(median(v))
+            for q in (95, 99):
+                rank = (q * len(v) - 1) // 100
+                metrics[op, f"p{q}_ms"].append(v[rank])
+        if case != "sessions":
+            metrics["process", "ops_s"].append(units * 1e9 / r["elapsed_ns"])
+            metrics["process", "cpu_ms_op"].append(r["cpu_s"] * 1000 / units)
+        peak = max(
+            v.get("peak_bytes", v["rss_bytes"])
+            for k, v in r["memory"].items()
+            if k not in ("closed", "retired", "back_1")
+            and not (case == "mixed" and k.startswith("idle_"))
         )
-        process["cpu_ms_op"] = median(
-            r["cpu_s"] * 1000 / n for n, r in zip(units, runs, strict=True)
-        )
-
-    # Never sum process high-water marks: they need not coincide.
-    def peak(run):
-        return max(
-            m.get("peak_bytes", m["rss_bytes"])
-            for key, m in run["memory"].items()
-            if key not in ("closed", "retired", "back_1")
-            and not (case == "mixed" and key.startswith("idle_"))
-        )
-
-    process["peak_rss_mib"] = median(map(peak, runs)) / 2**20
-    rows["process"] = process
+        metrics["process", "peak_rss_mib"].append(peak / 2**20)
+    rows = defaultdict(dict)
+    for (op, key), series in metrics.items():
+        require(len(series) == len(runs), "Missing measurement")
+        rows[op][key] = median(series) / (1 if op == "process" else 1e6)
     return rows
 
 
-def report(case, results):
-    for label, rows in results.items():
-        for phase, metrics in rows.items():
-            values = " ".join(f"{key}={value:.4g}" for key, value in metrics.items())
-            print(f"{case}/{phase} {label} {values}")
-
-
-def checkpoint(file, item):
+def sync(file, item):
     file.write(json.dumps(item, allow_nan=False).encode() + b"\n")
     file.flush()
     os.fsync(file.fileno())
 
 
-def restore(file, config):
-    line = file.readline()
-    if not line.endswith(b"\n"):
-        raise SystemExit("Incomplete checkpoint header; start a new report")
-    header = json.loads(line)
-    started = header.pop("started_utc")
-    if header != config:
-        raise SystemExit(
-            "Checkpoint does not match the cases, settings, host or inputs"
-        )
-    runs = []
-    while line := file.readline():
-        if not line.endswith(b"\n"):
-            # Only a final, uncommitted write can be discarded.
-            file.seek(-len(line), os.SEEK_CUR)
-            file.truncate()
-            break
-        runs.append(json.loads(line))
-    return started, runs
+async def evaluate(config, paths, journal, runs):
+    pairs = config["pairs"]
+    index, summary = 0, {}
+    points = ((c, n) for c in config["cases"] for n in SWEEPS.get(c, (None,)))
+    for case, size in points:
+        point = case if size is None else f"{case}/{size}"
+        groups, reference = defaultdict(list), None
+        for pair in range(1, pairs + 1):
+            for label in paths if pair % 2 else reversed(paths):
+                key = dict(case=point, pair=pair, label=label)
+                if index == len(runs):
+                    print(f"{point} {pair}/{pairs} {label}", file=sys.stderr)
+                    binary = paths[label]
+                    expected = config["binary_sha256"][label]
+                    require(sha256(binary) == expected, f"{label} binary changed")
+                    key["started_utc"] = datetime.now(UTC).isoformat()
+                    run = key | await measure(binary, case, size, config)
+                    sync(journal, run)
+                    runs.append(run)
+                run = runs[index]
+                require(key.items() <= run.items(), "Unexpected checkpoint order")
+                if size is not None:
+                    lanes = defaultdict(list)
+                    for t in run["samples"]:
+                        lane = t["lane"], t.get("slot")
+                        lanes[lane].append((t["op"], t.get("scheduled_ns")))
+                    require(reference in (None, lanes), "Different schedules: " + point)
+                    reference = lanes
+                groups[label].append(run)
+                index += 1
+        summary[point] = {}
+        for label, group in groups.items():
+            rows = summary[point][label] = summarize(case, group)
+            for op, row in rows.items():
+                values = " ".join(f"{k}={v:.4g}" for k, v in row.items())
+                print(f"{point}/{op} {label} {values}")
+    require(index == len(runs), "Extra checkpoint records")
+    return summary
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--baseline", required=True, type=Path, help="Reference codex-code-mode-host"
-    )
-    parser.add_argument(
-        "--candidate", type=Path, help="Second host for alternating A/B runs"
-    )
+    parser.add_argument("--baseline", required=True, type=Path)
+    parser.add_argument("--candidate", type=Path, help="Second host for A/B runs")
     names = [*CASES, *SWEEPS]
     parser.add_argument("--cases", choices=names, nargs="+", default=names)
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument(
-        "--pairs",
-        type=int,
-        default=2,
-        help="Even repetitions per binary (default: 2, two-minute soak)",
-    )
-    group.add_argument(
-        "--full", action="store_true", help="Four pairs and a ten-minute soak"
-    )
-    group.add_argument(
-        "--smoke",
-        action="store_true",
-        help="Short wiring check, not performance evidence",
-    )
-    destination = parser.add_mutually_exclusive_group()
-    destination.add_argument(
-        "--output",
-        type=Path,
-        help="New report file (default: results/<timestamp>.json)",
-    )
-    destination.add_argument(
-        "--resume",
-        type=Path,
-        metavar="OUTPUT",
-        help="Continue OUTPUT.partial with the same inputs and options",
-    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pairs", type=int, default=2, help="Even runs per binary")
+    mode.add_argument("--full", action="store_true", help="4 pairs, 10 min/soak")
+    mode.add_argument("--smoke", action="store_true", help="Wiring check only")
+    dest = parser.add_mutually_exclusive_group()
+    dest.add_argument("--output", type=Path, help="New JSON report")
+    dest.add_argument("--resume", type=Path, help="Resume OUTPUT.partial")
     args = parser.parse_args()
-    if sys.platform not in ("linux", "darwin"):
-        parser.error("Use a Linux or macOS host")
     if args.pairs < 2 or args.pairs % 2:
-        parser.error("--pairs must be positive and even to balance launch order")
+        parser.error("--pairs must be positive and even")
     if len(set(args.cases)) != len(args.cases):
         parser.error("Duplicate case")
-    paths = {"baseline": args.baseline.resolve(strict=True)}
-    if args.candidate:
-        paths["candidate"] = args.candidate.resolve(strict=True)
+    builds = dict(baseline=args.baseline, candidate=args.candidate)
+    paths = {k: p.resolve(strict=True) for k, p in builds.items() if p}
     now = datetime.now(UTC)
-    output = (
-        args.resume or args.output or HERE / "results" / f"{now:%Y%m%dT%H%M%SZ}.json"
-    )
+    default = HERE / "results" / f"{now:%Y%m%dT%H%M%SZ}.json"
+    output = args.resume or args.output or default
     output.parent.mkdir(exist_ok=True, parents=True)
+    partial = output.with_name(output.name + ".partial")
     if output.exists():
         parser.error(f"Refusing to overwrite {output}")
-    cpu = platform.processor()
-    if sys.platform == "linux":
-        cpu = next(
-            (
-                line.split(":", 1)[1].strip()
-                for line in Path("/proc/cpuinfo").read_text().splitlines()
-                if line.startswith("model name")
-            ),
-            cpu,
-        )
-    elif sys.platform == "darwin":
-        cpu = subprocess.check_output(
-            ["sysctl", "-n", "machdep.cpu.brand_string"], text=True
-        ).strip()
-    pairs, soak_seconds = args.pairs, 120
-    if args.full:
-        pairs, soak_seconds = 4, 600
-    elif args.smoke:
-        pairs, soak_seconds = 1, 1
-    config = {
-        "schema": 3,
-        "cases": args.cases,
-        "soak_seconds": soak_seconds,
-        "smoke": args.smoke,
-        "pairs": pairs,
-        "platform": platform.platform(),
-        "cpu": cpu,
-        "logical_cpus": os.cpu_count(),
-        "python": platform.python_version(),
-        "suite_sha256": {
-            p.name: sha256(p)
-            for p in (
-                Path(__file__),
-                HERE / "host.py",
-                HERE / "workloads.py",
-                HERE / "swarm.py",
-                PROTO,
-            )
-        },
-        "binary_sha256": {label: sha256(path) for label, path in paths.items()},
-    }
-    partial = output.with_name(output.name + ".partial")
-    if not args.resume and partial.exists():
-        parser.error(f"Checkpoint exists; use --resume {output}")
     if args.resume and not partial.is_file():
         parser.error(f"No checkpoint at {partial}")
+    if not args.resume and partial.exists():
+        parser.error(f"Checkpoint exists; use --resume {output}")
+    if sys.platform == "linux":
+        info = Path("/proc/cpuinfo").read_text()
+        model = re.search(r"^model name\s*:\s*(.+)", info, re.M)
+        cpu = model[1].strip() if model else platform.processor()
+    elif sys.platform == "darwin":
+        cmd = ["sysctl", "-n", "machdep.cpu.brand_string"]
+        cpu = subprocess.check_output(cmd, text=True).strip()
+    else:
+        parser.error("Use Linux or macOS")
+    pairs, seconds = (4, 600) if args.full else (args.pairs, 120)
+    if args.smoke:
+        print("SMOKE ONLY — do not use for performance comparisons")
+        pairs, seconds = 1, 1
+    config = dict(schema=3, cases=args.cases, smoke=args.smoke, pairs=pairs)
+    config.update(soak_seconds=seconds, cpu=cpu, logical_cpus=os.cpu_count())
+    config.update(platform=platform.platform(), python=platform.python_version())
+    files = [HERE / name for name in ("run.py", "host.py", "swarm.py", "workloads.py")]
+    config["suite_sha256"] = {p.name: sha256(p) for p in [*files, PROTO]}
+    config["binary_sha256"] = {k: sha256(p) for k, p in paths.items()}
     with partial.open("r+b" if args.resume else "x+b") as journal:
         try:
             fcntl.flock(journal, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.error(f"Checkpoint in use: {partial}")
+        runs = []
         if args.resume:
-            started, completed = restore(journal, config)
+            line = journal.readline()
+            require(line.endswith(b"\n"), "Incomplete checkpoint header")
+            header = json.loads(line)
+            config["started_utc"] = header["started_utc"]
+            require(header == config, "Checkpoint does not match settings or inputs")
+            while line := journal.readline():
+                if not line.endswith(b"\n"):
+                    journal.seek(-len(line), os.SEEK_CUR)
+                    journal.truncate()
+                    break
+                runs.append(json.loads(line))
         else:
-            started, completed = now.isoformat(), []
-            checkpoint(journal, dict(config, started_utc=started))
-        print(f"Output: {output} ({len(completed)} runs restored)", file=sys.stderr)
-        record = dict(config, started_utc=started, runs=[], summary={})
-        asyncio.run(evaluate(paths, record, journal, completed))
-        # Publish only a complete report, without replacing an existing file.
-        with NamedTemporaryFile("w", dir=output.parent) as file:
-            json.dump(record, file, indent=2, allow_nan=False)
-            file.write("\n")
-            file.flush()
-            os.fsync(file.fileno())
+            config["started_utc"] = now.isoformat()
+            sync(journal, config)
+        print(f"Output: {output} ({len(runs)} runs restored)", file=sys.stderr)
+        summary = asyncio.run(evaluate(config, paths, journal, runs))
+        # Publish only complete JSON without replacing an existing file.
+        with NamedTemporaryFile(dir=output.parent) as file:
+            sync(file, dict(config, runs=runs, summary=summary))
             os.link(file.name, output)
         partial.unlink()
     print(f"Saved {output}")
-    failed = [
-        f"{r['label']} pair {r['pair']}: {', '.join(k for k, ok in r['checks'].items() if not ok)}"
-        for r in record["runs"]
-        if not all(r["checks"].values())
-    ]
-    if failed:
-        sys.exit("Timer correctness failure:\n" + "\n".join(failed))
-
-
-async def evaluate(paths, record, journal, completed):
-    pairs = record["pairs"]
-    smoke = record["smoke"]
-    if smoke:
-        print("SMOKE ONLY — do not use for performance comparisons")
-    for case in record["cases"]:
-        for size in SWEEPS.get(case, (None,)):
-            point = f"{case}/{size}" if size is not None else case
-            by_label = {label: [] for label in paths}
-            for pair in range(pairs):
-                order = paths if pair % 2 == 0 else reversed(paths)
-                for label in order:
-                    key = {"case": point, "pair": pair + 1, "label": label}
-                    index = len(record["runs"])
-                    if index < len(completed):
-                        run = completed[index]
-                        if any(run[k] != v for k, v in key.items()):
-                            raise ValueError(f"Unexpected checkpoint order at {point}")
-                    else:
-                        print(
-                            f"{point} {pair + 1}/{pairs} {label}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                        # Warm the executable cache equally before each launch.
-                        binary = paths[label]
-                        if sha256(binary) != record["binary_sha256"][label]:
-                            raise ValueError(
-                                f"{label} binary changed during evaluation"
-                            )
-                        key["started_utc"] = datetime.now(UTC).isoformat()
-                        if size is None:
-                            result = await measure(binary, case, smoke)
-                        else:
-                            result = await measure_load(
-                                binary, case, size, smoke, record["soak_seconds"]
-                            )
-                        run = key | result
-                        checkpoint(journal, run)
-                    record["runs"].append(run)
-                    by_label[label].append(run)
-            if case in SWEEPS:
-                # Match ordered work per lane, not completion order across lanes.
-                def schedule(run):
-                    lanes = {}
-                    for sample in run["samples"]:
-                        key = (sample["lane"], sample.get("slot"))
-                        lanes.setdefault(key, []).append(
-                            (sample["op"], sample.get("scheduled_ns"))
-                        )
-                    return lanes
-
-                reference = schedule(by_label["baseline"][0])
-                if any(
-                    schedule(r) != reference for runs in by_label.values() for r in runs
-                ):
-                    raise ValueError(f"Different schedules for {point}")
-            results = {label: summarize(case, runs) for label, runs in by_label.items()}
-            record["summary"][point] = results
-            report(point, results)
-    if len(record["runs"]) < len(completed):
-        raise ValueError("Unexpected extra checkpoint runs")
+    if not all(all(r["checks"].values()) for r in runs):
+        sys.exit(f"Timer correctness failure; see {output}")
 
 
 if __name__ == "__main__":
