@@ -14,6 +14,7 @@ mod loading;
 
 #[path = "agents_overview_selection.rs"]
 mod selection;
+pub(super) use selection::DockedSelection;
 
 use super::agents_overview_discovery::AgentsOverviewDiscovery;
 use super::agents_overview_discovery::is_overview_root;
