@@ -8,22 +8,14 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-#[cfg(all(
-    target_os = "linux",
-    target_env = "musl",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[cfg(all(
-    target_os = "linux",
-    target_env = "musl",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
 // Override jemalloc's weak const char * symbol with a thin pointer, not a byte array.
 #[unsafe(export_name = "_rjem_malloc_conf")]
-static MALLOC_CONF: &u8 = &b"narenas:2,dirty_decay_ms:10,muzzy_decay_ms:0,tcache_max:32768\0"[0];
+static MALLOC_CONF: &u8 = &b"narenas:2,dirty_decay_ms:0,muzzy_decay_ms:0,tcache_max:8192\0"[0];
 
 const OTEL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 5);
 
