@@ -196,6 +196,14 @@ impl System1Evidence {
         }
     }
 
+    pub(super) fn user_started_turn(&self) -> bool {
+        self.agent_assignment.is_empty()
+            && self
+                .original
+                .as_ref()
+                .is_some_and(|m| m.user && (!m.text.trim().is_empty() || self.image.is_some()))
+    }
+
     pub(super) fn has_task_text(&self) -> bool {
         !self.agent_assignment.trim().is_empty()
             || self

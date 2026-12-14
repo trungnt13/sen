@@ -6,6 +6,7 @@ use super::input_queue::InputQueueEntry;
 use super::input_queue::TurnInput;
 use super::session::Session;
 use super::session::SessionConfiguration;
+use super::step_settings::ResolvedStepSettings;
 use super::system1_evidence::System1Evidence;
 use super::system1_task::DecisionRequest;
 use super::system1_task::DecisionTarget;
@@ -105,11 +106,24 @@ struct ResolvedSystem1Profile {
 
 pub(super) struct System1ModelStepStarted(Option<ReasoningEffort>);
 
+// Keep the validated override out of the settings inherited by later requests.
+pub(super) struct OpeningMax {
+    pub(super) base: Arc<ResolvedStepSettings>,
+    pub(super) settings: Arc<ResolvedStepSettings>,
+}
+
+pub(super) fn opening_max_only(model: &ModelInfo) -> bool {
+    model
+        .slug
+        .strip_prefix("gpt-")
+        .is_some_and(|id| id.ends_with("-astra") || id.ends_with("-sol"))
+}
+
 // Turn-local counters never follow a parent's counters or survive into another turn.
 struct System1Cadence {
     turn_index: u64,
     step_index: u64,
-    last_success_step: Option<u64>,
+    last_success: Option<(u64, ReasoningEffort)>,
     stable: u8,
     pending_results: bool,
     quiet_waits: usize,
@@ -279,8 +293,11 @@ impl Session {
     #[tracing::instrument(skip_all)]
     pub(super) async fn report_reasoning_effort(&self, step: &super::step_context::StepContext) {
         let reasoning_effort = step.settings.effective_reasoning_effort();
-        let eligible =
-            self.system1_model_eligible(&step.turn.config.system1, &step.settings.model_info);
+        let eligible = self.system1_model_eligible(
+            &step.turn.config.system1,
+            &step.settings.model_info,
+            &step.turn.session_source,
+        );
         self.report_system1_effort(&step.turn, reasoning_effort, eligible)
             .await;
     }
@@ -331,9 +348,14 @@ impl Session {
         .await;
     }
 
-    fn system1_model_eligible(&self, config: &System1Config, model: &ModelInfo) -> bool {
+    fn system1_model_eligible(
+        &self,
+        config: &System1Config,
+        model: &ModelInfo,
+        source: &SessionSource,
+    ) -> bool {
         self.system1_model_supported(config, model)
-            && allowed_efforts(config, model).nth(1).is_some()
+            && allowed_efforts(config, model, source).nth(1).is_some()
     }
 
     fn system1_model_supported(&self, config: &System1Config, model: &ModelInfo) -> bool {
@@ -361,7 +383,7 @@ impl Session {
     ) -> bool {
         let config = &turn.config.system1;
         self.system1_model_supported(config, turn.model_info())
-            && allowed_efforts(config, turn.model_info())
+            && allowed_efforts(config, turn.model_info(), &turn.session_source)
                 .filter(|effort| native_efforts.contains(&effort.as_str()))
                 .nth(1)
                 .is_some()
@@ -390,7 +412,9 @@ impl Session {
                 .reasoning_effort()
                 .or_else(|| model.default_reasoning_level.clone())
                 .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
-            || allowed_efforts(&config.system1, &model).nth(1).is_none()
+            || allowed_efforts(&config.system1, &model, &source.session_source)
+                .nth(1)
+                .is_none()
         {
             return false;
         }
@@ -522,7 +546,7 @@ impl Session {
             StdMutex::new(System1Cadence {
                 turn_index: session.turns_started.fetch_add(/*val*/ 1, Ordering::AcqRel),
                 step_index: 1,
-                last_success_step: None,
+                last_success: None,
                 stable: 0,
                 pending_results: false,
                 quiet_waits: 0,
@@ -547,7 +571,7 @@ impl Session {
     }
 
     // Called only after guarded settings acceptance, while its publication permit is held.
-    pub(super) fn accept_system1_decision(&self, turn: &TurnContext, unchanged: bool) {
+    pub(super) fn accept_system1_decision(&self, turn: &TurnContext, effort: ReasoningEffort) {
         let Some(session) = self.services.thread_extension_data.get::<System1Session>() else {
             return;
         };
@@ -555,7 +579,12 @@ impl Session {
             let mut cadence = cadence
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cadence.last_success_step = Some(cadence.step_index);
+            // An expiring Max can leave the live settings unchanged on a different choice.
+            let unchanged = cadence
+                .last_success
+                .as_ref()
+                .is_some_and(|(_, last)| *last == effort);
+            cadence.last_success = Some((cadence.step_index, effort));
             cadence.pending_results = false;
             let prior = if unchanged { cadence.stable } else { 0 };
             cadence.stable = (prior + 1).min(/*other*/ 3);
@@ -648,8 +677,8 @@ impl Session {
             };
             reenabled
                 || (cadence_state.turn_index % config.decision_every_n_turns == 0
-                    && cadence_state.last_success_step.is_none_or(|step| {
-                        cadence_state.step_index.saturating_sub(step) >= interval
+                    && cadence_state.last_success.as_ref().is_none_or(|(step, _)| {
+                        cadence_state.step_index.saturating_sub(*step) >= interval
                     }))
         };
         if !mode.enabled {
@@ -668,12 +697,6 @@ impl Session {
                     .effective_reasoning_effort()
                     .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
             {
-                return None;
-            }
-            let allowed = allowed_efforts(config, &expected.model_info).filter(|effort| {
-                native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
-            });
-            if allowed.clone().nth(1).is_none() {
                 return None;
             }
             let task_done = {
@@ -698,6 +721,19 @@ impl Session {
             let Ok(evidence) = evidence.try_lock() else {
                 return None;
             };
+            let last_step = turn.extension_data.get::<System1ModelStepStarted>();
+            let allow_max = !opening_max_only(&expected.model_info)
+                || (trigger == System1Trigger::TurnStart
+                    && last_step.is_none()
+                    && evidence.user_started_turn());
+            let allowed = allowed_efforts(config, &expected.model_info, &turn.session_source)
+                .filter(|effort| {
+                    (allow_max || **effort != ReasoningEffort::Max)
+                        && native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
+                });
+            if allowed.clone().nth(1).is_none() {
+                return None;
+            }
             let Ok(state) = self.state.try_lock() else {
                 return None;
             };
@@ -795,9 +831,7 @@ impl Session {
                                     )
                                     .map(|effort| effort.to_string())
                                     .unwrap_or_else(|| "unspecified".to_string());
-                                let last_effort = turn
-                                    .extension_data
-                                    .get::<System1ModelStepStarted>()
+                                let last_effort = last_step
                                     .and_then(|step| step.0.as_ref().map(ToString::to_string))
                                     .unwrap_or_else(|| "unspecified".to_string());
                                 let current_model = serde_json::json!(expected.model_info.slug);
@@ -936,6 +970,7 @@ impl TurnContext {
 fn allowed_efforts(
     config: &System1Config,
     model: &ModelInfo,
+    source: &SessionSource,
 ) -> impl Iterator<Item = &'static ReasoningEffort> + Clone {
     let (min, max, _) = config.model_policy(&model.slug);
     // These are choice defaults, not config constraints. An existing lower ceiling
@@ -954,6 +989,13 @@ fn allowed_efforts(
     }
     if config.role_base_bounds.1.is_some() {
         max = std::cmp::min_by_key(max, &config.max_effort, rank);
+    }
+    if *max == ReasoningEffort::Max
+        && opening_max_only(model)
+        && (matches!(source, SessionSource::SubAgent(_))
+            || !config.update_on.contains(&System1Trigger::TurnStart))
+    {
+        max = &ReasoningEffort::XHigh;
     }
     let end = rank(&max).map_or(0, |i| i + 1);
     ORDINARY_EFFORTS[..end]

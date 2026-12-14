@@ -20,6 +20,7 @@ use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnSettingsUpdate;
@@ -202,7 +203,7 @@ impl Session {
         expected: &Arc<ResolvedStepSettings>,
         expected_task_done: &Arc<tokio::sync::Notify>,
         guard: &super::system1_task::System1DecisionGuard,
-        effort: codex_protocol::openai_models::ReasoningEffort,
+        effort: ReasoningEffort,
     ) -> TurnSettingsUpdateOutcome {
         let Ok(_settings_guard) = self.thread_settings_persistence.try_acquire() else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
@@ -223,7 +224,7 @@ impl Session {
                     TurnSettingsUpdate::default()
                 } else {
                     TurnSettingsUpdate {
-                        effort: Some(Some(effort)),
+                        effort: Some(Some(effort.clone())),
                         ..Default::default()
                     }
                 },
@@ -234,7 +235,7 @@ impl Session {
         .await
         .unwrap_or(TurnSettingsUpdateOutcome::TargetUnavailable);
         if outcome == TurnSettingsUpdateOutcome::Applied {
-            self.accept_system1_decision(turn, unchanged);
+            self.accept_system1_decision(turn, effort);
             self.publish_system1_error(
                 super::system1::health::System1HealthUpdate::Decision(/*error*/ None),
                 /*generation*/ None,
@@ -450,9 +451,19 @@ impl Session {
             {
                 source.invalidate_for_model_switch(&task.turn_context.sub_id);
             }
-            task.turn_context
-                .next_step_settings
-                .store(Arc::new(settings));
+            if system1_guard.is_some()
+                && settings.reasoning_effort() == Some(&ReasoningEffort::Max)
+                && super::system1::opening_max_only(&settings.model_info)
+            {
+                turn_context
+                    .extension_data
+                    .insert(super::system1::OpeningMax {
+                        base: Arc::clone(current),
+                        settings: Arc::new(settings),
+                    });
+            } else {
+                turn_context.next_step_settings.store(Arc::new(settings));
+            }
         }
         if environments.is_some() {
             self.services.turn_environments.update_selections(proposed);
