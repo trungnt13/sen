@@ -17,6 +17,8 @@ pub use codex_code_mode_protocol::CodeModeProcessMetrics;
 mod grpc;
 mod grpc_stdio;
 mod grpc_transport;
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+mod idle;
 mod process_metrics;
 mod transport;
 

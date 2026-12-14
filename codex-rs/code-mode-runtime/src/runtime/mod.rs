@@ -26,6 +26,7 @@ use serde_json::Value as JsonValue;
 pub(crate) use worker::RuntimeWorker;
 pub(crate) use worker::TerminateHandle;
 use worker::Termination;
+pub(crate) use worker::recent_large_result;
 pub(crate) use worker::spawn_runtime;
 
 #[derive(Debug)]

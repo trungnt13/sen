@@ -62,6 +62,13 @@ impl EventSender {
                     }
                 }
                 drop(_queue_permit);
+                #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+                if option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo")
+                    && let Some(permit) = &_cell_permit
+                    && permit.semaphore().available_permits() == MAX_ACTIVE_CELLS - 1
+                {
+                    crate::idle::last_cell_closed(permit.semaphore());
+                }
                 drop(_cell_permit);
             }
         });

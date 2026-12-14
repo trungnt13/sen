@@ -24,9 +24,12 @@ use super::run_runtime;
 use crate::TaskFailureHandler;
 use crate::session_runtime::CreateCellRequest;
 use crate::session_runtime::StoredValues;
+use crate::session_runtime::ToolCatalog;
 use crate::v8_init::ensure_v8_initialized;
 
 const MAX_IDLE_WORKERS: usize = 4;
+const MAX_BURST_WORKERS: usize = 64;
+const BURST_DELAY: Duration = Duration::from_millis(/*millis*/ 32);
 const IDLE_GC_DELAY: Duration = Duration::from_millis(/*millis*/ 300);
 const IDLE_RETIRE_DELAY: Duration = Duration::from_secs(/*secs*/ 30);
 const IDLE: u8 = 0;
@@ -34,10 +37,29 @@ const BUSY: u8 = 1;
 const RETIRING: u8 = 2;
 
 static IDLE_WORKERS: Mutex<VecDeque<Weak<WorkerSlot>>> = Mutex::new(VecDeque::new());
-const COLLECT_HEAP_BYTES: usize = 2 * 1024 * 1024;
+const COLLECT_HEAP_BYTES: usize = 1152 * 1024;
 const COLLECT_EXTERNAL_BYTES: usize = 512 * 1024;
 const COLLECT_INTERVAL_CELLS: usize = 16;
 const RECYCLE_HEAP_BYTES: usize = 24 * 1024 * 1024;
+
+// A large reply can occupy both the wire buffer and a materialized JS
+// tree. Give those allocations priority over speculative worker retention.
+static LAST_LARGE_RESULT: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(super) fn note_result(bytes: usize) {
+    if option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo") && bytes >= COLLECT_EXTERNAL_BYTES
+    {
+        *LAST_LARGE_RESULT.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+pub(crate) fn recent_large_result() -> bool {
+    option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo")
+        && LAST_LARGE_RESULT
+            .lock()
+            .unwrap()
+            .is_some_and(|last| last.elapsed() < IDLE_GC_DELAY)
+}
 
 /// A session's private V8 workers. Each isolate serves only one live cell.
 #[derive(Default)]
@@ -194,6 +216,7 @@ fn worker_loop(
     let mut next_context = None;
     let mut cells_since_collection = 0;
     loop {
+        let catalog = Arc::clone(&job.request.enabled_tools);
         let events = job.events.clone();
         let termination = Arc::clone(&job.termination);
         let failure = job.task_failure_handler.clone();
@@ -203,8 +226,13 @@ fn worker_loop(
             }
             let isolate = isolate.as_mut().unwrap();
             let context = match next_context.take() {
-                Some(context) => context,
-                None => fresh_context(isolate)?,
+                Some((context, None)) => context,
+                Some((context, Some(previous)))
+                    if Weak::ptr_eq(&previous, &Arc::downgrade(&catalog)) =>
+                {
+                    context
+                }
+                _ => fresh_context(isolate, /*tools*/ None)?,
             };
             Ok(run_job(isolate, context, job))
         });
@@ -229,6 +257,16 @@ fn worker_loop(
         let mut recycle = false;
         let requested = matches!(termination, Termination::Requested);
         let interrupted = matches!(termination, Termination::Interrupted);
+
+        let idle_limit = if recent_large_result() {
+            1
+        } else if option_env!("ASM_BUILD_VARIANT") == Some("x86-64-v3-pgo")
+            && Arc::strong_count(&catalog) > 1
+        {
+            MAX_BURST_WORKERS
+        } else {
+            MAX_IDLE_WORKERS
+        };
         if let Some(current) = isolate.as_mut() {
             let stats = current.get_heap_statistics();
             // V8 does not count external JSON strings in used_heap_size.
@@ -242,8 +280,8 @@ fn worker_loop(
                 || external_bytes >= COLLECT_EXTERNAL_BYTES
                 || stats.external_memory() >= COLLECT_EXTERNAL_BYTES
                 || cells_since_collection >= COLLECT_INTERVAL_CELLS;
-            if requested && !recycle {
-                // Release the parked cell's buffers before acknowledging termination.
+            if requested && !recycle && collect {
+                // Release large parked buffers before acknowledging termination.
                 current.low_memory_notification();
                 cells_since_collection = 0;
                 collect = false;
@@ -264,7 +302,6 @@ fn worker_loop(
             if recycle {
                 drop(current.remove_slot::<RuntimeState>());
                 current.cancel_terminate_execution();
-                current.low_memory_notification();
                 isolate = None;
                 cells_since_collection = 0;
             } else {
@@ -272,13 +309,23 @@ fn worker_loop(
                     current.low_memory_notification();
                     cells_since_collection = 0;
                 }
-                next_context = fresh_context(current).ok();
+                if idle_limit > 1 {
+                    // Pre-bind only a shared catalog. A replacement gets a fresh
+                    // realm; a weak reference cannot keep stale definitions alive.
+                    let tools = (idle_limit == MAX_BURST_WORKERS
+                        && catalog.len() <= globals::MAX_CACHED_TOOLS)
+                        .then_some(&catalog);
+                    next_context = fresh_context(current, tools)
+                        .ok()
+                        .map(|context| (context, tools.map(Arc::downgrade)));
+                }
             }
         }
+        drop(catalog);
         let Some((worker, receiver)) = &slot else {
             return;
         };
-        register_idle_worker(worker);
+        register_idle_worker(worker, idle_limit);
         let message = wait_until_claimed(worker, receiver, || {
             if let Some(isolate) = isolate.as_mut() {
                 isolate.low_memory_notification();
@@ -296,7 +343,7 @@ fn worker_loop(
     }
 }
 
-fn register_idle_worker(worker: &Weak<WorkerSlot>) {
+fn register_idle_worker(worker: &Weak<WorkerSlot>, limit: usize) {
     let mut idle = IDLE_WORKERS.lock().unwrap();
     if !worker
         .upgrade()
@@ -310,7 +357,7 @@ fn register_idle_worker(worker: &Weak<WorkerSlot>) {
             .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
     });
     idle.push_back(worker.clone());
-    while idle.len() > MAX_IDLE_WORKERS {
+    while idle.len() > limit {
         if let Some(oldest) = idle.pop_front().and_then(|entry| entry.upgrade())
             && oldest
                 .state
@@ -327,8 +374,30 @@ fn wait_until_claimed(
     receiver: &mpsc::Receiver<WorkerMessage>,
     collect: impl FnOnce(),
 ) -> Option<WorkerMessage> {
+    // After one round of calls, retain only the most recent idle workers.
     let deadline = Instant::now() + IDLE_RETIRE_DELAY;
-    match receiver.recv_timeout(IDLE_GC_DELAY) {
+    match receiver.recv_timeout(BURST_DELAY) {
+        Ok(message) => return Some(message),
+        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            if !IDLE_WORKERS
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .take(MAX_IDLE_WORKERS)
+                .any(|entry| entry.ptr_eq(worker))
+                && worker
+                    .upgrade()?
+                    .state
+                    .compare_exchange(IDLE, RETIRING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                return None;
+            }
+        }
+    }
+    match receiver.recv_timeout(IDLE_GC_DELAY - BURST_DELAY) {
         Ok(message) => return Some(message),
         Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -385,11 +454,23 @@ fn new_isolate() -> Result<v8::OwnedIsolate, String> {
     Ok(isolate)
 }
 
-fn fresh_context(isolate: &mut v8::OwnedIsolate) -> Result<v8::Global<v8::Context>, String> {
+fn fresh_context(
+    isolate: &mut v8::OwnedIsolate,
+    tools: Option<&ToolCatalog>,
+) -> Result<v8::Global<v8::Context>, String> {
     v8::scope!(let scope, isolate);
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     globals::install_globals(scope)?;
+    if let Some(tools) = tools {
+        let global = context.global(scope);
+        let key = v8::String::new(scope, "tools")
+            .ok_or_else(|| "failed to allocate tools key".to_string())?;
+        let tools = globals::build_tools_object(scope, tools)?;
+        if global.set(scope, key.into(), tools.into()) != Some(true) {
+            return Err("failed to install tools".to_string());
+        }
+    }
     Ok(v8::Global::new(scope, context))
 }
 

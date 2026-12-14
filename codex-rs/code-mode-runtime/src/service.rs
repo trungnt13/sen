@@ -171,12 +171,27 @@ impl InProcessCodeModeSession {
         let yield_time_ms = request.yield_time_ms.unwrap_or(DEFAULT_EXEC_YIELD_TIME_MS);
         let max_output_tokens = request.max_output_tokens;
         let output_truncation = self.options.output_truncation;
+        let request = self.runtime_request(request, catalog_revision)?;
+        // During large replies, pace initial observations until completion or
+        // yield. Bound queueing behind slow tools and never queue a preemption.
+        static OBSERVATIONS: tokio::sync::Semaphore =
+            tokio::sync::Semaphore::const_new(/*permits*/ 4);
+        let signal = preempt.unwrap_or_default();
+        let initial_permit = if crate::runtime::recent_large_result() && yield_time_ms != 0 {
+            tokio::select! {
+                permit = OBSERVATIONS.acquire() => permit.ok(),
+                _ = signal.cancelled() => None,
+                _ = tokio::time::sleep(Duration::from_millis(/*millis*/ 24)) => None,
+            }
+        } else {
+            None
+        };
         let started = self
             .runtime
             .execute(
-                self.runtime_request(request, catalog_revision)?,
+                request,
                 runtime::ObserveMode::YieldAfter(self.resolve_yield_timeout(yield_time_ms))
-                    .with_yield_signal(preempt.unwrap_or_default()),
+                    .with_yield_signal(signal),
                 Arc::new(ProtocolDelegate { delegate }),
             )
             .await
@@ -185,6 +200,7 @@ impl InProcessCodeModeSession {
         let response_cell_id = cell_id.clone();
         let (response_tx, response_rx) = oneshot::channel();
         tokio::spawn(async move {
+            let _permit = initial_permit;
             let response = started
                 .initial_event()
                 .await

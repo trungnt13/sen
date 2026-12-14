@@ -114,6 +114,7 @@ fn tool_result_string<'s>(
     }
     if bytes.len() >= 4096 && bytes.is_ascii() {
         let len = bytes.len();
+        super::worker::note_result(len);
         let string = v8::String::new_external_onebyte(scope, bytes.into_boxed_slice())?;
         if let Some(state) = scope.get_slot_mut::<RuntimeState>() {
             state.external_bytes = state.external_bytes.saturating_add(len);

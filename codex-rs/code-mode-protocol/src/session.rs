@@ -53,7 +53,7 @@ impl CodeModeToolResult {
         if matches!(
             option_env!("ASM_BUILD_VARIANT"),
             Some("x86-64-v3-pgo" | "pgo")
-        ) && bytes.len() >= 4096
+        ) && bytes.len() >= 512
             && is_plain_json(&bytes)
         {
             return Ok(Self::Encoded(EncodedToolResult { bytes, format }));

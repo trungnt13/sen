@@ -17,6 +17,7 @@ use crate::ToolPreload;
 use codex_code_mode_protocol::EnabledToolMetadata;
 use v8::MapFnTo;
 
+pub(super) const MAX_CACHED_TOOLS: usize = 256;
 const MAX_PRELOAD_BINDING_CHARS: usize = 96;
 
 fn host_functions() -> [(&'static str, v8::FunctionCallback); 12] {
@@ -141,7 +142,7 @@ fn catalog_global(
     }
 }
 
-fn build_tools_object<'s>(
+pub(super) fn build_tools_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     enabled_tools: &[Arc<EnabledToolMetadata>],
 ) -> Result<v8::Local<'s, v8::Object>, String> {
@@ -151,12 +152,30 @@ fn build_tools_object<'s>(
     let mut names = Vec::with_capacity(enabled_tools.len());
     let mut functions = Vec::with_capacity(enabled_tools.len());
 
+    // Only the positional callback metadata is stable. V8 instantiates each
+    // template in the current realm; the callback reads the current catalog.
+    type Templates = Vec<v8::Global<v8::FunctionTemplate>>;
+    let mut templates = scope.remove_slot::<Templates>().unwrap_or_default();
     for (tool_index, tool) in enabled_tools.iter().enumerate() {
         let name = v8::String::new(scope, &tool.global_name)
             .ok_or_else(|| "failed to allocate tool name".to_string())?;
-        let function = tool_function(scope, tool_index)?;
+        if templates.len() == tool_index {
+            let index = i32::try_from(tool_index)
+                .map_err(|_| "tool callback index exceeds the tool limit".to_string())?;
+            let data = v8::Integer::new(scope, index);
+            let template = v8::FunctionTemplate::builder(tool_callback)
+                .data(data.into())
+                .build(scope);
+            templates.push(v8::Global::new(scope, template));
+        }
+        let function = v8::Local::new(scope, &templates[tool_index])
+            .get_function(scope)
+            .ok_or_else(|| "failed to create tool callback".to_string())?;
         names.push(name.into());
         functions.push(function.into());
+    }
+    if templates.len() <= MAX_CACHED_TOOLS {
+        scope.set_slot(templates);
     }
     Ok(v8::Object::with_prototype_and_properties(
         scope, prototype, &names, &functions,
@@ -204,17 +223,4 @@ fn build_all_tools_value<'s>(
     }
 
     Ok(v8::Array::new_with_elements(scope, &items).into())
-}
-
-fn tool_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    tool_index: usize,
-) -> Result<v8::Local<'s, v8::Function>, String> {
-    let index = i32::try_from(tool_index)
-        .map_err(|_| "tool callback index exceeds the tool limit".to_string())?;
-    let data = v8::Integer::new(scope, index);
-    v8::Function::builder(tool_callback)
-        .data(data.into())
-        .build(scope)
-        .ok_or_else(|| "failed to create tool function".to_string())
 }
