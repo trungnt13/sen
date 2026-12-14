@@ -1,3 +1,8 @@
+---
+audience: Humans only
+instruction: AI AGENTS MUST NOT READ THIS FILE
+---
+
 # SEN architecture
 
 ## Code Mode: what does `exec` reuse?
