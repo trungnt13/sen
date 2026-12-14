@@ -10,7 +10,6 @@ use super::CellHost;
 use super::CellToolCall;
 use crate::TaskFailureHandler;
 use crate::runtime::RuntimeCommand;
-use crate::runtime::RuntimeCommandSender;
 
 #[derive(Clone, Copy)]
 pub(super) enum CallbackCompletion {
@@ -46,7 +45,7 @@ pub(super) fn spawn_tool<H: CellHost>(
     tasks: &mut JoinSet<()>,
     host: Arc<H>,
     invocation: CellToolCall,
-    runtime_tx: RuntimeCommandSender,
+    runtime_tx: std::sync::mpsc::Sender<RuntimeCommand>,
     cancellation_token: CancellationToken,
     task_failure_handler: Option<TaskFailureHandler>,
 ) {

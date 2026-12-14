@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -10,13 +12,14 @@ use codex_code_mode_protocol::EnabledToolMetadata;
 use codex_protocol::ToolName;
 use pretty_assertions::assert_eq;
 
+use super::BUSY;
 use super::CreateCellRequest;
+use super::IDLE;
 use super::MAX_IDLE_WORKERS;
 use super::PendingRuntimeMode;
+use super::RETIRING;
 use super::RuntimeCommand;
-use super::RuntimeCommandSender;
 use super::RuntimeControlCommand;
-use super::RuntimeControlSender;
 use super::RuntimeEvent;
 use super::RuntimeWorker;
 use super::StoredValues;
@@ -36,9 +39,7 @@ fn idle_budget_retires_oldest_workers() {
             let (sender, receiver) = mpsc::channel();
             let worker = Arc::new(WorkerSlot {
                 sender,
-                gate: Default::default(),
-                execution: Default::default(),
-                js_started_ms: Default::default(),
+                state: AtomicU8::new(IDLE),
             });
             register_idle_worker(&mut idle, &Arc::downgrade(&worker));
             (worker, receiver)
@@ -48,11 +49,11 @@ fn idle_budget_retires_oldest_workers() {
     assert_eq!(idle.len(), MAX_IDLE_WORKERS);
     let cutoff = workers.len() - MAX_IDLE_WORKERS;
     for (worker, receiver) in &workers[..cutoff] {
-        assert!(worker.gate.lock().unwrap().retiring);
+        assert_eq!(worker.state.load(Ordering::Acquire), RETIRING);
         assert!(matches!(receiver.try_recv(), Ok(WorkerMessage::Retire)));
     }
     for (worker, receiver) in &workers[cutoff..] {
-        assert!(worker.gate.lock().unwrap().is_idle());
+        assert_eq!(worker.state.load(Ordering::Acquire), IDLE);
         assert!(matches!(
             receiver.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -65,21 +66,19 @@ fn idle_deadline_retires_the_worker() {
     let (sender, receiver) = mpsc::channel();
     let worker = Arc::new(WorkerSlot {
         sender,
-        gate: Default::default(),
-        execution: Default::default(),
-        js_started_ms: Default::default(),
+        state: AtomicU8::new(IDLE),
     });
     let message = wait_until_claimed(&Arc::downgrade(&worker), &receiver, Duration::ZERO, || {
         panic!("idle GC should not delay retirement")
     });
 
     assert!(message.is_none());
-    assert!(worker.gate.lock().unwrap().retiring);
+    assert_eq!(worker.state.load(Ordering::Acquire), RETIRING);
 }
 
 struct TestCell {
-    commands: RuntimeCommandSender,
-    controls: RuntimeControlSender,
+    commands: mpsc::Sender<RuntimeCommand>,
+    controls: mpsc::Sender<RuntimeControlCommand>,
     terminate: TerminateHandle,
     events: tokio::sync::mpsc::UnboundedReceiver<RuntimeEvent>,
 }
@@ -114,10 +113,6 @@ impl TestCell {
             terminate,
             events: receiver,
         }
-    }
-
-    fn worker(&self) -> Arc<WorkerSlot> {
-        Arc::clone(&self.terminate.0.routing.lock().unwrap().worker)
     }
 
     async fn next(&mut self) -> Option<RuntimeEvent> {
@@ -166,7 +161,7 @@ impl TestCell {
 }
 
 #[tokio::test]
-async fn parked_tool_cell_shares_an_isolate_without_sharing_its_realm() {
+async fn concurrent_cells_reuse_idle_workers_without_sharing_realms() {
     let worker = RuntimeWorker::default();
     let mut a = TestCell::start(
         &worker,
@@ -186,10 +181,27 @@ text(load("b"));
         &worker,
         r#"store("b", "second"); text(Object.prototype.tag); text(load("a"));"#,
     );
-    assert!(Arc::ptr_eq(&a.worker(), &b.worker()));
     let writes = b.assert_output(&["undefined", "undefined"]).await;
     assert_eq!(writes.keys().collect::<Vec<_>>(), ["b"]);
+    let idle = {
+        let slots = worker.0.lock().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].state.load(Ordering::Acquire), BUSY);
+        assert_eq!(slots[1].state.load(Ordering::Acquire), IDLE);
+        Arc::clone(&slots[1])
+    };
     assert!(a.events.try_recv().is_err());
+
+    let mut c = TestCell::start(&worker, r#"await tools.echo({}); text(load("b"));"#);
+    let c_id = c.pending_tool().await;
+    {
+        let slots = worker.0.lock().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(Arc::ptr_eq(&slots[1], &idle));
+        assert_eq!(idle.state.load(Ordering::Acquire), BUSY);
+    }
+    c.reply(c_id);
+    c.assert_output(&["undefined"]).await;
 
     a.reply(id);
     let writes = a
@@ -205,7 +217,6 @@ async fn stopping_one_parked_cell_leaves_the_other_parked_cell_intact() {
     a.pending_tool().await;
     let mut b = TestCell::start(&worker, r#"await tools.echo({}); text("alive");"#);
     let id = b.pending_tool().await;
-    assert!(Arc::ptr_eq(&a.worker(), &b.worker()));
 
     assert!(a.terminate.terminate_execution());
     assert!(a.next().await.is_none());
@@ -214,15 +225,19 @@ async fn stopping_one_parked_cell_leaves_the_other_parked_cell_intact() {
 }
 
 #[tokio::test]
-async fn long_synchronous_turn_does_not_starve_a_queued_cell() {
+async fn full_session_pool_runs_overflow_without_adding_a_reusable_worker() {
     let worker = RuntimeWorker::default();
     let mut a = TestCell::start(&worker, r#"while (true) {}"#);
-    // Queue immediately, including before A has entered JavaScript. The
-    // pending start needs the same protection as a cell submitted after 2 ms.
+    let mut parked = Vec::new();
+    for _ in 1..MAX_IDLE_WORKERS {
+        let mut cell = TestCell::start(&worker, "await tools.echo({});");
+        cell.pending_tool().await;
+        parked.push(cell);
+    }
     let mut b = TestCell::start(&worker, r#"text("overflow");"#);
     assert!(matches!(a.next().await, Some(RuntimeEvent::Started)));
     b.assert_output(&["overflow"]).await;
-    assert!(!Arc::ptr_eq(&a.worker(), &b.worker()));
+    assert_eq!(worker.0.lock().unwrap().len(), MAX_IDLE_WORKERS);
     assert!(a.terminate.terminate_execution());
     assert!(a.next().await.is_none());
 }

@@ -621,6 +621,122 @@ async fn execute(service: &InProcessCodeModeSession, request: ExecuteRequest) ->
 }
 
 #[tokio::test]
+async fn spinning_cell_does_not_starve_parked_siblings() {
+    let service = InProcessCodeModeSession::new();
+    for (id, source) in [
+        (
+            "1",
+            r#"yield_control(); await new Promise(resolve => setTimeout(resolve, 80)); text("A timer done");"#,
+        ),
+        ("2", "yield_control(); await new Promise(() => {});"),
+        (
+            "3",
+            "yield_control(); const end = Date.now() + 800; while (Date.now() < end) {}",
+        ),
+    ] {
+        let response = execute(
+            &service,
+            ExecuteRequest {
+                yield_time_ms: Some(1_000),
+                ..execute_request(source)
+            },
+        )
+        .await;
+        assert_eq!(
+            response,
+            RuntimeResponse::Yielded {
+                code_mode_host_duration: None,
+                cell_id: cell_id(id),
+                content_items: Vec::new(),
+            }
+        );
+    }
+
+    let timer = service
+        .wait(
+            WaitRequest {
+                cell_id: cell_id("1"),
+                yield_time_ms: 250,
+                max_output_tokens: None,
+            },
+            /*preempt*/ None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        timer,
+        WaitOutcome::LiveCell(RuntimeResponse::Result {
+            code_mode_host_duration: None,
+            cell_id: cell_id("1"),
+            content_items: vec![FunctionCallOutputContentItem::InputText {
+                text: "A timer done".to_string(),
+            }],
+            result_buffered_for: timer.result_buffered_for().unwrap(),
+            error_text: None,
+        })
+    );
+
+    let terminated = tokio::time::timeout(
+        Duration::from_millis(200),
+        service.terminate(cell_id("2").into()),
+    )
+    .await
+    .expect("parked cell should terminate while its sibling spins")
+    .unwrap();
+    assert_eq!(
+        terminated,
+        WaitOutcome::LiveCell(RuntimeResponse::Terminated {
+            code_mode_host_duration: None,
+            cell_id: cell_id("2"),
+            content_items: Vec::new(),
+        })
+    );
+
+    let next = tokio::time::timeout(
+        Duration::from_millis(200),
+        execute(
+            &service,
+            ExecuteRequest {
+                yield_time_ms: Some(1_000),
+                ..execute_request(r#"text("D done");"#)
+            },
+        ),
+    )
+    .await
+    .expect("new cell should complete while its sibling spins");
+    assert_eq!(
+        next,
+        RuntimeResponse::Result {
+            code_mode_host_duration: None,
+            cell_id: cell_id("4"),
+            content_items: vec![FunctionCallOutputContentItem::InputText {
+                text: "D done".to_string(),
+            }],
+            result_buffered_for: Duration::ZERO,
+            error_text: None,
+        }
+    );
+    assert_eq!(
+        service
+            .wait(
+                WaitRequest {
+                    cell_id: cell_id("3"),
+                    yield_time_ms: 0,
+                    max_output_tokens: None,
+                },
+                /*preempt*/ None,
+            )
+            .await
+            .unwrap(),
+        WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            code_mode_host_duration: None,
+            cell_id: cell_id("3"),
+            content_items: Vec::new(),
+        })
+    );
+}
+
+#[tokio::test]
 async fn throwing_timer_drains_microtasks_before_reporting_error() {
     let service = InProcessCodeModeSession::new();
     let response = execute(

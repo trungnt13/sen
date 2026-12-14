@@ -31,9 +31,7 @@ use crate::TaskFailureHandler;
 use crate::output::OutputCollector;
 use crate::runtime::PendingRuntimeMode;
 use crate::runtime::RuntimeCommand;
-use crate::runtime::RuntimeCommandSender;
 use crate::runtime::RuntimeControlCommand;
-use crate::runtime::RuntimeControlSender;
 use crate::runtime::RuntimeEvent;
 use crate::runtime::RuntimeEventReceiver;
 use crate::runtime::RuntimeWorker;
@@ -103,8 +101,8 @@ impl CellActor {
 }
 
 struct CellContext {
-    runtime_tx: RuntimeCommandSender,
-    runtime_control_tx: RuntimeControlSender,
+    runtime_tx: std::sync::mpsc::Sender<RuntimeCommand>,
+    runtime_control_tx: std::sync::mpsc::Sender<RuntimeControlCommand>,
     runtime_terminate_handle: TerminateHandle,
     cell_state: Arc<CellState>,
     output: OutputCollector,
@@ -155,12 +153,7 @@ async fn run_cell<H: CellHost>(
                 yield_timer = None;
                 yield_signal = None;
                 drop(command_rx.take());
-                begin_termination(
-                    &runtime_tx,
-                    &runtime_control_tx,
-                    &runtime_terminate_handle,
-                    &cancellation_token,
-                );
+                runtime_terminate_handle.terminate_execution();
                 if runtime_closed {
                     finish_callbacks(
                         &callback_cancellation_token,
@@ -462,12 +455,8 @@ async fn run_cell<H: CellHost>(
     // Reject requests that arrive while asynchronous terminal cleanup runs.
     cell_state.tombstone();
     drop(command_rx.take());
-    begin_termination(
-        &runtime_tx,
-        &runtime_control_tx,
-        &runtime_terminate_handle,
-        &cancellation_token,
-    );
+    cancellation_token.cancel();
+    runtime_terminate_handle.terminate_execution();
     finish_callbacks(
         &callback_cancellation_token,
         &mut notification_tasks,
@@ -563,8 +552,8 @@ fn observer_timer(observer: &Observer) -> Option<std::pin::Pin<Box<tokio::time::
 fn resume_for_observation(
     mode: ObserveMode,
     runtime_paused: &mut bool,
-    runtime_tx: &RuntimeCommandSender,
-    runtime_control_tx: &RuntimeControlSender,
+    runtime_tx: &std::sync::mpsc::Sender<RuntimeCommand>,
+    runtime_control_tx: &std::sync::mpsc::Sender<RuntimeControlCommand>,
 ) {
     if *runtime_paused {
         let control = match mode {
@@ -576,18 +565,6 @@ fn resume_for_observation(
     } else if matches!(mode, ObserveMode::PendingFrontier) {
         let _ = runtime_tx.send(RuntimeCommand::ObservePendingFrontier);
     }
-}
-
-fn begin_termination(
-    runtime_tx: &RuntimeCommandSender,
-    runtime_control_tx: &RuntimeControlSender,
-    runtime_terminate_handle: &TerminateHandle,
-    cancellation_token: &CancellationToken,
-) {
-    cancellation_token.cancel();
-    let _ = runtime_tx.send(RuntimeCommand::Terminate);
-    let _ = runtime_control_tx.send(RuntimeControlCommand::Terminate);
-    let _ = runtime_terminate_handle.terminate_execution();
 }
 
 #[cfg(test)]

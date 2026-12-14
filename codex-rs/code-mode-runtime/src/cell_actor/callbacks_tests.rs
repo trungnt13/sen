@@ -66,7 +66,7 @@ async fn tool_callback_panic_rejects_the_js_promise_and_reports_failure() {
             kind: ToolKind::Function,
             input: crate::runtime::ToolInput::Decoded(None),
         },
-        runtime_tx.into(),
+        runtime_tx,
         CancellationToken::new(),
         Some(Arc::new(move |reason| {
             let _ = failure_tx.send(reason);
