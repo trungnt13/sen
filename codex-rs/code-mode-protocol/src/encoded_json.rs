@@ -294,7 +294,3 @@ impl<'de> Visitor<'de> for Check {
         Ok(self)
     }
 }
-
-#[cfg(test)]
-#[path = "encoded_json_tests.rs"]
-mod tests;

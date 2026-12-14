@@ -342,6 +342,15 @@ text("continued after cancellation");
             ));
             assert!(runtime_terminate_handle.terminate_execution());
 
+            let result_event = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let RuntimeEvent::Result { error_text, .. } = result_event else {
+                panic!("expected runtime result after termination");
+            };
+            assert!(error_text.is_some());
+
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
                     .await

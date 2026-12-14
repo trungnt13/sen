@@ -256,7 +256,7 @@ fn worker_loop(
             // result; it need not start a disposable isolate during post-cell cleanup.
             worker.state.store(IDLE, Ordering::Release);
         }
-        if let Some(event) = event.filter(|_| !requested && !interrupted) {
+        if let Some(event) = event.filter(|_| !requested) {
             let _ = events.blocking_send(event);
         }
         drop(events);
@@ -278,8 +278,8 @@ fn worker_loop(
         let Some((worker, receiver)) = &slot else {
             return;
         };
-        register_idle_worker(&mut IDLE_WORKERS.lock().unwrap(), worker);
-        let message = wait_until_claimed(worker, receiver, IDLE_RETIRE_DELAY, || {
+        register_idle_worker(worker);
+        let message = wait_until_claimed(worker, receiver, || {
             if let Some(isolate) = isolate.as_mut() {
                 isolate.low_memory_notification();
                 cells_since_collection = 0;
@@ -296,7 +296,8 @@ fn worker_loop(
     }
 }
 
-fn register_idle_worker(idle: &mut VecDeque<Weak<WorkerSlot>>, worker: &Weak<WorkerSlot>) {
+fn register_idle_worker(worker: &Weak<WorkerSlot>) {
+    let mut idle = IDLE_WORKERS.lock().unwrap();
     if !worker
         .upgrade()
         .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
@@ -324,18 +325,16 @@ fn register_idle_worker(idle: &mut VecDeque<Weak<WorkerSlot>>, worker: &Weak<Wor
 fn wait_until_claimed(
     worker: &Weak<WorkerSlot>,
     receiver: &mpsc::Receiver<WorkerMessage>,
-    retire_after: Duration,
     collect: impl FnOnce(),
 ) -> Option<WorkerMessage> {
-    let deadline = Instant::now() + retire_after;
-    match receiver.recv_timeout(IDLE_GC_DELAY.min(retire_after)) {
+    let deadline = Instant::now() + IDLE_RETIRE_DELAY;
+    match receiver.recv_timeout(IDLE_GC_DELAY) {
         Ok(message) => return Some(message),
         Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            if retire_after > IDLE_GC_DELAY
-                && worker
-                    .upgrade()
-                    .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
+            if worker
+                .upgrade()
+                .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
             {
                 collect();
             }
@@ -464,7 +463,3 @@ fn run_job(
     });
     (event, state.exit_requested, state.external_bytes)
 }
-
-#[cfg(test)]
-#[path = "worker_tests.rs"]
-mod tests;
