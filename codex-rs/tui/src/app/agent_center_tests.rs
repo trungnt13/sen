@@ -16,7 +16,7 @@ const WHEEL_DOWN: MouseEvent = MouseEvent {
     modifiers: KeyModifiers::NONE,
 };
 
-fn painted_row(text: &str, label: &str) -> u16 {
+pub(super) fn painted_row(text: &str, label: &str) -> u16 {
     text.lines()
         .position(|line| line.contains(label))
         .unwrap_or_else(|| panic!("missing {label:?} in rendered screen:\n{text}")) as u16
@@ -164,6 +164,7 @@ async fn task_progress_follows_the_visible_status() {
     ));
     let state = &app.agents_overview.view_state;
     let opening = OpeningTask {
+        close_dock_id: None,
         thread_id: id,
         started_at: std::time::Instant::now(),
     };
@@ -1705,6 +1706,7 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     app.local_settings.tui.animations = false;
+    app.local_settings.tui.close_command_center_on_chat_switch = true;
     let wide = Size::new(/*width*/ 90, /*height*/ 14);
     let mut tui = crate::tui::test_support::make_test_tui_with_size(wide)?;
     tui.set_owned_screen(/*owned*/ true)?;

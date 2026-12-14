@@ -370,6 +370,13 @@ pub struct McpLaunchCwds {
     pub configured: HashMap<String, (String, AbsolutePathBuf)>,
 }
 
+/// Selects which project layers to combine with retained session flags and current policy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProjectLayers {
+    Refreshed,
+    FromSession,
+}
+
 /// Application configuration loaded from disk and merged with overrides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Permissions {
@@ -1863,6 +1870,10 @@ fn external_models_from_config(config: &ConfigToml) -> std::io::Result<Arc<Exter
         .map_err(|message| std::io::Error::new(ErrorKind::InvalidData, message))
 }
 
+fn is_session_layer(source: &ConfigLayerSource) -> bool {
+    matches!(source, ConfigLayerSource::SessionFlags)
+}
+
 async fn config_toml_from_layers(layers: &ConfigLayerStack) -> std::io::Result<ConfigToml> {
     // The loader resolves paths relative to each layer's file before deserialization.
     match ConfigToml::try_from(layers.effective_config()) {
@@ -2349,10 +2360,18 @@ impl Config {
 
     pub fn workspace_routing_context(&self) -> codex_model_provider::WorkspaceRoutingContext {
         codex_model_provider::WorkspaceRoutingContext::new(self.chatgpt_base_url.clone())
-            .with_session(codex_login::WorkspaceRoutingSession {
-                cwd: self.cwd.to_path_buf(),
-                config_layer_stack: self.config_layer_stack.clone(),
-            })
+            .with_session(self.workspace_routing_session())
+    }
+
+    /// The validated inputs needed to check an existing workspace route.
+    pub fn workspace_routing_session(&self) -> codex_login::WorkspaceRoutingSession {
+        codex_login::WorkspaceRoutingSession {
+            cwd: self.cwd.to_path_buf(),
+            model_provider_id: self.model_provider_id.clone(),
+            model_provider: self.model_provider.clone(),
+            chatgpt_base_url: self.chatgpt_base_url.clone(),
+            config_layer_stack: self.config_layer_stack.clone(),
+        }
     }
 
     pub async fn rebuild_with_session_layers(
@@ -2360,9 +2379,10 @@ impl Config {
         cwd: PathBuf,
         refreshed_layers: &ConfigLayerStack,
         codex_home: AbsolutePathBuf,
+        project_layers: ProjectLayers,
     ) -> std::io::Result<Self> {
         let config_layer_stack =
-            Self::layer_stack_preserving_session(session_layers, refreshed_layers)?;
+            Self::layer_stack_preserving_session(session_layers, refreshed_layers, project_layers)?;
         let mut cfg = config_toml_from_layers(&config_layer_stack).await?;
         // Retained layers may project role bounds over the global bounds. The
         // live refresh validates model policies against the owning config instead.
@@ -2388,16 +2408,22 @@ impl Config {
     fn layer_stack_preserving_session(
         session_layers: &ConfigLayerStack,
         refreshed_layers: &ConfigLayerStack,
+        project_layers: ProjectLayers,
     ) -> std::io::Result<ConfigLayerStack> {
+        let retain = |source: &ConfigLayerSource| {
+            is_session_layer(source)
+                || (project_layers == ProjectLayers::FromSession
+                    && matches!(source, ConfigLayerSource::Project { .. }))
+        };
         let mut layers = refreshed_layers
             .all_layers_low_to_high()
-            .filter(|layer| !is_session_layer(&layer.name))
+            .filter(|layer| !retain(&layer.name))
             .cloned()
             .collect::<Vec<_>>();
         layers.extend(
             session_layers
                 .all_layers_low_to_high()
-                .filter(|layer| is_session_layer(&layer.name))
+                .filter(|layer| retain(&layer.name))
                 .cloned(),
         );
         layers.sort_by_key(|layer| layer.name.precedence());
@@ -2916,10 +2942,6 @@ fn thread_store_config(thread_store: Option<ThreadStoreToml>) -> ThreadStoreConf
         Some(ThreadStoreToml::InMemory { id }) => ThreadStoreConfig::InMemory { id },
         None => ThreadStoreConfig::Local,
     }
-}
-
-fn is_session_layer(source: &ConfigLayerSource) -> bool {
-    matches!(source, ConfigLayerSource::SessionFlags)
 }
 
 // Resolve the named-profile catalog and selected profile id together. Runtime

@@ -177,6 +177,7 @@ enum RowTarget {
 pub(super) struct OpeningTask {
     pub(super) thread_id: ThreadId,
     pub(super) started_at: Instant,
+    pub(super) close_dock_id: Option<uuid::Uuid>,
 }
 
 #[derive(Default)]
@@ -309,7 +310,8 @@ pub(super) struct AgentsOverviewView {
     /// Some when shown beside the conversation. The value records keyboard focus.
     pub(super) dock_focused: Option<bool>,
     pub(super) hint_focus: crate::footer_hint::HintFocus,
-    pub(super) hosted_in_dock: bool,
+    /// Stable across row refreshes, fresh each time the dock opens.
+    pub(super) dock_id: Option<uuid::Uuid>,
     use_theme_colors: bool,
     pub(super) rows: Vec<AgentsOverviewRow>,
     project_groups: Vec<AgentsOverviewProjectGroup>,
@@ -387,7 +389,7 @@ impl AgentsOverviewView {
             starting_task: None,
             dock_focused: None,
             hint_focus: crate::footer_hint::HintFocus::Active,
-            hosted_in_dock: false,
+            dock_id: None,
             editor_keymap: keymap.clone(),
             use_theme_colors,
             rows,
@@ -988,7 +990,7 @@ impl AgentsOverviewView {
         if (hidden || self.state().task_actions_blocked())
             && list_action != Some(ListAction::Cancel)
         {
-            if !self.browse_while_blocked(list_action) && hidden && self.hosted_in_dock {
+            if !self.browse_while_blocked(list_action) && hidden && self.dock_id.is_some() {
                 guard_key();
             }
             return;

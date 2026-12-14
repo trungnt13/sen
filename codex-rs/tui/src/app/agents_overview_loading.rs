@@ -20,9 +20,11 @@ impl App {
         thread_id: ThreadId,
     ) -> Result<()> {
         if self.agents_overview.workspace.is_open() && tui.is_owned_screen() {
+            let close_dock_id = self.docked_selection(thread_id).close_dock_id;
             if let Ok(mut state) = self.agents_overview.view_state.lock() {
                 state.opening_task = Some(OpeningTask {
                     thread_id,
+                    close_dock_id,
                     started_at: Instant::now(),
                 });
             }
