@@ -40,6 +40,7 @@ SWEEPS = {
     "multi_host": (1, 2, 4, 8),
 }
 
+SOAK_INTERVAL_MS = 250
 NAMES = ["exec_command", "write_stdin", "tool_search", "t0"]
 WAVES = {"parked_swarm", "resume_storm", "parallel_cliff", "cancel_storm"}
 CPU = next(p for p in CASES["arithmetic"] if p.name == "module_add_20m")
@@ -185,7 +186,7 @@ def fixtures(case, size, sessions):
     return []
 
 
-async def lanes(case, size, sessions, samples, smoke, plan, start):
+async def lanes(case, size, sessions, samples, smoke, plan, start, soak_seconds):
     n = len(sessions)
     collision = asyncio.Barrier(n)
 
@@ -196,7 +197,7 @@ async def lanes(case, size, sessions, samples, smoke, plan, start):
         if case == "noisy_neighbor":
             count = 24 if i == 0 else 120
         elif case == "long_soak":
-            count = 2400
+            count = soak_seconds * 1000 // SOAK_INTERVAL_MS
         elif case in ("gc_cliff", "gc_collision"):
             count = 32
         if smoke:
@@ -214,7 +215,9 @@ async def lanes(case, size, sessions, samples, smoke, plan, start):
                 phase = rng.choice(MIX)
                 delay = rng.choice((0, 0.001, 0.005))
                 if case == "long_soak":
-                    due = start + (j * 250 + rng.randrange(200)) * 1_000_000
+                    due = (
+                        start + (j * SOAK_INTERVAL_MS + rng.randrange(200)) * 1_000_000
+                    )
                 elif j % 8 == 0:
                     await asyncio.sleep(rng.random() * 0.02)
             elif case == "session_isolation":
@@ -252,7 +255,7 @@ async def lanes(case, size, sessions, samples, smoke, plan, start):
     await together(lane(i) for i in range(n))
 
 
-async def measure_load(binary, case, size, smoke):
+async def measure_load(binary, case, size, smoke, soak_seconds):
     hosts = size if case == "multi_host" else 1
     n = {"multi_host": 16, "parallel_cliff": 1, "noisy_neighbor": 8, "gc_cliff": 1}.get(
         case, size
@@ -385,7 +388,9 @@ async def measure_load(binary, case, size, smoke):
                         )
                     )
             else:
-                await lanes(case, size, sessions, samples, smoke, plan, start)
+                await lanes(
+                    case, size, sessions, samples, smoke, plan, start, soak_seconds
+                )
             monitor_task.cancel()
         elapsed = time.perf_counter_ns() - start
         used = cpu() - before

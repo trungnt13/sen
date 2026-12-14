@@ -9,10 +9,15 @@ bench() { uv run --script evals/v8/run.py --baseline "$old" --candidate "$new" "
 bench --smoke
 bench --cases mixed_swarm pool_cliff
 bench --output comparison.json
+bench --resume comparison.json  # only after interruption
+bench --full --output full.json
 ```
 
-Omit `--candidate` for single. Default `results/<timestamp>.json`; no overwrite.
-`--smoke`: wiring only. Full paired: **90+ min** (80 soak).
+Default: **2 pairs, 2 min per soak** (8 min of soak). `--full`: 4 pairs, 10 min each (80 min of soak).
+Use full for late peaks and more tail samples. `--pairs N` changes repetitions only (even); `--smoke` checks wiring. Omit `--candidate` for one build.
+
+Default output: `results/<timestamp>.json`; no overwrite. Each completed run syncs to `OUTPUT.partial`.
+Resume on the same machine with matching options and binaries; replace `--output` with `--resume`. Only unfinished runs restart. Final JSON replaces the checkpoint.
 
 ## [Contention](swarm.py)
 
@@ -28,7 +33,7 @@ Synthetic sessions, independent unless synchronized.
 |resume_storm, cancel_storm|16×4 released together; cancel half in latter|
 |agent_churn|10×100 open/check/close|
 |session_isolation|16 lanes, same keys/tools, distinct values|
-|mixed_swarm, long_soak|16 bursty vs 8×2400 paced (250ms). Seeded commands/search/poll/parallel/JSON/compute, two parked, reverse waits|
+|mixed_swarm, long_soak|16 bursty vs 8 paced every 250ms (480 actions/lane; full 2400). Seeded commands/search/poll/parallel/JSON/compute, two parked, reverse waits|
 |gc_cliff, gc_collision|32 cells/size vs 8 synchronized lanes alternating ASCII/arrays. Input sizes, not heap|
 |multi_host|16 sessions across 1/2/4/8 hosts|
 
@@ -57,7 +62,7 @@ Vary JS comments. Install 100 tools except arithmetic, timer, sessions, lifecycl
 
 ## How to compare
 
-- Match machine/power/build/protocol. Fresh hosts, hash-warmed cache, AB/BA/AB/BA.
+- Match machine/power/build/protocol and duration. Fresh hosts, hash-warmed cache, alternating AB/BA.
 - **ops/s, wall p50/p95/p99 ms, host CPU ms/op, peak RSS MiB**. Median across runs; nearest-rank tails may equal maxima. CPU tick-limited.
 - Rates count cells/cycles/batches/churn sessions/mixed actions including checks and pacing except lifecycle pauses. Contention: include backlog; time from wave release; other latencies omit openers. Timer checks only; sessions memory only.
 - Linux VmHWM before teardown. macOS/multi_host: max sampled RSS (sum concurrent samples; shared pages repeat). Raw Linux PSS where available.
