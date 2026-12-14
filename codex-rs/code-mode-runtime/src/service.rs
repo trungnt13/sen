@@ -423,24 +423,46 @@ impl runtime::SessionRuntimeDelegate for ProtocolDelegate {
         invocation: runtime::NestedToolCall,
         cancellation_token: CancellationToken,
     ) -> Result<CodeModeToolResult, String> {
-        self.delegate
-            .invoke_tool(
-                CodeModeNestedToolCall {
-                    cell_id: protocol_cell_id(&invocation.cell_id),
-                    runtime_tool_call_id: invocation.runtime_tool_call_id,
-                    tool_name: codex_protocol::ToolName {
-                        name: invocation.tool_name.name,
-                        namespace: invocation.tool_name.namespace,
-                    },
-                    tool_kind: match invocation.tool_kind {
-                        runtime::ToolKind::Function => CodeModeToolKind::Function,
-                        runtime::ToolKind::Freeform => CodeModeToolKind::Freeform,
-                    },
-                    input: invocation.input,
-                },
-                cancellation_token,
-            )
-            .await
+        let cell_id = protocol_cell_id(&invocation.cell_id);
+        let runtime_tool_call_id = invocation.runtime_tool_call_id;
+        let tool_name = codex_protocol::ToolName {
+            name: invocation.tool_name.name,
+            namespace: invocation.tool_name.namespace,
+        };
+        let tool_kind = match invocation.tool_kind {
+            runtime::ToolKind::Function => CodeModeToolKind::Function,
+            runtime::ToolKind::Freeform => CodeModeToolKind::Freeform,
+        };
+        match invocation.input {
+            crate::runtime::ToolInput::Encoded(input) => {
+                self.delegate
+                    .invoke_tool_json(
+                        CodeModeNestedToolCall {
+                            cell_id,
+                            runtime_tool_call_id,
+                            tool_name,
+                            tool_kind,
+                            input: Some(input),
+                        },
+                        cancellation_token,
+                    )
+                    .await
+            }
+            crate::runtime::ToolInput::Decoded(input) => {
+                self.delegate
+                    .invoke_tool(
+                        CodeModeNestedToolCall {
+                            cell_id,
+                            runtime_tool_call_id,
+                            tool_name,
+                            tool_kind,
+                            input,
+                        },
+                        cancellation_token,
+                    )
+                    .await
+            }
+        }
     }
 
     async fn notify(

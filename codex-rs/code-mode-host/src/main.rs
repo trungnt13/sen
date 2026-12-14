@@ -97,6 +97,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: no runtime threads have started and mallopt changes allocator tunables only.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, /*value*/ 2)
+        };
+    }
     let cli = Cli::parse();
     #[cfg(target_os = "linux")]
     if std::env::args_os().next().as_deref() != Some(std::ffi::OsStr::new("sen-code-mode-host")) {

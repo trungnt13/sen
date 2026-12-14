@@ -9,7 +9,6 @@ use codex_code_mode_protocol::CodeModeOutputTruncation;
 use codex_code_mode_protocol::CodeModeToolResult;
 use codex_code_mode_protocol::host::BOUNDED_OUTPUT_MAX_IMAGE_BYTES;
 use pretty_assertions::assert_eq;
-use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -49,7 +48,7 @@ impl CellHost for TestHost {
 
     async fn commit_completion(
         &self,
-        _stored_value_writes: HashMap<String, Arc<JsonValue>>,
+        _stored_value_writes: StoredValues,
         event: impl FnOnce() -> CellEvent + Send,
         cell_state: Arc<CellState>,
     ) -> CompletionCommit {
@@ -84,7 +83,7 @@ impl CellHost for RecordingHost {
 
     async fn commit_completion(
         &self,
-        _stored_value_writes: HashMap<String, Arc<JsonValue>>,
+        _stored_value_writes: StoredValues,
         event: impl FnOnce() -> CellEvent + Send,
         cell_state: Arc<CellState>,
     ) -> CompletionCommit {
@@ -132,6 +131,7 @@ fn spawn_cell_actor_harness_with_host_and_failure_handler<H: CellHost>(
     let (initial_event_tx, initial_event_rx) = oneshot::channel();
     let (runtime_event_tx, runtime_event_rx) = mpsc::unbounded_channel();
     let (runtime_tx, _runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
+        &RuntimeWorker::default(),
         HashMap::new(),
         CellRequest {
             tool_call_id: "call-1".to_string(),
@@ -585,7 +585,7 @@ async fn dropped_pending_observer_preserves_the_frontier_for_the_next_observatio
                 namespace: None,
             },
             kind: codex_code_mode_protocol::CodeModeToolKind::Function,
-            input: Some(serde_json::json!({})),
+            input: crate::runtime::ToolInput::Decoded(Some(serde_json::json!({}))),
         })
         .unwrap();
     harness

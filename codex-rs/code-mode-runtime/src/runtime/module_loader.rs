@@ -1,8 +1,9 @@
 use codex_code_mode_protocol::CodeModeToolResult;
+use codex_code_mode_protocol::grpc::ToolResultFormat;
+use serde_json::Value as JsonValue;
 
 use super::CompletionState;
 use super::RuntimeState;
-use super::value::json_to_v8;
 use super::value::value_to_error_text;
 
 pub(super) fn evaluate_main_module(
@@ -36,7 +37,6 @@ pub(super) fn evaluate_main_module(
             return Err("unknown code mode exception".to_string());
         }
     };
-    tc.perform_microtask_checkpoint();
 
     if result.is_promise() {
         let promise = v8::Local::<v8::Promise>::try_from(result)
@@ -66,9 +66,22 @@ pub(super) fn resolve_tool_response(
     let mut tc = tc.init();
     let resolver = v8::Local::new(&tc, &resolver);
     match response {
+        // For larger in-process results retain the old V8 limit on the
+        // encoded string (two quotes and up to six bytes per input byte).
+        Ok(CodeModeToolResult::Json(JsonValue::String(text)))
+            if text.len() <= (v8::String::MAX_LENGTH - 2) / 6 =>
+        {
+            let value = tool_result_string(&mut tc, text.into_bytes())
+                .ok_or_else(|| "failed to serialize tool response".to_string())?;
+            resolver.resolve(&tc, value.into());
+        }
         Ok(result) => {
-            let is_mcp = matches!(result, CodeModeToolResult::McpCallToolResult(_));
-            let value = json_to_v8(&mut tc, &result.into_json())
+            let result = result
+                .into_wire()
+                .map_err(|_| "failed to serialize tool response".to_string())?;
+            let is_mcp = result.result_format() == ToolResultFormat::McpCallToolResult;
+            let value = tool_result_string(&mut tc, result.output_json)
+                .and_then(|json| v8::json::parse(&tc, json))
                 .ok_or_else(|| "failed to serialize tool response".to_string())?;
             if is_mcp {
                 super::mcp_result::mark(&mut tc, value);
@@ -88,6 +101,27 @@ pub(super) fn resolve_tool_response(
             .unwrap_or_else(|| "unknown code mode exception".to_string()));
     }
     Ok(())
+}
+
+fn tool_result_string<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bytes: Vec<u8>,
+) -> Option<v8::Local<'s, v8::String>> {
+    // Transfer large ASCII buffers instead of copying them to the V8 heap.
+    // The external string constructor takes ownership even on length failure.
+    if bytes.len() > v8::String::MAX_LENGTH {
+        return None;
+    }
+    if bytes.len() >= 4096 && bytes.is_ascii() {
+        let len = bytes.len();
+        let string = v8::String::new_external_onebyte(scope, bytes.into_boxed_slice())?;
+        if let Some(state) = scope.get_slot_mut::<RuntimeState>() {
+            state.external_bytes = state.external_bytes.saturating_add(len);
+        }
+        Some(string)
+    } else {
+        v8::String::new_from_utf8(scope, &bytes, v8::NewStringType::Normal)
+    }
 }
 
 pub(super) fn completion_state(

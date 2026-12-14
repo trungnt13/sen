@@ -16,6 +16,9 @@ use crate::SharedExecuteRequest;
 use crate::TerminateRequest;
 use crate::WaitOutcome;
 use crate::WaitRequest;
+use crate::encoded_json::is_plain_json;
+use crate::grpc::ToolCallSucceeded;
+use crate::grpc::ToolResultFormat;
 
 pub type CodeModeSessionResultFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -29,13 +32,63 @@ pub type NotificationFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>
 pub enum CodeModeToolResult {
     Json(JsonValue),
     McpCallToolResult(JsonValue),
+    Encoded(EncodedToolResult),
+}
+
+/// Only from_wire constructs this after validating the received bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EncodedToolResult {
+    bytes: Vec<u8>,
+    format: ToolResultFormat,
 }
 
 impl CodeModeToolResult {
+    /// Keep a received payload encoded when the next consumer is V8.
+    pub fn from_wire(result: ToolCallSucceeded) -> serde_json::Result<Self> {
+        let format = result.result_format();
+        let bytes = result.output_json;
+        // SEN v3 builds with preserve_order and arbitrary_precision. Keep the
+        // normal Value decoder for private serde keys, including escaped keys,
+        // whose meaning may differ from a literal JSON.parse.
+        if matches!(
+            option_env!("ASM_BUILD_VARIANT"),
+            Some("x86-64-v3-pgo" | "pgo")
+        ) && bytes.len() >= 4096
+            && is_plain_json(&bytes)
+        {
+            return Ok(Self::Encoded(EncodedToolResult { bytes, format }));
+        }
+        let value = serde_json::from_slice(&bytes)?;
+        Ok(match format {
+            ToolResultFormat::JsonOrUnspecified => Self::Json(value),
+            ToolResultFormat::McpCallToolResult => Self::McpCallToolResult(value),
+        })
+    }
+
+    pub fn into_wire(self) -> serde_json::Result<ToolCallSucceeded> {
+        let (output_json, format) = match self {
+            Self::Json(value) => (
+                serde_json::to_vec(&value)?,
+                ToolResultFormat::JsonOrUnspecified,
+            ),
+            Self::McpCallToolResult(value) => (
+                serde_json::to_vec(&value)?,
+                ToolResultFormat::McpCallToolResult,
+            ),
+            Self::Encoded(result) => (result.bytes, result.format),
+        };
+        Ok(ToolCallSucceeded {
+            output_json,
+            result_format: format as i32,
+        })
+    }
+
     /// Returns the full script-visible value without its format tag.
     pub fn into_json(self) -> JsonValue {
         match self {
             Self::Json(value) | Self::McpCallToolResult(value) => value,
+            Self::Encoded(result) => serde_json::from_slice(&result.bytes)
+                .unwrap_or_else(|err| unreachable!("invalid validated tool result: {err}")),
         }
     }
 }
@@ -158,6 +211,34 @@ pub trait CodeModeSessionDelegate: Send + Sync {
         invocation: CodeModeNestedToolCall,
         cancellation_token: CancellationToken,
     ) -> ToolInvocationFuture<'a>;
+
+    /// Receives validated JSON from a cell that can forward it without decoding.
+    /// Existing in-process consumers still receive the same decoded tool input.
+    fn invoke_tool_json<'a>(
+        &'a self,
+        invocation: CodeModeNestedToolCall<String>,
+        cancellation_token: CancellationToken,
+    ) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
+            let input = invocation
+                .input
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|error| format!("invalid code-mode tool input: {error}"))?;
+            self.invoke_tool(
+                CodeModeNestedToolCall {
+                    cell_id: invocation.cell_id,
+                    runtime_tool_call_id: invocation.runtime_tool_call_id,
+                    tool_name: invocation.tool_name,
+                    tool_kind: invocation.tool_kind,
+                    input,
+                },
+                cancellation_token,
+            )
+            .await
+        })
+    }
 
     fn notify<'a>(
         &'a self,

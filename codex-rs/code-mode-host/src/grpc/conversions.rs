@@ -10,8 +10,8 @@ use codex_code_mode_protocol::RuntimeResponse;
 use codex_code_mode_protocol::ToolDefinition;
 use codex_code_mode_protocol::WaitOutcome;
 use codex_code_mode_protocol::grpc as proto;
+use codex_code_mode_protocol::validate_wire_json;
 use codex_protocol::ToolName;
-use serde_json::Value as JsonValue;
 use tonic::Response;
 use tonic::Status;
 
@@ -71,6 +71,8 @@ fn tool_definition(definition: proto::ToolDefinition) -> Result<ToolDefinition, 
         .tool_name
         .ok_or_else(|| Status::invalid_argument("tool definition is missing its tool name"))?;
     validation::tool_name(&name)?;
+    validate_schema(definition.input_schema_json.as_deref(), "input schema")?;
+    validate_schema(definition.output_schema_json.as_deref(), "output schema")?;
     Ok(ToolDefinition {
         name: definition.name,
         tool_name: ToolName::new(name.namespace, name.name),
@@ -84,31 +86,26 @@ fn tool_definition(definition: proto::ToolDefinition) -> Result<ToolDefinition, 
                 ));
             }
         },
-        input_schema: json_field(definition.input_schema_json, "input schema")?,
+        input_schema: None,
         signature: definition.signature,
         input_schema_max_bytes: None,
-        output_schema: json_field(definition.output_schema_json, "output schema")?,
+        output_schema: None,
     })
 }
 
 /// Prost defaults missing or unrecognized formats to plain JSON.
-pub(super) fn tool_result(result: &proto::ToolCallSucceeded) -> Result<CodeModeToolResult, Status> {
-    let value = serde_json::from_slice(&result.output_json).map_err(|error| {
+pub(super) fn tool_result(result: proto::ToolCallSucceeded) -> Result<CodeModeToolResult, Status> {
+    CodeModeToolResult::from_wire(result).map_err(|error| {
         Status::invalid_argument(format!("invalid code-mode tool output JSON: {error}"))
-    })?;
-    Ok(match result.result_format() {
-        proto::ToolResultFormat::JsonOrUnspecified => CodeModeToolResult::Json(value),
-        proto::ToolResultFormat::McpCallToolResult => CodeModeToolResult::McpCallToolResult(value),
     })
 }
 
-fn json_field(value: Option<Vec<u8>>, field: &str) -> Result<Option<JsonValue>, Status> {
-    value
-        .map(|value| {
-            serde_json::from_slice(&value)
-                .map_err(|error| Status::invalid_argument(format!("invalid tool {field}: {error}")))
-        })
-        .transpose()
+fn validate_schema(value: Option<&[u8]>, field: &str) -> Result<(), Status> {
+    if let Some(value) = value {
+        validate_wire_json(value)
+            .map_err(|error| Status::invalid_argument(format!("invalid tool {field}: {error}")))?;
+    }
+    Ok(())
 }
 
 /// Preserves the response's timing; the host handler must record it first.

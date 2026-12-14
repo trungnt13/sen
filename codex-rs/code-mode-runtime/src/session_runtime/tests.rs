@@ -110,7 +110,7 @@ async fn termination_rejects_a_waiting_store_commit_before_the_next_cell_can_loa
     let commit = host.commit_completion(
         HashMap::from([(
             "candidate".to_string(),
-            Arc::new(JsonValue::String("lost".to_string())),
+            Arc::new(StoredValue::Decoded(JsonValue::String("lost".to_string()))),
         )]),
         || panic!("terminated cell must not construct completion output"),
         Arc::clone(&cell_state),

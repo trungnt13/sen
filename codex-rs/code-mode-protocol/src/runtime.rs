@@ -219,12 +219,12 @@ impl fmt::Display for MissingCodeModeHostDuration {
 impl Error for MissingCodeModeHostDuration {}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct CodeModeNestedToolCall {
+pub struct CodeModeNestedToolCall<Input = JsonValue> {
     pub cell_id: CellId,
     pub runtime_tool_call_id: String,
     pub tool_name: ToolName,
     pub tool_kind: CodeModeToolKind,
-    pub input: Option<JsonValue>,
+    pub input: Option<Input>,
 }
 
 #[cfg(test)]

@@ -15,54 +15,61 @@ use super::callbacks::tool_callback;
 use super::callbacks::yield_control_callback;
 use crate::ToolPreload;
 use codex_code_mode_protocol::EnabledToolMetadata;
+use v8::MapFnTo;
 
 const MAX_PRELOAD_BINDING_CHARS: usize = 96;
 
-pub(super) fn install_globals(
+fn host_functions() -> [(&'static str, v8::FunctionCallback); 12] {
+    [
+        ("clearTimeout", clear_timeout_callback.map_fn_to()),
+        ("setTimeout", set_timeout_callback.map_fn_to()),
+        ("text", text_callback.map_fn_to()),
+        ("content", content_block_callback.map_fn_to()),
+        ("image", image_callback.map_fn_to()),
+        ("audio", audio_callback.map_fn_to()),
+        ("generatedImage", generated_image_callback.map_fn_to()),
+        ("store", store_callback.map_fn_to()),
+        ("load", load_callback.map_fn_to()),
+        ("notify", notify_callback.map_fn_to()),
+        ("yield_control", yield_control_callback.map_fn_to()),
+        ("exit", exit_callback.map_fn_to()),
+    ]
+}
+
+pub(super) fn install_globals(scope: &mut v8::PinScope<'_, '_>) -> Result<(), String> {
+    let global = scope.get_current_context().global(scope);
+    for name in ["console", "Atomics", "SharedArrayBuffer", "WebAssembly"] {
+        let key = v8::String::new(scope, name)
+            .ok_or_else(|| format!("failed to allocate global `{name}`"))?;
+        if global.delete(scope, key.into()) != Some(true) {
+            return Err(format!("failed to restrict global `{name}`"));
+        }
+    }
+    for (name, callback) in host_functions() {
+        let key = v8::String::new(scope, name)
+            .ok_or_else(|| format!("failed to allocate global `{name}`"))?;
+        let function = v8::Function::builder_raw(callback)
+            .build(scope)
+            .ok_or_else(|| format!("failed to create helper function `{name}`"))?;
+        if global.set(scope, key.into(), function.into()) != Some(true) {
+            return Err(format!("failed to install global `{name}`"));
+        }
+    }
+    for name in ["tools", "ALL_TOOLS"] {
+        let key = v8::String::new(scope, name)
+            .ok_or_else(|| format!("failed to allocate global `{name}`"))?;
+        if global.set_lazy_data_property(scope, key.into(), catalog_global) != Some(true) {
+            return Err(format!("failed to install global `{name}`"));
+        }
+    }
+    let helpers = concat!(include_str!("settled.js"), "\n", include_str!("content.js"));
+    run_helpers(scope, helpers, "built-in JavaScript helpers")
+}
+
+pub(super) fn run_tool_preloads(
     scope: &mut v8::PinScope<'_, '_>,
     tool_preloads: &[ToolPreload],
 ) -> Result<(), String> {
-    let global = scope.get_current_context().global(scope);
-    delete_global(scope, global, "console")?;
-    delete_global(scope, global, "Atomics")?;
-    delete_global(scope, global, "SharedArrayBuffer")?;
-    delete_global(scope, global, "WebAssembly")?;
-
-    let clear_timeout = helper_function(scope, "clearTimeout", clear_timeout_callback)?;
-    let set_timeout = helper_function(scope, "setTimeout", set_timeout_callback)?;
-    let text = helper_function(scope, "text", text_callback)?;
-    let content_block = helper_function(scope, "content", content_block_callback)?;
-    let image = helper_function(scope, "image", image_callback)?;
-    let audio = helper_function(scope, "audio", audio_callback)?;
-    let generated_image = helper_function(scope, "generatedImage", generated_image_callback)?;
-    let store = helper_function(scope, "store", store_callback)?;
-    let load = helper_function(scope, "load", load_callback)?;
-    let notify = helper_function(scope, "notify", notify_callback)?;
-    let yield_control = helper_function(scope, "yield_control", yield_control_callback)?;
-    let exit = helper_function(scope, "exit", exit_callback)?;
-
-    for name in ["tools", "ALL_TOOLS"] {
-        let key =
-            v8::String::new(scope, name).ok_or_else(|| format!("failed to allocate {name}"))?;
-        if global.set_lazy_data_property(scope, key.into(), catalog_global) != Some(true) {
-            return Err(format!("failed to install {name}"));
-        }
-    }
-    set_global(scope, global, "clearTimeout", clear_timeout.into())?;
-    set_global(scope, global, "setTimeout", set_timeout.into())?;
-    set_global(scope, global, "text", text.into())?;
-    set_global(scope, global, "content", content_block.into())?;
-    set_global(scope, global, "image", image.into())?;
-    set_global(scope, global, "audio", audio.into())?;
-    set_global(scope, global, "generatedImage", generated_image.into())?;
-    set_global(scope, global, "store", store.into())?;
-    set_global(scope, global, "load", load.into())?;
-    set_global(scope, global, "notify", notify.into())?;
-    set_global(scope, global, "yield_control", yield_control.into())?;
-    set_global(scope, global, "exit", exit.into())?;
-
-    let helpers = concat!(include_str!("settled.js"), "\n", include_str!("content.js"));
-    run_helpers(scope, helpers, "built-in JavaScript helpers")?;
     for (index, preload) in tool_preloads.iter().enumerate() {
         let binding: String = preload
             .tool
@@ -199,63 +206,15 @@ fn build_all_tools_value<'s>(
     Ok(v8::Array::new_with_elements(scope, &items).into())
 }
 
-fn helper_function<'s, F>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-    callback: F,
-) -> Result<v8::Local<'s, v8::Function>, String>
-where
-    F: v8::MapFnTo<v8::FunctionCallback>,
-{
-    let name =
-        v8::String::new(scope, name).ok_or_else(|| "failed to allocate helper name".to_string())?;
-    let template = v8::FunctionTemplate::builder(callback)
-        .data(name.into())
-        .build(scope);
-    template
-        .get_function(scope)
-        .ok_or_else(|| "failed to create helper function".to_string())
-}
-
 fn tool_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     tool_index: usize,
 ) -> Result<v8::Local<'s, v8::Function>, String> {
-    let data = v8::String::new(scope, &tool_index.to_string())
-        .ok_or_else(|| "failed to allocate tool callback data".to_string())?;
-    let template = v8::FunctionTemplate::builder(tool_callback)
+    let index = i32::try_from(tool_index)
+        .map_err(|_| "tool callback index exceeds the tool limit".to_string())?;
+    let data = v8::Integer::new(scope, index);
+    v8::Function::builder(tool_callback)
         .data(data.into())
-        .build(scope);
-    template
-        .get_function(scope)
+        .build(scope)
         .ok_or_else(|| "failed to create tool function".to_string())
-}
-
-fn set_global<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-    name: &str,
-    value: v8::Local<'s, v8::Value>,
-) -> Result<(), String> {
-    let key = v8::String::new(scope, name)
-        .ok_or_else(|| format!("failed to allocate global `{name}`"))?;
-    if global.set(scope, key.into(), value) == Some(true) {
-        Ok(())
-    } else {
-        Err(format!("failed to set global `{name}`"))
-    }
-}
-
-fn delete_global<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    global: v8::Local<'s, v8::Object>,
-    name: &str,
-) -> Result<(), String> {
-    let key = v8::String::new(scope, name)
-        .ok_or_else(|| format!("failed to allocate global `{name}`"))?;
-    if global.delete(scope, key.into()) == Some(true) {
-        Ok(())
-    } else {
-        Err(format!("failed to remove global `{name}`"))
-    }
 }

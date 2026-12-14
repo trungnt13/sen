@@ -6,11 +6,9 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 
 use self::callbacks::CallbackCompletion;
 use self::callbacks::finish_callbacks;
@@ -35,20 +33,24 @@ use crate::runtime::RuntimeCommand;
 use crate::runtime::RuntimeControlCommand;
 use crate::runtime::RuntimeEvent;
 use crate::runtime::RuntimeEventReceiver;
+use crate::runtime::RuntimeWorker;
+use crate::runtime::TerminateHandle;
 use crate::runtime::runtime_event_channel;
 use crate::runtime::spawn_runtime;
 use crate::session_runtime::CellEvent;
 use crate::session_runtime::CreateCellRequest as CellRequest;
 use crate::session_runtime::Observation;
 use crate::session_runtime::ObserveMode;
+use crate::session_runtime::StoredValues;
 use crate::session_runtime::ToolName as CellToolName;
 
 pub(crate) struct CellActor;
 
 impl CellActor {
     pub(crate) fn prepare<H: CellHost>(
+        runtime_worker: &RuntimeWorker,
         request: CellRequest,
-        stored_values: HashMap<String, Arc<JsonValue>>,
+        stored_values: StoredValues,
         host: Arc<H>,
         initial_observation: Observation,
         cell_state: Arc<CellState>,
@@ -66,6 +68,7 @@ impl CellActor {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (initial_response_tx, initial_response_rx) = oneshot::channel();
         let (runtime_tx, runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
+            runtime_worker,
             stored_values,
             request,
             event_tx,
@@ -99,7 +102,7 @@ impl CellActor {
 struct CellContext {
     runtime_tx: std::sync::mpsc::Sender<RuntimeCommand>,
     runtime_control_tx: std::sync::mpsc::Sender<RuntimeControlCommand>,
-    runtime_terminate_handle: v8::IsolateHandle,
+    runtime_terminate_handle: TerminateHandle,
     cell_state: Arc<CellState>,
     output: OutputCollector,
 }
@@ -149,12 +152,7 @@ async fn run_cell<H: CellHost>(
                 yield_timer = None;
                 yield_signal = None;
                 drop(command_rx.take());
-                begin_termination(
-                    &runtime_tx,
-                    &runtime_control_tx,
-                    &runtime_terminate_handle,
-                    &cancellation_token,
-                );
+                runtime_terminate_handle.terminate_execution();
                 if runtime_closed {
                     finish_callbacks(
                         &callback_cancellation_token,
@@ -456,12 +454,8 @@ async fn run_cell<H: CellHost>(
     // Reject requests that arrive while asynchronous terminal cleanup runs.
     cell_state.tombstone();
     drop(command_rx.take());
-    begin_termination(
-        &runtime_tx,
-        &runtime_control_tx,
-        &runtime_terminate_handle,
-        &cancellation_token,
-    );
+    cancellation_token.cancel();
+    runtime_terminate_handle.terminate_execution();
     finish_callbacks(
         &callback_cancellation_token,
         &mut notification_tasks,
@@ -570,18 +564,6 @@ fn resume_for_observation(
     } else if matches!(mode, ObserveMode::PendingFrontier) {
         let _ = runtime_tx.send(RuntimeCommand::ObservePendingFrontier);
     }
-}
-
-fn begin_termination(
-    runtime_tx: &std::sync::mpsc::Sender<RuntimeCommand>,
-    runtime_control_tx: &std::sync::mpsc::Sender<RuntimeControlCommand>,
-    runtime_terminate_handle: &v8::IsolateHandle,
-    cancellation_token: &CancellationToken,
-) {
-    cancellation_token.cancel();
-    let _ = runtime_tx.send(RuntimeCommand::Terminate);
-    let _ = runtime_control_tx.send(RuntimeControlCommand::Terminate);
-    let _ = runtime_terminate_handle.terminate_execution();
 }
 
 #[cfg(test)]

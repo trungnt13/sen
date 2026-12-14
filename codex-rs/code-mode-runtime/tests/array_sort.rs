@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[tokio::test]
 async fn array_sort_preserves_element_kinds_after_comparator_mutation() {
     // Native syntax is process-wide, so keep this in its own integration target.
-    // Request Turbolev so initialization must also disable its Maglev frontend.
+    // Request Turbolev explicitly for builds that enable the top optimizing tier.
     v8::V8::set_flags_from_string("--allow-natives-syntax --turbolev");
     let service = InProcessCodeModeSession::new();
     let started = service

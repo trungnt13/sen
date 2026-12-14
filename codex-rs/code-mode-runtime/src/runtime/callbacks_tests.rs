@@ -14,8 +14,10 @@ use tokio::sync::mpsc;
 
 use super::super::RuntimeEvent;
 use super::super::RuntimeState;
+use super::super::ToolInput;
 use super::super::globals;
 use crate::session_runtime::OutputItem;
+use crate::session_runtime::StoredValue;
 use crate::v8_init::ensure_v8_initialized;
 
 // Deliberately leave JS running: the test must verify host-side admission even
@@ -106,7 +108,7 @@ clearTimeout(earlyTimer); setTimeout(() => {}, 60000);
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let (runtime_command_tx, _runtime_command_rx) = std_mpsc::channel();
         let tool_name = ToolName::plain("echo");
-        globals::install_globals(scope, &[]).expect("install globals");
+        globals::install_globals(scope).expect("install globals");
         scope.set_slot(RuntimeState {
             event_tx: event_tx.into(),
             pending_tool_calls: HashMap::new(),
@@ -125,6 +127,7 @@ clearTimeout(earlyTimer); setTimeout(() => {}, 60000);
             tool_call_id: "cell".to_string(),
             runtime_command_tx,
             exit_requested: false,
+            external_bytes: 0,
         });
 
         let marker = v8::Function::new(scope, mark_exit_requested).expect("exit marker");
@@ -164,7 +167,10 @@ const earlyTimer = setTimeout(() => text("early timer"), 60000);
         );
         assert!(
             matches!(event_rx.try_recv(), Ok(RuntimeEvent::ToolCall { id, input, .. })
-            if id == "tool-1" && input == Some(json!("before"))),
+            if id == "tool-1" && match &input {
+                ToolInput::Decoded(value) => value.as_ref() == Some(&json!("before")),
+                ToolInput::Encoded(value) => value == r#""before""#,
+            }),
             "{label}: pre-exit tool"
         );
         assert!(
@@ -175,7 +181,10 @@ const earlyTimer = setTimeout(() => text("early timer"), 60000);
         let state = tc.get_slot::<RuntimeState>().expect("runtime state");
         assert_eq!(
             state.stored_value_writes,
-            HashMap::from([("phase".to_string(), Arc::new(json!("before")))]),
+            HashMap::from([(
+                "phase".to_string(),
+                Arc::new(StoredValue::parse(r#""before""#.to_string()).unwrap())
+            )]),
             "{label}: stored writes"
         );
         assert_eq!(
