@@ -22,7 +22,7 @@ from contextlib import AsyncExitStack, suppress
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
-from statistics import median
+from statistics import mean, median
 from tempfile import NamedTemporaryFile
 from time import monotonic
 
@@ -60,8 +60,8 @@ class Recorder:
             pages = [proc_bytes(p, "status") for p in procs]
             entry["rss_bytes"] = sum(m["VmRSS"] for m in pages)
             page = pages[0]
-            if case in CASES:
-                entry.update(anon_bytes=page["RssAnon"], file_bytes=page["RssFile"])
+            for kind in ("Anon", "File", "Shmem"):
+                entry[kind.lower() + "_bytes"] = sum(m["Rss" + kind] for m in pages)
             if case != "multi_host":
                 entry["peak_bytes"] = page["VmHWM"]
             elif key in ("open", "end", "closed"):
@@ -96,6 +96,7 @@ class Recorder:
     def finish(self, samples, checks, **extra):
         elapsed, used = clock() - self.started, self.cpu() - self.before
         elapsed -= sum(round(x.get("elapsed_s", 0) * 1e9) for x in self.memory.values())
+        self.snapshot("end")
         extra.update(samples=samples, checks=checks, memory=self.memory)
         return dict(extra, elapsed_ns=elapsed, cpu_s=used)
 
@@ -109,6 +110,90 @@ async def measure(binary, case, size, config):
         if size is None:
             return await core(rec, stubs[0], config["smoke"])
         return await swarm(rec, stubs, size, config["smoke"], config["soak_seconds"])
+
+
+def loaded_samples(run):
+    for k, v in run["memory"].items():
+        if k not in ("closed", "retired", "back_1") and not (
+            run["case"] == "mixed" and k.startswith("idle_")
+        ):
+            yield v
+
+
+def schedule(run):
+    samples = run["samples"]
+    if isinstance(samples, dict):
+        return {k: len(v) for k, v in samples.items()}
+    lanes = defaultdict(list)
+    for t in samples:
+        lane = t["lane"], t.get("slot")
+        lanes[lane].append(
+            (t["op"], t.get("scheduled_ns"), t.get("ordinal"), t.get("wave"))
+        )
+    return lanes
+
+
+def actions(run):
+    samples = run["samples"]
+    if isinstance(samples, dict):
+        for op, seq in samples.items():
+            for i, t in enumerate(seq):
+                yield op + (".first" if i == 0 else ".rest"), t
+        return
+    for t in samples:
+        if "host_ns" not in t:
+            continue  # open/check/close has no single host envelope
+        op = t["op"]
+        if "ordinal" in t:
+            op += ".odd" if t["ordinal"] % 2 else ".even"
+        if "park_ns" in t:
+            yield "park", dict(host_ns=t["park_host_ns"], wall_ns=t["park_ns"])
+            op += ".first" if t["slot"] == 0 else ".overlap"
+        yield op, t
+
+
+def details(runs):
+    # Only means of matched samples are additive, not percentiles.
+    times = defaultdict(list)
+    memory = defaultdict(list)
+    dispatch = defaultdict(lambda: dict(before=0, during=0, after=0))
+    for run in runs:
+        for op, t in actions(run):
+            rpc = t.get("rpc_ns", t["wall_ns"])
+            times[op].append((t["host_ns"], rpc - t["host_ns"], t["wall_ns"] - rpc))
+            if "release_windows" in run and "scheduled_ns" in t:
+                window = run["release_windows"][t["wave"]]
+                if t["offset_ns"] < window["start_ns"]:
+                    dispatch[op]["before"] += 1
+                elif t["offset_ns"] < window["end_ns"]:
+                    dispatch[op]["during"] += 1
+                else:
+                    dispatch[op]["after"] += 1
+        for key in ("open", "end", "closed"):
+            memory[key].append(run["memory"][key])
+        memory["loaded"].append(max(loaded_samples(run), key=lambda m: m["rss_bytes"]))
+
+    mean_ms = {}
+    for op, rows in times.items():
+        host, outside, extra = zip(*rows)
+        mean_ms[op] = dict(
+            n=len(rows),
+            host=mean(host) / 1e6,
+            outside_host=mean(outside) / 1e6,
+            outside_rpc=mean(extra) / 1e6,
+        )
+    mean_mib = {
+        key: {
+            kind: mean(m[kind + "_bytes"] for m in rows) / 2**20
+            for kind in ("rss", "anon", "file", "shmem")
+            if kind + "_bytes" in rows[0]
+        }
+        for key, rows in memory.items()
+    }
+    out = dict(mean_ms=mean_ms, mean_mib=mean_mib)
+    if dispatch:
+        out["foreground_dispatch"] = dispatch
+    return out
 
 
 def summarize(case, runs):
@@ -144,12 +229,7 @@ def summarize(case, runs):
         if case != "sessions":
             metrics["process", "ops_s"].append(units * 1e9 / r["elapsed_ns"])
             metrics["process", "cpu_ms_op"].append(r["cpu_s"] * 1000 / units)
-        peak = max(
-            v.get("peak_bytes", v["rss_bytes"])
-            for k, v in r["memory"].items()
-            if k not in ("closed", "retired", "back_1")
-            and not (case == "mixed" and k.startswith("idle_"))
-        )
+        peak = max(v.get("peak_bytes", v["rss_bytes"]) for v in loaded_samples(r))
         metrics["process", "peak_rss_mib"].append(peak / 2**20)
     rows = defaultdict(dict)
     for (op, key), series in metrics.items():
@@ -166,7 +246,7 @@ def sync(file, item):
 
 async def evaluate(config, paths, journal, runs):
     pairs = config["pairs"]
-    index, summary = 0, {}
+    index, summary, breakdown = 0, {}, {}
     points = ((c, n) for c in config["cases"] for n in SWEEPS.get(c, (None,)))
     for case, size in points:
         point = case if size is None else f"{case}/{size}"
@@ -185,23 +265,27 @@ async def evaluate(config, paths, journal, runs):
                     runs.append(run)
                 run = runs[index]
                 require(key.items() <= run.items(), "Unexpected checkpoint order")
-                if size is not None:
-                    lanes = defaultdict(list)
-                    for t in run["samples"]:
-                        lane = t["lane"], t.get("slot")
-                        lanes[lane].append((t["op"], t.get("scheduled_ns")))
-                    require(reference in (None, lanes), "Different schedules: " + point)
-                    reference = lanes
+                lanes = schedule(run)
+                require(reference in (None, lanes), "Different schedules: " + point)
+                reference = lanes
                 groups[label].append(run)
                 index += 1
-        summary[point] = {}
+        summary[point], breakdown[point] = {}, {}
         for label, group in groups.items():
             rows = summary[point][label] = summarize(case, group)
+            info = breakdown[point][label] = details(group)
+            dispatch = info.get("foreground_dispatch", {})
             for op, row in rows.items():
                 values = " ".join(f"{k}={v:.4g}" for k, v in row.items())
+                if op in dispatch:
+                    counts = dispatch[op]
+                    values += (
+                        f" scheduled={op} dispatch_before/during/after="
+                        f"{counts['before']}/{counts['during']}/{counts['after']}"
+                    )
                 print(f"{point}/{op} {label} {values}")
     require(index == len(runs), "Extra checkpoint records")
-    return summary
+    return summary, breakdown
 
 
 def main():
@@ -248,7 +332,7 @@ def main():
     if args.smoke:
         print("SMOKE ONLY — do not use for performance comparisons")
         pairs, seconds = 1, 1
-    config = dict(schema=3, cases=args.cases, smoke=args.smoke, pairs=pairs)
+    config = dict(schema=4, cases=args.cases, smoke=args.smoke, pairs=pairs)
     config.update(soak_seconds=seconds, cpu=cpu, logical_cpus=os.cpu_count())
     config.update(platform=platform.platform(), python=platform.python_version())
     files = [HERE / name for name in ("run.py", "host.py", "swarm.py", "workloads.py")]
@@ -276,10 +360,10 @@ def main():
             config["started_utc"] = now.isoformat()
             sync(journal, config)
         print(f"Output: {output} ({len(runs)} runs restored)", file=sys.stderr)
-        summary = asyncio.run(evaluate(config, paths, journal, runs))
+        summary, breakdown = asyncio.run(evaluate(config, paths, journal, runs))
         # Publish only complete JSON without replacing an existing file.
         with NamedTemporaryFile(dir=output.parent) as file:
-            sync(file, dict(config, runs=runs, summary=summary))
+            sync(file, dict(config, runs=runs, summary=summary, details=breakdown))
             os.link(file.name, output)
         partial.unlink()
     print(f"Saved {output}")
