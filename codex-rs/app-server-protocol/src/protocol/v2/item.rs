@@ -417,7 +417,8 @@ pub enum ThreadItemPayload {
         /// be composed of many commands piped together.
         command_actions: Vec<CommandAction>,
         /// The command's output, aggregated from stdout and stderr.
-        aggregated_output: Option<String>,
+        // Replay, parked views and completed cells can share the same immutable output.
+        aggregated_output: Option<std::sync::Arc<String>>,
         /// The command's exit code.
         exit_code: Option<i32>,
         /// The duration of the command execution in milliseconds.
@@ -1072,7 +1073,8 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     command_actions: presentation.command_actions,
                     aggregated_output: command
                         .aggregated_output
-                        .filter(|output| !output.is_empty()),
+                        .filter(|output| !output.is_empty())
+                        .map(std::sync::Arc::new),
                     exit_code: command.exit_code,
                     duration_ms: command
                         .duration

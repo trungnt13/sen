@@ -314,7 +314,7 @@ async fn adjacent_exploration_groups_across_reasoning_live_and_replayed() {
                         AppServerCommandAction::from_core_with_cwd(parsed, &chat.config.cwd)
                     })
                     .collect(),
-                aggregated_output: Some(format!("{id} output\n")),
+                aggregated_output: Some(format!("{id} output\n").into()),
                 exit_code: Some(exit_code),
                 duration_ms: Some(5),
             };
@@ -404,7 +404,7 @@ async fn replayed_commands_preserve_individual_output_and_failure_status() {
             source,
             status: AppServerCommandExecutionStatus::Completed,
             command_actions: Vec::new(),
-            aggregated_output: Some(format!("{output}\n")),
+            aggregated_output: Some(format!("{output}\n").into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         }
@@ -607,7 +607,7 @@ async fn exec_end_without_begin_uses_event_command() {
             source: ExecCommandSource::Agent,
             status: AppServerCommandExecutionStatus::Completed,
             command_actions,
-            aggregated_output: Some("done".to_string()),
+            aggregated_output: Some("done".to_string().into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         },

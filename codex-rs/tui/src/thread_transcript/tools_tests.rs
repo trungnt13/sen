@@ -28,7 +28,8 @@ fn command_item(status: CommandExecutionStatus) -> ThreadItemPayload {
             (1..=12)
                 .map(|line| format!("output line {line}"))
                 .collect::<Vec<_>>()
-                .join("\n"),
+                .join("\n")
+                .into(),
         ),
         exit_code: Some(0),
         duration_ms: Some(-5),
@@ -227,7 +228,9 @@ fn historical_command_fallbacks_preserve_status_output_and_group_boundaries() {
                 *command = r"\\server\share\tool.exe -arg".to_owned();
             }
             *aggregated_output = Some(
-                "first line\n  indented output\r\nlong stale message\r\x1b[Klast line".to_owned(),
+                "first line\n  indented output\r\nlong stale message\r\x1b[Klast line"
+                    .to_owned()
+                    .into(),
             );
             *exit_code = recorded_exit;
         }

@@ -119,7 +119,7 @@ pub fn build_command_execution_end_item(payload: &ExecCommandEndEvent) -> Thread
     let aggregated_output = if payload.aggregated_output.is_empty() {
         None
     } else {
-        Some(payload.aggregated_output.clone())
+        Some(std::sync::Arc::new(payload.aggregated_output.clone()))
     };
     let duration_ms = i64::try_from(payload.duration.as_millis()).unwrap_or(i64::MAX);
     let presentation =

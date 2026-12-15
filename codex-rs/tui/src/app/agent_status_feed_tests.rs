@@ -25,7 +25,7 @@ fn agent_status_uses_bounded_buffered_activity() {
                 source: CommandExecutionSource::Agent,
                 status: CommandExecutionStatus::Completed,
                 command_actions: Vec::new(),
-                aggregated_output: Some("unbounded output\n".repeat(10_000)),
+                aggregated_output: Some("unbounded output\n".repeat(10_000).into()),
                 exit_code: Some(0),
                 duration_ms: Some(42),
             },

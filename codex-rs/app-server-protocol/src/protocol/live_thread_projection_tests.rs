@@ -70,7 +70,10 @@ fn command_output_snapshot_keeps_the_latest_twenty_thousand_characters() {
         panic!("expected a command item");
     };
     let expected = format!("{TRUNCATED_OUTPUT_PREFIX}{}β", "界".repeat(19_999));
-    assert_eq!(aggregated_output.as_deref(), Some(expected.as_str()));
+    assert_eq!(
+        aggregated_output.as_deref().map(String::as_str),
+        Some(expected.as_str())
+    );
 }
 
 /// A reconnect sees only unfinished work and never mistakes it for a complete turn.

@@ -31,7 +31,8 @@ async fn older_tool_projection_matches_initial_replay() {
             (1..=12)
                 .map(|line| format!("Checking crate {line}"))
                 .collect::<Vec<_>>()
-                .join("\n"),
+                .join("\n")
+                .into(),
         ),
         exit_code: Some(0),
         duration_ms: Some(25),
@@ -55,7 +56,7 @@ async fn older_tool_projection_matches_initial_replay() {
                 name: name.to_string(),
                 path: chat.config.cwd.join(name).into(),
             }],
-            aggregated_output: Some("fn main() {}".to_string()),
+            aggregated_output: Some("fn main() {}".to_string().into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         });
