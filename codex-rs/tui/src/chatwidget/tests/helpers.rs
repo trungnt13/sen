@@ -1305,7 +1305,7 @@ pub(super) fn end_exec(
                 AppServerCommandExecutionStatus::Failed
             },
             command_actions,
-            aggregated_output: (!aggregated.is_empty()).then_some(aggregated),
+            aggregated_output: (!aggregated.is_empty()).then(|| aggregated.into()),
             exit_code: Some(exit_code),
             duration_ms: Some(5),
         },

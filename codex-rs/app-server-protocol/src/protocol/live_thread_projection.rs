@@ -415,11 +415,11 @@ fn append_indexed_text(parts: &mut Vec<String>, index: i64, delta: &str) {
     parts[index].push_str(delta);
 }
 
-fn append_capped_command_output(output: &mut Option<String>, delta: &str) {
+fn append_capped_command_output(output: &mut Option<std::sync::Arc<String>>, delta: &str) {
     if delta.is_empty() {
         return;
     }
-    let output = output.get_or_insert_with(String::new);
+    let output = std::sync::Arc::make_mut(output.get_or_insert_default());
     if let Some(start) = excess_output_bytes(delta) {
         output.clear();
         output.push_str(TRUNCATED_OUTPUT_PREFIX);

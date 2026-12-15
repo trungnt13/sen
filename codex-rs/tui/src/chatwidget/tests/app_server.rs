@@ -1656,7 +1656,7 @@ async fn live_app_server_command_execution_strips_shell_wrapper() {
                 command_actions: vec![AppServerCommandAction::Unknown {
                     command: script.to_string(),
                 }],
-                aggregated_output: Some("Hello, world!\n".to_string()),
+                aggregated_output: Some("Hello, world!\n".to_string().into()),
                 exit_code: Some(0),
                 duration_ms: Some(5),
             },

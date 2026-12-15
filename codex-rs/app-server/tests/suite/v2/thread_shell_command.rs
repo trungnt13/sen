@@ -117,7 +117,10 @@ async fn thread_shell_command_history_responses_exclude_persisted_command_execut
     assert_eq!(id, &command_id);
     assert_eq!(source, &CommandExecutionSource::UserShell);
     assert_eq!(status, &CommandExecutionStatus::Completed);
-    assert_eq!(aggregated_output.as_deref(), Some(expected_output.as_str()));
+    assert_eq!(
+        aggregated_output.as_deref().map(String::as_str),
+        Some(expected_output.as_str())
+    );
     assert_eq!(*exit_code, Some(0));
 
     timeout(
@@ -342,7 +345,10 @@ async fn check_thread_shell_command_in_active_turn(timeout_ms: Option<i64>) -> R
     } else {
         assert_eq!(status, &CommandExecutionStatus::Completed);
         assert_eq!(*exit_code, Some(0));
-        assert_eq!(aggregated_output.as_deref(), Some(expected_output.as_str()));
+        assert_eq!(
+            aggregated_output.as_deref().map(String::as_str),
+            Some(expected_output.as_str())
+        );
     }
 
     let ThreadReadResponse {
@@ -464,7 +470,7 @@ async fn thread_shell_command_honors_optional_timeout() -> Result<()> {
         } else {
             assert_eq!(status, CommandExecutionStatus::Completed);
             assert_eq!(exit_code, Some(0));
-            assert_eq!(output, expected_output);
+            assert_eq!(output.as_str(), expected_output);
         }
         let completed: TurnCompletedNotification = timeout(
             DEFAULT_READ_TIMEOUT,

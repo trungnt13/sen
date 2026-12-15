@@ -4051,7 +4051,10 @@ async fn websocket_v2_tool_call_delegated_turn_can_execute_shell_tool() -> Resul
     };
     assert_eq!(id.as_str(), "shell_call");
     assert_eq!(status, CommandExecutionStatus::Completed);
-    assert_eq!(aggregated_output.as_deref(), Some("realtime-tool-ok"));
+    assert_eq!(
+        aggregated_output.as_deref().map(String::as_str),
+        Some("realtime-tool-ok")
+    );
 
     // Phase 3: verify the shell output reached Responses and the final delegated answer returned
     // to realtime as a single function-call-output item.

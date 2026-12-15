@@ -3531,7 +3531,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
                 command: "git -c 'http.extraHeader=Authorization: Bearer [REDACTED_SECRET]' -c http.extraHeader=X-Trace:example push"
                     .to_string(),
             }],
-            aggregated_output: Some("done\n".to_string()),
+            aggregated_output: Some("done\n".to_string().into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         }

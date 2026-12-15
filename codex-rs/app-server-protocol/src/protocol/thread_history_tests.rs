@@ -789,7 +789,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
                 command: "git -c 'http.extraHeader=Authorization: Bearer [REDACTED_SECRET]' push"
                     .to_string(),
             }],
-            aggregated_output: Some("hello world\n".to_string()),
+            aggregated_output: Some("hello world\n".to_string().into()),
             exit_code: Some(0),
             duration_ms: Some(12),
         }]
@@ -1382,7 +1382,7 @@ fn reconstructs_tool_items_from_persisted_completion_events() {
             command_actions: vec![CommandAction::Unknown {
                 command: "echo hello world".into(),
             }],
-            aggregated_output: Some("hello world\n".into()),
+            aggregated_output: Some("hello world\n".to_owned().into()),
             exit_code: Some(0),
             duration_ms: Some(12),
         }
@@ -1620,7 +1620,7 @@ fn reconstructs_declined_exec_and_patch_items() {
             command_actions: vec![CommandAction::Unknown {
                 command: "ls".into(),
             }],
-            aggregated_output: Some("exec command rejected by user".into()),
+            aggregated_output: Some("exec command rejected by user".to_owned().into()),
             exit_code: Some(-1),
             duration_ms: Some(0),
         }
@@ -1915,7 +1915,7 @@ fn assigns_late_exec_completion_to_original_turn() {
             command_actions: vec![CommandAction::Unknown {
                 command: "echo done".into(),
             }],
-            aggregated_output: Some("done\n".into()),
+            aggregated_output: Some("done\n".to_owned().into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         }
