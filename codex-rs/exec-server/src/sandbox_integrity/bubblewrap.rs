@@ -91,7 +91,7 @@ pub(super) fn prepare_policy(
             }
             true
         });
-        let patterns = policy.get_unreadable_globs_with_cwd(cwd.as_path());
+        let patterns = policy.unreadable_globs_for_enforcement(cwd.as_path())?;
         if !patterns.is_empty() {
             let paths = codex_linux_sandbox::expand_unreadable_globs(
                 &patterns,

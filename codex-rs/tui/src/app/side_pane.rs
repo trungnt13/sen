@@ -14,7 +14,6 @@ use crate::custom_terminal::Frame;
 use crate::legacy_core::config::edit::ConfigEdit;
 use crate::legacy_core::config::edit::ConfigEditsBuilder;
 use crate::render::renderable::Renderable;
-use crate::tui::FrameRequester;
 use crate::tui::Tui;
 use crate::tui::TuiEvent;
 use codex_protocol::ThreadId;
@@ -30,7 +29,6 @@ use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
 use ratatui::widgets::StatefulWidgetRef;
-use std::time::Duration;
 
 pub(super) const GAP: u16 = 1;
 pub(super) const MIN_SPLIT_WIDTH: u16 = 100;
@@ -541,7 +539,6 @@ impl SidePaneLayout {
         companion: &mut SideCompanion,
         frame: &mut Frame<'_>,
         settings: &LocalSettings,
-        frames: &FrameRequester,
         watch_only: bool,
     ) {
         companion.flush_answer();
@@ -584,7 +581,6 @@ impl SidePaneLayout {
                 transcript.height -= height;
                 let status_area = Rect::new(area.x, transcript.bottom(), area.width, height);
                 row.render(status_area, frame.buffer);
-                frames.schedule_frame_in(Duration::from_secs(1));
             }
         }
         crate::markdown_render::preferences::with_visible_local_paths(|| {

@@ -1,5 +1,6 @@
 use clap::Parser;
 use std::ffi::CString;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::fs::File;
@@ -666,7 +667,7 @@ fn build_bwrap_argv(
         options,
     )?;
 
-    let mut argv = vec!["bwrap".to_string()];
+    let mut argv = vec![OsString::from("bwrap")];
     argv.extend(bwrap_args.args);
     Ok(crate::bwrap::BwrapArgs {
         args: argv,
@@ -679,7 +680,7 @@ fn exit_with_bwrap_build_error(err: codex_protocol::error::CodexErr) -> ! {
     std::process::exit(1);
 }
 
-fn apply_inner_command_argv0(argv: &mut Vec<String>) {
+fn apply_inner_command_argv0(argv: &mut Vec<OsString>) {
     apply_inner_command_argv0_for_launcher(
         argv,
         preferred_bwrap_supports_argv0(),
@@ -687,23 +688,23 @@ fn apply_inner_command_argv0(argv: &mut Vec<String>) {
     );
 }
 
-fn bwrap_command_separator(argv: &[String]) -> usize {
+fn bwrap_command_separator(argv: &[OsString]) -> usize {
     argv.iter()
         .position(|arg| arg == "--")
         .unwrap_or_else(|| panic!("bubblewrap argv is missing command separator '--'"))
 }
 
 fn apply_inner_command_argv0_for_launcher(
-    argv: &mut Vec<String>,
+    argv: &mut Vec<OsString>,
     supports_argv0: bool,
-    argv0_fallback_command: String,
+    argv0_fallback_command: OsString,
 ) {
     let command_separator_index = bwrap_command_separator(argv);
 
     if supports_argv0 {
         argv.splice(
             command_separator_index..command_separator_index,
-            ["--argv0".to_string(), CODEX_LINUX_SANDBOX_ARG0.to_string()],
+            ["--argv0".into(), CODEX_LINUX_SANDBOX_ARG0.into()],
         );
         return;
     }
@@ -715,9 +716,9 @@ fn apply_inner_command_argv0_for_launcher(
     *command = argv0_fallback_command;
 }
 
-fn current_process_argv0() -> String {
+fn current_process_argv0() -> OsString {
     match std::env::args_os().next() {
-        Some(argv0) => argv0.to_string_lossy().into_owned(),
+        Some(argv0) => argv0,
         None => panic!("failed to resolve current process argv[0]"),
     }
 }
@@ -776,7 +777,7 @@ fn track_launcher(launch: &mut crate::bwrap::BwrapArgs, options: BwrapOptions) {
     let command_index = bwrap_command_separator(&launch.args) + 1;
     launch.args.insert(
         command_index + 1,
-        format!("--launcher-statm-fd={}", statm.as_raw_fd()),
+        format!("--launcher-statm-fd={}", statm.as_raw_fd()).into(),
     );
     launch.preserved_files.push(statm.into());
 }

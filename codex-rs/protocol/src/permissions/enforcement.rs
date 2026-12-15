@@ -45,6 +45,8 @@ pub struct ResolvedFileSystemPermissions {
     pub include_platform_defaults: bool,
     pub readable_roots: Vec<AbsolutePathBuf>,
     pub writable_roots: Vec<WritableRoot>,
+    /// Effective explicit read rules outside the logical Linux writable bind roots.
+    pub unassigned_read_only_roots: Vec<AbsolutePathBuf>,
     pub unreadable_roots: Vec<AbsolutePathBuf>,
     pub unreadable_globs: Vec<String>,
     pub glob_scan_max_depth: Option<usize>,
@@ -85,8 +87,9 @@ impl FileSystemSandboxPolicy {
             include_platform_defaults: self.include_platform_defaults(),
             readable_roots: Vec::new(),
             writable_roots: Vec::new(),
+            unassigned_read_only_roots: Vec::new(),
             unreadable_roots: Vec::new(),
-            unreadable_globs: self.get_unreadable_globs_with_cwd(cwd),
+            unreadable_globs: self.unreadable_globs_for_enforcement(cwd)?,
             glob_scan_max_depth: self.glob_scan_max_depth,
         };
         if resolved.has_full_disk_read_access && resolved.has_full_disk_write_access {
@@ -103,12 +106,13 @@ impl FileSystemSandboxPolicy {
             .and_then(|context| self.prepare_local_matching(&context.as_context()).ok());
         if let Some(matching) = &matching {
             if !resolved.has_full_disk_read_access {
-                resolved.readable_roots = Self::readable_roots(&entries, matching);
+                resolved.readable_roots = Self::readable_roots(&entries, matching, projection);
             }
             if !resolved.has_full_disk_write_access
                 && entries.iter().any(|entry| entry.access.can_write())
             {
-                resolved.writable_roots = Self::writable_roots(cwd, &entries, matching, projection);
+                (resolved.writable_roots, resolved.unassigned_read_only_roots) =
+                    Self::writable_roots(cwd, &entries, matching, projection);
             }
         }
         // If the matcher couldn't be prepared, withhold grants but keep explicit denials.

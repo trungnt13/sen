@@ -18,6 +18,7 @@ use crate::BuildRouteAwareHttpClientError;
 use crate::ClientRouteClass;
 use crate::HttpClient;
 use crate::HttpClientFactory;
+use crate::HttpClientReuseKey;
 use crate::HttpClientTlsConfig;
 use crate::OutboundProxyRoute;
 use crate::chatgpt_cloudflare_cookies::ChatGptCookieStore;
@@ -44,6 +45,7 @@ pub struct HttpClientBuilder {
     chatgpt_cloudflare_cookie_store: bool,
     chatgpt_cookie_store: Option<Arc<ChatGptCookieStore>>,
     pub(crate) request_logging: RequestLogging,
+    reuse_key: Option<Arc<HttpClientReuseKey>>,
     pub(crate) tls: HttpClientTlsConfig,
     #[cfg(unix)]
     pub(crate) unix_socket: Option<std::path::PathBuf>,
@@ -111,6 +113,12 @@ impl HttpClientBuilder {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Pin a verified direct route even when a route-aware pool builds the client later.
+    pub fn with_reuse_key(mut self, key: Arc<HttpClientReuseKey>) -> Self {
+        self.reuse_key = Some(key);
+        self
     }
 
     /// Applies every configured value unless the request sets that header explicitly.
@@ -320,6 +328,9 @@ impl HttpClientBuilder {
         let inner = match build_with_custom_ca(self.clone().reqwest_builder(proxy_routing)) {
             Ok(inner) => inner,
             Err(error) => {
+                if let Some(key) = &self.reuse_key {
+                    let _ = key.fallback.set(());
+                }
                 tracing::event!(
                     target: "codex_otel.log_only",
                     tracing::Level::WARN,
@@ -362,6 +373,13 @@ impl HttpClientBuilder {
     fn base_reqwest_builder(self) -> reqwest::ClientBuilder {
         ensure_rustls_crypto_provider();
         let mut builder = reqwest::Client::builder();
+        if self
+            .reuse_key
+            .as_ref()
+            .is_some_and(|key| key.proxy == ProxyRouting::Direct)
+        {
+            builder = builder.no_proxy();
+        }
         #[cfg(unix)]
         if let Some(path) = self.unix_socket {
             builder = builder.unix_socket(path);
@@ -423,6 +441,7 @@ impl Default for HttpClientBuilder {
             chatgpt_cloudflare_cookie_store: false,
             chatgpt_cookie_store: None,
             request_logging: RequestLogging::Enabled,
+            reuse_key: None,
             tls: HttpClientTlsConfig::default(),
             #[cfg(unix)]
             unix_socket: None,
@@ -432,7 +451,7 @@ impl Default for HttpClientBuilder {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProxyRouting {
     TransportDefault,
     Direct,

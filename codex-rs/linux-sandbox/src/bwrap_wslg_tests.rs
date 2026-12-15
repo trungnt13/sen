@@ -74,7 +74,7 @@ fn wslg_mask_follows_filesystem_grants_and_denials(root_access: FileSystemAccess
                     .expect("filesystem grant");
                 let denial = args
                     .iter()
-                    .rposition(|arg| arg == &path_to_string(denied.as_path()))
+                    .rposition(|arg| arg == denied.as_os_str())
                     .expect("denied file mask");
                 assert!(last_grant < mask && denial < mask);
                 assert!(args.windows(2).any(|args| {

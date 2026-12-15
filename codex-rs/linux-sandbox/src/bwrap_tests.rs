@@ -115,7 +115,7 @@ fn full_disk_write_full_network_returns_unwrapped_command() {
     )
     .expect("create bwrap args");
 
-    assert_eq!(args.args, command);
+    assert_eq!(args.args.as_slice(), [command[0].as_str()]);
 }
 
 #[test]
@@ -135,28 +135,28 @@ fn full_disk_write_proxy_only_keeps_full_filesystem_but_unshares_network() {
     .expect("create bwrap args");
 
     assert_eq!(
-        args.args,
-        vec![
-            "--new-session".to_string(),
-            "--die-with-parent".to_string(),
-            "--bind".to_string(),
-            "/".to_string(),
-            "/".to_string(),
-            "--dev".to_string(),
-            "/dev".to_string(),
-            "--bind-try".to_string(),
-            "/dev/shm".to_string(),
-            "/dev/shm".to_string(),
-            "--unshare-user".to_string(),
-            "--unshare-ipc".to_string(),
-            "--unshare-pid".to_string(),
-            "--unshare-net".to_string(),
-            "--proc".to_string(),
-            "/proc".to_string(),
-            "--cap-drop".to_string(),
-            "ALL".to_string(),
-            "--".to_string(),
-            "/bin/true".to_string(),
+        args.args.as_slice(),
+        [
+            "--new-session",
+            "--die-with-parent",
+            "--bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--bind-try",
+            "/dev/shm",
+            "/dev/shm",
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-pid",
+            "--unshare-net",
+            "--proc",
+            "/proc",
+            "--cap-drop",
+            "ALL",
+            "--",
+            "/bin/true",
         ]
     );
 }
@@ -202,7 +202,8 @@ fn full_disk_write_with_unreadable_glob_still_wraps_and_masks_match() {
     .expect("create bwrap args");
 
     assert_ne!(
-        args.args, command,
+        args.args.as_slice(),
+        [command[0].as_str()],
         "full-write policy with unreadable globs must still use bwrap"
     );
     assert_file_masked(&args.args, &root_env);
@@ -718,7 +719,7 @@ fn ignores_missing_writable_roots() {
         "existing writable root should be rebound writable",
     );
     assert!(
-        !args.args.iter().any(|arg| arg == &missing_root),
+        !args.args.iter().any(|arg| arg == missing_root.as_str()),
         "missing writable root should be skipped",
     );
 }
@@ -966,10 +967,7 @@ fn restricted_read_only_with_platform_defaults_includes_usr_when_present() {
     let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
         .expect("filesystem args");
 
-    assert!(
-        args.args
-            .starts_with(&["--tmpfs".to_string(), "/".to_string()])
-    );
+    assert!(args.args.starts_with(&["--tmpfs".into(), "/".into()]));
 
     if Path::new("/usr").exists() {
         assert!(
@@ -1395,7 +1393,7 @@ fn split_policy_masks_root_read_file_carveouts() {
             window[0] == "--perms"
                 && window[1] == "000"
                 && window[2] == "--ro-bind-data"
-                && window[4] == path_to_string(blocked_file)
+                && window[4] == blocked_file.as_os_str()
         }));
     }
 }
@@ -1405,7 +1403,13 @@ fn assert_bind_data_uses_distinct_preserved_fds(args: &BwrapArgs) {
         .args
         .windows(3)
         .filter(|window| window[0] == "--ro-bind-data")
-        .map(|window| window[1].parse::<i32>().expect("bind-data fd"))
+        .map(|window| {
+            window[1]
+                .to_str()
+                .expect("UTF-8 bind-data fd")
+                .parse::<i32>()
+                .expect("bind-data fd")
+        })
         .collect::<Vec<_>>();
     let distinct_fds = mount_fds.iter().copied().collect::<HashSet<_>>();
     assert_eq!(mount_fds.len(), distinct_fds.len());
@@ -1447,10 +1451,7 @@ fn unreadable_globs_expand_existing_matches_with_configured_depth() {
     assert_file_masked(&args.args, &root_env);
     assert_file_masked(&args.args, &nested_env);
     assert!(
-        !args
-            .args
-            .iter()
-            .any(|arg| arg == &path_to_string(&too_deep_env)),
+        !args.args.iter().any(|arg| arg == too_deep_env.as_os_str()),
         "max depth should keep deeper matches out of bwrap args: {:#?}",
         args.args
     );
@@ -1619,50 +1620,53 @@ fn root_prefix_unreadable_globs_fail_closed_on_linux() {
 /// Assert that `path` is masked due to a bwrap arg sequence like:
 ///
 /// `bwrap ... --perms 000 --ro-bind-data FD PATH`
-fn assert_file_masked(args: &[String], path: &Path) {
-    let path = path_to_string(path);
+fn assert_file_masked(args: &[OsString], path: &Path) {
     assert!(
         args.windows(5).any(|window| {
             window[0] == "--perms"
                 && window[1] == "000"
                 && window[2] == "--ro-bind-data"
-                && window[4] == path
+                && window[4] == path.as_os_str()
         }),
-        "expected file mask for {path}: {args:#?}"
+        "expected file mask for {}: {args:#?}",
+        path.display()
     );
 }
 
 /// Assert that `path` is backed by an fd-supplied empty file without
 /// changing the next mount operation's permissions.
-fn assert_empty_file_bound_without_perms(args: &[String], path: &Path) {
-    let path = path_to_string(path);
+fn assert_empty_file_bound_without_perms(args: &[OsString], path: &Path) {
     assert!(
         args.windows(3)
-            .any(|window| { window[0] == "--ro-bind-data" && window[2] == path }),
-        "expected empty file bind for {path}: {args:#?}"
+            .any(|window| { window[0] == "--ro-bind-data" && window[2] == path.as_os_str() }),
+        "expected empty file bind for {}: {args:#?}",
+        path.display()
     );
     assert!(
         !args.windows(5).any(|window| {
             window[0] == "--perms"
                 && window[1] == "000"
                 && window[2] == "--ro-bind-data"
-                && window[4] == path
+                && window[4] == path.as_os_str()
         }),
-        "missing path bind should not set explicit file perms for {path}: {args:#?}"
+        "missing path bind should not set explicit file perms for {}: {args:#?}",
+        path.display()
     );
 }
 
-fn assert_empty_directory_mounted_read_only(args: &[String], path: &Path) {
-    let path = path_to_string(path);
+fn assert_empty_directory_mounted_read_only(args: &[OsString], path: &Path) {
     assert!(
         args.windows(4)
-            .any(|window| window == ["--perms", "555", "--tmpfs", path.as_str()]),
-        "expected empty directory mount for {path}: {args:#?}"
+            .any(|window| window[0..3] == ["--perms", "555", "--tmpfs"]
+                && window[3] == path.as_os_str()),
+        "expected empty directory mount for {}: {args:#?}",
+        path.display()
     );
     assert!(
         args.windows(2)
-            .any(|window| window == ["--remount-ro", path.as_str()]),
-        "expected read-only remount for {path}: {args:#?}"
+            .any(|window| window[0] == "--remount-ro" && window[1] == path.as_os_str()),
+        "expected read-only remount for {}: {args:#?}",
+        path.display()
     );
 }
 

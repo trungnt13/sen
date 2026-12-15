@@ -1747,6 +1747,11 @@ async fn prepare_realtime_start(
     sess: &Arc<Session>,
     params: ConversationStartParams,
 ) -> CodexResult<PreparedRealtimeConversationStart> {
+    if sess.isolation == codex_extension_api::SessionIsolation::Explicit {
+        return Err(CodexErr::InvalidRequest(
+            "Realtime startup can inherit workspace context and is unavailable with explicit isolation.".into(),
+        ));
+    }
     sess.services
         .model_client
         .validate_required_cyber_access_program(/*programs*/ None)?;
@@ -1768,6 +1773,22 @@ async fn prepare_realtime_start(
         .auth_manager()
         .unwrap_or_else(|| Arc::clone(&sess.services.auth_manager));
     let config = sess.get_config().await;
+    let transport = params
+        .transport
+        .clone()
+        .unwrap_or(ConversationStartTransport::Websocket);
+    let realtime_sideband_base_url = match &transport {
+        ConversationStartTransport::ExistingCall {
+            sideband_base_url, ..
+        } => sideband_base_url
+            .clone()
+            .or_else(|| config.experimental_realtime_ws_base_url.clone()),
+        ConversationStartTransport::Websocket | ConversationStartTransport::Webrtc { .. } => {
+            config.experimental_realtime_ws_base_url.clone()
+        }
+    };
+    // Sideband authentication and the HTTP client's account binding must use
+    // the same credential source, even when inference uses a different provider.
     let auth_context = codex_model_provider::ProviderAuthContext {
         credentials: Arc::clone(&auth_manager),
         runtime_auth: if config.features.enabled(Feature::RuntimeAgentInstances) {
@@ -1797,21 +1818,7 @@ async fn prepare_realtime_start(
         Some((auth, _)) => (Some(auth), config.http_client_factory()),
         None => (None, config.http_client_factory()),
     };
-    let transport = params
-        .transport
-        .clone()
-        .unwrap_or(ConversationStartTransport::Websocket);
     let mut api_provider = provider.to_api_provider(Some(AuthMode::ApiKey))?;
-    let realtime_sideband_base_url = match &transport {
-        ConversationStartTransport::ExistingCall {
-            sideband_base_url, ..
-        } => sideband_base_url
-            .clone()
-            .or_else(|| config.experimental_realtime_ws_base_url.clone()),
-        ConversationStartTransport::Websocket | ConversationStartTransport::Webrtc { .. } => {
-            config.experimental_realtime_ws_base_url.clone()
-        }
-    };
     if let Some(realtime_ws_base_url) = &realtime_sideband_base_url {
         api_provider.base_url = realtime_ws_base_url.clone();
     }
@@ -1828,6 +1835,7 @@ async fn prepare_realtime_start(
         ConversationStartTransport::Webrtc { .. }
         | ConversationStartTransport::ExistingCall { .. } => RealtimeWsVersion::V1,
     });
+    let should_include_local_history = false;
     match &transport {
         ConversationStartTransport::Webrtc { .. } => {
             validate_avas_webrtc_start(version, config.realtime.session_type)?;
@@ -1840,7 +1848,7 @@ async fn prepare_realtime_start(
             }
             if params.include_startup_context
                 || params.prompt.is_some()
-                || !params.initial_items.is_empty()
+                || (!params.initial_items.is_empty() && !should_include_local_history)
                 || params.model.is_some()
                 || params.delegation_ack_filler.is_some()
             {

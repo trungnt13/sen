@@ -3442,6 +3442,7 @@ mod tests {
                 system1_revision: 0,
                 system1_error: None,
                 system1_failure_episode: 0,
+                isolated_dynamic_tools: false,
                 disabled_plugin_ids: Vec::new(),
                 thread: v2::Thread {
                     originator: None,

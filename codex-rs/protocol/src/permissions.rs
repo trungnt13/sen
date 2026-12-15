@@ -1520,12 +1520,17 @@ impl FileSystemSandboxPolicy {
             return Vec::new();
         };
 
-        Self::readable_roots(&self.resolved_entries_with_cwd(cwd), &matching)
+        Self::readable_roots(
+            &self.resolved_entries_with_cwd(cwd),
+            &matching,
+            FileSystemPolicyProjection::Native,
+        )
     }
 
     fn readable_roots(
         entries: &[ResolvedFileSystemEntry],
         matching: &LocalFileSystemPolicyMatcher<'_>,
+        projection: FileSystemPolicyProjection,
     ) -> Vec<AbsolutePathBuf> {
         dedup_absolute_paths(
             entries
@@ -1538,7 +1543,7 @@ impl FileSystemSandboxPolicy {
                 })
                 .map(|entry| entry.path.clone())
                 .collect(),
-            /*normalize_effective_paths*/ true,
+            projection != FileSystemPolicyProjection::PreserveMutableRoots,
         )
     }
 
@@ -1666,7 +1671,7 @@ impl FileSystemSandboxPolicy {
         let Ok(matching) = self.prepare_local_matching(&local_context.as_context()) else {
             return Vec::new();
         };
-        Self::writable_roots(cwd, &resolved_entries, &matching, projection)
+        Self::writable_roots(cwd, &resolved_entries, &matching, projection).0
     }
 
     fn writable_roots(
@@ -1674,7 +1679,7 @@ impl FileSystemSandboxPolicy {
         resolved_entries: &[ResolvedFileSystemEntry],
         matching: &LocalFileSystemPolicyMatcher<'_>,
         projection: FileSystemPolicyProjection,
-    ) -> Vec<WritableRoot> {
+    ) -> (Vec<WritableRoot>, Vec<AbsolutePathBuf>) {
         // Resolve precedence and filesystem aliases once per entry, rather than repeating
         // that work for every writable root while collecting its read-only carveouts.
         let effective_entries: Vec<&ResolvedFileSystemEntry> = resolved_entries
@@ -1685,7 +1690,7 @@ impl FileSystemSandboxPolicy {
             .iter()
             .any(|entry| entry.access.can_write())
         {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         // Include resolved gitdirs in the entries used to carve out broader grants.
         // Seatbelt grants are independent, and later bubblewrap binds cover earlier mounts.
@@ -1717,6 +1722,7 @@ impl FileSystemSandboxPolicy {
         } else {
             Vec::new()
         };
+        let configured_entry_count = effective_entries.len();
         let prepared_entries: Vec<PreparedFileSystemEntry<'_>> = effective_entries
             .into_iter()
             .map(|entry| PreparedFileSystemEntry {
@@ -1866,7 +1872,24 @@ impl FileSystemSandboxPolicy {
                 root.protected_metadata_names.clear();
             }
         }
-        roots
+        let unassigned_reads = if projection == FileSystemPolicyProjection::LinuxMounts {
+            prepared_entries[..configured_entry_count]
+                .iter()
+                .filter(|read| read.entry.access == FileSystemAccessMode::Read)
+                .filter(|read| {
+                    !writable_entries.iter().any(|grant| {
+                        grant.effective_path.exists()
+                            && (read.entry.path.starts_with(&grant.entry.path)
+                                || read.entry.path.starts_with(&grant.effective_path)
+                                || read.effective_path.starts_with(&grant.effective_path))
+                    })
+                })
+                .map(|read| read.entry.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (roots, unassigned_reads)
     }
 
     /// Returns explicit unreadable roots resolved against the provided cwd.
@@ -1927,6 +1950,9 @@ impl FileSystemSandboxPolicy {
             .filter(|entry| root.as_ref() != Some(&entry.path))
             .map(|entry| entry.path.clone())
             .collect();
+        if projection == FileSystemPolicyProjection::PreserveMutableRoots {
+            return dedup_absolute_paths(denied, /*normalize_effective_paths*/ false);
+        }
         if projection != FileSystemPolicyProjection::LinuxMounts {
             return dedup_absolute_paths(denied, /*normalize_effective_paths*/ true);
         }
@@ -1941,27 +1967,48 @@ impl FileSystemSandboxPolicy {
         roots
     }
 
-    /// Returns unreadable glob patterns resolved against the provided cwd.
+    /// Returns unreadable glob patterns resolved against the provided cwd for display.
     pub fn get_unreadable_globs_with_cwd(&self, cwd: &Path) -> Vec<String> {
-        if !matches!(self.kind, FileSystemSandboxKind::Restricted) {
-            return Vec::new();
-        }
+        sorted_unique(
+            self.unreadable_glob_paths(cwd)
+                .map(|pattern| pattern.to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
 
-        let mut patterns = self
-            .entries
+    /// Resolve deny glob strings for a sandbox that cannot express a non-UTF-8 prefix.
+    pub fn unreadable_globs_for_enforcement(&self, cwd: &Path) -> io::Result<Vec<String>> {
+        let patterns = self
+            .unreadable_glob_paths(cwd)
+            .map(|pattern| {
+                pattern
+                    .into_path_buf()
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "deny-read glob path must be valid UTF-8",
+                        )
+                    })
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(sorted_unique(patterns))
+    }
+
+    fn unreadable_glob_paths(&self, cwd: &Path) -> impl Iterator<Item = AbsolutePathBuf> {
+        self.entries
             .iter()
-            .filter(|entry| entry.access == FileSystemAccessMode::Deny)
-            .filter_map(|entry| match &entry.path {
+            .filter(|entry| {
+                self.kind == FileSystemSandboxKind::Restricted
+                    && entry.access == FileSystemAccessMode::Deny
+            })
+            .filter_map(move |entry| match &entry.path {
                 FileSystemPath::GlobPattern { pattern } => {
                     Some(AbsolutePathBuf::resolve_path_against_base(pattern, cwd))
                 }
                 FileSystemPath::Path { .. } | FileSystemPath::Special { .. } => None,
             })
-            .map(|pattern| pattern.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        patterns.sort();
-        patterns.dedup();
-        patterns
     }
 
     /// Replace deny globs with a backend's concrete snapshot, preserving other entries.
@@ -2451,6 +2498,12 @@ fn dedup_absolute_paths(
         }
     }
     deduped
+}
+
+fn sorted_unique(mut values: Vec<String>) -> Vec<String> {
+    values.sort();
+    values.dedup();
+    values
 }
 
 fn sorted_absolute_paths(mut paths: Vec<AbsolutePathBuf>) -> Vec<AbsolutePathBuf> {

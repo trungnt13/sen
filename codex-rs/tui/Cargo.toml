@@ -152,6 +152,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31.3", features = ["socket"] }
+# Keep the same executor features as the credential store, which also uses zbus.
+zbus = "4.4.0"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4.3"

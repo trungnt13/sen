@@ -49,6 +49,7 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
             invocation.session.request_new_context_window().await;
 
             let message = match invocation
+                .step_context
                 .turn
                 .context_window_action(&invocation.step_context.settings.model_info)
             {

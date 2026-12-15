@@ -342,7 +342,7 @@ impl App {
             self.commit_animation = None;
             self.clear_recap_request(crate::app_event::RecapTrigger::Manual);
             let backend_id = self.thread_views.selected_backend_id();
-            self.backend_registry.disconnect(backend_id);
+            self.disconnect_backend(backend_id);
             self.cancel_agents_overview_refresh(backend_id);
             self.reset_agents_overview_discovery(backend_id);
             let registry = &self.backend_registry;

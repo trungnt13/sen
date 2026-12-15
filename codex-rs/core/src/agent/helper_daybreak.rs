@@ -5,6 +5,7 @@ pub(crate) mod turn;
 
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
+use codex_features::Feature;
 use codex_login::AuthOwner;
 use codex_protocol::openai_models::SavedDaybreakChoice;
 use codex_thread_store::PendingDaybreakPreference;
@@ -29,9 +30,10 @@ pub(crate) struct SavedIntent {
 
 pub(crate) fn eligible_owner(session: &Session) -> Option<AuthOwner> {
     let manager = &session.services.auth_manager;
-    let credential = manager
-        .auth_cached()
-        .filter(codex_login::CodexAuth::is_chatgpt_auth)?;
+    let credential = manager.auth_cached().filter(|auth| {
+        auth.is_chatgpt_auth()
+            || (auth.is_api_key_auth() && session.enabled(Feature::ApiKeyCyberAccessPrograms))
+    })?;
     manager.auth_owner_for(&credential)
 }
 

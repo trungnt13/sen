@@ -1022,6 +1022,7 @@ pub(super) fn begin_exec_with_source(
     let item = AppServerThreadItemPayload::CommandExecution {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: call_id.to_string(),
         command: codex_shell_command::parse_command::shlex_join(&command),
         cwd: chat.config.cwd.clone().into(),
@@ -1049,6 +1050,7 @@ pub(super) fn begin_unified_exec_startup(
     let item = AppServerThreadItemPayload::CommandExecution {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: call_id.to_string(),
         command: codex_shell_command::parse_command::shlex_join(&command),
         cwd: chat.config.cwd.clone().into(),
@@ -1280,6 +1282,7 @@ pub(super) fn end_exec(
         process_id,
         plugin_id,
         script_path,
+        executor_environment_id,
         source,
         command_actions,
         ..
@@ -1292,6 +1295,7 @@ pub(super) fn end_exec(
         AppServerThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id,
             id,
             command,
             cwd,

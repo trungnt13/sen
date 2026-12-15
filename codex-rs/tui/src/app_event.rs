@@ -646,6 +646,7 @@ pub(crate) enum AppEvent {
         parent: ThreadId,
         tab: uuid::Uuid,
         request: uuid::Uuid,
+        local_file: Option<crate::sidebar_file::LocalFile>,
         result: color_eyre::Result<crate::sidebar_image::DocumentContent>,
     },
     SidebarFilesLoaded {

@@ -244,7 +244,7 @@ impl ExecCommandHandler {
         match result {
             Ok(response) => {
                 if response.is_quiet_wait() {
-                    invocation
+                    step_context
                         .turn
                         .record_system1_quiet_wait(&invocation.source);
                 }

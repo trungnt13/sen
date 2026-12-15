@@ -222,6 +222,7 @@ impl McpHandler {
             McpToolContext::from_prepared_call(
                 call,
                 invocation
+                    .step_context
                     .turn
                     .config
                     .mcp_servers
@@ -601,7 +602,6 @@ mod tests {
         let invocation = ToolInvocation {
             session: session.into(),
             step_context: StepContext::for_test(Arc::clone(&turn)),
-            turn,
             cancellation_token: tokio_util::sync::CancellationToken::new(),
             tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
             call_id: "call-mcp-post".into(),

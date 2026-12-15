@@ -195,6 +195,7 @@ pub(crate) enum PreparedResumeAction {
 impl PreparedResumeAction {
     pub(crate) fn apply(self, tui: &mut Tui, screen_size: Size) -> Result<()> {
         tui.terminal.invalidate_cursor_state();
+        let restore_modifier_reporting = tui.shortcut_guide_reports_modifier_keys;
         match self {
             PreparedResumeAction::RealignViewport(area) => {
                 // A deferred clear resets the origin itself. Realigning to an empty
@@ -204,6 +205,8 @@ impl PreparedResumeAction {
                 }
             }
             PreparedResumeAction::RestoreAltScreen => {
+                // The app may have enabled reporting on the main screen before this draw.
+                tui.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
                 let capture_mouse = tui.mouse_capture.captures_mouse(tui.owned_screen);
                 let terminal = &mut tui.terminal;
                 super::ALTERNATE_SCREEN.enter(terminal.backend_mut(), capture_mouse)?;
@@ -214,6 +217,9 @@ impl PreparedResumeAction {
                 terminal.clear()?;
             }
         }
+        // The resumed screen has a new keyboard stack entry with only the base flags.
+        tui.shortcut_guide_reports_modifier_keys = false;
+        tui.set_shortcut_guide_keyboard_mode(restore_modifier_reporting);
         Ok(())
     }
 }

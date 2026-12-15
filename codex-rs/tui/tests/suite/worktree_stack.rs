@@ -152,7 +152,7 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
     // Repeat through the real event loop, whose dev-build frames share the production stack.
     for attempt in 1..=3 {
         submit(&mut terminal, "/side")?;
-        terminal.wait_for_screen("Side from main thread")?;
+        terminal.wait_for_screen("Side from main")?;
         terminal.wait_for_composer_label("Side")?;
         terminal.ensure_running()?;
         // Kitty encoding preserves Ctrl+/ without the legacy Ctrl+_ ambiguity.
@@ -162,7 +162,7 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
         terminal.wait_for_screen("Ask SEN to do anything")?;
         terminal.ensure_running()?;
         terminal.write_input(b"\x1b[47;5u")?;
-        terminal.wait_for_screen("Side from main thread")?;
+        terminal.wait_for_screen("Side from main")?;
         terminal.wait_for_composer_label("Side")?;
         terminal.ensure_running()?;
         terminal.write_input(b"\x03")?;

@@ -65,7 +65,7 @@ fn inserts_bwrap_argv0_before_command_separator() {
     apply_inner_command_argv0_for_launcher(
         &mut argv,
         /*supports_argv0*/ true,
-        "/tmp/codex-arg0-session/codex-linux-sandbox".to_string(),
+        "/tmp/codex-arg0-session/codex-linux-sandbox".into(),
     );
     let separator = argv.iter().position(|arg| arg == "--").unwrap();
     assert_eq!(
@@ -93,7 +93,7 @@ fn rewrites_inner_command_path_when_bwrap_lacks_argv0() {
     apply_inner_command_argv0_for_launcher(
         &mut argv,
         /*supports_argv0*/ false,
-        "/tmp/codex-arg0-session/codex-linux-sandbox".to_string(),
+        "/tmp/codex-arg0-session/codex-linux-sandbox".into(),
     );
 
     assert!(!argv.iter().any(|arg| arg == "--argv0"));
@@ -109,36 +109,36 @@ fn rewrites_bwrap_helper_command_not_nested_user_command_when_current_exe_appear
         .expect("current exe")
         .to_string_lossy()
         .into_owned();
-    let mut argv = vec![
-        "bwrap".to_string(),
-        "--".to_string(),
-        "/tmp/helper-symlink".to_string(),
-        "--sandbox-policy-cwd".to_string(),
-        "/tmp/cwd".to_string(),
-        "--".to_string(),
-        nested_current_exe.clone(),
-        "--codex-run-as-apply-patch".to_string(),
-        "patch".to_string(),
+    let mut argv: Vec<OsString> = vec![
+        "bwrap".into(),
+        "--".into(),
+        "/tmp/helper-symlink".into(),
+        "--sandbox-policy-cwd".into(),
+        "/tmp/cwd".into(),
+        "--".into(),
+        nested_current_exe.clone().into(),
+        "--codex-run-as-apply-patch".into(),
+        "patch".into(),
     ];
 
     apply_inner_command_argv0_for_launcher(
         &mut argv,
         /*supports_argv0*/ false,
-        "/tmp/argv0-fallback-helper".to_string(),
+        "/tmp/argv0-fallback-helper".into(),
     );
 
     assert_eq!(
-        argv,
-        vec![
-            "bwrap".to_string(),
-            "--".to_string(),
-            "/tmp/argv0-fallback-helper".to_string(),
-            "--sandbox-policy-cwd".to_string(),
-            "/tmp/cwd".to_string(),
-            "--".to_string(),
-            nested_current_exe,
-            "--codex-run-as-apply-patch".to_string(),
-            "patch".to_string(),
+        argv.as_slice(),
+        [
+            "bwrap",
+            "--",
+            "/tmp/argv0-fallback-helper",
+            "--sandbox-policy-cwd",
+            "/tmp/cwd",
+            "--",
+            nested_current_exe.as_str(),
+            "--codex-run-as-apply-patch",
+            "patch",
         ]
     );
 }
@@ -159,7 +159,7 @@ fn inserts_unshare_net_when_network_isolation_requested() {
     )
     .expect("build bwrap argv")
     .args;
-    assert!(argv.contains(&"--unshare-net".to_string()));
+    assert!(argv.iter().any(|arg| arg == "--unshare-net"));
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn inserts_unshare_net_when_proxy_only_network_mode_requested() {
     )
     .expect("build bwrap argv")
     .args;
-    assert!(argv.contains(&"--unshare-net".to_string()));
+    assert!(argv.iter().any(|arg| arg == "--unshare-net"));
 }
 
 #[test]

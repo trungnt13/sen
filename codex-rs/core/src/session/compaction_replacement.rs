@@ -6,11 +6,14 @@ use super::turn_context::TurnContext;
 use crate::compact;
 use crate::compact::CompactedHistoryMetadata;
 use crate::compact::CompactionWindow;
+use crate::context::ContextualUserFragment;
+use crate::context::DeveloperInstructions;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::state::AutoCompactWindowIds;
 use crate::state::SessionState;
 use codex_history::ResponseItemEnvelope;
 use codex_login::AuthOwner;
+use codex_prompts::ResolvedModelMessages;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
@@ -58,7 +61,6 @@ impl<'a> PrefixCompactionInstallation<'a> {
         let current = state.history.annotated_items();
         let suffix = &current[self.prefix.len..];
         let initial_context = self.initial_context;
-        // The unchanged suffix already contains updates through this baseline.
         let previous = state.history.world_state_baseline();
         // A retained suffix may use short paths assigned by the old prefix. If the
         // rebuilt prefix changed their meaning we cannot safely splice the two.
@@ -88,7 +90,8 @@ impl<'a> PrefixCompactionInstallation<'a> {
                 .map(ResponseItemEnvelope::new),
         );
         // A warning appended while compaction was running describes the old window.
-        items.extend(suffix.iter().filter(|envelope| {
+        let mut retained = suffix.iter().filter(|envelope| {
+            if matches!(envelope.item.as_ref(), ResponseItem::Reasoning { .. }) {return false;}
             let ResponseItem::Message {
                 internal_chat_message_metadata_passthrough: Some(metadata),
                 ..
@@ -99,7 +102,22 @@ impl<'a> PrefixCompactionInstallation<'a> {
                 metadata.content_item_kinds.as_deref(),
                 Some([kind]) if matches!(kind.0.as_str(), "token_budget.reminder" | "compaction.auto_fallback_prompt" | "compaction.new_context_completed")
             )
-        }).cloned());
+        }).peekable();
+        // Frame only the newer conversation, leaving rebuilt context outside the pair.
+        let framing = ResolvedModelMessages::from_model(self.model_info)
+            .async_compaction_framing()
+            .filter(|_| retained.peek().is_some());
+        let instruction = |text: &str| {
+            let item = ContextualUserFragment::into(DeveloperInstructions::new(text));
+            ResponseItemEnvelope::new(item)
+        };
+        if let Some((before, _)) = framing {
+            items.push(instruction(before));
+        }
+        items.extend(retained.cloned());
+        if let Some((_, after)) = framing {
+            items.push(instruction(after));
+        }
         // Volatile sections must refresh in the new window even if their
         // previous messages and comparison state survived in the suffix.
         for section_id in self.reset_world_state_sections {

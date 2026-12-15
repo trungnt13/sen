@@ -100,7 +100,7 @@ pub(crate) struct Session {
     /// The set of enabled features should be invariant for the lifetime of the
     /// session.
     pub(super) features: ManagedFeatures,
-    pub(super) isolation: codex_extension_api::SessionIsolation,
+    pub(crate) isolation: codex_extension_api::SessionIsolation,
     pub(crate) tool_policy: Arc<codex_extension_api::ToolPolicy>,
     pub(crate) windows_sandbox_proxy_settings_mode:
         codex_sandboxing::WindowsSandboxProxySettingsMode,
@@ -683,9 +683,11 @@ async fn warm_plugins_and_skills_for_session_init(
     turn_environments: &TurnEnvironmentSnapshot,
     extensions: &codex_extension_api::ExtensionRegistry<Config>,
     session_source: &SessionSource,
+    isolation: codex_extension_api::SessionIsolation,
 ) -> Vec<SkillError> {
-    // Guardian does not consume skills, including the legacy empty-registry catalog.
-    if crate::guardian::is_basic_session_source(session_source) {
+    if isolation == codex_extension_api::SessionIsolation::Explicit
+        || crate::guardian::is_basic_session_source(session_source)
+    {
         return Vec::new();
     }
     let plugins_input = config.plugins_config_input();
@@ -1059,7 +1061,7 @@ impl Session {
             .map(|policy| *policy)
             .unwrap_or_default();
         if !session_configuration.session_source.is_non_root_agent()
-            && isolation != codex_extension_api::SessionIsolation::Isolated
+            && isolation == codex_extension_api::SessionIsolation::Inherit
         {
             instructions.thread_provider = agent_control
                 .runtime()
@@ -1423,7 +1425,9 @@ impl Session {
         let mcp_disabled_plugin_ids = session_configuration.disabled_plugin_ids.clone();
         let auth_and_mcp_fut = async move {
             let auth = mcp_auth.await;
-            if config_for_mcp.features.plugin_recommendations_enabled() {
+            if isolation != codex_extension_api::SessionIsolation::Explicit
+                && config_for_mcp.features.plugin_recommendations_enabled()
+            {
                 let plugins_config = config_for_mcp.plugins_config_input();
                 let auth_for_prewarm = auth.clone();
                 // Fetch the catalog while MCP and plugin/skill initialization continue.
@@ -1752,6 +1756,7 @@ impl Session {
                 &resolved_environments,
                 extensions.as_ref(),
                 &session_configuration.session_source,
+                isolation,
             ))
             .instrument(info_span!(
                 "session_init.plugin_skill_warmup",
@@ -1883,6 +1888,7 @@ impl Session {
             ));
             let hooks_config = build_hooks_config(
                 &config,
+                isolation,
                 plugins_manager.as_ref(),
                 &session_configuration.disabled_plugin_ids,
             )

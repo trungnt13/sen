@@ -153,6 +153,7 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::SandboxEnforcement;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::ModelMessages;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
@@ -1105,7 +1106,7 @@ impl Session {
         let environment_selections =
             TurnEnvironmentSelection::select_all(environment_requests, &selected_capability_roots);
         // Enforce snapshot-only instructions for both managed and inline isolated sessions.
-        let instructions = if isolation == codex_extension_api::SessionIsolation::Isolated {
+        let instructions = if isolation != codex_extension_api::SessionIsolation::Inherit {
             SessionInstructions {
                 user: instructions.user,
                 thread: instructions.thread,
@@ -1115,7 +1116,7 @@ impl Session {
         } else {
             instructions
         };
-        let exec_policy = if isolation == codex_extension_api::SessionIsolation::Isolated {
+        let exec_policy = if isolation != codex_extension_api::SessionIsolation::Inherit {
             let source_requirements = config
                 .config_layer_stack
                 .requirements()
@@ -1252,13 +1253,40 @@ impl Session {
             Arc::clone(&auth_manager),
             &installation_id,
         );
-        let (model, _) = Self::resolve_startup_model(
+        let (model, model_info) = Self::resolve_startup_model(
             models_manager.as_ref(),
             &config,
             &session_source,
             allow_provider_model_fallback,
         )
         .await?;
+        // A side fork can inherit Persistent from either the parent or the server config.
+        // Leave the effort unset so the resolved model supplies its default, if any.
+        if matches!(&conversation_history, InitialHistory::Forked(_))
+            && thread_source.as_ref().map(ThreadSource::as_str)
+                == Some(ThreadSource::TUI_SIDE_CHAT_SOURCE)
+            && matches!(
+                config.model_reasoning_effort,
+                None | Some(ReasoningEffortConfig::Persistent)
+            )
+        {
+            let config = Arc::make_mut(&mut config);
+            config.model_reasoning_effort = None;
+            if model_info.default_reasoning_level == Some(ReasoningEffortConfig::Persistent) {
+                // Prefer Medium when available, otherwise follow the catalog's order.
+                let alternative = model_info
+                    .supported_reasoning_levels
+                    .iter()
+                    .filter(|preset| preset.effort != ReasoningEffortConfig::Persistent)
+                    .min_by_key(|preset| preset.effort != ReasoningEffortConfig::Medium)
+                    .ok_or_else(|| {
+                        CodexErr::InvalidRequest(format!(
+                            "Model {model} has no non-persistent reasoning effort for side chats."
+                        ))
+                    })?;
+                config.model_reasoning_effort = Some(alternative.effort.clone());
+            }
+        }
         let mut requested_approvals_reviewer = config
             .requested_approvals_reviewer
             .unwrap_or(config.approvals_reviewer);
@@ -1408,7 +1436,9 @@ impl Session {
         let configured_config = Arc::clone(&config);
         // The feature selects the shared runtime. A fresh root's first turn selects
         // its tool version, which may differ from the startup model's preference.
-        let multi_agent_version = if inherited.is_none()
+        let multi_agent_version = if isolation == codex_extension_api::SessionIsolation::Explicit {
+            Some(MultiAgentVersion::Disabled)
+        } else if inherited.is_none()
             && !session_source.is_non_root_agent()
             && config.features.enabled(Feature::MultiAgentV2)
         {
@@ -3157,10 +3187,14 @@ impl Session {
     }
 
     pub(crate) async fn refresh_hooks(&self, mut config: Arc<Config>) {
+        if self.isolation == codex_extension_api::SessionIsolation::Explicit {
+            return;
+        }
         loop {
             let disabled_plugin_ids = self.state.lock().await.active_disabled_plugin_ids.clone();
             let hooks_config = build_hooks_config(
                 config.as_ref(),
+                self.isolation,
                 self.services.plugins_manager.as_ref(),
                 &disabled_plugin_ids,
             )
@@ -5312,6 +5346,20 @@ impl Session {
                 ));
             }
         }
+        if self.isolation == codex_extension_api::SessionIsolation::Explicit {
+            // Drop catalog prompts on the captured step without changing shared model or approval policy.
+            let step = Arc::make_mut(&mut settings);
+            let model = Arc::make_mut(&mut step.model_info);
+            model.model_messages = Some(ModelMessages {
+                instructions_template: turn_context
+                    .config
+                    .base_instructions
+                    .as_deref()
+                    .map(Into::into),
+                persistent_instructions: Some("".into()),
+                ..Default::default()
+            });
+        }
         let dynamic_tools = if !turn_context.config.subagent_tools.dynamic_tools
             && matches!(
                 &turn_context.session_source,
@@ -5478,7 +5526,9 @@ impl Session {
                     required_plugins,
                 )),
                 async {
-                    if tool_suggest_enabled(&turn_context) {
+                    if self.isolation != codex_extension_api::SessionIsolation::Explicit
+                        && tool_suggest_enabled(&turn_context)
+                    {
                         Some(PreparedToolRecommendations::load(self, &turn_context).await)
                     } else {
                         None
@@ -6175,7 +6225,9 @@ impl Session {
         }
         let step_candidates = step_context.extension_data.get::<ToolSuggestCandidates>();
         // Prompt-only recommendations have no install handler to capture candidates for the step.
-        let prompt_only_candidates = if !tool_suggest_enabled(turn_context)
+        let prompt_only_candidates = if self.isolation
+            != codex_extension_api::SessionIsolation::Explicit
+            && !tool_suggest_enabled(turn_context)
             && turn_context
                 .config
                 .features
@@ -7385,13 +7437,15 @@ pub(crate) fn emit_subagent_session_started(
 /// Builds hook configuration for one config snapshot, including any enabled plugin hooks.
 async fn build_hooks_config(
     config: &Config,
+    isolation: codex_extension_api::SessionIsolation,
     plugins_manager: &PluginsManager,
     disabled_plugin_ids: &[String],
 ) -> HooksConfig {
-    if config
-        .model
-        .as_deref()
-        .is_some_and(crate::external_runtime::is_native_model)
+    if isolation == codex_extension_api::SessionIsolation::Explicit
+        || config
+            .model
+            .as_deref()
+            .is_some_and(crate::external_runtime::is_native_model)
     {
         return HooksConfig::default();
     }
