@@ -225,6 +225,8 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
     // after the isolate so unwind also drops their handles first.
     let mut parked = FuturesUnordered::new();
     let mut cells_since_collection = 0;
+    let mut live_heap = 0;
+    let mut live_external = 0;
     let mut next = Some(first);
     let mut warm = None;
     loop {
@@ -282,18 +284,16 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                     .saturating_add(stats.external_memory())
                     > RECYCLE_HEAP_BYTES;
             cells_since_collection += 1;
-            // A live realm survives collection. Charging its whole footprint
-            // against the garbage budget forces a full GC on every resume.
-            let heap_budget = COLLECT_HEAP_BYTES + parked.len() * 160 * 1024;
-            collect = stats.used_heap_size() >= heap_budget
-                || external_bytes >= COLLECT_EXTERNAL_BYTES
-                || stats.external_memory() >= COLLECT_EXTERNAL_BYTES
-                || cells_since_collection >= COLLECT_INTERVAL_CELLS;
-            if requested && collect {
-                current.low_memory_notification();
-                cells_since_collection = 0;
-                collect = false;
+            // Charge growth over the last collection, not the live buffers
+            // of parked cells. Once they drain, reclaim the full footprint.
+            if parked.is_empty() {
+                live_heap = 0;
+                live_external = 0;
             }
+            collect = stats.used_heap_size().saturating_sub(live_heap) >= COLLECT_HEAP_BYTES
+                || external_bytes >= COLLECT_EXTERNAL_BYTES
+                || stats.external_memory().saturating_sub(live_external) >= COLLECT_EXTERNAL_BYTES
+                || cells_since_collection >= COLLECT_INTERVAL_CELLS;
             if recycle {
                 current.cancel_terminate_execution();
                 if parked.is_empty() {
@@ -332,15 +332,24 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 error_text: error_text.filter(|_| !exited),
             });
         }
-        drop(events);
+        // A cancelled cell has no Result; close its stream after cleanup.
+        let cancelled_events = requested.then_some(events);
         if retire {
             return;
         }
 
         if collect && let Some(current) = isolate.as_mut() {
-            current.low_memory_notification();
+            // Let V8 decide whether a second pass is worthwhile. The idle
+            // path can afford the exhaustive low-memory collection.
+            current.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
             cells_since_collection = 0;
+            if !parked.is_empty() {
+                let live = current.get_heap_statistics();
+                live_heap = live.used_heap_size();
+                live_external = live.external_memory();
+            }
         }
+        drop(cancelled_events);
         if idle {
             if let Some(current) = isolate.as_mut() {
                 warm = fresh_context(current).ok();
