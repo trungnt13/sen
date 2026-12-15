@@ -42,7 +42,9 @@ impl Default for Disclosure {
 
 impl Disclosure {
     pub(super) fn is_expanded(&self, ids: &[String]) -> bool {
-        ids.iter().any(|id| self.expanded.contains(id))
+        tool_groups::expansion_ids(ids)
+            .iter()
+            .any(|id| self.expanded.contains(id))
     }
 }
 
@@ -73,6 +75,16 @@ impl TranscriptView {
         let ids = &self.disclosure.live_ids;
         if previous != *ids {
             self.live_key = None;
+            if self.groups_tools()
+                && let Some((EntryKey::Live, focused)) = &self.disclosure.focused
+                && !focused.iter().any(|id| ids.contains(id))
+                && let Some(index) = self.canonical_activity_index(cells, focused)
+            {
+                self.disclosure.focused = Some((
+                    self.entry_key(cells, index),
+                    self.activity_ids(cells, index),
+                ));
+            }
         }
         // A completed single search retains its reading position even after its control goes away.
         if self.snapshot().is_none()
@@ -457,10 +469,15 @@ impl TranscriptView {
                 true,
             ));
         let collapsing = matched || self.disclosure.is_expanded(&ids);
+        let expansion_ids = tool_groups::expansion_ids(&ids);
         if collapsing {
-            self.disclosure.expanded.retain(|id| !ids.contains(id));
+            self.disclosure
+                .expanded
+                .retain(|id| !expansion_ids.contains(id));
         } else {
-            self.disclosure.expanded.extend(ids.iter().cloned());
+            self.disclosure
+                .expanded
+                .extend(expansion_ids.iter().cloned());
         }
         self.disclosure.clamp_after_collapse = collapsing;
         self.disclosure.focused = Some((key, ids));

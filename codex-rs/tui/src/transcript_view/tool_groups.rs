@@ -34,6 +34,26 @@ enum GroupKind {
     Exited,
 }
 
+impl GroupKind {
+    fn disclosure_id(self, leader: &dyn HistoryCell) -> Option<String> {
+        let id = leader.activity_ids().into_iter().next()?;
+        let kind = match self {
+            Self::Routine => "routine",
+            Self::Exited => "exited",
+        };
+        Some(format!("tool-group:{kind}:{id}"))
+    }
+}
+
+// Keep member identities for focus, reading anchors and snapshots. Only the header
+// owns the fold: inspecting a live command must not open its whole group on commit.
+pub(super) fn expansion_ids(ids: &[String]) -> &[String] {
+    match ids {
+        [header, ..] if header.starts_with("tool-group:") => &ids[..1],
+        _ => ids,
+    }
+}
+
 #[derive(Clone)]
 enum GroupMember {
     Routine(ToolCallSummary),
@@ -204,10 +224,11 @@ impl TranscriptView {
         {
             return Some(Vec::new());
         }
+        let members = self.tool_group_members(cells, index, kind)?;
+        let header = kind.disclosure_id(cells[index].as_ref())?;
         Some(
-            self.tool_group_members(cells, index, kind)?
-                .iter()
-                .flat_map(|cell| cell.activity_ids())
+            std::iter::once(header)
+                .chain(members.iter().flat_map(|cell| cell.activity_ids()))
                 .collect(),
         )
     }
@@ -231,14 +252,8 @@ impl TranscriptView {
             return Some(Arc::clone(layout));
         }
         let members = self.tool_group_members(cells, index, kind)?;
-        let ids = members
-            .iter()
-            .flat_map(|cell| cell.activity_ids())
-            .collect::<Vec<_>>();
-        let expanded = self.disclosure.is_expanded(&ids);
-        if expanded {
-            self.disclosure.expanded.extend(ids);
-        }
+        let header = kind.disclosure_id(cells[index].as_ref())?;
+        let expanded = self.disclosure.expanded.contains(&header);
         let mut summary = ToolCallSummary::default();
         let mut counted = HashSet::new();
         let mut exits = Vec::new();
