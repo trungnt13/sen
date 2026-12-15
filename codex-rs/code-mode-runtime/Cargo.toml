@@ -29,6 +29,8 @@ serde_with = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["codec", "compat", "rt"] }
 tracing = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-javascript = { workspace = true }
 v8 = { workspace = true, features = ["v8_enable_sandbox"] }
 
 [dev-dependencies]

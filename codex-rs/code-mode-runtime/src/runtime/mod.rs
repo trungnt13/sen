@@ -1,3 +1,4 @@
+mod admission;
 mod audio;
 mod callbacks;
 mod event_channel;
@@ -103,61 +104,6 @@ pub(super) struct RuntimeState {
 pub(super) enum CompletionState {
     Pending,
     Completed { error_text: Option<String> },
-}
-
-// Only multiplex straight-line tool calls with literal arguments. An arbitrary
-// module or preload can loop forever, blocking every other realm on the thread.
-// This is admission only: V8 always evaluates the original, unmodified module.
-fn direct_calls(mut source: &str) -> bool {
-    while !source.trim_start().is_empty() {
-        source = source.trim_start();
-        if let Some(comment) = source.strip_prefix("//") {
-            source =
-                comment.trim_start_matches(|c| !matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'));
-            continue;
-        }
-        let Some(rest) = source
-            .strip_prefix("yield_control()")
-            .or_else(|| after_tool_call(source))
-        else {
-            return false;
-        };
-        source = rest.trim_start();
-        if let Some(rest) = source.strip_prefix(';') {
-            source = rest;
-        } else if !source.is_empty() && !source.starts_with("//") {
-            return false;
-        }
-    }
-    true
-}
-
-fn after_tool_call(source: &str) -> Option<&str> {
-    let print = source.strip_prefix("text(");
-    let rest = print.unwrap_or(source).trim_start().strip_prefix("await")?;
-    let (name, args) = rest.trim_start().strip_prefix("tools.")?.split_once('(')?;
-    if name.is_empty()
-        || !name
-            .trim_end()
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
-    {
-        return None;
-    }
-    let mut args = args.trim_start();
-    if !args.starts_with(')') {
-        // Consume one whole literal, not a delimiter inside a quoted string.
-        let mut json =
-            serde_json::Deserializer::from_str(args).into_iter::<&serde_json::value::RawValue>();
-        json.next()?.ok()?;
-        args = args[json.byte_offset()..].trim_start();
-    }
-    let rest = args.strip_prefix(')')?;
-    if print.is_some() {
-        rest.trim_start().strip_prefix(')')
-    } else {
-        Some(rest)
-    }
 }
 
 async fn next_runtime_command(

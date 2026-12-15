@@ -123,7 +123,10 @@ fn main() -> anyhow::Result<()> {
         return codex_code_mode_runtime::run_ui_sandbox().map_err(Into::into);
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    codex_code_mode_runtime::set_idle_callback(release_idle_memory);
+    {
+        release_idle_memory();
+        codex_code_mode_runtime::set_idle_callback(release_idle_memory);
+    }
     run(cli)
 }
 

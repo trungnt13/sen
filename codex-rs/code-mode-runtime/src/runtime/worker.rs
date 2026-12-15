@@ -14,7 +14,6 @@ use super::RuntimeControlCommand;
 use super::RuntimeEvent;
 use super::RuntimeEventSender;
 use super::RuntimeState;
-use super::direct_calls;
 use super::globals;
 use super::module_loader;
 use super::next_runtime_command;
@@ -32,7 +31,6 @@ const WARM_WORKERS: usize = 4;
 const MAX_SHARED_CELLS: usize = 16;
 const IDLE_GC_DELAY: Duration = Duration::from_millis(/*millis*/ 300);
 const IDLE_RETIRE_DELAY: Duration = Duration::from_secs(/*secs*/ 30);
-const MAX_SHARED_SOURCE_BYTES: usize = 8 * 1024;
 
 // The registry lock covers admission, publication and retirement. Each
 // worker owns one isolate; only this mailbox crosses the thread boundary.
@@ -41,6 +39,7 @@ struct Worker {
     sender: mpsc::UnboundedSender<RuntimeJob>,
     // Includes newly admitted jobs, running JS and parked cells.
     live: usize,
+    last_large_result: Option<Instant>,
     shared: bool,
 }
 
@@ -138,10 +137,16 @@ pub(crate) fn spawn_runtime(
 > {
     let (command_tx, commands) = mpsc::unbounded_channel();
     let (control_tx, controls) = mpsc::unbounded_channel();
-    // Bound the admission work on the host's current-thread executor.
-    let shared = request.source.len() <= MAX_SHARED_SOURCE_BYTES
-        && request.tool_preloads.is_empty()
-        && direct_calls(&request.source);
+    // Give small bursts dedicated workers without parsing on the host
+    // executor. An exclusive job stays safe if load changes before dispatch.
+    let contended = WORKERS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|worker| worker.live > 0)
+        .count()
+        >= 2;
+    let shared = contended && super::admission::shareable(&request);
     let mut terminate = TerminateHandle {
         queued_at: None,
         shared,
@@ -163,15 +168,22 @@ pub(crate) fn spawn_runtime(
     };
     let mut workers = WORKERS.lock().unwrap();
     workers.retain(|worker| !worker.sender.is_closed());
-    // Use separate workers for low fan-out so the next context can be
-    // prepared off the critical path. Pack waiting cells only under load.
-    let multiplex = shared && workers.len() >= WARM_WORKERS;
-    let overflow = workers.len() > WARM_WORKERS;
+    // A large tool response ties up its worker during JSON parsing and
+    // collection. Spread subsequent work until the burst subsides.
+    let width = if workers.iter().any(|w| {
+        w.last_large_result
+            .is_some_and(|at| at.elapsed() < IDLE_GC_DELAY)
+    }) {
+        WARM_WORKERS
+    } else {
+        2
+    };
+    let multiplex = shared && workers.iter().filter(|w| w.live > 0 && w.shared).count() >= width;
     if let Some(worker) = workers
         .iter_mut()
         .filter(|w| w.live == 0 || (multiplex && w.shared && w.live < MAX_SHARED_CELLS))
         .min_by_key(|w| {
-            if overflow && w.live == 0 {
+            if multiplex && w.live == 0 {
                 MAX_SHARED_CELLS
             } else {
                 w.live
@@ -200,6 +212,7 @@ pub(crate) fn spawn_runtime(
         thread: handle.thread().clone(),
         sender,
         live: 1,
+        last_large_result: None,
         shared,
     });
     Ok((command_tx, control_tx, terminate))
@@ -271,7 +284,8 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
             cells_since_collection += 1;
             // A live realm survives collection. Charging its whole footprint
             // against the garbage budget forces a full GC on every resume.
-            collect = stats.used_heap_size() >= COLLECT_HEAP_BYTES + parked.len() * 256 * 1024
+            let heap_budget = COLLECT_HEAP_BYTES + parked.len() * 160 * 1024;
+            collect = stats.used_heap_size() >= heap_budget
                 || external_bytes >= COLLECT_EXTERNAL_BYTES
                 || stats.external_memory() >= COLLECT_EXTERNAL_BYTES
                 || cells_since_collection >= COLLECT_INTERVAL_CELLS;
@@ -296,6 +310,9 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 .iter_mut()
                 .find(|worker| worker.thread.id() == id)
                 .unwrap();
+            if external_bytes >= COLLECT_EXTERNAL_BYTES {
+                worker.last_large_result = Some(Instant::now());
+            }
             worker.live -= 1;
             let idle = worker.live == 0;
             let retire = idle && workers.iter().filter(|w| w.live == 0).count() > WARM_WORKERS;
@@ -340,6 +357,7 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 }
                 if workers.len() == 1 && delay == IDLE_GC_DELAY {
                     drop(workers);
+                    warm = None;
                     if let Some(current) = isolate.as_mut() {
                         current.low_memory_notification();
                         cells_since_collection = 0;
@@ -386,6 +404,11 @@ fn fresh_context(isolate: &mut v8::OwnedIsolate) -> Result<v8::Global<v8::Contex
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     globals::install_globals(scope)?;
+    // The first context has finished reading the V8 startup snapshot.
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    if let Some(reclaim) = crate::IDLE_CALLBACK.get() {
+        FIRST.call_once(reclaim);
+    }
     Ok(v8::Global::new(scope, context))
 }
 
