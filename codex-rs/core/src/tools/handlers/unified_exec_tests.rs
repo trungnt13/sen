@@ -30,7 +30,6 @@ async fn invocation_for_payload(
     ToolInvocation {
         session: session.into(),
         step_context: StepContext::for_test(Arc::clone(&turn)),
-        turn,
         cancellation_token: tokio_util::sync::CancellationToken::new(),
         tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
         call_id: call_id.into(),
@@ -397,7 +396,6 @@ async fn exec_command_rejects_login_when_selected_environment_disallows_it() {
     let invocation = ToolInvocation {
         session: session.into(),
         step_context: StepContext::for_test(Arc::clone(&turn)),
-        turn,
         cancellation_token: tokio_util::sync::CancellationToken::new(),
         tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
         call_id: "login-disallowed".into(),
@@ -488,7 +486,6 @@ async fn exec_command_reuses_foreign_windows_grant() {
         .handle(ToolInvocation {
             session: Arc::clone(&session),
             step_context,
-            turn,
             cancellation_token: tokio_util::sync::CancellationToken::new(),
             tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
             call_id: "foreign-windows-grant".into(),
@@ -556,7 +553,6 @@ async fn exec_command_telemetry_records_configured_snapshot_mode(
     let invocation = ToolInvocation {
         session,
         step_context: StepContext::for_test(Arc::clone(&turn)),
-        turn,
         cancellation_token: tokio_util::sync::CancellationToken::new(),
         tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
         call_id: "snapshot-metric".into(),

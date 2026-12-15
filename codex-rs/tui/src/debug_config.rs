@@ -998,6 +998,7 @@ interrupt_message = false
             hooks: None,
             mcp_servers: None,
             plugins: None,
+            workspace_announcements: None,
             marketplaces: None,
             otel: None,
             apps: None,

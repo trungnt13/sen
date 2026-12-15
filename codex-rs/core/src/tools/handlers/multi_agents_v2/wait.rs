@@ -41,12 +41,13 @@ impl Handler {
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
         let ToolInvocation {
             session,
-            turn,
+            step_context,
             payload,
             call_id,
             tool_name,
             ..
         } = invocation;
+        let turn = step_context.turn.clone();
         let arguments = function_arguments(payload)?;
         let args: WaitArgs = parse_arguments(&arguments)?;
         let reason = codex_tools::WaitReason::new(&args.reason)

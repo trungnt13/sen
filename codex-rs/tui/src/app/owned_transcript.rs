@@ -146,6 +146,8 @@ impl PreparedConversation {
         {
             frame.set_cursor_style(bottom.cursor_style(bottom_area));
             frame.set_cursor_position(position);
+        } else {
+            chat_widget.park_approval_cursor(frame, bottom_area);
         }
         if chat_widget.no_modal_or_popup_active() {
             frame.image_placements.extend(view.image_placements());
@@ -279,11 +281,19 @@ impl App {
                 chat_widget.active_cell_transcript_hyperlink_lines(width)
             })
         } else if let Some(row) = live_summary {
+            let active = chat_widget.active_activity_cell();
             let bidi_layout = view.bidi_layout;
             view.sync_live_layout(transcript_width, active_key, |width| {
                 let lines =
                     bidi::session_lines(chat_widget.active_auxiliary_lines(width), bidi_layout);
-                Some(row.layout(width, expanded, lines))
+                Some(row.layout(
+                    width,
+                    expanded,
+                    active,
+                    lines,
+                    bidi_layout,
+                    /*first_open*/ false,
+                ))
             })
         } else {
             view.sync_live_activity_tail(transcript_width, active_key, expanded, |width| {
@@ -531,13 +541,7 @@ impl App {
                         companion.view.agent_links = thread_view.transcript_view.agent_links;
                         companion.view.image_protocol = thread_view.transcript_view.image_protocol;
                         companion.view.cell_size = thread_view.transcript_view.cell_size;
-                        panes.paint_companion(
-                            companion,
-                            frame,
-                            &self.local_settings,
-                            &frames,
-                            watch_only,
-                        );
+                        panes.paint_companion(companion, frame, &self.local_settings, watch_only);
                         if let Some(local_workspace) = local_workspace {
                             let streaming = companion
                                 .answer
@@ -585,6 +589,12 @@ impl App {
                         {
                             frame.cursor_position = Some(cursor);
                         }
+                        sidebar_targets.extend(
+                            doc.path_actions
+                                .targets
+                                .iter()
+                                .map(|&(action, area)| (SidebarTarget::File(action), area)),
+                        );
                     } else if let Some(creation) =
                         self.sidebar().and_then(|pane| pane.creation.as_ref())
                     {
@@ -780,7 +790,9 @@ impl App {
             }
             if let Some(point) = pointer {
                 for &(target, area) in &sidebar_targets {
-                    if matches!(target, SidebarTarget::Footer(_)) && area.contains(point) {
+                    if matches!(target, SidebarTarget::Footer(_) | SidebarTarget::File(_))
+                        && area.contains(point)
+                    {
                         frame.buffer.set_style(
                             area,
                             crate::style::hover_style(crate::style::quiet_workspace_style()),
@@ -1197,7 +1209,7 @@ impl App {
         {
             query.into()
         } else {
-            let hints = sidebar_document::footer::reading_hints(
+            let hints = sidebar_document::footer::reading_hints::<()>(
                 &self.keymap,
                 sidebar_document::footer::PagerHints::SingleKeys,
                 /*link*/ None,

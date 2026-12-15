@@ -321,12 +321,13 @@ impl TranscriptView {
         {
             self.reveal_select_cursor(cells);
         }
-        if let Some(key) = self.disclosure.anchor_control.take()
+        if let Some((key, control_offset)) = self.disclosure.anchor_control.take()
             && let Position::Reading(mut anchor) = self.position
             && anchor.key == key
             && let Some(layout) = self.layout(cells, anchor.index)
             && let Some(row) = layout.disclosure_row()
         {
+            let row = row + control_offset;
             anchor.offset = layout.position_at(row, /*column*/ 0);
             anchor.row_bias = layout.row_for_offset(anchor.offset) as isize - row as isize;
             self.position = Position::Reading(anchor);
@@ -577,6 +578,36 @@ impl TranscriptView {
         placements
     }
 
+    /// Update the visible tool summary or individual activity and its auxiliary output.
+    pub(crate) fn sync_tool_tail(
+        &mut self,
+        width: u16,
+        key: Option<ActiveCellTranscriptKey>,
+        (summary, expanded): (Option<turn_details::TurnRow>, bool),
+        active: Option<&dyn HistoryCell>,
+        auxiliary: impl FnOnce(u16) -> Vec<HyperlinkLine>,
+    ) -> bool {
+        if let Some(row) = summary {
+            let bidi_layout = self.bidi_layout;
+            self.sync_live_layout(width, key, |width| {
+                let lines = bidi::session_lines(auxiliary(width), bidi_layout);
+                Some(row.layout(
+                    width,
+                    expanded,
+                    active,
+                    lines,
+                    bidi_layout,
+                    /*first_open*/ false,
+                ))
+            })
+        } else {
+            let mode = self.mode;
+            self.sync_live_activity_tail(width, key, expanded, |width| {
+                ActivityTranscriptLines::from_cell(active, mode, width, expanded, auxiliary(width))
+            })
+        }
+    }
+
     /// Reflow the captured live owner without treating a passive paint as reading new output.
     pub(crate) fn render_parked(
         &mut self,
@@ -590,8 +621,6 @@ impl TranscriptView {
         let width = area.width;
         let unseen_activity = self.unseen_activity;
         let (summary, expanded) = self.sync_live_tool_summary(cells, collapse_turn_details, active);
-        let disclose = !self.disclosure.live_ids.is_empty() && self.mode == HistoryRenderMode::Rich;
-        let mode = self.mode;
         let lines = |width| {
             let mut lines = active.map_or_else(Vec::new, |c| c.transcript_hyperlink_lines(width));
             if !lines.is_empty() && !auxiliary.is_empty() {
@@ -603,37 +632,9 @@ impl TranscriptView {
         self.sync_search_live_tail(width, /*key*/ None, lines);
         if self.detailed {
             self.sync_live_tail(width, /*key*/ None, lines);
-        } else if let Some(row) = summary {
-            let bidi_layout = self.bidi_layout;
-            self.sync_live_layout(width, /*key*/ None, |width| {
-                let lines = bidi::session_lines(auxiliary.to_vec(), bidi_layout);
-                Some(row.layout(width, expanded, lines))
-            });
         } else {
-            self.sync_live_activity_tail(width, /*key*/ None, expanded && disclose, |width| {
-                let activity = active.map_or_else(Vec::new, |cell| {
-                    if disclose && expanded {
-                        cell.expanded_hyperlink_lines(width)
-                    } else {
-                        crate::history_cell::fullscreen_session_lines(
-                            cell, width, /*detailed*/ false, mode,
-                        )
-                    }
-                });
-                let mut auxiliary = auxiliary.to_vec();
-                if activity.is_empty() && auxiliary.is_empty() {
-                    return None;
-                }
-                if !activity.is_empty() && !auxiliary.is_empty() {
-                    auxiliary.insert(0, "".into());
-                }
-                Some(ActivityTranscriptLines {
-                    activity,
-                    auxiliary,
-                    disclosure: active
-                        .filter(|_| disclose)
-                        .and_then(|cell| cell.activity_disclosure(width)),
-                })
+            self.sync_tool_tail(width, /*key*/ None, (summary, expanded), active, |_| {
+                auxiliary.to_vec()
             });
         }
         let position = self.position;

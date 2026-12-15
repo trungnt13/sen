@@ -63,7 +63,7 @@ fn find_program(
 }
 
 impl BundledBwrapLauncher {
-    pub(crate) fn exec(&self, argv: Vec<String>, preserved_files: Vec<File>) -> ! {
+    pub(crate) fn exec(&self, argv: Vec<OsString>, preserved_files: Vec<File>) -> ! {
         let bwrap_file = File::open(self.program.as_path()).unwrap_or_else(|err| {
             panic!(
                 "failed to open bundled bubblewrap {}: {err}",

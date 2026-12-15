@@ -15,6 +15,19 @@ use codex_protocol::ThreadId;
 use std::collections::HashMap;
 
 impl App {
+    pub(super) fn disconnect_backend(&mut self, owner: BackendId) {
+        self.backend_registry.disconnect(owner);
+        for pane in self.threads.sidebars.values_mut() {
+            for doc in pane
+                .documents
+                .values_mut()
+                .filter(|doc| doc.backend == owner)
+            {
+                doc.path_actions.set_local_file(/*file*/ None);
+            }
+        }
+    }
+
     pub(super) async fn handle_polled_backend_event(
         &mut self,
         app_server: &AppServerSession,

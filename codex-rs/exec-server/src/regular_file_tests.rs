@@ -17,7 +17,8 @@ fn replace_preserves_contents_when_metadata_is_denied() -> std::io::Result<()> {
         .output()?;
     assert!(acl.status.success(), "{acl:?}");
 
-    let result = super::open_sync(&path, super::FsOpenMode::Replace);
+    let result =
+        codex_utils_path::open_regular_file(&path, codex_utils_path::RegularFileMode::Replace);
 
     let cleanup = Command::new("/bin/chmod").arg("-N").arg(&path).output()?;
     assert!(cleanup.status.success(), "{cleanup:?}");

@@ -2,6 +2,7 @@
 //! Explicit restrictions and project metadata also constrain these broad grants.
 
 use super::SeatbeltAccessRoot;
+use super::SeatbeltPathMatch;
 use super::SeatbeltPreparationError;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
@@ -71,6 +72,7 @@ pub(super) fn scratch_access_roots(
     let reads = scratch_paths
         .into_iter()
         .map(|root| SeatbeltAccessRoot {
+            path_match: SeatbeltPathMatch::Subpath,
             root,
             excluded_subpaths: filesystem.unreadable_roots.clone(),
             protected_metadata_names: Vec::new(),

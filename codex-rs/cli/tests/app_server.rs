@@ -153,6 +153,28 @@ fn agents_reject_inputs_that_cannot_be_applied() -> Result<()> {
 }
 
 #[test]
+fn app_server_respects_nonempty_log_filters_for_migration_warnings() -> Result<()> {
+    let home = TempDir::new()?;
+    for (filter, count) in [("", 1), ("error", 0)] {
+        codex_command(home.path())?
+            .env("RUST_LOG", filter)
+            .current_dir(home.path())
+            .args([
+                "app-server",
+                "-c",
+                "diagnostic_log_capture=true",
+                "-c",
+                "log_dir=logs",
+            ])
+            .write_stdin("")
+            .assert()
+            .success()
+            .stderr(contains("Use --log-dir <DIR>.").count(count));
+    }
+    Ok(())
+}
+
+#[test]
 fn app_server_emits_json_info_events() -> Result<()> {
     let codex_home = TempDir::new()?;
     let event = app_server_json_shutdown_event(
@@ -175,6 +197,62 @@ fn app_server_emits_json_info_events() -> Result<()> {
         })
     );
 
+    Ok(())
+}
+
+#[test]
+fn app_server_log_dir_is_relative_to_the_launch_directory() -> Result<()> {
+    let home = TempDir::new()?;
+    let launch_dir = TempDir::new()?;
+    codex_command(home.path())?
+        .env_remove("CODEX_SQLITE_HOME")
+        .env_remove("RUST_LOG")
+        .env("LOG_FORMAT", "json")
+        .current_dir(launch_dir.path())
+        .args([
+            "app-server",
+            "-c",
+            "diagnostic_log_capture=true",
+            "--log-dir",
+            "server's logs",
+            "-c",
+            "log_dir=legacy",
+        ])
+        .write_stdin("")
+        .assert()
+        .success()
+        .stderr(contains(
+            r#""message":"-c/--config for log_dir is deprecated. Use --log-dir <DIR>.""#,
+        ));
+    assert!(
+        launch_dir
+            .path()
+            .join("server's logs/logs_2.sqlite")
+            .is_file()
+    );
+    Ok(())
+}
+
+#[test]
+fn app_server_warns_when_explicit_log_dir_is_a_file() -> Result<()> {
+    let home = TempDir::new()?;
+    let file = home.path().join("blocked");
+    std::fs::write(&file, "not a directory")?;
+    codex_command(home.path())?
+        .env_remove("CODEX_SQLITE_HOME")
+        .env_remove("RUST_LOG")
+        .env("LOG_FORMAT", "json")
+        .args([
+            "app-server",
+            "-c",
+            "diagnostic_log_capture=true",
+            "--log-dir",
+        ])
+        .arg(&file)
+        .write_stdin("")
+        .assert()
+        .success()
+        .stderr(contains(r#""event.name":"diagnostic_database_unavailable""#).count(1));
     Ok(())
 }
 

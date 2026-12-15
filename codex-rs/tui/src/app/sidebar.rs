@@ -173,10 +173,11 @@ impl SidebarPane {
         let selected = self.visible_content();
         let visible = visible && self.close.is_none();
         for (&id, doc) in &mut self.documents {
-            if (!visible || selected != Some(SidebarContent::Document(id)))
-                && let Some((view, _)) = doc.reader()
-            {
-                view.cancel_primary();
+            if !visible || selected != Some(SidebarContent::Document(id)) {
+                doc.path_actions.desktop.cancel();
+                if let Some((view, _)) = doc.reader() {
+                    view.cancel_primary();
+                }
             }
         }
     }
@@ -577,6 +578,11 @@ impl SidebarPane {
         {
             self.content = SidebarContent::Chat(selected);
         }
+    }
+
+    /// A file link may still claim focus before the first preview becomes visible.
+    pub(super) fn can_hide(&self) -> bool {
+        self.focus.is_some() || self.focus_document_request.is_some()
     }
 
     pub(super) fn hide(&mut self) {

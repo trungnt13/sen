@@ -233,7 +233,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `982d987bbb76b2a5a66a4c9574657c63c1b9649d`, 2026-12-14. Subject: Add an option to auto-close Command Center after switching chats (#67936).
+Last incorporated commit: `4312352326d71718b252baee84d4022d611c4253`, 2026-12-15. Subject: Honor loopback IPs and explicit ports in MCP OAuth callbacks (#68346).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

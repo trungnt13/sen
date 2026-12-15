@@ -59,6 +59,8 @@ use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::AsyncCompactionMessages;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ToolMessage;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -67,6 +69,7 @@ use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
+use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::user_input::UserInput;
@@ -83,6 +86,8 @@ use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_message_item_added;
 use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_response_created;
+use core_test_support::responses::ev_tool_search_call;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -1505,10 +1510,6 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
                 config.workspace_roots = vec![config.cwd.clone()];
                 config
                     .features
-                    .enable(Feature::DeferEnvironmentContext)
-                    .unwrap();
-                config
-                    .features
                     .set_enabled(Feature::CodeMode, code_mode)
                     .unwrap();
                 config
@@ -1516,6 +1517,7 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
                     .set_enabled(Feature::CodeModeOnly, code_mode)
                     .unwrap();
             })
+            .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
             .build_with_auto_env(&server)
             .await?;
         let selection = test.executor_environment().selection();
@@ -1615,6 +1617,63 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
         ));
     }
     insta::assert_snapshot!(snapshots.join("\n\n"));
+    Ok(())
+}
+
+/// Switching models appends matching environment facts or a roster without
+/// rewriting earlier turns. Staying on the same model needs no update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn environment_info_follows_model_changes() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_config(configure_scenario_catalog)
+        .with_model_info_override("deferred-env", |model| {
+            model.defer_environment_context = true
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    let mut history = Vec::new();
+    for (model, deferred, updates) in [
+        ("deferred-env", true, 1),
+        ("gpt-5.5", false, 2),
+        ("deferred-env", true, 3),
+        ("deferred-env", true, 3),
+    ] {
+        let mock = mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
+        test.codex
+            .update_thread_settings(ThreadSettingsOverrides {
+                model: Some(model.to_string()),
+                ..Default::default()
+            })
+            .await?;
+        test.submit_text_turn("Check the workspace.").await?;
+        let request = mock.single_request();
+        let tools = request.body_json();
+        let lookup = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "environment_info");
+        let contexts = request
+            .message_input_texts("user")
+            .into_iter()
+            .filter(|text| text.starts_with("<environment_context>"))
+            .collect::<Vec<_>>();
+        assert_eq!(contexts.len(), updates);
+        assert!(contexts.starts_with(&history));
+        let current = contexts.last().unwrap();
+        assert_eq!(
+            (
+                lookup,
+                current.contains("<cwd>"),
+                current.contains("<shell>")
+            ),
+            (deferred, !deferred, !deferred)
+        );
+        history = contexts;
+    }
     Ok(())
 }
 
@@ -1810,12 +1869,25 @@ async fn async_compaction_image_checks_do_not_block_turn_completion() -> Result<
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum LiveSuffix {
-    User,
-    Tool,
-    RetainedTool,
-    OverBudgetRetainedTool,
+const BEFORE_SUFFIX: &str = "The following messages arrived after the summary's cutoff.";
+const AFTER_SUFFIX: &str = "Continue from the latest message, taking the summary into account.";
+
+fn enable_async_framing(config: &mut Config) {
+    let model = config
+        .model_catalog
+        .as_mut()
+        .expect("scenario catalog")
+        .models
+        .iter_mut()
+        .find(|model| model.slug == "gpt-6-astra")
+        .expect("scenario model");
+    model
+        .model_messages
+        .get_or_insert_default()
+        .async_compaction = Some(AsyncCompactionMessages {
+        before_suffix: Some(BEFORE_SUFFIX.into()),
+        after_suffix: Some(AFTER_SUFFIX.into()),
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -2226,6 +2298,9 @@ async fn async_compaction_reuses_pending_work(
         },
         env,
         move |config| {
+            if manual || !succeeds {
+                enable_async_framing(config);
+            }
             if over_budget {
                 config.async_compaction_threshold_percent = 1;
                 config.model_auto_compact_token_limit = Some(5_000);
@@ -2414,7 +2489,13 @@ async fn async_compaction_reuses_pending_work(
         assert_eq!(metadata["compaction"]["reason"], "user_requested");
         assert_eq!(metadata["compaction"]["phase"], "standalone_turn");
     }
-    let summaries: Vec<_> = requests.last().expect("continuation")["input"]
+    let continuation = &requests.last().expect("continuation")["input"];
+    // An empty suffix and a foreground fallback must leave no framing behind.
+    if manual || !succeeds {
+        let text = continuation.to_string();
+        assert!(!text.contains(BEFORE_SUFFIX) && !text.contains(AFTER_SUFFIX));
+    }
+    let summaries: Vec<_> = continuation
         .as_array()
         .expect("foreground input")
         .iter()

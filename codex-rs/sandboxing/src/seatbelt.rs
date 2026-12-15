@@ -74,6 +74,9 @@ const MACOS_RESTRICTED_READ_ONLY_PLATFORM_DEFAULTS: &str =
 #[path = "seatbelt_daemon.rs"]
 mod daemon;
 
+#[path = "seatbelt_denials.rs"]
+mod denials;
+
 #[path = "seatbelt_scratch.rs"]
 mod scratch;
 
@@ -330,6 +333,7 @@ fn root_absolute_path() -> AbsolutePathBuf {
 
 #[derive(Debug, Clone)]
 struct SeatbeltAccessRoot {
+    path_match: SeatbeltPathMatch,
     root: AbsolutePathBuf,
     excluded_subpaths: Vec<AbsolutePathBuf>,
     protected_metadata_names: Vec<String>,
@@ -345,12 +349,6 @@ enum SeatbeltAccessKind {
 enum SeatbeltPathMatch {
     Literal,
     Subpath,
-}
-
-#[derive(Debug)]
-enum NormalizedWritableRoot {
-    Subpath(AbsolutePathBuf),
-    Literal(AbsolutePathBuf),
 }
 
 fn nested_symlink_component(path: &Path) -> Option<&Path> {
@@ -376,9 +374,10 @@ fn normalize_top_level_alias_for_sandbox(
 }
 
 fn normalize_writable_root_for_sandbox(
-    root: AbsolutePathBuf,
+    root: &AbsolutePathBuf,
+    target: &AbsolutePathBuf,
     allowed_symlinked_codex_home: Option<&AbsolutePathBuf>,
-) -> Result<NormalizedWritableRoot, SeatbeltPreparationError> {
+) -> Result<(AbsolutePathBuf, SeatbeltPathMatch), SeatbeltPreparationError> {
     let allow_symlinks = allowed_symlinked_codex_home.is_some_and(|home| {
         root.as_path().starts_with(home.as_path())
             || normalize_path_for_sandbox(home.as_path())
@@ -400,16 +399,16 @@ fn normalize_writable_root_for_sandbox(
     let normalized = if allow_symlinks {
         // This explicit opt-out trusts the current target, including targets
         // outside CODEX_HOME and links changed by an earlier command.
-        normalize_path_for_sandbox(root.as_path()).unwrap_or(root)
+        target.clone()
     } else {
         // Otherwise preserve mutable components instead of granting their targets.
-        normalize_top_level_alias_for_sandbox(root)?
+        root.clone()
     };
 
     let metadata = match std::fs::symlink_metadata(normalized.as_path()) {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(NormalizedWritableRoot::Subpath(normalized));
+            return Ok((normalized, SeatbeltPathMatch::Subpath));
         }
         Err(err) => {
             return Err(SeatbeltPreparationError::FileSystem(format!(
@@ -419,16 +418,15 @@ fn normalize_writable_root_for_sandbox(
         }
     };
     if metadata.is_dir() {
-        return Ok(NormalizedWritableRoot::Subpath(normalized));
+        return Ok((normalized, SeatbeltPathMatch::Subpath));
     }
 
-    Ok(NormalizedWritableRoot::Literal(normalized))
+    Ok((normalized, SeatbeltPathMatch::Literal))
 }
 
 fn build_seatbelt_access_policy(
     access_kind: SeatbeltAccessKind,
     roots: Vec<SeatbeltAccessRoot>,
-    allowed_symlinked_codex_home: Option<&AbsolutePathBuf>,
 ) -> Result<(String, Vec<(String, PathBuf)>), SeatbeltPreparationError> {
     let mut policy_components = Vec::new();
     let mut root_anchor_denies = Vec::new();
@@ -439,22 +437,8 @@ fn build_seatbelt_access_policy(
     };
 
     for (index, access_root) in roots.into_iter().enumerate() {
-        let (root, path_match) = match access_kind {
-            SeatbeltAccessKind::Read => {
-                let root = normalize_path_for_sandbox(access_root.root.as_path())
-                    .unwrap_or(access_root.root);
-                (root, SeatbeltPathMatch::Subpath)
-            }
-            SeatbeltAccessKind::Write => {
-                match normalize_writable_root_for_sandbox(
-                    access_root.root,
-                    allowed_symlinked_codex_home,
-                )? {
-                    NormalizedWritableRoot::Subpath(root) => (root, SeatbeltPathMatch::Subpath),
-                    NormalizedWritableRoot::Literal(root) => (root, SeatbeltPathMatch::Literal),
-                }
-            }
-        };
+        let root = access_root.root;
+        let path_match = access_root.path_match;
         let root_param = format!("{param_prefix}_{index}");
         params.push((root_param.clone(), root.clone().into_path_buf()));
         if access_kind == SeatbeltAccessKind::Write {
@@ -482,11 +466,7 @@ fn build_seatbelt_access_policy(
         {
             let excluded_param = format!("{param_prefix}_{index}_EXCLUDED_{excluded_index}");
             let excluded_subpaths = match access_kind {
-                SeatbeltAccessKind::Read => vec![(
-                    excluded_param.clone(),
-                    normalize_path_for_sandbox(excluded_subpath.as_path())
-                        .unwrap_or(excluded_subpath),
-                )],
+                SeatbeltAccessKind::Read => vec![(excluded_param.clone(), excluded_subpath)],
                 SeatbeltAccessKind::Write => {
                     let logical = normalize_top_level_alias_for_sandbox(excluded_subpath)?;
                     let resolved = normalize_path_for_sandbox(logical.as_path())
@@ -563,19 +543,12 @@ fn build_seatbelt_unreadable_glob_policy(unreadable_globs: &[String]) -> String 
             // A root-anchored recursive literal basename remains denied after any
             // ancestor move, including for files created after policy generation.
             // Scoped or multi-component patterns still need ancestor protection.
-            let global_literal_basename = pattern.strip_prefix("/**/").is_some_and(|name| {
-                !matches!(name, "" | "." | "..")
-                    && !name.contains(['/', '*', '?', '[', ']', '{', '}', '\\'])
-            });
-            let Some(mut regex) = seatbelt_regex_for_unreadable_glob(&pattern) else {
+            let global_literal_basename = pattern
+                .strip_prefix("/**/")
+                .is_some_and(is_literal_basename);
+            let Some(regex) = seatbelt_regex_for_unreadable_glob(&pattern) else {
                 continue;
             };
-            if global_literal_basename {
-                // Replace the compiler's end anchor to also protect descendants
-                // when the matching basename belongs to a directory.
-                regex.pop();
-                regex.push_str("(/.*)?$");
-            }
             let regex = regex.replace('"', "\\\"");
             policy_components.push(format!(r#"(deny file-read* (regex #"{regex}"))"#));
             policy_components.push(format!(r#"(deny file-write* (regex #"{regex}"))"#));
@@ -630,6 +603,10 @@ fn canonicalize_glob_static_prefix_for_sandbox(pattern: &str) -> Option<String> 
 enum GlobMatch {
     Exact,
     Subtree,
+}
+
+fn is_literal_basename(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '*', '?', '[', ']', '{', '}', '\\'])
 }
 
 fn seatbelt_regex_for_unreadable_glob(pattern: &str) -> Option<String> {
@@ -739,7 +716,10 @@ fn seatbelt_regex_for_glob(pattern: &str, glob_match: GlobMatch) -> Option<Strin
         regex.push(')');
     }
 
-    if !saw_glob && glob_match == GlobMatch::Subtree {
+    // A literal basename can name a directory even when its parents are globbed.
+    if glob_match == GlobMatch::Subtree
+        && (!saw_glob || pattern.rsplit('/').next().is_some_and(is_literal_basename))
+    {
         regex.push_str("(/.*)?");
     }
     regex.push('$');
@@ -790,6 +770,22 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
             FileSystemPolicyProjection::PreserveMutableRoots,
         )
         .map_err(|err| SeatbeltPreparationError::FileSystem(err.to_string()))?;
+    let (unreadable_roots, mut denials) =
+        denials::SeatbeltDenials::project(resolved_filesystem_permissions.unreadable_roots)
+            .map_err(|err| SeatbeltPreparationError::FileSystem(err.to_string()))?;
+    resolved_filesystem_permissions.unreadable_roots = unreadable_roots;
+    let mut readable_roots = Vec::new();
+    for root in resolved_filesystem_permissions.readable_roots {
+        let name = normalize_top_level_alias_for_sandbox(root)?;
+        let target = normalize_path_for_sandbox(name.as_path()).unwrap_or_else(|| name.clone());
+        if denials.allows_grant(&name, &target) {
+            readable_roots.push((name, target));
+        }
+    }
+    resolved_filesystem_permissions.readable_roots = readable_roots
+        .iter()
+        .map(|(_, target)| target.clone())
+        .collect();
     let include_process_defaults = resolved_filesystem_permissions.include_platform_defaults
         && matches!(
             profile,
@@ -814,10 +810,28 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
         .transpose()?;
     // Protect ancestors of read-only paths so renaming a writable directory
     // cannot move its descendants outside their policy carveouts.
-    let mut protected_ancestors = BTreeSet::new();
-    for writable_root in &resolved_filesystem_permissions.writable_roots {
+    let protected_entries = std::mem::take(&mut denials.protected_entries);
+    let mut protected_ancestors: BTreeSet<_> = protected_entries
+        .iter()
+        .flat_map(|entry| entry.ancestors().skip(/*n*/ 1))
+        .collect();
+    let mut write_roots = Vec::new();
+    for mut writable_root in resolved_filesystem_permissions.writable_roots {
         let root = normalize_path_for_sandbox(writable_root.root.as_path())
             .unwrap_or_else(|| writable_root.root.clone());
+        let (validated, path_match) = normalize_writable_root_for_sandbox(
+            &writable_root.root,
+            &root,
+            allowed_symlinked_codex_home.as_ref(),
+        )?;
+        if !denials.allows_grant(&writable_root.root, &root) {
+            continue;
+        }
+        for denied in &resolved_filesystem_permissions.unreadable_roots {
+            if denied.starts_with(&root) && !writable_root.read_only_subpaths.contains(denied) {
+                writable_root.read_only_subpaths.push(denied.clone());
+            }
+        }
         for path in &writable_root.read_only_subpaths {
             // Protect the logical entry's parents as well as its target's:
             // moving a symlink's parent would otherwise bypass its exclusion.
@@ -833,7 +847,18 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
                 }
             }
         }
+        write_roots.push(SeatbeltAccessRoot {
+            root: validated,
+            path_match,
+            excluded_subpaths: writable_root.read_only_subpaths,
+            protected_metadata_names: writable_root.protected_metadata_names,
+        });
     }
+    let protected_entry_params: Vec<_> = protected_entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| (format!("PROTECTED_ENTRY_{index}"), path.into_path_buf()))
+        .collect();
     let protected_ancestor_params: Vec<(String, PathBuf)> = protected_ancestors
         .into_iter()
         .enumerate()
@@ -852,26 +877,14 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
                     SeatbeltAccessKind::Write,
                     vec![SeatbeltAccessRoot {
                         root: root_absolute_path(),
+                        path_match: SeatbeltPathMatch::Subpath,
                         excluded_subpaths: resolved_filesystem_permissions.unreadable_roots.clone(),
                         protected_metadata_names: Vec::new(),
                     }],
-                    /*allowed_symlinked_codex_home*/ None,
                 )?
             }
         } else {
-            build_seatbelt_access_policy(
-                SeatbeltAccessKind::Write,
-                resolved_filesystem_permissions
-                    .writable_roots
-                    .into_iter()
-                    .map(|root| SeatbeltAccessRoot {
-                        protected_metadata_names: root.protected_metadata_names,
-                        root: root.root,
-                        excluded_subpaths: root.read_only_subpaths,
-                    })
-                    .collect(),
-                allowed_symlinked_codex_home.as_ref(),
-            )?
+            build_seatbelt_access_policy(SeatbeltAccessKind::Write, write_roots)?
         };
 
     let (file_read_policy, file_read_dir_params) =
@@ -886,10 +899,10 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
                     SeatbeltAccessKind::Read,
                     vec![SeatbeltAccessRoot {
                         root: root_absolute_path(),
+                        path_match: SeatbeltPathMatch::Subpath,
                         excluded_subpaths: resolved_filesystem_permissions.unreadable_roots,
                         protected_metadata_names: Vec::new(),
                     }],
-                    /*allowed_symlinked_codex_home*/ None,
                 )?;
                 (
                     format!("; allow read-only file operations\n{policy}"),
@@ -899,22 +912,21 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
         } else {
             let (policy, params) = build_seatbelt_access_policy(
                 SeatbeltAccessKind::Read,
-                resolved_filesystem_permissions
-                    .readable_roots
+                readable_roots
                     .into_iter()
-                    .map(|root| SeatbeltAccessRoot {
+                    .map(|(root, target)| SeatbeltAccessRoot {
+                        path_match: SeatbeltPathMatch::Subpath,
                         excluded_subpaths: resolved_filesystem_permissions
                             .unreadable_roots
                             .iter()
-                            .filter(|path| path.as_path().starts_with(root.as_path()))
+                            .filter(|path| path.starts_with(&root) || path.starts_with(&target))
                             .cloned()
                             .collect(),
                         protected_metadata_names: Vec::new(),
-                        root,
+                        root: target,
                     })
                     .chain(scratch_reads)
                     .collect(),
-                /*allowed_symlinked_codex_home*/ None,
             )?;
             if policy.is_empty() {
                 (String::new(), params)
@@ -967,6 +979,12 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
         }),
     );
 
+    policy_sections.extend(
+        protected_entry_params
+            .iter()
+            .map(|(key, _)| format!(r#"(deny file-write-unlink (literal (param "{key}")))"#)),
+    );
+
     // These fcntls mutate files through read-only descriptors, bypassing
     // file-write* and file-ioctl. Even deny-default needs this explicit deny.
     // F_MAKECOMPRESSED = 80, F_TRANSFEREXTENTS = 110.
@@ -987,17 +1005,18 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
         file_read_dir_params,
         file_write_dir_params,
         protected_ancestor_params,
+        protected_entry_params,
         unix_socket_dir_params(&proxy),
     ]
     .concat();
 
     let mut seatbelt_args: Vec<String> = vec!["-p".to_string(), full_policy];
-    let definition_args = dir_params
-        .into_iter()
-        .map(|(key, value): (String, PathBuf)| {
-            format!("-D{key}={value}", value = value.to_string_lossy())
-        });
-    seatbelt_args.extend(definition_args);
+    for (key, value) in dir_params {
+        let value = value.to_str().ok_or_else(|| {
+            SeatbeltPreparationError::FileSystem("Seatbelt paths must be valid UTF-8".to_string())
+        })?;
+        seatbelt_args.push(format!("-D{key}={value}"));
+    }
     seatbelt_args.push("--".to_string());
     seatbelt_args.extend(command);
     Ok(seatbelt_args)

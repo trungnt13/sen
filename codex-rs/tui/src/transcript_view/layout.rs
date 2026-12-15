@@ -22,6 +22,42 @@ pub(crate) struct ActivityTranscriptLines {
     pub(crate) disclosure: Option<ActivityDisclosure>,
 }
 
+impl ActivityTranscriptLines {
+    pub(crate) fn from_cell(
+        active: Option<&dyn HistoryCell>,
+        mode: HistoryRenderMode,
+        width: u16,
+        expanded: bool,
+        mut auxiliary: Vec<HyperlinkLine>,
+    ) -> Option<Self> {
+        let has_activity = mode == HistoryRenderMode::Rich
+            && active.is_some_and(|cell| !cell.activity_ids().is_empty());
+        let activity = active.map_or_else(Vec::new, |cell| {
+            if expanded && has_activity {
+                cell.expanded_hyperlink_lines(width)
+            } else {
+                crate::history_cell::fullscreen_session_lines(
+                    cell, width, /*detailed*/ false, mode,
+                )
+            }
+        });
+        let disclosure = active
+            .filter(|_| has_activity)
+            .and_then(|cell| cell.activity_disclosure(width));
+        if activity.is_empty() && auxiliary.is_empty() {
+            return None;
+        }
+        if !activity.is_empty() && !auxiliary.is_empty() {
+            auxiliary.insert(/*index*/ 0, HyperlinkLine::from(""));
+        }
+        Some(Self {
+            activity,
+            auxiliary,
+            disclosure,
+        })
+    }
+}
+
 /// Keep disclosure controls outside selectable source without rendering hidden details.
 pub(super) fn activity_layout(
     mut lines: ActivityTranscriptLines,
@@ -280,7 +316,13 @@ impl TranscriptView {
                 return None;
             }
             let live = self.live.as_ref()?;
-            if cells.is_empty() || self.live_continuation {
+            if cells.is_empty()
+                || self.live_continuation
+                || matches!(
+                    self.turn_row(cells, index),
+                    Some(turn_details::TurnRow::Member { .. })
+                )
+            {
                 return Some(Arc::clone(live));
             }
             let width = self.area.width.max(/*other*/ 1);
@@ -314,12 +356,22 @@ impl TranscriptView {
                     let arrow = if presentation.expanded { "▾" } else { "▸" };
                     turn_header = Some(format!("{arrow} {label}"));
                 }
-                turn_details::TurnRow::Tools(_) => {
-                    if presentation.expanded {
+                turn_details::TurnRow::Tools(_) | turn_details::TurnRow::Member { .. } => {
+                    if presentation.expanded && self.snapshot().is_none() {
                         self.disclosure.expanded.extend(ids.iter().cloned());
                     }
                     return Some(self.cache.get(cell, width, presentation, || {
-                        row.layout(width, presentation.expanded, Vec::new())
+                        let first_open = row
+                            .first_command()
+                            .is_some_and(|id| self.disclosure.expanded.contains(id));
+                        row.layout(
+                            width,
+                            presentation.expanded,
+                            Some(cell.as_ref()),
+                            Vec::new(),
+                            presentation.bidi_layout,
+                            first_open,
+                        )
                     }));
                 }
                 _ => return Some(Arc::new(TextLayout::new(Vec::new(), width))),

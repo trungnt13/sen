@@ -11,7 +11,6 @@ use crate::session::SessionSettingsUpdate;
 use crate::session::Submission;
 use crate::session::emit_subagent_session_started;
 use crate::session::inject::plaintext_agent_messages;
-use crate::session::inject::validate_injected_response_item;
 use crate::session::new_submission_id;
 use crate::session::session::AppServerClientMetadata;
 use crate::session::session::Session;
@@ -25,6 +24,8 @@ use codex_diagnostics::Gauge;
 use codex_diagnostics::GaugeGuard;
 use codex_exec_server::SelectedCapabilityRootsStatus;
 use codex_extension_api::ConversationHistorySnapshot;
+use codex_extension_api::ExtensionDataInit;
+use codex_extension_api::SessionIsolation;
 use codex_extension_api::ThreadIdleCause;
 use codex_features::Feature;
 use codex_history::HistoryInitialization;
@@ -235,6 +236,16 @@ pub struct CodexThreadSettingsOverrides {
     pub disabled_plugin_ids: Option<Vec<String>>,
 }
 
+/// Controls how cloud catalog refresh shares time with catalog lock contention.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloudCatalogRefreshPolicy {
+    /// The caller sets any deadline for the entire refresh.
+    Standard,
+    /// Keep the original budget after early input admission, but while idle
+    /// allow a full lookup budget once the catalog lock is acquired.
+    ExtendWhileIdle { budget: std::time::Duration },
+}
+
 /// Result of publishing a loaded configuration snapshot for a thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[must_use]
@@ -430,6 +441,12 @@ impl CodexThread {
     /// still extends this history and its request settings match. Uses the same handoff as `prewarm`.
     /// Also awaits the thread reattach lifecycle hook, independently of the model connection.
     pub async fn prewarm_with_history(&self) {
+        self.prewarm_with_history_and_reattach_data(&ExtensionDataInit::new())
+            .await;
+    }
+
+    /// Prewarm with history and pass the host's per-call data to the reattach hook.
+    pub async fn prewarm_with_history_and_reattach_data(&self, reattach_data: &ExtensionDataInit) {
         let PrewarmEligibility::Eligible = self
             .session
             .schedule_startup_prewarm(PrewarmInput::History)
@@ -448,6 +465,7 @@ impl CodexThread {
                 .on_thread_reattach(codex_extension_api::ThreadReattachInput {
                     session_store: &self.session.services.session_extension_data,
                     thread_store: &self.session.services.thread_extension_data,
+                    reattach_data,
                 })
                 .await;
         }
@@ -542,6 +560,11 @@ impl CodexThread {
             return None;
         }
         Some(task.turn_context.capture_current_model_info().slug.clone())
+    }
+
+    /// The isolation and tool restrictions actually captured at startup.
+    pub fn session_isolation(&self) -> SessionIsolation {
+        self.session.isolation
     }
 
     pub fn tool_policy(&self) -> &codex_extension_api::ToolPolicy {
@@ -659,7 +682,10 @@ impl CodexThread {
         op: Op,
         trace: Option<W3cTraceContext>,
     ) -> CodexResult<String> {
-        if self.tool_policy().dynamic_tools_only && matches!(op, Op::Review { .. }) {
+        if (self.session_isolation() == SessionIsolation::Explicit
+            || self.tool_policy().dynamic_tools_only)
+            && matches!(op, Op::Review { .. })
+        {
             return Err(CodexErr::InvalidRequest(
                 "This session policy does not support delegated reviews. Use turn/start.".into(),
             ));
@@ -986,7 +1012,7 @@ impl CodexThread {
     ) -> Result<(), Vec<ResponseItem>> {
         if items
             .iter()
-            .try_for_each(validate_injected_response_item)
+            .try_for_each(|item| self.session.validate_injected_response_item(item))
             .is_err()
         {
             return Err(items);
@@ -1246,6 +1272,12 @@ impl CodexThread {
         matches!(*self.io.agent_status.borrow(), AgentStatus::Shutdown)
     }
 
+    /// Returns whether realtime history requires a reload before this thread can accept new input.
+    /// An already accepted turn may still be running.
+    pub fn realtime_history_recovery_required(&self) -> bool {
+        self.session.conversation.history_recovery_required()
+    }
+
     pub async fn list_background_terminals(&self) -> Vec<BackgroundTerminalInfo> {
         self.session.list_background_terminals().await
     }
@@ -1425,7 +1457,7 @@ impl CodexThread {
         }
         let items: Vec<InjectedResponseItem> = items.into_iter().map(Into::into).collect();
         for item in &items {
-            validate_injected_response_item(&item.item)?;
+            self.session.validate_injected_response_item(&item.item)?;
         }
         let mut indexed_items = items.iter().enumerate();
         while let Some((index, item)) = indexed_items.next() {
@@ -1857,6 +1889,21 @@ impl CodexThread {
         .await
     }
 
+    /// Publishes MCP and plugin settings before input admission, delaying prewarm until
+    /// the next regular turn has applied its environment selection. An active turn
+    /// can still reconcile the published settings at its next step.
+    pub async fn refresh_mcp_config_for_turn(
+        &self,
+        expected_config: Arc<crate::config::Config>,
+        next_config: crate::config::Config,
+    ) -> ConfigRefreshOutcome {
+        Box::pin(
+            self.session
+                .refresh_mcp_config_for_turn(expected_config, next_config),
+        )
+        .await
+    }
+
     /// Invalidates this thread's executor DiscoveryV2 inventory. The next discovery
     /// consumer reloads it; unchanged turns and other reads share the cached inventory.
     /// Environment/session, cwd, and sandbox changes also trigger discovery independently.
@@ -1874,8 +1921,22 @@ impl CodexThread {
     /// Refreshes cloud plugin and skill catalogs before input admission, without starting a turn.
     /// Serializes publication with step preparation and queues MCP prewarm as plugins are published.
     /// Accepts complete or partial catalogs; failed discovery remains retryable.
-    pub async fn refresh_cloud_plugins(&self) -> anyhow::Result<()> {
-        self.session.refresh_cloud_plugins().await
+    /// Dropping this future or shutting down the session cancels the refresh.
+    pub async fn refresh_cloud_plugins(
+        &self,
+        policy: CloudCatalogRefreshPolicy,
+    ) -> anyhow::Result<()> {
+        match policy {
+            CloudCatalogRefreshPolicy::Standard => self.session.refresh_cloud_plugins().await,
+            CloudCatalogRefreshPolicy::ExtendWhileIdle { budget } => {
+                self.session.prewarm_cloud_plugins_while_idle(budget).await
+            }
+        }
+    }
+
+    /// Ends the idle extension when the host schedules a newer catalog refresh.
+    pub fn end_cloud_plugin_prewarm_idle(&self) {
+        self.session.end_cloud_plugin_prewarm_idle();
     }
 
     /// Returns the environments configured for future turns.

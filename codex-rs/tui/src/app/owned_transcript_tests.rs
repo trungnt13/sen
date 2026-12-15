@@ -371,10 +371,10 @@ async fn shortcut_action_list_leaves_room_for_the_owned_transcript() -> Result<(
       ? / esc close
     ");
 
-    assert!(
-        app.chat_widget
-            .handle_shortcut_view_key(KeyCode::Tab.into())
-    );
+    assert!(app.chat_widget.handle_shortcut_guide_event(
+        &TuiEvent::Key(KeyCode::Tab.into()),
+        /*guide_owns_input*/ true,
+    ));
     app.render_owned_transcript(&mut tui, size)?;
     let buffer = crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal);
     let screen = buffer_text(buffer);
@@ -390,10 +390,10 @@ async fn shortcut_keyboard_fits_in_owned_transcript_at_80x24() -> Result<()> {
     let mut app = crate::app::test_support::make_test_app().await;
     attach_thread(&mut app, ThreadId::new());
     app.chat_widget.handle_key_event(KeyCode::Char('?').into());
-    assert!(
-        app.chat_widget
-            .handle_shortcut_view_key(KeyCode::Tab.into())
-    );
+    assert!(app.chat_widget.handle_shortcut_guide_event(
+        &TuiEvent::Key(KeyCode::Tab.into()),
+        /*guide_owns_input*/ true,
+    ));
 
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
@@ -2256,6 +2256,21 @@ async fn fullscreen_composer_mouse_copy_and_input_ownership() -> Result<()> {
     // A fresh composer click takes ownership away from the transcript selection.
     app.handle_owned_transcript_event(&mut tui, &mut server, &mouse(Down(Left), x, y))?;
     assert!(!app.transcript_view.has_active_interaction());
+    for kind in [Drag(Left), Up(Left)] {
+        app.handle_owned_transcript_event(&mut tui, &mut server, &mouse(kind, x + 5, y))?;
+    }
+    assert!(app.chat_widget.side_draft().1.edit_target().replaces_text());
+    crate::app::test_support::enable_side_retention(&mut app)?;
+    app.sidebar_mut()
+        .show(sidebar::SidebarContent::Chooser, sidebar::PaneFocus::Main);
+    let only = KeyEvent::from(KeyCode::Char('o'));
+    let leader = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    for key in [leader, only, only] {
+        Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key))).await?;
+    }
+    app.chat_widget.flush_pending_composer_input();
+    assert!(app.sidebar_is_hidden());
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "hellox world");
     app.chat_widget.apply_external_edit("/".into());
     assert!(!app.chat_widget.no_modal_or_popup_active());
     app.render_owned_transcript(&mut tui, size)?;
