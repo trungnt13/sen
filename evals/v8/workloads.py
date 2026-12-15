@@ -146,7 +146,13 @@ b, c = step("b", LOOKUP), step("c", CASES["poll"][0])
 resume = Observe("resume", "a")
 buffer = "globalThis.buf=new Uint8Array(8*1024*1024).fill(1);" + hold
 allocate = Phase("allocate", 30, buffer, None)
-reads = ("burst", "after_650ms", "after_32s")
+pauses = {
+    "after_250ms": 0.25,
+    "after_350ms": 0.35,
+    "after_650ms": 0.65,
+    "after_29s": 29,
+    "after_32s": 32,
+}
 CASES.update(
     mixed=[
         Phase("short", 51, 'text("ok")', "ok"),
@@ -168,7 +174,7 @@ CASES.update(
     sessions=[Phase("activate", 64, "text(1)", "1")],
     lifecycle=[
         Phase("initialize", 1, 'store("sentinel",42);text(42)', "42"),
-        *(Phase(k, 32, 'text(load("sentinel"))', "42") for k in reads),
+        *(Phase(k, 32, 'text(load("sentinel"))', "42") for k in ("burst", *pauses)),
     ],
     overflow=[Phase("busy", 1, hold, None), COMMAND._replace(name="overflow")],
     sustained=[step("sustained", COMMAND)],

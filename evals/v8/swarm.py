@@ -7,7 +7,7 @@ from time import monotonic
 
 from host import Session, clock, pb, require, together
 from workloads import CASES, COMMAND, LOOKUP, Callback, Observe, Phase
-from workloads import command, tool
+from workloads import command, pauses, tool
 
 SWEEPS = dict(
     agent_swarm=(8, 16, 32),
@@ -18,15 +18,32 @@ SWEEPS = dict(
     resume_storm=(16,),
     agent_churn=(10,),
     mixed_swarm=(16,),
-    gc_cliff="256k 511k 512k 513k 1024k 1m 2m 4m 16m 24m 32m".split(),
+    gc_cliff="1k 256k 511k 512k 513k 1024k 2048k 1m 2m 4m 16m 24m 32m".split(),
     gc_collision=(8,),
     cancel_storm=(16,),
     session_isolation=(16,),
     long_soak=(8,),
     multi_host=(1, 2, 4, 8),
+    gc_cadence=[
+        f"{n}-{mode}" for n in (1, 4, 5, 8, 16, 32) for mode in ("serial", "parallel")
+    ],
+    cancel_cliff=[f"{n}-{rate}" for n in (64, 32, 16, 8, 4) for rate in (0, 50, 100)],
+    cleanup_interference=("held", "resume", "cancel", "alternate"),
+    post_cancel_recovery=[
+        f"{target}-{ms}"
+        for ms in (0, 1, 5, 25, 100, 350)
+        for target in ("reused", "independent")
+    ],
 )
 LANES = dict(multi_host=16, parallel_cliff=1, noisy_neighbor=8, gc_cliff=1)
-WAVES = {"parked_swarm", "resume_storm", "cancel_storm", "parallel_cliff"}
+PROBES = {"cleanup_interference", "post_cancel_recovery"}
+WAVES = PROBES | {
+    "parked_swarm",
+    "resume_storm",
+    "cancel_storm",
+    "parallel_cliff",
+    "cancel_cliff",
+}
 NAMES = ["exec_command", "write_stdin", "tool_search", "t0"]
 CPU = next(p for p in CASES["arithmetic"] if p.name == "module_add_20m")
 MIX = "command command search poll search_parallel command_tail rows parallel loop".split()
@@ -48,7 +65,7 @@ def allocation(size):
 
 async def core(rec, stub, smoke):
     case = rec.case
-    phases = CASES[case][:-1] if smoke and case == "lifecycle" else CASES[case]
+    phases = [p for p in CASES[case] if not smoke or pauses.get(p.name, 0) < 1]
     tools = [c.name for p in phases if isinstance(p, Phase) for c in p.callbacks]
     names = None if case in NO_TOOLS else list(dict.fromkeys(tools))
     targets = {p.target for p in phases if isinstance(p, Observe)}
@@ -57,9 +74,8 @@ async def core(rec, stub, smoke):
     rec.start()
     for group in [phases] if targets else ([p] for p in phases):
         first = group[0]
-        if first.name.startswith("after_"):
-            delay = 32 if first.name == "after_32s" else 0.65
-            await rec.idle(delay, monotonic())
+        if first.name in pauses:
+            await rec.idle(pauses[first.name], monotonic())
         repeat = first.count
         if smoke and case != "sessions" and (targets or first.expected is not None):
             repeat = min(repeat, 3)
@@ -112,7 +128,7 @@ async def core(rec, stub, smoke):
         await session.close()
     if case == "sessions":
         await asyncio.sleep(0.65)
-        rec.snapshot("closed")
+    rec.snapshot("closed")
     if case == "mixed":
         closed = monotonic()
         for delay in [0.5] if smoke else [0.5, 32]:
@@ -129,42 +145,131 @@ def wave_job(i, j, parallel):
     return p._replace(source=js, expected=(p.expected, loop.expected))
 
 
-async def waves(rec, sessions, plans, samples, rounds):
+async def run_rounds(sessions, samples, phase, count, parallel):
+    async def one(i, session):
+        async with asyncio.timeout(30):
+            began = clock()
+            item = await session.step(phase)
+        if phase is COMMAND:
+            item.update(rpc_ns=item["wall_ns"], wall_ns=clock() - began)
+        else:
+            item["ordinal"] = ordinal
+        samples.append(dict(item, lane=i, op=phase.name))
+
+    for ordinal in range(1, count + 1):
+        jobs = (one(i, s) for i, s in enumerate(sessions))
+        if parallel:
+            await together(jobs)
+        else:
+            for job in jobs:
+                await job
+
+
+async def waves(rec, sessions, plans, samples, rounds, size):
     case = rec.case
+    background = sessions[: len(plans)]
+    width = len(plans[0])
+    drain = sessions if case == "post_cancel_recovery" else background
+    windows = []
+    rate = 50 if case == "cancel_storm" else 0
+    if case == "cancel_cliff":
+        rate = int(size.split("-")[1])
+    elif case == "post_cancel_recovery" or size == "cancel":
+        rate = 100
 
     async def park(i, s):
         jobs = []
         for j, p in enumerate(plans[i]):
             admission = await s.step(p, park=True)
-            jobs.append((i, j, s, p.name, admission["wall_ns"]))
+            jobs.append((i, j, s, p.name, admission))
         return jobs
 
-    async def release(i, j, s, name, park_ns):
-        cancel = case == "cancel_storm" and (j + turn // 2) % 2 == 0
+    async def release(i, j, s, name, admission):
+        half = (i * width + j + turn // 2) % 2 == 0
+        cancel = (
+            rate == 100 or (rate == 50 and half) or (size == "alternate" and turn % 2)
+        )
         op = "terminate" if cancel else "wait"
         result = await s.step(Observe(op, name, op), wave=True)
-        result.update(lane=i, slot=j, op=op, park_ns=park_ns, wall_ns=clock() - start)
+        result.update(
+            lane=i,
+            slot=j,
+            op=op,
+            wave=turn,
+            rpc_ns=result["wall_ns"],
+            park_ns=admission["wall_ns"],
+            park_host_ns=admission["host_ns"],
+            wall_ns=clock() - start,
+        )
         samples.append(result)
+
+    async def probe(i, name, origin, due):
+        remaining = origin + due - clock()
+        if remaining > 0:
+            await asyncio.sleep(remaining / 1e9)
+        began = clock() - origin
+        result = await sessions[i].step(COMMAND, wave=case == "post_cancel_recovery")
+        result.update(
+            lane=i,
+            op=name,
+            wave=turn,
+            scheduled_ns=due,
+            offset_ns=began,
+            rpc_ns=result["wall_ns"],
+            wall_ns=clock() - origin - due,
+        )
+        samples.append(result)
+
+    async def foreground():
+        # One outstanding command. Preserve backlog instead of resetting late arrivals.
+        for j in range(24):
+            name = ("early", "release", "late")[j // 8]
+            await probe(len(background), name, origin, j * 2_000_000)
 
     for turn in range(rounds):
         async with asyncio.timeout(60):
-            groups = await together(park(i, s) for i, s in enumerate(sessions))
+            groups = await together(park(i, s) for i, s in enumerate(background))
             if not turn:
                 rec.snapshot("parked")
             if case == "parked_swarm":
                 await asyncio.sleep(0.65)
                 rec.snapshot("held")
             jobs = [job for group in groups for job in group]
-            order = jobs if turn % 2 else reversed(jobs)
-            start = clock()
-            await together(release(*job) for job in order)
-            await together(s.drain() for s in sessions)
+            # Balance ordering within each treatment, not just across the run.
+            forward = turn // 2 if size == "alternate" else turn
+            order = jobs if forward % 2 else reversed(jobs)
+            async with asyncio.TaskGroup() as group:
+                if case == "cleanup_interference":
+                    origin = clock()
+                    traffic = group.create_task(foreground())
+                    if size == "held":
+                        await traffic
+                    else:
+                        await asyncio.sleep(0.016)
+                start = clock()
+                await together(release(*job) for job in order)
+                acknowledged = clock()
+                if case == "post_cancel_recovery":
+                    target, ms = size.split("-")
+                    lane = 0 if target == "reused" else len(background)
+                    await probe(lane, target, acknowledged, int(ms) * 1_000_000)
+                if case == "cleanup_interference":
+                    windows.append(
+                        dict(start_ns=start - origin, end_ns=acknowledged - origin)
+                    )
+                await together(s.drain() for s in drain)
             require(not any(s.pending for s in sessions), "Pending cells after wave")
+    return windows
 
 
 async def swarm(rec, stubs, size, smoke, seconds):
     case = rec.case
     n = LANES.get(case, size)
+    if case in ("gc_cadence", "cancel_cliff"):
+        n = int(size.split("-")[0])
+    elif case in PROBES:
+        n = 17  # 16 background sessions plus a separate foreground session
+    windows = []
     mix = case in ("mixed_swarm", "long_soak")
     samples = []
     barrier = asyncio.Barrier(n)
@@ -218,18 +323,24 @@ async def swarm(rec, stubs, size, smoke, seconds):
             began = clock() - start
             async with asyncio.timeout(30):
                 if mix and j % 8 == 1:
-                    await s.step(LOOKUP._replace(name="held"), park=True)
-                    await s.step(COMMAND._replace(name="held2"), park=True)
-                    await s.step(Observe("check", "held", "poll"))
-                    await s.step(COMMAND, delay=delay)
-                    await s.step(Observe("resume", "held2"))
-                    await s.step(Observe("resume", "held"))
+                    parts = [
+                        await s.step(LOOKUP._replace(name="held"), park=True),
+                        await s.step(COMMAND._replace(name="held2"), park=True),
+                        await s.step(Observe("check", "held", "poll")),
+                        await s.step(COMMAND, delay=delay),
+                        await s.step(Observe("resume", "held2")),
+                        await s.step(Observe("resume", "held")),
+                    ]
                     op = "interleave"
                 else:
-                    await s.step(phase, delay=delay if phase.callbacks else 0)
+                    parts = [await s.step(phase, delay=delay if phase.callbacks else 0)]
                     op = phase.name
             wall = clock() - start - (began if due is None else due)
             t = dict(lane=i, op=op, offset_ns=began, scheduled_ns=due, wall_ns=wall)
+            t.update(
+                rpc_ns=sum(x["wall_ns"] for x in parts),
+                host_ns=sum(x["host_ns"] for x in parts),
+            )
             samples.append(t)
 
     async with asyncio.timeout(60):
@@ -249,26 +360,34 @@ async def swarm(rec, stubs, size, smoke, seconds):
         collision = allocation("513k"), allocation("2m")
     elif case in WAVES:
         parallel = case == "parallel_cliff"
-        slots = range(size if parallel else 4)
-        plan = [[wave_job(i, j, parallel) for j in slots] for i in range(n)]
+        width = size if parallel else 4
+        if case == "cancel_cliff":
+            width = 64 // n
+        lanes = 16 if case in PROBES else n
+        plan = [[wave_job(i, j, parallel) for j in range(width)] for i in range(lanes)]
     start = rec.start()
     async with asyncio.TaskGroup() as group:
         monitor = group.create_task(rec.monitor())
         if case in WAVES:
             rounds = 1 if smoke or case == "parked_swarm" else 8
-            await waves(rec, sessions, plan, samples, rounds)
+            if smoke and size == "alternate":
+                rounds = 2
+            windows = await waves(rec, sessions, plan, samples, rounds, size)
+        elif case == "gc_cadence":
+            add = Phase("add", 1, "text(20+22)", "42")
+            await run_rounds(
+                sessions, samples, add, 4 if smoke else 128, size.endswith("-parallel")
+            )
         elif case == "pool_cliff":
-            for _ in range(2 if smoke else 16):
-                for i, s in enumerate(sessions):
-                    async with asyncio.timeout(30):
-                        began = clock()
-                        await s.step(COMMAND)
-                    samples.append(dict(lane=i, op="command", wall_ns=clock() - began))
+            await run_rounds(
+                sessions, samples, COMMAND, 2 if smoke else 16, parallel=False
+            )
         else:
             await together(lane(i) for i in range(1 if size == "quiet" else 0, n))
         monitor.cancel()
     result = rec.finish(samples, {})
-    rec.snapshot("end")
+    if windows:
+        result["release_windows"] = windows
     async with asyncio.timeout(60):
         for i, s in enumerate(sessions):
             await check(s, i)
