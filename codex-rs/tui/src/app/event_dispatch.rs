@@ -690,7 +690,7 @@ impl App {
                         state.remove(&entry.id);
                     }
                 }
-                self.chat_widget.warning_display_state.synced_cells = None;
+                self.chat_widget.warning_display_state.count_current = false;
                 tui.frame_requester().schedule_frame();
             }
             AppEvent::CopyWarning(text) => {
@@ -1206,7 +1206,8 @@ impl App {
                 if self.chat_widget.thread_id() == Some(thread_id) {
                     if let Some(index) = crate::app_backtrack::nth_user_position(&self.transcript_cells, nth_user_message) {
                         self.transcript_cells.truncate(index);
-                self.retain_native_history();
+                        self.chat_widget.warning_display_state.count_current = false;
+                        self.retain_native_history();
                     }
                     self.transcript_view = Default::default();
                     self.scrollback_has_older_history = app_server.has_older_history(thread_id);

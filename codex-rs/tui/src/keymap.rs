@@ -29,6 +29,7 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -805,11 +806,24 @@ impl RuntimeKeymap {
     }
 
     pub(crate) fn for_session(keymap: &TuiKeymap, workspace: bool) -> Result<Self, String> {
-        if workspace {
-            Self::resolve(keymap, workspace)
-        } else {
-            Self::from_config(keymap)
+        if !workspace {
+            return Self::from_config(keymap);
         }
+        // Focus changes rebuild the editor. Share one validated workspace map on the
+        // UI thread, but revalidate settings reloaded independently of the active editor.
+        thread_local! {
+            static WORKSPACE: RefCell<Option<Box<(TuiKeymap, RuntimeKeymap)>>> = const { RefCell::new(None) };
+        }
+        WORKSPACE.with_borrow_mut(|cached| {
+            if let Some((source, resolved)) = cached.as_deref()
+                && source == keymap
+            {
+                return Ok(resolved.clone());
+            }
+            let resolved = Self::resolve(keymap, workspace)?;
+            *cached = Some(Box::new((keymap.clone(), resolved.clone())));
+            Ok(resolved)
+        })
     }
 
     fn resolve(keymap: &TuiKeymap, workspace: bool) -> Result<Self, String> {

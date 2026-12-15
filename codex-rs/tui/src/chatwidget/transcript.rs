@@ -43,6 +43,8 @@ pub(super) struct TranscriptState {
         std::collections::HashMap<String, crate::history_cell::DynamicToolCallCell>,
     /// Monotonic-ish counter used to invalidate transcript overlay caching.
     pub(super) active_cell_revision: u64,
+    /// Revision of the folded command header, unchanged by output-only deltas.
+    pub(super) folded_command_revision: Option<u64>,
     /// One bounded entry shared by layout and paint across unchanged active-cell frames.
     pub(super) active_cell_layout: Cell<Option<ActiveCellLayoutCache>>,
     /// Markdown of the most recently completed agent message for whole-response copying.
@@ -97,6 +99,12 @@ impl TranscriptState {
     }
 
     pub(super) fn bump_active_cell_revision(&mut self) {
+        self.folded_command_revision = None;
+        self.bump_output_revision();
+    }
+
+    /// Output deltas still invalidate search and full transcripts, not a folded header.
+    pub(super) fn bump_output_revision(&mut self) {
         // Wrapping avoids overflow; wraparound would require 2^64 bumps and at
         // worst causes a one-time cache-key collision.
         self.active_cell_revision = self.active_cell_revision.wrapping_add(1);
@@ -107,6 +115,7 @@ impl TranscriptState {
     pub(super) fn take_active_cell(&mut self) -> Option<Box<dyn HistoryCell>> {
         let active_cell = self.active_cell.take();
         if active_cell.is_some() {
+            self.folded_command_revision = None;
             self.active_cell_layout.set(None);
         }
         active_cell

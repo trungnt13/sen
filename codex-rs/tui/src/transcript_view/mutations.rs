@@ -18,7 +18,7 @@ impl TranscriptView {
 
     /// Refresh unseen activity before either footer measurement or transcript painting.
     pub(crate) fn sync_history_tail(&mut self, cells: &[Arc<dyn HistoryCell>]) {
-        self.collapsed_tools.invalidate_layouts();
+        self.collapsed_tools.retain_visible(cells);
         let tail = cells.last().map(EntryKey::cell);
         if !self.is_following() && self.last_tail.is_some() && self.last_tail != tail {
             let previous = cells
@@ -46,11 +46,10 @@ impl TranscriptView {
         range: Range<usize>,
         replacement: &Arc<dyn HistoryCell>,
     ) {
-        *self.turn_groups.borrow_mut() = Default::default();
+        self.invalidate_groups_from(range.start);
         if range.is_empty() {
             return;
         }
-        self.invalidate_turn_details_from(range.start);
         self.retain_search_origin(cells, range.clone());
         if range.end == cells.len() && self.last_tail == cells.last().map(EntryKey::cell) {
             self.last_tail = Some(EntryKey::cell(replacement));
@@ -95,11 +94,10 @@ impl TranscriptView {
         range: Range<usize>,
         replacement: &Arc<dyn HistoryCell>,
     ) {
-        *self.turn_groups.borrow_mut() = Default::default();
+        self.invalidate_groups_from(range.start);
         if range.is_empty() {
             return;
         }
-        self.invalidate_turn_details_from(range.start);
         self.retain_search_origin(cells, range.clone());
         // Older history may extend the final group without introducing new activity.
         if range.end == cells.len() && self.last_tail == cells.last().map(EntryKey::cell) {

@@ -27,9 +27,9 @@ pub(crate) struct WarningDisplayState {
     pub(crate) dismissed: BTreeMap<WarningId, String>,
     /// Identity of the current transcript; queued decisions must not survive its reset.
     pub(crate) transcript: Arc<()>,
-    /// Warning-bearing history cells are immutable. Avoid rebuilding diagnostic text until
-    /// the transcript's cell identities or the user's dismissal decisions change.
-    pub(crate) synced_cells: Option<Vec<Arc<dyn HistoryCell>>>,
+    /// Warning cells are immutable. Only new diagnostics, history edits that can
+    /// change them, and dismissal decisions invalidate the badge.
+    pub(crate) count_current: bool,
 }
 
 impl WarningDisplayState {
@@ -101,19 +101,13 @@ impl super::ChatWidget {
             source: "Status line provider discovery".into(),
             details,
         });
-        state.synced_cells = None;
+        state.count_current = false;
         self.request_redraw();
     }
 
     pub(crate) fn sync_warnings(&mut self, cells: &[Arc<dyn HistoryCell>]) {
         let state = &mut self.warning_display_state;
-        if state.synced_cells.as_ref().is_some_and(|synced| {
-            synced.len() == cells.len()
-                && synced
-                    .iter()
-                    .zip(cells)
-                    .all(|(previous, current)| Arc::ptr_eq(previous, current))
-        }) {
+        if state.count_current {
             return;
         }
         state.dismissed.retain(|id, _| match id {
@@ -128,7 +122,7 @@ impl super::ChatWidget {
         } else {
             state.visible_entries(cells).len()
         };
-        state.synced_cells = Some(cells.to_vec());
+        state.count_current = true;
     }
 
     pub(crate) fn warning_notice_at(

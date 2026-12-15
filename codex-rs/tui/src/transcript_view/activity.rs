@@ -10,7 +10,10 @@ impl TranscriptView {
 
     pub(super) fn current_tail_is_visible(&mut self, cells: &[Arc<dyn HistoryCell>]) -> bool {
         // Empty live previews and hidden reasoning cells do not obscure the actual tail.
-        for index in (0..=cells.len()).rev() {
+        let mut end = cells.len() + 1;
+        while end > 0 {
+            let index = self.skip_hidden_activity(cells, end - 1, /*direction*/ -1);
+            end = index;
             let Some(layout) = self.current_layout(cells, index) else {
                 continue;
             };

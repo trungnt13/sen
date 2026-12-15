@@ -13,6 +13,44 @@ impl ChatWidget {
         self.transcript.active_cell.as_deref()
     }
 
+    fn summarized_activity(&self) -> Option<&dyn HistoryCell> {
+        self.active_activity_cell().filter(|_| {
+            self.local_settings.tui.collapse_tool_calls
+                && self.local_settings.transcript_mode.is_owned()
+                && self.history_render_mode() == HistoryRenderMode::Rich
+        })
+    }
+
+    pub(crate) fn owned_transcript_key(&self) -> Option<ActiveCellTranscriptKey> {
+        let mut key = self.active_cell_transcript_key()?;
+        if let Some(revision) = self.transcript.folded_command_revision {
+            key.revision = revision;
+        }
+        Some(key)
+    }
+
+    pub(crate) fn sync_owned_transcript_key(
+        &mut self,
+        view: &crate::transcript_view::TranscriptView,
+        expanded: bool,
+    ) -> Option<ActiveCellTranscriptKey> {
+        if !expanded
+            && !view.is_detailed()
+            && !view.has_active_interaction()
+            && self
+                .summarized_activity()
+                .and_then(|cell| cell.as_any().downcast_ref::<ExecCell>())
+                .is_some_and(ExecCell::can_summarize)
+        {
+            self.transcript
+                .folded_command_revision
+                .get_or_insert(self.transcript.active_cell_revision);
+        } else {
+            self.transcript.folded_command_revision = None;
+        }
+        self.owned_transcript_key()
+    }
+
     /// Render only the chosen activity presentation, before any auxiliary live text.
     pub(crate) fn active_cell_owned_transcript_lines(
         &self,
@@ -23,12 +61,8 @@ impl ChatWidget {
         let mode = self.history_render_mode();
         let has_activity = mode == HistoryRenderMode::Rich
             && active.is_some_and(|cell| !cell.activity_ids().is_empty());
-        let summary = active
-            .filter(|_| {
-                self.local_settings.tui.collapse_tool_calls
-                    && self.local_settings.transcript_mode.is_owned()
-                    && mode == HistoryRenderMode::Rich
-            })
+        let summary = self
+            .summarized_activity()
             .and_then(HistoryCell::tool_call_summary);
         let activity = active.map_or_else(Vec::new, |cell| {
             if let Some(summary) = &summary {

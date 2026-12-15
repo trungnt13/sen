@@ -1,7 +1,11 @@
 //! Optional presentation groups over unchanged history cells.
 //! Each group opens to the original previews, not full tool output.
 
+#[path = "tool_group_cache.rs"]
+mod cache;
+
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Weak;
@@ -20,7 +24,23 @@ pub(super) struct CollapsedToolGroups {
     enabled: bool,
     max_lines: usize,
     summaries: RefCell<HashMap<EntryKey, CachedToolSummary>>,
-    layouts: HashMap<(usize, usize, usize), Arc<TextLayout>>,
+    layouts: BTreeMap<usize, CachedToolLayout>,
+}
+
+struct CachedToolLayout {
+    layout: Arc<TextLayout>,
+    end: usize,
+    slice: (usize, usize),
+    sources: Vec<Weak<dyn HistoryCell>>,
+    ids: Arc<[String]>,
+    totals: GroupTotals,
+}
+
+#[derive(Default)]
+struct GroupTotals {
+    summary: ToolCallSummary,
+    counted: HashSet<String>,
+    exits: Vec<String>,
 }
 
 struct CachedToolSummary {
@@ -32,6 +52,22 @@ struct CachedToolSummary {
 enum GroupKind {
     Routine,
     Exited,
+}
+
+// Keep original IDs for navigation. Mark committed groups so inspecting a
+// live command never expands every call when it joins a group.
+fn group_ids(members: &[Arc<dyn HistoryCell>]) -> Option<Vec<String>> {
+    let mut ids = members
+        .iter()
+        .flat_map(|cell| cell.activity_ids())
+        .peekable();
+    let header = format!("tool-group:{}", ids.peek()?);
+    Some(std::iter::once(header).chain(ids).collect())
+}
+
+pub(super) fn group_members(ids: &[String]) -> Option<&[String]> {
+    let (header, members) = ids.split_first()?;
+    header.starts_with("tool-group:").then_some(members)
 }
 
 #[derive(Clone)]
@@ -77,10 +113,10 @@ fn group_member(cell: &dyn HistoryCell) -> Option<GroupMember> {
 
 impl CollapsedToolGroups {
     pub(super) fn invalidate_layouts(&mut self) {
+        self.layouts.clear();
         self.summaries
             .get_mut()
             .retain(|_, entry| entry.source.strong_count() > 0);
-        self.layouts.clear();
     }
 
     fn summary(&self, cell: &Arc<dyn HistoryCell>) -> Option<GroupMember> {
@@ -168,22 +204,30 @@ impl TranscriptView {
         Some(start)
     }
 
+    fn tool_group_end(
+        &self,
+        cells: &[Arc<dyn HistoryCell>],
+        start: usize,
+        kind: GroupKind,
+    ) -> usize {
+        let mut end = start + 1;
+        while let Some(cell) = cells.get(end)
+            && !self.pinned_tool_group(cells, end)
+            && (is_hidden_tool_group_detail(cell) || self.tool_group_kind(cells, end) == Some(kind))
+        {
+            end += 1;
+        }
+        end
+    }
+
     fn tool_group_members<'a>(
         &self,
         cells: &'a [Arc<dyn HistoryCell>],
         start: usize,
         kind: GroupKind,
     ) -> Option<&'a [Arc<dyn HistoryCell>]> {
-        let len = cells[start..]
-            .iter()
-            .enumerate()
-            .take_while(|(offset, cell)| {
-                (*offset == 0 || !self.pinned_tool_group(cells, start + offset))
-                    && (is_hidden_tool_group_detail(cell)
-                        || self.tool_group_kind(cells, start + offset) == Some(kind))
-            })
-            .count();
-        let members = &cells[start..start + len];
+        let end = self.tool_group_end(cells, start, kind);
+        let members = &cells[start..end];
         (kind == GroupKind::Routine
             || members
                 .iter()
@@ -204,12 +248,7 @@ impl TranscriptView {
         {
             return Some(Vec::new());
         }
-        Some(
-            self.tool_group_members(cells, index, kind)?
-                .iter()
-                .flat_map(|cell| cell.activity_ids())
-                .collect(),
-        )
+        group_ids(self.tool_group_members(cells, index, kind)?)
     }
 
     pub(super) fn tool_group_layout(
@@ -226,23 +265,36 @@ impl TranscriptView {
         {
             return Some(Arc::new(TextLayout::new(Vec::new(), width)));
         }
-        let key = (cells.as_ptr() as usize, cells.len(), index);
-        if let Some(layout) = self.collapsed_tools.layouts.get(&key) {
-            return Some(Arc::clone(layout));
-        }
-        let members = self.tool_group_members(cells, index, kind)?;
-        let ids = members
-            .iter()
-            .flat_map(|cell| cell.activity_ids())
-            .collect::<Vec<_>>();
+        let slice = (cells.as_ptr() as usize, cells.len());
+        let previous = self
+            .collapsed_tools
+            .layouts
+            .get(&index)
+            .filter(|entry| entry.slice == slice);
+        // A validated prefix can only grow at its right boundary. Reuse its
+        // counts and names, but check for new commands or a changed neighbor.
+        let (members, mut totals, offset) = if let Some(entry) = previous {
+            let end = self.tool_group_end(cells, entry.end - 1, kind);
+            if end == entry.end && entry.layout.width == width {
+                return Some(Arc::clone(&entry.layout));
+            }
+            let entry = self.collapsed_tools.layouts.remove(&index)?;
+            (&cells[index..end], entry.totals, entry.end - index)
+        } else {
+            (
+                self.tool_group_members(cells, index, kind)?,
+                GroupTotals::default(),
+                0,
+            )
+        };
+        let ids = group_ids(members)?;
         let expanded = self.disclosure.is_expanded(&ids);
-        if expanded {
-            self.disclosure.expanded.extend(ids);
-        }
-        let mut summary = ToolCallSummary::default();
-        let mut counted = HashSet::new();
-        let mut exits = Vec::new();
-        for cell in members {
+        let GroupTotals {
+            summary,
+            counted,
+            exits,
+        } = &mut totals;
+        for cell in &members[offset..] {
             match self.collapsed_tools.summary(cell) {
                 Some(GroupMember::Routine(member)) => {
                     if member.count_key.is_none_or(|key| counted.insert(key)) {
@@ -263,14 +315,16 @@ impl TranscriptView {
         }
         let max_lines = self.collapsed_tools.max_lines;
         let mut lines = match kind {
-            GroupKind::Routine => summary_lines(&summary, width, expanded, max_lines),
+            GroupKind::Routine => summary_lines(summary, width, expanded, max_lines),
             GroupKind::Exited => {
                 let marker = if expanded { "▾" } else { "▸" };
                 let header = format!("{marker} {} exited", exits.len());
-                summary_header_lines(&header, &exits, "; ", width, max_lines)
+                summary_header_lines(&header, exits, "; ", width, max_lines)
             }
         };
         if expanded {
+            // New members keep their open previews even if a failed call later splits the group.
+            self.disclosure.set_expanded(&ids, /*expanded*/ true);
             for cell in members {
                 lines.extend(cell.compact_hyperlink_lines(width));
             }
@@ -282,9 +336,27 @@ impl TranscriptView {
             layout = layout.with_leading_separator();
         }
         let layout = Arc::new(layout);
-        self.collapsed_tools
-            .layouts
-            .insert(key, Arc::clone(&layout));
+        let sources = if self.snapshot().is_none()
+            && !(expanded && summary.running)
+            && members
+                .iter()
+                .all(|cell| cell.has_stable_transcript_height())
+        {
+            members.iter().map(Arc::downgrade).collect()
+        } else {
+            Vec::new()
+        };
+        self.collapsed_tools.layouts.insert(
+            index,
+            CachedToolLayout {
+                end: index + members.len(),
+                slice,
+                ids: ids.into(),
+                totals,
+                layout: Arc::clone(&layout),
+                sources,
+            },
+        );
         Some(layout)
     }
 }

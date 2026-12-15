@@ -17,6 +17,8 @@ use super::*;
 
 pub(super) struct Disclosure {
     pub(super) expanded: HashSet<String>,
+    // Key by members, not just the first call: pagination can change the leader.
+    expanded_groups: HashSet<String>,
     pub(super) focused: Option<(EntryKey, Vec<String>)>,
     pub(super) resume_after_approval: Option<(ThreadId, String)>,
     // Resolve against the next layout, once a toggled live row has also been rebuilt.
@@ -30,6 +32,7 @@ impl Default for Disclosure {
     fn default() -> Self {
         Self {
             expanded: HashSet::new(),
+            expanded_groups: HashSet::new(),
             focused: None,
             resume_after_approval: None,
             anchor_control: None,
@@ -42,7 +45,25 @@ impl Default for Disclosure {
 
 impl Disclosure {
     pub(super) fn is_expanded(&self, ids: &[String]) -> bool {
+        if let Some(members) = tool_groups::group_members(ids) {
+            return !self.expanded_groups.is_empty()
+                && members.iter().any(|id| self.expanded_groups.contains(id));
+        }
         ids.iter().any(|id| self.expanded.contains(id))
+    }
+
+    pub(super) fn set_expanded(&mut self, ids: &[String], expanded: bool) {
+        let (set, members) = match tool_groups::group_members(ids) {
+            Some(members) => (&mut self.expanded_groups, members),
+            None => (&mut self.expanded, ids),
+        };
+        for id in members {
+            if !expanded {
+                set.remove(id);
+            } else if !set.contains(id) {
+                set.insert(id.clone());
+            }
+        }
     }
 }
 
@@ -73,6 +94,16 @@ impl TranscriptView {
         let ids = &self.disclosure.live_ids;
         if previous != *ids {
             self.live_key = None;
+            if self.groups_tools()
+                && let Some((EntryKey::Live, focused)) = &self.disclosure.focused
+                && !focused.iter().any(|id| ids.contains(id))
+                && let Some(index) = self.canonical_activity_index(cells, focused)
+            {
+                self.disclosure.focused = Some((
+                    self.entry_key(cells, index),
+                    self.activity_ids(cells, index),
+                ));
+            }
         }
         // A completed single search retains its reading position even after its control goes away.
         if self.snapshot().is_none()
@@ -141,6 +172,7 @@ impl TranscriptView {
         self.snapshot()
             .and_then(|snapshot| snapshot.activities.get(&key))
             .cloned()
+            .or_else(|| self.collapsed_tools.displayed_ids(cells, index))
             .unwrap_or_else(|| self.activity_ids(cells, index).into())
     }
 
@@ -457,11 +489,7 @@ impl TranscriptView {
                 true,
             ));
         let collapsing = matched || self.disclosure.is_expanded(&ids);
-        if collapsing {
-            self.disclosure.expanded.retain(|id| !ids.contains(id));
-        } else {
-            self.disclosure.expanded.extend(ids.iter().cloned());
-        }
+        self.disclosure.set_expanded(&ids, !collapsing);
         self.disclosure.clamp_after_collapse = collapsing;
         self.disclosure.focused = Some((key, ids));
         self.cache.clear();

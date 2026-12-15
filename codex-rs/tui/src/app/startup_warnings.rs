@@ -22,6 +22,7 @@ impl ThreadView {
         output: &mut HistoryOutput<'_>,
         incoming: &StartupWarningsCell,
     ) {
+        self.chat_widget.warning_display_state.count_current = false;
         let existing = self
             .transcript_cells
             .iter()
