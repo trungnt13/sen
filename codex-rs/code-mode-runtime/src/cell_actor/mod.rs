@@ -129,12 +129,22 @@ async fn run_cell<H: CellHost>(
     let mut pending_tool_call_ids = Vec::new();
     let mut pending_frontier_ready = false;
     let mut yield_signal = Some(initial_observer.observation.yield_signal.clone());
-    let mut observer = Some(initial_observer);
     let mut termination = false;
     let mut runtime_closed = false;
     let mut runtime_paused = false;
     let mut runtime_failure_reported = false;
-    let mut yield_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    // A shared worker may still be delivering another cell's tool result.
+    // Include that queue delay without charging cold isolate startup.
+    let mut yield_timer = match (
+        runtime_terminate_handle.queued_at,
+        initial_observer.observation.mode,
+    ) {
+        (Some(start), ObserveMode::YieldAfter(duration)) => Some(Box::pin(tokio::time::sleep(
+            duration.saturating_sub(start.elapsed()),
+        ))),
+        _ => None,
+    };
+    let mut observer = Some(initial_observer);
     let mut notification_tasks = JoinSet::new();
     let mut tool_tasks = JoinSet::new();
     let mut command_rx = Some(command_rx);
@@ -320,7 +330,9 @@ async fn run_cell<H: CellHost>(
                     RuntimeEvent::Started | RuntimeEvent::Pending | RuntimeEvent::YieldRequested
                         if termination => {}
                     RuntimeEvent::Started => {
-                        yield_timer = observer.as_ref().and_then(observer_timer);
+                        if runtime_terminate_handle.queued_at.is_none() {
+                            yield_timer = observer.as_ref().and_then(observer_timer);
+                        }
                     }
                     RuntimeEvent::Pending => {
                         runtime_paused = true;
@@ -461,6 +473,11 @@ async fn run_cell<H: CellHost>(
         task_failure_handler.as_ref(),
     )
     .await;
+    if termination {
+        // The observer already has its response. Keep the host permit until
+        // the worker has released the cell and any queued tool payloads.
+        runtime_tx.closed().await;
+    }
     host.closed().await;
 }
 

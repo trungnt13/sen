@@ -44,7 +44,7 @@ struct Worker {
     shared: bool,
 }
 
-const COLLECT_HEAP_BYTES: usize = 1280 * 1024;
+const COLLECT_HEAP_BYTES: usize = 2 * 1024 * 1024;
 const COLLECT_EXTERNAL_BYTES: usize = 512 * 1024;
 const COLLECT_INTERVAL_CELLS: usize = 16;
 const RECYCLE_HEAP_BYTES: usize = 24 * 1024 * 1024;
@@ -52,6 +52,7 @@ const RECYCLE_HEAP_BYTES: usize = 24 * 1024 * 1024;
 /// An isolate may serve another cell by the time the actor cleans up. Do not
 /// let the actor retain the isolate's raw, indefinitely valid termination handle.
 pub(crate) struct TerminateHandle {
+    pub(crate) queued_at: Option<tokio::time::Instant>,
     shared: bool,
     state: Arc<Mutex<Termination>>,
     commands: mpsc::UnboundedSender<RuntimeCommand>,
@@ -141,7 +142,8 @@ pub(crate) fn spawn_runtime(
     let shared = request.source.len() <= MAX_SHARED_SOURCE_BYTES
         && request.tool_preloads.is_empty()
         && direct_calls(&request.source);
-    let terminate = TerminateHandle {
+    let mut terminate = TerminateHandle {
+        queued_at: None,
         shared,
         state: Arc::default(),
         commands: command_tx.clone(),
@@ -180,6 +182,8 @@ pub(crate) fn spawn_runtime(
             Ok(()) => {
                 if worker.live == 0 {
                     worker.thread.unpark();
+                } else {
+                    terminate.queued_at = Some(tokio::time::Instant::now());
                 }
                 worker.shared = shared;
                 worker.live += 1;
@@ -388,11 +392,13 @@ fn fresh_context(isolate: &mut v8::OwnedIsolate) -> Result<v8::Global<v8::Contex
 // Park only persistent handles, never an entered context, a scope or an
 // isolate-wide callback slot. A command re-enters exactly its own realm.
 struct Cell {
-    job: RuntimeJob,
     context: Option<v8::Global<v8::Context>>,
     promise: Option<v8::Global<v8::Promise>>,
     queue: Option<v8::MicrotaskQueueHandle>,
     state: Option<RuntimeState>,
+    // Drop the command receiver last: the actor waits on it before
+    // returning the active-cell permit after a parked cancellation.
+    job: RuntimeJob,
 }
 
 impl Cell {
