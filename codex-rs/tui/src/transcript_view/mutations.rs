@@ -46,12 +46,10 @@ impl TranscriptView {
         range: Range<usize>,
         replacement: &Arc<dyn HistoryCell>,
     ) {
-        *self.turn_groups.borrow_mut() = Default::default();
-        self.collapsed_tools.invalidate_layouts();
+        self.invalidate_groups_from(range.start);
         if range.is_empty() {
             return;
         }
-        self.invalidate_turn_details_from(range.start);
         self.retain_search_origin(cells, range.clone());
         if range.end == cells.len() && self.last_tail == cells.last().map(EntryKey::cell) {
             self.last_tail = Some(EntryKey::cell(replacement));
@@ -96,12 +94,10 @@ impl TranscriptView {
         range: Range<usize>,
         replacement: &Arc<dyn HistoryCell>,
     ) {
-        *self.turn_groups.borrow_mut() = Default::default();
-        self.collapsed_tools.invalidate_layouts();
+        self.invalidate_groups_from(range.start);
         if range.is_empty() {
             return;
         }
-        self.invalidate_turn_details_from(range.start);
         self.retain_search_origin(cells, range.clone());
         // Older history may extend the final group without introducing new activity.
         if range.end == cells.len() && self.last_tail == cells.last().map(EntryKey::cell) {

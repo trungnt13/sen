@@ -19,7 +19,12 @@ impl CollapsedToolGroups {
     pub(in crate::transcript_view) fn can_scroll(&self, cells: &[Arc<dyn HistoryCell>]) -> bool {
         self.layouts
             .iter()
-            .all(|(&start, entry)| entry.matches(cells, start))
+            .all(|(&start, entry)| entry.sources.is_empty() || entry.matches(cells, start))
+    }
+
+    pub(in crate::transcript_view) fn discard_transient_layouts(&mut self) {
+        // Recompute mutable groups during wheel traversal, without repainting the entire screen.
+        self.layouts.retain(|_, entry| !entry.sources.is_empty());
     }
 
     pub(in crate::transcript_view) fn retain_visible(&mut self, cells: &[Arc<dyn HistoryCell>]) {
@@ -67,11 +72,7 @@ impl CollapsedToolGroups {
     ) -> bool {
         for rows in visible.chunk_by(|a, b| a.index == b.index) {
             let row = &rows[0];
-            if !row
-                .activity_ids
-                .first()
-                .is_some_and(|id| id.starts_with("tool-group:"))
-            {
+            if group_members(&row.activity_ids).is_none() {
                 continue;
             }
             let Some(entry) = self.layouts.get(&row.index).filter(|entry| {

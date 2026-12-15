@@ -38,12 +38,7 @@ impl TurnGroups {
         self.members.resize(cells.len(), /*value*/ None);
         for index in start..cells.len() {
             let cell = &cells[index];
-            if cell.as_any().is::<crate::history_cell::ClearScreenHeader>()
-                || cell
-                    .as_any()
-                    .downcast_ref::<crate::history_cell::UserHistoryCell>()
-                    .is_some_and(crate::history_cell::UserHistoryCell::has_visible_content)
-            {
+            if prompt_header::is_boundary(cell.as_ref(), /*detailed*/ false) {
                 self.prompt_boundaries.push(index);
             }
             match cell.as_any().downcast_ref::<TurnActivityBoundary>() {
@@ -164,38 +159,20 @@ impl TurnGroups {
 }
 
 impl TranscriptView {
-    /// The sticky prompt can be thousands of hidden calls above the viewport.
-    /// Use the same append and replacement boundaries as the turn index.
-    pub(super) fn prompt_header_line(
+    pub(super) fn groups_turns(&self) -> bool {
+        self.turn_details.is_none() && !self.detailed && self.mode == HistoryRenderMode::Rich
+    }
+
+    pub(super) fn prompt_boundary(
         &self,
         cells: &[Arc<dyn HistoryCell>],
         first: usize,
-        width: u16,
-    ) -> Option<(Line<'static>, EntryKey)> {
-        if self.turn_details.is_some()
-            || self.detailed
-            || self.mode != HistoryRenderMode::Rich
-            || self.snapshot().is_some()
-        {
-            return prompt_header::line(cells, first, width, self.detailed);
-        }
+    ) -> Option<usize> {
         let mut turns = self.turn_groups.borrow_mut();
         turns.sync(cells);
-        let next = turns
-            .prompt_boundaries
-            .partition_point(|&index| index <= first);
-        let start = turns.prompt_boundaries[next.checked_sub(/*rhs*/ 1)?];
-        if first == start || width < 16 {
-            return None;
-        }
-        let cell = &cells[start];
-        let prompt = cell
-            .as_any()
-            .downcast_ref::<crate::history_cell::UserHistoryCell>()?;
-        Some((
-            prompt_header::format_prompt(prompt, width),
-            EntryKey::cell(cell),
-        ))
+        let boundaries = &turns.prompt_boundaries;
+        let next = boundaries.partition_point(|&index| index <= first);
+        boundaries[..next].last().copied()
     }
 
     pub(super) fn turn_group_ids(
@@ -203,7 +180,7 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Vec<String>> {
-        if self.turn_details.is_some() || self.detailed || self.mode != HistoryRenderMode::Rich {
+        if !self.groups_turns() {
             return None;
         }
         let mut turns = self.turn_groups.borrow_mut();
@@ -223,7 +200,7 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Arc<TextLayout>> {
-        if self.turn_details.is_some() || self.detailed || self.mode != HistoryRenderMode::Rich {
+        if !self.groups_turns() {
             return None;
         }
         let mut turns = self.turn_groups.borrow_mut();
@@ -269,11 +246,7 @@ impl TranscriptView {
         index: usize,
         direction: isize,
     ) -> usize {
-        if self.detailed
-            || self.mode != HistoryRenderMode::Rich
-            || self.snapshot().is_some()
-            || self.search.has_active_query()
-        {
+        if !self.groups_turns() || self.snapshot().is_some() || self.search.has_active_query() {
             return index;
         }
         let index = self.collapsed_tools.skip_followers(cells, index, direction);

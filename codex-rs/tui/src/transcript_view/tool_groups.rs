@@ -54,24 +54,20 @@ enum GroupKind {
     Exited,
 }
 
-impl GroupKind {
-    fn disclosure_id(self, leader: &dyn HistoryCell) -> Option<String> {
-        let id = leader.activity_ids().into_iter().next()?;
-        let kind = match self {
-            Self::Routine => "routine",
-            Self::Exited => "exited",
-        };
-        Some(format!("tool-group:{kind}:{id}"))
-    }
+// Keep original IDs for navigation. Mark committed groups so inspecting a
+// live command never expands every call when it joins a group.
+fn group_ids(members: &[Arc<dyn HistoryCell>]) -> Option<Vec<String>> {
+    let mut ids = members
+        .iter()
+        .flat_map(|cell| cell.activity_ids())
+        .peekable();
+    let header = format!("tool-group:{}", ids.peek()?);
+    Some(std::iter::once(header).chain(ids).collect())
 }
 
-// Keep member identities for focus, reading anchors and snapshots. Only the header
-// owns the fold: inspecting a live command must not open its whole group on commit.
-pub(super) fn expansion_ids(ids: &[String]) -> &[String] {
-    match ids {
-        [header, ..] if header.starts_with("tool-group:") => &ids[..1],
-        _ => ids,
-    }
+pub(super) fn group_members(ids: &[String]) -> Option<&[String]> {
+    let (header, members) = ids.split_first()?;
+    header.starts_with("tool-group:").then_some(members)
 }
 
 #[derive(Clone)]
@@ -252,13 +248,7 @@ impl TranscriptView {
         {
             return Some(Vec::new());
         }
-        let members = self.tool_group_members(cells, index, kind)?;
-        let header = kind.disclosure_id(cells[index].as_ref())?;
-        Some(
-            std::iter::once(header)
-                .chain(members.iter().flat_map(|cell| cell.activity_ids()))
-                .collect(),
-        )
+        group_ids(self.tool_group_members(cells, index, kind)?)
     }
 
     pub(super) fn tool_group_layout(
@@ -297,8 +287,8 @@ impl TranscriptView {
                 0,
             )
         };
-        let header = kind.disclosure_id(cells[index].as_ref())?;
-        let expanded = self.disclosure.expanded.contains(&header);
+        let ids = group_ids(members)?;
+        let expanded = self.disclosure.is_expanded(&ids);
         let GroupTotals {
             summary,
             counted,
@@ -333,6 +323,8 @@ impl TranscriptView {
             }
         };
         if expanded {
+            // New members keep their open previews even if a failed call later splits the group.
+            self.disclosure.set_expanded(&ids, /*expanded*/ true);
             for cell in members {
                 lines.extend(cell.compact_hyperlink_lines(width));
             }
@@ -359,9 +351,7 @@ impl TranscriptView {
             CachedToolLayout {
                 end: index + members.len(),
                 slice,
-                ids: std::iter::once(header)
-                    .chain(members.iter().flat_map(|cell| cell.activity_ids()))
-                    .collect(),
+                ids: ids.into(),
                 totals,
                 layout: Arc::clone(&layout),
                 sources,

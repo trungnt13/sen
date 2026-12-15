@@ -794,6 +794,7 @@ impl TranscriptView {
     pub(crate) fn scroll(&mut self, cells: &[Arc<dyn HistoryCell>], rows: isize) {
         self.pending_quote = None;
         if rows != 0 {
+            self.collapsed_tools.discard_transient_layouts();
             self.disclosure.resume_after_approval = None;
             self.last_click = None;
             self.cancel_beginning();

@@ -332,7 +332,9 @@ impl TranscriptView {
         (summary, expanded)
     }
 
-    pub(crate) fn invalidate_turn_details_from(&mut self, index: usize) {
+    pub(super) fn invalidate_groups_from(&mut self, index: usize) {
+        *self.turn_groups.get_mut() = Default::default();
+        self.collapsed_tools.invalidate_layouts();
         if let Some(details) = &mut self.turn_details {
             details.source = None;
             if index < details.start {

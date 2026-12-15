@@ -99,10 +99,15 @@ impl TranscriptState {
     }
 
     pub(super) fn bump_active_cell_revision(&mut self) {
+        self.folded_command_revision = None;
+        self.bump_output_revision();
+    }
+
+    /// Output deltas still invalidate search and full transcripts, not a folded header.
+    pub(super) fn bump_output_revision(&mut self) {
         // Wrapping avoids overflow; wraparound would require 2^64 bumps and at
         // worst causes a one-time cache-key collision.
         self.active_cell_revision = self.active_cell_revision.wrapping_add(1);
-        self.folded_command_revision = None;
         self.active_cell_layout.set(None);
     }
 

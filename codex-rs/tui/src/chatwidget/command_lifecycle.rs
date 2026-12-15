@@ -70,12 +70,8 @@ impl ChatWidget {
         };
 
         if cell.append_output(call_id, delta) {
-            let folded = self.transcript.folded_command_revision;
-            self.bump_active_cell_revision();
-            if folded.is_some() {
-                // Search and full transcripts still need the new output revision.
-                self.transcript.folded_command_revision = folded;
-            } else {
+            self.transcript.bump_output_revision();
+            if self.transcript.folded_command_revision.is_none() {
                 self.request_redraw();
             }
         }

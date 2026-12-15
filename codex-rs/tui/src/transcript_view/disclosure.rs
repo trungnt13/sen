@@ -17,6 +17,8 @@ use super::*;
 
 pub(super) struct Disclosure {
     pub(super) expanded: HashSet<String>,
+    // Key by members, not just the first call: pagination can change the leader.
+    expanded_groups: HashSet<String>,
     pub(super) focused: Option<(EntryKey, Vec<String>)>,
     pub(super) resume_after_approval: Option<(ThreadId, String)>,
     // Resolve against the next layout, once a toggled live row has also been rebuilt.
@@ -30,6 +32,7 @@ impl Default for Disclosure {
     fn default() -> Self {
         Self {
             expanded: HashSet::new(),
+            expanded_groups: HashSet::new(),
             focused: None,
             resume_after_approval: None,
             anchor_control: None,
@@ -42,9 +45,25 @@ impl Default for Disclosure {
 
 impl Disclosure {
     pub(super) fn is_expanded(&self, ids: &[String]) -> bool {
-        tool_groups::expansion_ids(ids)
-            .iter()
-            .any(|id| self.expanded.contains(id))
+        if let Some(members) = tool_groups::group_members(ids) {
+            return !self.expanded_groups.is_empty()
+                && members.iter().any(|id| self.expanded_groups.contains(id));
+        }
+        ids.iter().any(|id| self.expanded.contains(id))
+    }
+
+    pub(super) fn set_expanded(&mut self, ids: &[String], expanded: bool) {
+        let (set, members) = match tool_groups::group_members(ids) {
+            Some(members) => (&mut self.expanded_groups, members),
+            None => (&mut self.expanded, ids),
+        };
+        for id in members {
+            if !expanded {
+                set.remove(id);
+            } else if !set.contains(id) {
+                set.insert(id.clone());
+            }
+        }
     }
 }
 
@@ -470,16 +489,7 @@ impl TranscriptView {
                 true,
             ));
         let collapsing = matched || self.disclosure.is_expanded(&ids);
-        let expansion_ids = tool_groups::expansion_ids(&ids);
-        if collapsing {
-            self.disclosure
-                .expanded
-                .retain(|id| !expansion_ids.contains(id));
-        } else {
-            self.disclosure
-                .expanded
-                .extend(expansion_ids.iter().cloned());
-        }
+        self.disclosure.set_expanded(&ids, !collapsing);
         self.disclosure.clamp_after_collapse = collapsing;
         self.disclosure.focused = Some((key, ids));
         self.cache.clear();

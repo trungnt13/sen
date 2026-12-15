@@ -12,31 +12,27 @@ impl App {
         &mut self,
         tui: &mut tui::Tui,
         server: &AppServerSession,
-        mut event: AppEvent,
+        event: AppEvent,
         queue: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
     ) -> Option<AppEvent> {
         // Yield regularly even on very large transcripts. Never read past a control event.
-        let mut remaining = 128;
-        loop {
-            let current = self.accept_backend_completion(event)?;
-            let current = self.route_thread_view_event(server, current)?;
+        let queued = std::iter::once(event).chain(std::iter::from_fn(|| queue.try_recv().ok()));
+        for event in queued.take(/*n*/ 128) {
+            let event = self.accept_backend_completion(event)?;
+            let event = self.route_thread_view_event(server, event)?;
             if self.pending_thread_switch_resets == 0 || !tui.is_owned_screen() {
-                return Some(current);
+                return Some(event);
             }
-            let AppEvent::InsertHistoryCell(mut cell) = current else {
-                return Some(current);
+            let AppEvent::InsertHistoryCell(mut cell) = event else {
+                return Some(event);
             };
             if cell.as_any().is::<history_cell::SessionInfoCell>() {
                 return Some(AppEvent::InsertHistoryCell(cell));
             }
             self.prepare_collab_history(server, cell.as_mut());
             self.insert_history_cell(tui, cell);
-            remaining -= 1;
-            if remaining == 0 {
-                return None;
-            }
-            event = queue.try_recv().ok()?;
         }
+        None
     }
 
     pub(super) fn deliver_view_event(&mut self, thread_id: ThreadId, event: ThreadBufferedEvent) {
