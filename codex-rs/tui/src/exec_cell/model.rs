@@ -25,8 +25,8 @@ pub(crate) struct CommandOutput {
     has_reported_exit_code: bool,
     /// The finalized, interleaved stderr and stdout that replaces any streamed preview.
     aggregated_output: String,
-    /// The live preview while command-output deltas are still arriving.
-    live_output: Option<LiveCommandOutput>,
+    /// Keep the streaming buffers out of every completed call in long transcripts.
+    live_output: Option<Box<LiveCommandOutput>>,
 }
 
 impl CommandOutput {
@@ -260,10 +260,7 @@ impl ExecCell {
             return false;
         };
         let output = call.output.get_or_insert_with(CommandOutput::default);
-        output
-            .live_output
-            .get_or_insert_with(LiveCommandOutput::default)
-            .push_str(chunk);
+        output.live_output.get_or_insert_default().push_str(chunk);
         true
     }
 

@@ -6,6 +6,39 @@ use super::view_history::HistoryOutput;
 use super::*;
 
 impl App {
+    /// During a fullscreen switch the destination cannot draw or accept input until replay
+    /// finishes. Apply adjacent inserts in order without polling the whole app for each cell.
+    pub(super) fn route_queued_event(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &AppServerSession,
+        mut event: AppEvent,
+        queue: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+    ) -> Option<AppEvent> {
+        // Yield regularly even on very large transcripts. Never read past a control event.
+        let mut remaining = 128;
+        loop {
+            let current = self.accept_backend_completion(event)?;
+            let current = self.route_thread_view_event(server, current)?;
+            if self.pending_thread_switch_resets == 0 || !tui.is_owned_screen() {
+                return Some(current);
+            }
+            let AppEvent::InsertHistoryCell(mut cell) = current else {
+                return Some(current);
+            };
+            if cell.as_any().is::<history_cell::SessionInfoCell>() {
+                return Some(AppEvent::InsertHistoryCell(cell));
+            }
+            self.prepare_collab_history(server, cell.as_mut());
+            self.insert_history_cell(tui, cell);
+            remaining -= 1;
+            if remaining == 0 {
+                return None;
+            }
+            event = queue.try_recv().ok()?;
+        }
+    }
+
     pub(super) fn deliver_view_event(&mut self, thread_id: ThreadId, event: ThreadBufferedEvent) {
         if self.active_thread_id() == Some(thread_id) {
             self.ensure_thread_channel(thread_id)

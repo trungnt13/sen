@@ -28,6 +28,11 @@ impl HistoryCell for TurnActivityBoundary {
 
 impl TurnActivityBoundary {
     pub(crate) fn is_activity(cell: &dyn HistoryCell) -> bool {
+        // A replay checks each command at insertion and again when folding the turn.
+        // Eligibility needs only the call status, not a shell parse to list its names.
+        if let Some(exec) = cell.as_any().downcast_ref::<crate::exec_cell::ExecCell>() {
+            return exec.can_summarize();
+        }
         cell.as_any()
             .downcast_ref::<AgentMarkdownCell>()
             .is_some_and(|message| {

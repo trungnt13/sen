@@ -116,6 +116,9 @@ impl TranscriptView {
         if matches!(self.position, Position::Reading(_)) && self.snapshot().is_none() {
             self.held_reading = Some(self.capture_snapshot(parked));
         }
+        // Replaying the same commands creates new cell identities. Drop expired weak
+        // entries here rather than letting every focus change grow the summary cache.
+        self.collapsed_tools.invalidate_layouts();
         if !replay_may_have_output {
             self.last_tail = replayed.last().map(EntryKey::cell);
             // The parked display and replayed widget may represent the same stream differently.
