@@ -6,8 +6,8 @@ from random import Random
 from time import monotonic
 
 from host import Session, clock, pb, require, together
-from workloads import CASES, COMMAND, LOOKUP, Callback, Observe, Phase
-from workloads import command, pauses, tool
+from workloads import CASES, COMMAND, JS_TOOLS, LOOKUP, Callback, Observe, Phase
+from workloads import command, command_shapes, pauses, tool, via_variable
 
 SWEEPS = dict(
     agent_swarm=(8, 16, 32),
@@ -35,6 +35,8 @@ SWEEPS = dict(
         for target in ("reused", "independent")
     ],
 )
+for control in ("agent_swarm", "resume_storm", "cancel_storm", "mixed_swarm"):
+    SWEEPS[control + "_js"] = SWEEPS[control]
 LANES = dict(multi_host=16, parallel_cliff=1, noisy_neighbor=8, gc_cliff=1)
 PROBES = {"cleanup_interference", "post_cancel_recovery"}
 WAVES = PROBES | {
@@ -47,6 +49,8 @@ WAVES = PROBES | {
 NAMES = ["exec_command", "write_stdin", "tool_search", "t0"]
 CPU = next(p for p in CASES["arithmetic"] if p.name == "module_add_20m")
 MIX = "command command search poll search_parallel command_tail rows parallel loop".split()
+JS_MIX = [p.name for p in JS_TOOLS] + ["poll", "rows", "loop"]
+
 OWNER = 'text(load("owner"));text(typeof globalThis.dirty);globalThis.dirty=true'
 NO_TOOLS = {"mixed", "arithmetic", "timer", "sessions", "lifecycle"}
 
@@ -66,7 +70,9 @@ def allocation(size):
 async def core(rec, stub, smoke):
     case = rec.case
     phases = [p for p in CASES[case] if not smoke or pauses.get(p.name, 0) < 1]
-    tools = [c.name for p in phases if isinstance(p, Phase) for c in p.callbacks]
+    tools = [
+        c.name for p in phases if isinstance(p, Phase) for c in p.callbacks + p.followup
+    ]
     names = None if case in NO_TOOLS else list(dict.fromkeys(tools))
     targets = {p.target for p in phases if isinstance(p, Observe)}
     s = await Session().open(stub, names)
@@ -136,9 +142,13 @@ async def core(rec, stub, smoke):
     return result
 
 
-def wave_job(i, j, parallel):
-    p = tool(f"job_{j}", command(f"agent{i:02}_{j:02}"))
-    if not parallel:
+def wave_job(i, j, case):
+    cb = command(f"agent{i:02}_{j:02}")
+    if case in ("resume_storm_js", "cancel_storm_js"):
+        shapes = command_shapes(cb)
+        return shapes[(i + j) % len(shapes)]._replace(name=f"job_{j}")
+    p = tool(f"job_{j}", cb)
+    if case != "parallel_cliff":
         return p
     loop = CASES["loop"][0]
     js = p.source + ";" + loop.source
@@ -166,7 +176,7 @@ async def run_rounds(sessions, samples, phase, count, parallel):
 
 
 async def waves(rec, sessions, plans, samples, rounds, size):
-    case = rec.case
+    case = rec.case.removesuffix("_js")
     background = sessions[: len(plans)]
     width = len(plans[0])
     drain = sessions if case == "post_cancel_recovery" else background
@@ -263,7 +273,7 @@ async def waves(rec, sessions, plans, samples, rounds, size):
 
 
 async def swarm(rec, stubs, size, smoke, seconds):
-    case = rec.case
+    case = rec.case.removesuffix("_js")
     n = LANES.get(case, size)
     if case in ("gc_cadence", "cancel_cliff"):
         n = int(size.split("-")[0])
@@ -271,6 +281,16 @@ async def swarm(rec, stubs, size, smoke, seconds):
         n = 17  # 16 background sessions plus a separate foreground session
     windows = []
     mix = case in ("mixed_swarm", "long_soak")
+    choices = MIX
+    first, second, current = LOOKUP, COMMAND, COMMAND
+    if rec.case == "mixed_swarm_js":
+        choices = JS_MIX
+        first = LOOKUP._replace(source=via_variable(LOOKUP.callbacks[0]))
+        second = CASES["command_transform"][0]
+        current = CASES["command_dynamic"][0]
+        current = current._replace(
+            source=current.source + ';store("visits",(load("visits")??0)+1)'
+        )
     samples = []
     barrier = asyncio.Barrier(n)
     counts = dict(long_soak=seconds * 4, gc_cliff=32, gc_collision=32, agent_churn=100)
@@ -284,6 +304,10 @@ async def swarm(rec, stubs, size, smoke, seconds):
 
     async def check(s, i):
         require(not s.pending, "Unfinished workload")
+        if rec.case == "mixed_swarm_js":
+            await s.step(
+                Phase("visits", 1, 'text(load("visits"))', "1" if smoke else "8")
+            )
         await s.step(Phase("owner", 1, OWNER, (str(i), "undefined")))
 
     async def lane(i):
@@ -305,11 +329,13 @@ async def swarm(rec, stubs, size, smoke, seconds):
                 continue
             s = sessions[i]
             phase, delay, due = plan[i], 0, None
-            if case == "noisy_neighbor":
+            if rec.case == "agent_swarm_js":
+                phase = JS_TOOLS[(i + j) % len(JS_TOOLS)]
+            elif case == "noisy_neighbor":
                 phase = COMMAND if i else CPU
                 due = j * (5 if i else 25) * 1_000_000
             elif mix:
-                phase = CASES[rng.choice(MIX)][0]
+                phase = CASES[rng.choice(choices)][0]
                 delay = rng.choice((0, 0.001, 0.005))
                 if case == "long_soak":
                     due = (j * 250 + rng.randrange(200)) * 1_000_000
@@ -324,10 +350,10 @@ async def swarm(rec, stubs, size, smoke, seconds):
             async with asyncio.timeout(30):
                 if mix and j % 8 == 1:
                     parts = [
-                        await s.step(LOOKUP._replace(name="held"), park=True),
-                        await s.step(COMMAND._replace(name="held2"), park=True),
+                        await s.step(first._replace(name="held"), park=True),
+                        await s.step(second._replace(name="held2"), park=True),
                         await s.step(Observe("check", "held", "poll")),
-                        await s.step(COMMAND, delay=delay),
+                        await s.step(current, delay=delay),
                         await s.step(Observe("resume", "held2")),
                         await s.step(Observe("resume", "held")),
                     ]
@@ -359,12 +385,11 @@ async def swarm(rec, stubs, size, smoke, seconds):
     elif case == "gc_collision":
         collision = allocation("513k"), allocation("2m")
     elif case in WAVES:
-        parallel = case == "parallel_cliff"
-        width = size if parallel else 4
+        width = size if case == "parallel_cliff" else 4
         if case == "cancel_cliff":
             width = 64 // n
         lanes = 16 if case in PROBES else n
-        plan = [[wave_job(i, j, parallel) for j in range(width)] for i in range(lanes)]
+        plan = [[wave_job(i, j, rec.case) for j in range(width)] for i in range(lanes)]
     start = rec.start()
     async with asyncio.TaskGroup() as group:
         monitor = group.create_task(rec.monitor())

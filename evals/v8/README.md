@@ -20,6 +20,7 @@ Vary JS comments. Install 100 tools except arithmetic, timer, sessions, lifecycl
 |Work|Cases|
 |---|---|
 |100 cells|command/command_tail (3.8/23KB), stdout (6.4KB), poll (731B); parallel (two outputs, 13.5KB), parallel_4, parallel_mixed (+poll); search (8 declarations), search_parallel (+command), search_pair (two queries); tiny, call, tools, loop (1M sum), overflow (one pending)|
+|JS variants (100 cells)|command_literal (unquoted keys), command_variable (bind result), command_dynamic (template + spread): same arguments and output as command. command_transform (filter/map stdout); parallel_dynamic (generate parallel_4 via map + allSettled); search_then_call (select and invoke a returned tool)|
 |Payloads|30× rows/save/load (25k received/stored/reloaded), text (2M ASCII); 15× input (send rows), control (stringify, send {}); hold 16 pending|
 |30 cycles|yield_resume, repeat_wait (poll first), interleave, search_interleave, search_overlap, search_pending, multi_pending (resume BCA), terminate (8MiB, verify gone), sustained (four synchronized sessions)|
 |Compute|mixed (51 short, seed, 25 load/stores, 20 sorts, eight pending); arithmetic (7× module/function × 1M/20M × add/int32/fraction); timer (3 throws: error, microtask output, next-cell read)|
@@ -27,6 +28,7 @@ Vary JS comments. Install 100 tools except arithmetic, timer, sessions, lifecycl
 |Commands|agent_swarm (8/16/32 sessions ×64); pool_cliff (1/2/3/4/5/8/16/32/64 sessions round-robin ×16); noisy_neighbor (7 lanes/5ms; eighth idle vs 20M sum/25ms)|
 |Park serially per session, release together|parked_swarm (16×4 held 650ms); eight waves for resume_storm and cancel_storm (16×4, cancel half in latter) and parallel_cliff (1/2/4/5/8/16 cells in one session, resume + 1M sum)|
 |Seeded commands/search/poll/parallel/JSON/compute, two parked, reverse waits|mixed_swarm (16 bursty); long_soak (8 paced every 250ms, 480 actions/lane; full 2400)|
+|JS concurrency|agent_swarm_js cycles the six variants; resume_storm_js and cancel_storm_js rotate the four command forms; mixed_swarm_js interleaves search, transformed output and a stored counter. Same lane counts and schedules as their controls, different work; compare builds within each case.|
 |Allocation and isolation|gc_cliff (32 cells/input, 1–2048KiB ASCII or 1–32MiB arrays), gc_collision (8 synchronized lanes alternating ASCII/arrays); session_isolation (16 lanes, same keys/tools, distinct values); multi_host (16 sessions across 1/2/4/8 hosts)|
 |GC cadence|gc_cadence: 128 tiny cells each on 1/4/5/8/16/32 sessions, round-robin vs parallel rounds|
 |Cancellation|cancel_cliff: 64 parked across 64/32/16/8/4 sessions, terminate 0/50/100%, resume rest; rotate targets and release order over eight waves|
