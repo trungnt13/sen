@@ -65,19 +65,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
             )
     });
-    tracing_subscriber::registry()
-        .with(fmt_layer)
-        .with(otel_layer)
-        .init();
-    if let Some(trace_transport) = trace_transport.as_ref() {
-        let listen_addr = trace_transport.listen_addr();
-        tracing::info!("codex-code-mode-host OTEL trace websocket listening on ws://{listen_addr}");
+    if fmt_layer.is_some() || otel_layer.is_some() {
+        tracing_subscriber::registry()
+            .with(fmt_layer)
+            .with(otel_layer)
+            .init();
+        if let Some(trace_transport) = trace_transport.as_ref() {
+            let listen_addr = trace_transport.listen_addr();
+            tracing::info!(
+                "codex-code-mode-host OTEL trace websocket listening on ws://{listen_addr}"
+            );
+        }
+        tracing::info_span!(
+            "code_mode_host.startup",
+            otel.name = "code_mode_host.startup"
+        )
+        .in_scope(|| {});
     }
-    tracing::info_span!(
-        "code_mode_host.startup",
-        otel.name = "code_mode_host.startup"
-    )
-    .in_scope(|| {});
 
     let main_transport = codex_code_mode_host::run_main(&cli.listen);
     let result = match trace_transport.as_mut() {
@@ -101,8 +105,8 @@ fn main() -> anyhow::Result<()> {
     if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
         // SAFETY: no runtime threads have started and mallopt changes allocator tunables only.
         unsafe {
-            libc::mallopt(libc::M_ARENA_MAX, /*value*/ 2)
-        };
+            libc::mallopt(libc::M_ARENA_MAX, /*value*/ 2);
+        }
     }
     let cli = Cli::parse();
     #[cfg(target_os = "linux")]
