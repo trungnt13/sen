@@ -20,7 +20,6 @@ use codex_code_mode_protocol::grpc as proto;
 use codex_code_mode_protocol::host::MAX_PENDING_DELEGATE_CALLS;
 use codex_code_mode_runtime::InProcessCodeModeSession;
 use codex_code_mode_runtime::ToolPreload;
-use futures::StreamExt;
 use tokio::sync::Notify;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
@@ -131,7 +130,7 @@ impl GrpcHostState {
             tool_preloads,
         );
         events
-            .try_send(Box::new(proto::SessionEvent {
+            .try_send(Ok(proto::SessionEvent {
                 event: Some(proto::session_event::Event::Opened(proto::SessionOpened {
                     supports_tool_catalog_signature: true,
                     session_id: id.to_string(),
@@ -162,9 +161,7 @@ impl GrpcHostState {
             }
         });
 
-        Ok(Box::pin(
-            ReceiverStream::new(receiver).map(|event| Ok(*event)),
-        ))
+        Ok(Box::pin(ReceiverStream::new(receiver)))
     }
 
     pub(super) fn session(&self, id: &str) -> Result<Arc<GrpcSession>, Status> {

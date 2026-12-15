@@ -17,8 +17,6 @@ use crate::ToolPreload;
 use codex_code_mode_protocol::EnabledToolMetadata;
 use v8::MapFnTo;
 
-const MAX_CACHED_TOOLS: usize = 256;
-const HELPERS: &str = concat!(include_str!("settled.js"), "\n", include_str!("content.js"));
 const MAX_PRELOAD_BINDING_CHARS: usize = 96;
 
 fn host_functions() -> [(&'static str, v8::FunctionCallback); 12] {
@@ -64,7 +62,8 @@ pub(super) fn install_globals(scope: &mut v8::PinScope<'_, '_>) -> Result<(), St
             return Err(format!("failed to install global `{name}`"));
         }
     }
-    run_helpers(scope, HELPERS, "built-in JavaScript helpers")
+    let helpers = concat!(include_str!("settled.js"), "\n", include_str!("content.js"));
+    run_helpers(scope, helpers, "built-in JavaScript helpers")
 }
 
 pub(super) fn run_tool_preloads(
@@ -109,22 +108,10 @@ fn run_helpers(scope: &mut v8::PinScope<'_, '_>, helpers: &str, label: &str) -> 
     let mut tc = tc.init();
     tc.set_verbose(/*value*/ false);
     tc.set_capture_message(/*value*/ false);
-    type Builtins = v8::Global<v8::UnboundScript>;
-    // Cache only built-in code, never a function or its originating realm.
-    let builtins = helpers == HELPERS;
-    let script = if builtins && let Some(cache) = tc.get_slot::<Builtins>() {
-        v8::Local::new(&tc, cache).bind_to_current_context(&tc)
-    } else {
-        let source =
-            v8::String::new(&tc, helpers).ok_or_else(|| format!("failed to allocate {label}"))?;
-        let script = v8::Script::compile(&tc, source, /*origin*/ None)
-            .ok_or_else(|| format!("failed to compile {label}"))?;
-        if builtins {
-            let code = v8::Global::new(&tc, script.get_unbound_script(&tc));
-            tc.set_slot(code);
-        }
-        script
-    };
+    let source =
+        v8::String::new(&tc, helpers).ok_or_else(|| format!("failed to allocate {label}"))?;
+    let script = v8::Script::compile(&tc, source, /*origin*/ None)
+        .ok_or_else(|| format!("failed to compile {label}"))?;
     script
         .run(&tc)
         .ok_or_else(|| format!("failed to execute {label}"))?;
@@ -164,34 +151,13 @@ fn build_tools_object<'s>(
     let mut names = Vec::with_capacity(enabled_tools.len());
     let mut functions = Vec::with_capacity(enabled_tools.len());
 
-    // Only the positional callback metadata is stable. V8 instantiates each
-    // template in the current realm; the callback reads the current catalog.
-    type Templates = Vec<v8::Global<v8::FunctionTemplate>>;
-    let mut templates = scope.remove_slot::<Templates>().unwrap_or_default();
     for (tool_index, tool) in enabled_tools.iter().enumerate() {
         let name = v8::String::new(scope, &tool.global_name)
             .ok_or_else(|| "failed to allocate tool name".to_string())?;
-        let template = if let Some(template) = templates.get(tool_index) {
-            v8::Local::new(scope, template)
-        } else {
-            let index = i32::try_from(tool_index)
-                .map_err(|_| "tool callback index exceeds the tool limit".to_string())?;
-            let data = v8::Integer::new(scope, index);
-            let template = v8::FunctionTemplate::builder(tool_callback)
-                .data(data.into())
-                .build(scope);
-            if tool_index < MAX_CACHED_TOOLS {
-                templates.push(v8::Global::new(scope, template));
-            }
-            template
-        };
-        let function = template
-            .get_function(scope)
-            .ok_or_else(|| "failed to create tool callback".to_string())?;
+        let function = tool_function(scope, tool_index)?;
         names.push(name.into());
         functions.push(function.into());
     }
-    scope.set_slot(templates);
     Ok(v8::Object::with_prototype_and_properties(
         scope, prototype, &names, &functions,
     ))
@@ -238,4 +204,17 @@ fn build_all_tools_value<'s>(
     }
 
     Ok(v8::Array::new_with_elements(scope, &items).into())
+}
+
+fn tool_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    tool_index: usize,
+) -> Result<v8::Local<'s, v8::Function>, String> {
+    let index = i32::try_from(tool_index)
+        .map_err(|_| "tool callback index exceeds the tool limit".to_string())?;
+    let data = v8::Integer::new(scope, index);
+    v8::Function::builder(tool_callback)
+        .data(data.into())
+        .build(scope)
+        .ok_or_else(|| "failed to create tool function".to_string())
 }

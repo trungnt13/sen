@@ -100,7 +100,6 @@ impl Drop for TerminateHandle {
 }
 
 struct RuntimeJob {
-    prewarm: bool,
     request: CreateCellRequest,
     stored_values: StoredValues,
     events: RuntimeEventSender,
@@ -136,7 +135,6 @@ pub(crate) fn spawn_runtime(
         controls: control_tx.clone(),
     };
     let mut job = RuntimeJob {
-        prewarm: true,
         request,
         stored_values,
         events: events.into(),
@@ -180,9 +178,6 @@ pub(crate) fn spawn_runtime(
         state: AtomicU8::new(BUSY),
     });
     let worker_ref = Arc::downgrade(&worker);
-    // Only the first worker speculates on a second cell. Parallel workers
-    // prepare a spare once they have actually been reused.
-    job.prewarm = slots.is_empty();
     thread::Builder::new()
         .spawn(move || worker_loop(job, Some((worker_ref, receiver))))
         .map_err(|error| error.to_string())?;
@@ -199,7 +194,6 @@ fn worker_loop(
     let mut next_context = None;
     let mut cells_since_collection = 0;
     loop {
-        let prewarm = job.prewarm;
         let events = job.events.clone();
         let termination = Arc::clone(&job.termination);
         let failure = job.task_failure_handler.clone();
@@ -277,9 +271,7 @@ fn worker_loop(
                     current.low_memory_notification();
                     cells_since_collection = 0;
                 }
-                if prewarm && !requested {
-                    next_context = fresh_context(current).ok();
-                }
+                next_context = fresh_context(current).ok();
             }
         }
         let Some((worker, receiver)) = &slot else {
