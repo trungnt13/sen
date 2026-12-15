@@ -14,3 +14,10 @@ pub use service::ToolPreload;
 pub use ui::run as run_ui_sandbox;
 pub use v8_init::V8JitMode;
 pub use v8_init::initialize_v8;
+
+static IDLE_CALLBACK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Register the standalone host's process-wide memory reclamation hook.
+pub fn set_idle_callback(callback: fn()) {
+    let _ = IDLE_CALLBACK.set(callback);
+}

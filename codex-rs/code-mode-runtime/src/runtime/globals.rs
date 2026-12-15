@@ -151,13 +151,35 @@ fn build_tools_object<'s>(
     let mut names = Vec::with_capacity(enabled_tools.len());
     let mut functions = Vec::with_capacity(enabled_tools.len());
 
+    // Cache only the callback and numeric index. Functions and their
+    // prototypes belong to the current realm, never to the catalog cache.
+    let mut templates = scope
+        .remove_slot::<Vec<v8::Global<v8::FunctionTemplate>>>()
+        .unwrap_or_default();
     for (tool_index, tool) in enabled_tools.iter().enumerate() {
         let name = v8::String::new(scope, &tool.global_name)
             .ok_or_else(|| "failed to allocate tool name".to_string())?;
-        let function = tool_function(scope, tool_index)?;
+        let template = if let Some(template) = templates.get(tool_index) {
+            v8::Local::new(scope, template)
+        } else {
+            let index = i32::try_from(tool_index)
+                .map_err(|_| "tool callback index exceeds the tool limit".to_string())?;
+            let data = v8::Integer::new(scope, index);
+            let template = v8::FunctionTemplate::builder(tool_callback)
+                .data(data.into())
+                .build(scope);
+            if tool_index < 256 {
+                templates.push(v8::Global::new(scope, template));
+            }
+            template
+        };
+        let function = template
+            .get_function(scope)
+            .ok_or_else(|| "failed to create tool function".to_string())?;
         names.push(name.into());
         functions.push(function.into());
     }
+    scope.set_slot(templates);
     Ok(v8::Object::with_prototype_and_properties(
         scope, prototype, &names, &functions,
     ))
@@ -204,17 +226,4 @@ fn build_all_tools_value<'s>(
     }
 
     Ok(v8::Array::new_with_elements(scope, &items).into())
-}
-
-fn tool_function<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    tool_index: usize,
-) -> Result<v8::Local<'s, v8::Function>, String> {
-    let index = i32::try_from(tool_index)
-        .map_err(|_| "tool callback index exceeds the tool limit".to_string())?;
-    let data = v8::Integer::new(scope, index);
-    v8::Function::builder(tool_callback)
-        .data(data.into())
-        .build(scope)
-        .ok_or_else(|| "failed to create tool function".to_string())
 }
