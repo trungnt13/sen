@@ -10,7 +10,9 @@ def encoded(value):
 
 Callback = namedtuple("Callback", "reply arguments name", defaults=[b"{}", "t0"])
 # A missing expected result keeps the cell pending.
-Phase = namedtuple("Phase", "name count source expected callbacks", defaults=[()])
+Phase = namedtuple(
+    "Phase", "name count source expected callbacks followup", defaults=[(), ()]
+)
 Observe = namedtuple("Observe", "name target action", defaults=["wait"])
 
 
@@ -109,13 +111,68 @@ sort = 'const a=Array.from({length:50000},(_,i)=>({id:i,k:(i*16807)%50000}));a.s
 loop = "let s=0;for(let i=0;i<1000000;i++)s+=i;text(s)"
 
 COMMAND, LOOKUP = tool("command", cmd), tool("search", lookup)
+
+
+def via_variable(cb):
+    return f"const result=await tools.{cb.name}({cb.arguments.decode()});text(result)"
+
+
+def command_shapes(cb):
+    # The first three keep the same arguments, reply and visible text as command.
+    args = json.loads(cb.arguments)
+    literal = ",".join(f"{k}:{json.dumps(v)}" for k, v in args.items())
+    program, rest = args.pop("cmd").split(" ", 1)
+    direct = f"tools.exec_command({{{literal}}})"
+    dynamic = (
+        f"const opts={encoded(args).decode()},bin={json.dumps(program)},args={json.dumps(rest)};"
+        "text(await tools.exec_command({cmd:`${bin} ${args}`,...opts}))"
+    )
+    transform = (
+        "const run=args=>tools.exec_command(args);"
+        f"const {{output}}=await run({{{literal}}});"
+        r'text(output.split("\n").filter((_,i)=>i%2===0).map(s=>s.split(":")[0]).slice(0,8).join("\n"))'
+    )
+    lines = json.loads(cb.reply)["output"].splitlines()
+    paths = [line.partition(":")[0] for line in lines[:16:2]]
+    base = tool("command_literal", cb)
+    return (
+        base._replace(source=f"text(await {direct})"),
+        base._replace(name="command_variable", source=via_variable(cb)),
+        base._replace(name="command_dynamic", source=dynamic),
+        base._replace(
+            name="command_transform", source=transform, expected="\n".join(paths)
+        ),
+    )
+
+
+parallel4 = tool("parallel_4", *pair, command("data", 56, 14), command("docs", 56, 14))
+parallel_dynamic = parallel4._replace(
+    name="parallel_dynamic",
+    source=f"const base={pair[0].arguments.decode()};"
+    'const jobs=["left","main","data","docs"].map(dir=>tools.exec_command({'
+    '...base,cmd:base.cmd.replaceAll("/left/","/"+dir+"/")}));'
+    "const results=await Promise.allSettled(jobs);"
+    "for(const r of results)text(r.value)",
+)
+discovery = search("calendar", 0)
+search_then_call = Phase(
+    "search_then_call",
+    100,
+    f"const found=await tools.tool_search({discovery.arguments.decode()});"
+    'const match=found.tools.find(t=>t.description.includes("collection 0."));'
+    'const events=await tools[match.name]({query:"review",limit:1});text(events[0])',
+    "meeting",
+    (discovery,),
+    (Callback(b'["meeting"]', b'{"query":"review","limit":1}'),),
+)
+JS_TOOLS = (*command_shapes(cmd), parallel_dynamic, search_then_call)
 single = [
     COMMAND,
     tool("command_tail", command(lines=343)),
     tool("stdout", command(lines=102), stdout=True),
     tool("parallel", *pair, stdout=True),
     tool("poll", poll),
-    tool("parallel_4", *pair, command("data", 56, 14), command("docs", 56, 14)),
+    parallel4,
     tool("parallel_mixed", cmd, poll),
     LOOKUP,
     tool("search_parallel", lookup, cmd),
@@ -131,6 +188,7 @@ single = [
     Phase("hold", 16, hold, None),
     Phase("control", 15, control + call, "abc", (abc,)),
     Phase("input", 15, send, "abc", (outbound,)),
+    *JS_TOOLS,
 ]
 CASES = {p.name: [p] for p in single}
 CASES["load"].insert(0, Phase("prime", 1, save + 'text("ok")', "ok"))

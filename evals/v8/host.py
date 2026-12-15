@@ -102,14 +102,14 @@ class Session:
             self.catalog = []
         return req
 
-    async def receive(self, execution, cell, callbacks):
+    async def receive(self, execution, cell, callbacks, offset=0):
         # Wait for the complete batch before replying in reverse arrival order.
         batch = []
         remaining = list(callbacks)
         while remaining:
             call = await self.calls.read()
             actual = call.session_id, call.execution_id, call.cell_id, call.sequence
-            expected = self.sid, execution, cell, len(batch) + 1
+            expected = self.sid, execution, cell, offset + len(batch) + 1
             require(call.invocation_id and actual == expected, "Bad tool call")
             for cb in remaining:
                 if call.tool_name != pb.ToolName(name=cb.name):
@@ -191,6 +191,12 @@ class Session:
             require(cell and cell not in self.seen, "Missing or duplicate cell")
             require(admission.execution_id == execution, "Bad execution ID")
             batch = await self.receive(execution, cell, work.callbacks)
+            if work.followup:
+                # A dependent batch needs the first reply before it can be issued.
+                await self.reply(batch)
+                for call, cb in batch:
+                    require(matches(cb.arguments, call.input_json), "Bad input")
+                batch = await self.receive(execution, cell, work.followup, len(batch))
             if barrier:
                 await barrier.wait()
             if delay:
@@ -211,7 +217,7 @@ class Session:
         values = work.expected if outcome == "completed" else ()
         self.verify(name, result, (values,) if isinstance(values, str) else values)
         if outcome != "yielded":
-            self.closures[cell] = execution, len(work.callbacks)
+            self.closures[cell] = execution, len(work.callbacks) + len(work.followup)
             if not wave:
                 await self.drain()
         return dict(host_ns=result.code_mode_host_duration_ns, wall_ns=wall)
