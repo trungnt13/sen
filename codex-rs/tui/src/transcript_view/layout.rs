@@ -398,7 +398,11 @@ impl LayoutCache {
         })
     }
 
-    pub(super) fn begin_frame(&mut self, viewport_height: u16, cell_size: Option<(u32, u32)>) {
+    pub(super) fn begin_frame(
+        &mut self,
+        viewport_height: u16,
+        cell_size: Option<(u32, u32)>,
+    ) -> bool {
         self.viewport_height = viewport_height;
         self.trim_to_viewport();
         self.frame = self.frame.wrapping_add(/*rhs*/ 1);
@@ -410,13 +414,15 @@ impl LayoutCache {
             color_level: crate::terminal_palette::stdout_color_level(),
             cell_size,
         };
-        if self.render_state.as_ref() != Some(&state) {
+        let changed = self.render_state.as_ref() != Some(&state);
+        if changed {
             self.entries.clear();
             self.render_state = Some(state);
         }
         if let Some(source) = self.images.poll() {
             self.entries.retain(|entry| !entry.source.ptr_eq(&source));
         }
+        changed
     }
 
     pub(super) fn get(

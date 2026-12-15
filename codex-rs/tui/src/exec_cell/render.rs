@@ -211,18 +211,23 @@ fn activity_marker(start_time: Option<Instant>, animations_enabled: bool) -> Spa
     .unwrap_or_else(|| "•".dim())
 }
 
-impl HistoryCell for ExecCell {
-    fn tool_call_summary(&self) -> Option<ToolCallSummary> {
-        if self.group.calls.is_empty()
-            || self.group.calls.iter().any(|call| {
-                call.is_user_shell_command()
-                    || call.is_unified_exec_interaction()
-                    || call
+impl ExecCell {
+    pub(crate) fn can_summarize(&self) -> bool {
+        !self.group.calls.is_empty()
+            && self.group.calls.iter().all(|call| {
+                !call.is_user_shell_command()
+                    && !call.is_unified_exec_interaction()
+                    && call
                         .output
                         .as_ref()
-                        .is_some_and(|output| output.exit_code != 0)
+                        .is_none_or(|output| output.exit_code == 0)
             })
-        {
+    }
+}
+
+impl HistoryCell for ExecCell {
+    fn tool_call_summary(&self) -> Option<ToolCallSummary> {
+        if !self.can_summarize() {
             return None;
         }
         let mut names = Vec::new();

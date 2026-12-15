@@ -18,7 +18,7 @@ impl TranscriptView {
 
     /// Refresh unseen activity before either footer measurement or transcript painting.
     pub(crate) fn sync_history_tail(&mut self, cells: &[Arc<dyn HistoryCell>]) {
-        self.collapsed_tools.invalidate_layouts();
+        self.collapsed_tools.retain_visible(cells);
         let tail = cells.last().map(EntryKey::cell);
         if !self.is_following() && self.last_tail.is_some() && self.last_tail != tail {
             let previous = cells
@@ -47,6 +47,7 @@ impl TranscriptView {
         replacement: &Arc<dyn HistoryCell>,
     ) {
         *self.turn_groups.borrow_mut() = Default::default();
+        self.collapsed_tools.invalidate_layouts();
         if range.is_empty() {
             return;
         }
@@ -96,6 +97,7 @@ impl TranscriptView {
         replacement: &Arc<dyn HistoryCell>,
     ) {
         *self.turn_groups.borrow_mut() = Default::default();
+        self.collapsed_tools.invalidate_layouts();
         if range.is_empty() {
             return;
         }

@@ -43,6 +43,10 @@ pub(super) fn line(
                 .filter(|prompt| prompt.has_visible_content())
                 .map(|prompt| (index, prompt))
         })?;
+    Some((format_prompt(prompt, width), EntryKey::cell(&cells[index])))
+}
+
+pub(super) fn format_prompt(prompt: &UserHistoryCell, width: u16) -> Line<'static> {
     // Bound work even for pasted multi-megabyte prompts; sanitize before painting controls.
     let prefix: String = prompt.message.chars().take(/*n*/ 512).collect();
     let message = sanitize_user_text(prefix.into())
@@ -54,21 +58,18 @@ pub(super) fn line(
     } else {
         message
     };
-    Some((
-        truncate_line_with_ellipsis_if_overflow(
-            Line::from(vec![
-                if prompt.is_spoken() {
-                    "› ".red().bold()
-                } else {
-                    "› ".bold().dim()
-                },
-                message.into(),
-            ])
-            .style(crate::style::history_prompt_style()),
-            usize::from(width.saturating_sub(1)),
-        ),
-        EntryKey::cell(&cells[index]),
-    ))
+    truncate_line_with_ellipsis_if_overflow(
+        Line::from(vec![
+            if prompt.is_spoken() {
+                "› ".red().bold()
+            } else {
+                "› ".bold().dim()
+            },
+            message.into(),
+        ])
+        .style(crate::style::history_prompt_style()),
+        usize::from(width.saturating_sub(1)),
+    )
 }
 
 #[cfg(test)]

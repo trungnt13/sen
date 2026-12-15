@@ -54,7 +54,13 @@ impl TranscriptView {
                 .iter()
                 .map(|visible| (visible.key, Arc::clone(&visible.activity_ids))),
         );
-        if self.groups_tools() {
+        if self.groups_tools()
+            && (self.snapshot().is_some()
+                || self.search.is_active()
+                || !self
+                    .collapsed_tools
+                    .pin_followers(&cells, &self.visible, &mut pinned))
+        {
             // Retain hidden members too, so a later status update cannot duplicate a pinned group.
             let visible_ids = activities
                 .values()

@@ -243,7 +243,7 @@ impl App {
 
     pub(super) fn sync_owned_transcript(&mut self, width: u16) -> bool {
         let thread_view = self.thread_views.current_mut();
-        let chat_widget = &thread_view.chat_widget;
+        let chat_widget = &mut thread_view.chat_widget;
         let transcript_width = chat_widget.history_wrap_width(width);
         let view = &mut thread_view.transcript_view;
         view.mouse_scroll_speed = self.local_settings.tui.mouse_scroll_speed.unwrap_or(1.0);
@@ -269,7 +269,7 @@ impl App {
             /*enabled*/ false,
             active,
         );
-        let active_key = chat_widget.active_cell_transcript_key();
+        let active_key = chat_widget.sync_owned_transcript_key(view, expanded);
         let detailed = view.is_detailed();
         let search_changed = view.sync_search_live_tail(transcript_width, active_key, |width| {
             chat_widget.active_cell_transcript_hyperlink_lines(width)
@@ -1018,7 +1018,14 @@ impl App {
             rows_above_composer.saturating_sub(u16::from(composer_gap.is_none())),
         );
         chat_widget.rendered_selection.borrow_mut().areas.clear();
-        ratatui::widgets::Clear.render(area, frame.buffer);
+        // The transcript clears its own rectangle. A completion tip can
+        // reserve a row inside that rectangle, so keep the full clear then.
+        let mut uncovered = area;
+        if transcript_width == area.width && completion_tip.is_none() {
+            uncovered.y = transcript_area.bottom();
+            uncovered.height = area.bottom() - uncovered.y;
+        }
+        ratatui::widgets::Clear.render(uncovered, frame.buffer);
         let mut completion_tip_area = view.render_with_turn_tip_space(
             transcript_area,
             frame.buffer,
@@ -1426,7 +1433,7 @@ impl App {
                 } else {
                     self.transcript_view.can_scroll_without_refresh(
                         &self.transcript_cells,
-                        self.chat_widget.active_cell_transcript_key(),
+                        self.chat_widget.owned_transcript_key(),
                     )
                 }
             };

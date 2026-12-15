@@ -153,6 +153,7 @@ impl TranscriptView {
         self.snapshot()
             .and_then(|snapshot| snapshot.activities.get(&key))
             .cloned()
+            .or_else(|| self.collapsed_tools.displayed_ids(cells, index))
             .unwrap_or_else(|| self.activity_ids(cells, index).into())
     }
 

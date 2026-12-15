@@ -617,6 +617,8 @@ impl TranscriptView {
         inserted: Range<usize>,
         inserted_images: Option<Range<usize>>,
     ) {
+        *self.turn_groups.borrow_mut() = Default::default();
+        self.collapsed_tools.invalidate_layouts();
         self.invalidate_turn_details_from(/*index*/ 0);
         // With only a header and live output, the first older page extends the canonical tail.
         if !inserted.is_empty()
