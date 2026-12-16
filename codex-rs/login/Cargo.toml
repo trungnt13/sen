@@ -54,7 +54,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 codex-utils-cargo-bin = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 core_test_support = { workspace = true }
-jsonwebtoken = { workspace = true }
+jsonwebtoken = { workspace = true, features = ["use_pem"] }
 keyring = { workspace = true }
 pretty_assertions = { workspace = true }
 regex-lite = { workspace = true }
