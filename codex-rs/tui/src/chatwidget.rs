@@ -601,6 +601,7 @@ pub(crate) struct ChatWidget {
     token_usage_pending: bool,
     // Cached display text; status-line refreshes do not recalculate throughput.
     output_tps: Option<String>,
+    active_agents: (usize, usize, usize),
     // ChatGPT limits are shared across chats. Gateway spend belongs to this widget’s thread.
     rate_limit_snapshots_by_limit_id: BTreeMap<String, RateLimitSnapshotDisplay>,
     pub(crate) provider_usage_unavailable_for: Option<ThreadId>,

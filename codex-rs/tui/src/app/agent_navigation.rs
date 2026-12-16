@@ -42,7 +42,7 @@ use uuid::Uuid;
 #[derive(Debug, Default)]
 pub(crate) struct AgentNavigationState {
     /// Latest picker metadata for each tracked thread id.
-    threads: HashMap<ThreadId, AgentPickerThreadEntry>,
+    pub(super) threads: HashMap<ThreadId, AgentPickerThreadEntry>,
     /// Configured model choices received for picker threads, independent of their display names.
     model_settings: HashMap<ThreadId, AgentPickerModelSettings>,
     /// First-seen order for keyboard cycling. The picker groups waiting threads first.

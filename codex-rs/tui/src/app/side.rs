@@ -207,6 +207,7 @@ impl App {
     }
 
     pub(super) fn sync_side_thread_ui(&mut self) {
+        self.sync_active_agents();
         if self.zoomed_thread.is_some() && self.zoomed_thread != self.open_pane_focus() {
             self.zoomed_thread = None;
         }
