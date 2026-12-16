@@ -1455,6 +1455,7 @@ fn captured_mcp_output(
             .start_capture(/*nested_call_id*/ None)
             .and_then(|call| call.record(&result, |_| true)),
         result,
+        output_mode: Default::default(),
         result_metadata_capture_allowed: true,
         wall_time: std::time::Duration::ZERO,
         original_image_detail_supported: false,

@@ -144,13 +144,20 @@ pub(crate) fn select_program(
     choice: SavedDaybreakChoice,
     context: SavedProgramContext,
 ) -> Result<Option<CyberAccessProgram>, String> {
-    let Some(programs) = model.available_access_programs.as_ref() else {
-        return Ok(None);
+    let Some(programs) = model
+        .available_access_programs
+        .as_ref()
+        .filter(|programs| !programs.cyber.is_empty())
+    else {
+        return Ok((choice == SavedDaybreakChoice::Off).then_some(CyberAccessProgram::Standard));
     };
     let selected = programs.select_saved(choice);
+    if choice == SavedDaybreakChoice::On && matches!(context, SavedProgramContext::Helper) {
+        return Ok(selected.or_else(|| programs.standard()));
+    }
     if selected.is_none() {
         match choice {
-            SavedDaybreakChoice::On if !programs.cyber.is_empty() => {
+            SavedDaybreakChoice::On => {
                 let recovery = match context {
                     SavedProgramContext::Helper => {
                         "Turn Daybreak off or choose a compatible model."
@@ -170,7 +177,7 @@ pub(crate) fn select_program(
                     model.slug
                 ));
             }
-            SavedDaybreakChoice::On | SavedDaybreakChoice::Unset => {}
+            SavedDaybreakChoice::Unset => {}
         }
     }
     Ok(selected)
@@ -190,18 +197,19 @@ mod tests {
         model.available_access_programs = None;
         let select =
             |model: &ModelInfo, choice| select_program(model, choice, SavedProgramContext::Helper);
-        assert_eq!(select(&model, SavedDaybreakChoice::Off), Ok(None));
-        for cyber in [vec![], vec![CyberAccessProgram::DaybreakRed]] {
-            model.available_access_programs = Some(ModelAccessPrograms {
-                cyber,
-                daybreak_availability: Default::default(),
-            });
-            assert_eq!(select(&model, SavedDaybreakChoice::Unset), Ok(None));
-            assert!(
-                select(&model, SavedDaybreakChoice::Off)
-                    .unwrap_err()
-                    .contains("does not advertise Standard")
-            );
-        }
+        assert_eq!(
+            select(&model, SavedDaybreakChoice::Off),
+            Ok(Some(CyberAccessProgram::Standard))
+        );
+        model.available_access_programs = Some(ModelAccessPrograms {
+            cyber: vec![CyberAccessProgram::DaybreakRed],
+            daybreak_availability: Default::default(),
+        });
+        assert_eq!(select(&model, SavedDaybreakChoice::Unset), Ok(None));
+        assert!(
+            select(&model, SavedDaybreakChoice::Off)
+                .unwrap_err()
+                .contains("does not advertise Standard")
+        );
     }
 }

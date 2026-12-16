@@ -860,10 +860,28 @@ async fn overview_recovers_a_cloud_task_after_a_missed_unarchive() -> Result<()>
             .send(Ok(Ok(response)))
             .unwrap();
     }
+    // A refresh replaying this restore must not undo the subsequent archive.
+    let restored = serde_json::from_value(json!({"threadId": current.id}))?;
+    app.track_agents_overview_notification(&ServerNotification::ThreadUnarchived(restored));
+    app.primary_thread_id = Some(thread_id);
+    app.bind_thread_view(Some(thread_id));
+    app.ensure_thread_channel(thread_id).backend_id = Some(owner);
+    app.ensure_thread_channel(ThreadId::new()).backend_id = Some(owner);
+    let archive = AgentsOverviewAction::Archive;
+    app.run_agents_overview_action(&mut tui, &mut cloud, thread_id, archive)
+        .await?;
+    let pending = tokio::time::timeout(timeout, commands.recv()).await?;
     finish_overview_refresh(&mut app, &cloud, &mut events).await;
     listed.status = current.status;
     assert_eq!(app.threads.overview.threads[&thread_id], Some(listed));
     assert!(app.threads.overview.unread.contains(&thread_id));
+    assert!(app.threads.overview.is_archiving(&thread_id));
+    assert!(!app.agents_overview.visible_thread_ids.contains(&thread_id));
+    app.unarchive_agents_overview_thread(thread_id);
+    app.archive_agents_overview_thread(thread_id);
+    pending.unwrap().response.send(Ok(Ok(json!({})))).unwrap();
+    tokio::time::timeout(timeout, app.drain_archives(&mut tui, &mut cloud)).await??;
+    assert_eq!(app.primary_thread_id, None);
     Ok(())
 }
 
@@ -1297,7 +1315,7 @@ async fn overview_parked_lifecycle_reseeds_and_ignores_the_canceled_page() -> Re
     let (mut app, mut events, _) = make_test_app_with_channels().await;
     let parked_owner = BackendId::new();
     let displayed_owner = BackendId::new();
-    let (parked, mut commands, _events) =
+    let (mut parked, mut commands, _events) =
         overview_session_stub(parked_owner, ThreadParamsMode::Cloud);
     let [
         archived_id,
@@ -1346,6 +1364,14 @@ async fn overview_parked_lifecycle_reseeds_and_ignores_the_canceled_page() -> Re
         next_cloud_page(&mut commands, /*cursor*/ None).await
     })
     .await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let action = AgentsOverviewAction::Archive;
+    app.run_agents_overview_action(&mut tui, &mut parked, archived_id, action)
+        .await?;
+    let archive = tokio::time::timeout(timeout, commands.recv())
+        .await?
+        .unwrap();
+    app.app_server_backend_id = Some(displayed_owner);
     let parked_event = |notification| AppServerSessionEvent {
         backend_id: parked_owner,
         event: AppServerEvent::ServerNotification(Box::new(notification)),
@@ -1385,6 +1411,19 @@ async fn overview_parked_lifecycle_reseeds_and_ignores_the_canceled_page() -> Re
     );
     assert_eq!(app.agents_overview.active_refresh, replacement_request);
     assert!(!app.threads.overview.threads.contains_key(&archived_id));
+
+    // The archive reply follows the notification, with no parked details or Show more queued.
+    let mut refresh =
+        tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
+    let (mut selected, _commands, _events) =
+        overview_session_stub(displayed_owner, ThreadParamsMode::Embedded);
+    archive.response.send(Ok(Ok(json!({})))).unwrap();
+    tokio::time::timeout(timeout, app.drain_archives(&mut tui, &mut selected)).await??;
+    tokio::time::timeout(timeout, refresh.response.closed()).await?;
+    assert_eq!(
+        app.agents_overview.active_refresh.map(|(_, owner)| owner),
+        Some(parked_owner)
+    );
 
     let serve = tokio::spawn(async move {
         let mut pages = [
@@ -1822,6 +1861,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
         AgentsOverviewAction::Delete
     };
     Box::pin(app.run_agents_overview_action(&mut tui, &mut session, ids[23], action)).await?;
+    app.drain_archives(&mut tui, &mut session).await?;
     finish_overview_refresh(&mut app, &session, &mut rx).await;
     app.chat_widget.handle_key_event(KeyCode::Enter.into());
     assert!(render_bottom_popup(&app.chat_widget, /*width*/ 100).contains("Task 23"));

@@ -312,6 +312,7 @@ async fn decode_gemini_stream(
     }
     let _ = events
         .send(Ok(ResponseEvent::Completed {
+            interrupted: false,
             response_id,
             token_usage: usage.totals(),
             usage_metadata: None,

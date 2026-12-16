@@ -28,9 +28,14 @@ impl App {
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
         let mut warnings = Vec::new();
-        for (thread_id, outcome) in self.threads.overview.pending_archives.drain() {
-            match tokio::time::timeout_at(deadline, outcome).await {
-                Ok(Ok(Ok(()))) => {}
+        for (key, mut archive) in self.threads.overview.pending_archives.drain() {
+            let thread_id = key.thread_id;
+            match tokio::time::timeout_at(deadline, archive.outcome).await {
+                Ok(Ok(Ok(detached))) => {
+                    archive.targets.extend(detached);
+                    let removed = archive.targets.difference(&archive.restored);
+                    self.threads.overview.removed_threads.extend(removed);
+                }
                 Ok(Ok(Err(error))) => {
                     warnings.push(format!("Failed to archive thread {thread_id}: {error}"));
                 }
@@ -67,6 +72,7 @@ impl App {
                     self.chat_widget.rollout_path(),
                 )
             };
+        let thread_id = thread_id.filter(|id| !self.threads.overview.removed_threads.contains(id));
         let disconnect_info = thread_id.and_then(|thread_id| {
             let command = match &self.app_server_target {
                 AppServerTarget::Embedded | AppServerTarget::Cloud => return None,

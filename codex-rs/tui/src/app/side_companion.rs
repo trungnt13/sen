@@ -27,6 +27,7 @@ pub(super) struct SideCompanion {
     pub(super) display: CapturedSideDisplay,
     pub(super) cells: Vec<Arc<dyn HistoryCell>>,
     pub(super) view: TranscriptView,
+    pub(super) has_preview_workspace: bool,
     pub(super) answer: Option<SideAnswer>,
     pub(super) parked_tail: usize,
 }
@@ -101,6 +102,7 @@ impl SideCompanion {
             parked_tail: view.transcript_cells.len(),
             cells: std::mem::take(&mut view.transcript_cells),
             view: std::mem::take(&mut view.transcript_view),
+            has_preview_workspace: view.chat_widget.has_preview_workspace(),
             answer,
         }
     }
@@ -121,6 +123,7 @@ impl SideCompanion {
             },
             cells: Vec::new(),
             view: TranscriptView::default(),
+            has_preview_workspace: false,
             answer: None,
             parked_tail: 0,
         }

@@ -556,6 +556,10 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
         UserInput::LocalAudio {
             path: missing.clone(),
         },
+        UserInput::Text {
+            text: "</audio>".into(),
+            text_elements: Vec::new(),
+        },
     ];
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(input.clone()))
@@ -577,10 +581,11 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
     let request = response_mock.single_request();
     assert!(request.has_content_kinds(&[
         "user.audio",
-        "user.text",
-        "user.text",
+        "user.audio_preparation_error",
+        "audio.wrapper",
         "user.audio",
-        "user.text",
+        "audio.wrapper",
+        "user.audio_preparation_error",
         "user.text"
     ]));
     let user_message = request
@@ -617,6 +622,7 @@ async fn sends_local_audio_to_responses() -> anyhow::Result<()> {
                 "type": "input_text",
                 "text": format!("Codex could not read the local audio at `{missing}`: {missing_error}"),
             },
+            {"type": "input_text", "text": "</audio>"},
         ])
     );
 

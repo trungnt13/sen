@@ -7,11 +7,13 @@
 
 mod approval_warning;
 mod cli;
+mod conversation_options;
 mod daybreak;
 mod event_processor;
 mod event_processor_with_human_output;
 pub(crate) mod event_processor_with_jsonl_output;
 pub(crate) mod exec_events;
+mod launch_flags;
 mod mcp_log_filter;
 mod remote;
 mod worktree;
@@ -130,6 +132,7 @@ use codex_utils_path_uri::LegacyAppPathString;
 use codex_worktree::CreateWorktree;
 use codex_worktree::WorktreeManager;
 use codex_worktree::WorktreeSettings;
+pub use conversation_options::ConversationOptions;
 use event_processor_with_human_output::EventProcessorWithHumanOutput;
 pub use event_processor_with_jsonl_output::CodexStatus;
 pub use event_processor_with_jsonl_output::CollectedThreadEvents;
@@ -236,6 +239,7 @@ impl RequestIdSequencer {
 }
 
 struct ExecRunArgs {
+    override_saved_summary: bool,
     in_process_start_args: InProcessClientStartArgs,
     state_db: Option<StateDbHandle>,
     command: Option<ExecCommand>,
@@ -283,7 +287,9 @@ fn exec_stderr_env_filter() -> (EnvFilter, Option<mcp_log_filter::McpWorkerFilte
     }
 }
 
-pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
+pub async fn run_main(mut cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
+    cli.apply_launch_flags()?;
+    cli.apply_conversation_options()?;
     if let Some(endpoint) = codex_app_server_client::resolve_remote_endpoint(
         cli.remote.clone(),
         cli.remote_auth_token_env.clone(),
@@ -300,6 +306,8 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
     }
 
     let Cli {
+        launch_flags: _,
+        conversation,
         mut command,
         remote: _,
         remote_auth_token_env: _,
@@ -790,6 +798,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
     };
     run_exec_session(ExecRunArgs {
+        override_saved_summary: conversation.reasoning_summary.is_some(),
         in_process_start_args,
         state_db,
         command,
@@ -855,6 +864,7 @@ async fn load_bootstrap_config_or_exit(
 
 async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     let ExecRunArgs {
+        override_saved_summary,
         in_process_start_args,
         state_db,
         command,
@@ -1129,15 +1139,23 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         if let Some(thread_id) =
             resolve_resume_thread_id(&client, &config, state_db.as_ref(), args).await?
         {
+            let mut params = ThreadResumeParams {
+                model: requested_model.and_then(|_| config.model.clone()),
+                model_provider: requested_provider,
+                ..thread_resume_params_from_config(&config, thread_id, &overrides)?
+            };
+            // Saved summaries take precedence unless the resume request explicitly selects one.
+            if override_saved_summary && let Some(summary) = config.model_reasoning_summary {
+                params
+                    .config
+                    .get_or_insert_default()
+                    .insert("model_reasoning_summary".into(), summary.to_string().into());
+            }
             let response: ThreadResumeResponse = send_request_with_response(
                 &client,
                 ClientRequest::ThreadResume {
                     request_id: request_ids.next(),
-                    params: ThreadResumeParams {
-                        model: requested_model.and_then(|_| config.model.clone()),
-                        model_provider: requested_provider,
-                        ..thread_resume_params_from_config(&config, thread_id, &overrides)?
-                    },
+                    params,
                 },
                 "thread/resume",
             )

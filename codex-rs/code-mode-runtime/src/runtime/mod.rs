@@ -3,7 +3,6 @@ mod audio;
 mod callbacks;
 mod event_channel;
 mod globals;
-mod json_equality;
 mod mcp_result;
 mod module_loader;
 mod timers;
