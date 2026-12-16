@@ -102,13 +102,14 @@ clearTimeout(earlyTimer); setTimeout(() => {}, 60000);
     ] {
         ensure_v8_initialized().expect("initialize V8");
         let isolate = &mut v8::Isolate::new(v8::CreateParams::default());
+        let context =
+            globals::fresh_context(isolate, /*helpers*/ &mut None).expect("install globals");
         v8::scope!(let scope, isolate);
-        let context = v8::Context::new(scope, Default::default());
+        let context = v8::Local::new(scope, &context);
         let scope = &mut v8::ContextScope::new(scope, context);
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let (runtime_command_tx, _runtime_command_rx) = std_mpsc::channel();
         let tool_name = ToolName::plain("echo");
-        globals::install_globals(scope).expect("install globals");
         scope.set_slot(RuntimeState {
             event_tx: event_tx.into(),
             pending_tool_calls: HashMap::new(),
@@ -125,7 +126,7 @@ clearTimeout(earlyTimer); setTimeout(() => {}, 60000);
             next_tool_call_id: 1,
             next_timeout_id: 1,
             tool_call_id: "cell".to_string(),
-            runtime_command_tx,
+            runtime_command_tx: runtime_command_tx.into(),
             exit_requested: false,
             external_bytes: 0,
         });

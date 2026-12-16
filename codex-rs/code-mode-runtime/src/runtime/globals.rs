@@ -36,7 +36,21 @@ fn host_functions() -> [(&'static str, v8::FunctionCallback); 12] {
     ]
 }
 
-pub(super) fn install_globals(scope: &mut v8::PinScope<'_, '_>) -> Result<(), String> {
+pub(super) fn fresh_context(
+    isolate: &mut v8::OwnedIsolate,
+    helpers: &mut Option<v8::Global<v8::UnboundScript>>,
+) -> Result<v8::Global<v8::Context>, String> {
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    install_globals(scope, helpers)?;
+    Ok(v8::Global::new(scope, context))
+}
+
+fn install_globals(
+    scope: &mut v8::PinScope<'_, '_>,
+    helpers: &mut Option<v8::Global<v8::UnboundScript>>,
+) -> Result<(), String> {
     let global = scope.get_current_context().global(scope);
     for name in ["console", "Atomics", "SharedArrayBuffer", "WebAssembly"] {
         let key = v8::String::new(scope, name)
@@ -62,8 +76,8 @@ pub(super) fn install_globals(scope: &mut v8::PinScope<'_, '_>) -> Result<(), St
             return Err(format!("failed to install global `{name}`"));
         }
     }
-    let helpers = concat!(include_str!("settled.js"), "\n", include_str!("content.js"));
-    run_helpers(scope, helpers, "built-in JavaScript helpers")
+    let source = concat!(include_str!("settled.js"), "\n", include_str!("content.js"));
+    run_helpers(scope, source, "built-in JavaScript helpers", Some(helpers))
 }
 
 pub(super) fn run_tool_preloads(
@@ -95,23 +109,36 @@ pub(super) fn run_tool_preloads(
             })
         };
         if enabled {
-            run_helpers(scope, preload.source, &label)?;
+            run_helpers(scope, preload.source, &label, /*cached*/ None)?;
         }
     }
     Ok(())
 }
 
-fn run_helpers(scope: &mut v8::PinScope<'_, '_>, helpers: &str, label: &str) -> Result<(), String> {
+fn run_helpers(
+    scope: &mut v8::PinScope<'_, '_>,
+    helpers: &str,
+    label: &str,
+    cached: Option<&mut Option<v8::Global<v8::UnboundScript>>>,
+) -> Result<(), String> {
     // Uncaught V8 diagnostics go to stdout, which may carry the host protocol.
     // Keep the reported error bounded and avoid invoking a thrown value's getters.
     let tc = std::pin::pin!(v8::TryCatch::new(scope));
     let mut tc = tc.init();
     tc.set_verbose(/*value*/ false);
     tc.set_capture_message(/*value*/ false);
-    let source =
-        v8::String::new(&tc, helpers).ok_or_else(|| format!("failed to allocate {label}"))?;
-    let script = v8::Script::compile(&tc, source, /*origin*/ None)
-        .ok_or_else(|| format!("failed to compile {label}"))?;
+    let script = if let Some(unbound) = cached.as_deref().and_then(Option::as_ref) {
+        v8::Local::new(&tc, unbound).bind_to_current_context(&tc)
+    } else {
+        let source =
+            v8::String::new(&tc, helpers).ok_or_else(|| format!("failed to allocate {label}"))?;
+        let script = v8::Script::compile(&tc, source, /*origin*/ None)
+            .ok_or_else(|| format!("failed to compile {label}"))?;
+        if let Some(cached) = cached {
+            *cached = Some(v8::Global::new(&tc, script.get_unbound_script(&tc)));
+        }
+        script
+    };
     script
         .run(&tc)
         .ok_or_else(|| format!("failed to execute {label}"))?;

@@ -65,6 +65,16 @@ impl CodeModeToolResult {
         })
     }
 
+    /// Returns the payload's byte length when available without serialization.
+    /// Decoded strings report their UTF-8 length, excluding JSON quotes and escapes.
+    pub fn encoded_len(&self) -> Option<usize> {
+        match self {
+            Self::Encoded(result) => Some(result.bytes.len()),
+            Self::Json(JsonValue::String(text)) => Some(text.len()),
+            Self::Json(_) | Self::McpCallToolResult(_) => None,
+        }
+    }
+
     pub fn into_wire(self) -> serde_json::Result<ToolCallSucceeded> {
         let (output_json, format) = match self {
             Self::Json(value) => (

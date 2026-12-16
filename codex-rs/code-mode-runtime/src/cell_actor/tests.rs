@@ -153,7 +153,7 @@ fn spawn_cell_actor_harness_with_host_and_failure_handler<H: CellHost>(
         host,
         CellContext {
             runtime_tx,
-            runtime_control_tx,
+            runtime_control_tx: runtime_control_tx.into(),
             runtime_terminate_handle,
             cell_state,
             output,
