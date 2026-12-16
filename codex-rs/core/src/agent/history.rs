@@ -240,18 +240,21 @@ impl LocalAgentRuntime {
         for item in &mut items {
             let parent_metadata = item.metadata.take().unwrap_or_default();
             // Keep item metadata needed for retention and replay. Checkpoints belong to the child.
-            item.metadata = Some(CodexHarnessMetadata {
-                retain_across_windows: parent_metadata.retain_across_windows,
-                retain_in_children: parent_metadata.retain_in_children,
-                retained_source: parent_metadata.retained_source,
-                history_truncation_token_limit: parent_metadata.history_truncation_token_limit,
-                tool_audio_budget_applied: parent_metadata.tool_audio_budget_applied,
-                image_replay_sources: parent_metadata.image_replay_sources,
-                file_audio_transcripts: parent_metadata.file_audio_transcripts,
-                omitted_tool_audio_transcripts: parent_metadata.omitted_tool_audio_transcripts,
-                inherited_user_message: true,
-                ..Default::default()
-            });
+            item.metadata = Some(
+                CodexHarnessMetadata {
+                    retain_across_windows: parent_metadata.retain_across_windows,
+                    retain_in_children: parent_metadata.retain_in_children,
+                    retained_source: parent_metadata.retained_source,
+                    history_truncation_token_limit: parent_metadata.history_truncation_token_limit,
+                    tool_audio_budget_applied: parent_metadata.tool_audio_budget_applied,
+                    image_replay_sources: parent_metadata.image_replay_sources,
+                    file_audio_transcripts: parent_metadata.file_audio_transcripts,
+                    omitted_tool_audio_transcripts: parent_metadata.omitted_tool_audio_transcripts,
+                    inherited_user_message: true,
+                    ..Default::default()
+                }
+                .into(),
+            );
         }
         items
     }

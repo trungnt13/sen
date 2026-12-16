@@ -67,7 +67,7 @@ use serde::de::Error as _;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResponseItemEnvelope {
     pub item: Arc<ResponseItem>,
-    pub metadata: Option<CodexHarnessMetadata>,
+    pub metadata: Option<Box<CodexHarnessMetadata>>,
 }
 
 /// A direct MCP handoff proposal; only a host-selected registration has a recipient.
@@ -452,6 +452,8 @@ impl Borrow<ResponseItem> for ResponseItemEnvelope {
 
 /// Persisted rollout item used by core history and rollout storage.
 #[derive(Debug, Clone)]
+// EventMsg is transient during rollout I/O; ResponseItem stays compact for live history.
+#[allow(clippy::large_enum_variant)]
 pub enum RolloutItem {
     SessionMeta(Box<SessionMetaLine>),
     /// Complete dynamic-tool catalog for subsequent model steps, including an empty catalog.

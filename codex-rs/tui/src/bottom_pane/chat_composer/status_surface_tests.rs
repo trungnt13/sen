@@ -473,7 +473,7 @@ fn extension_status_paints_with_the_current_theme_at_the_same_width() {
     composer.set_status_line(Some(StatusLine::from(content)));
     let previous = current_syntax_theme();
     let colors = [1, 2].map(|index| {
-        let mut theme = previous.clone();
+        let mut theme = (*previous).clone();
         theme.settings.foreground = Some(ThemeColor {
             r: index,
             g: 0,

@@ -22,6 +22,7 @@ use codex_protocol::models::executed_tool_call_metadata_bytes;
 
 use crate::ContextBudgeting;
 use crate::SectionHistory;
+use codex_history::CodexHarnessMetadata;
 use codex_history::GuardianHistoryCheckpoint;
 use codex_history::ResponseItemEnvelope;
 use codex_history::RetainedInputSource;
@@ -31,6 +32,9 @@ const NON_USER_RETENTION_DIVISOR: usize = 2;
 // Encoded payloads (including omitted reasoning) plus the fixed ResponseItem size.
 // Each kind gets half the storage budget; tool traffic cannot evict user messages.
 const MAX_BYTES_PER_KIND: usize = 4 * 1024 * 1024;
+// Keep retention limits independent of the envelope’s physical metadata layout.
+const RETAINED_ENVELOPE_OVERHEAD: usize =
+    std::mem::size_of::<(Arc<ResponseItem>, Option<CodexHarnessMetadata>)>();
 const NON_USER_LOW_WATERMARK_BYTES: usize = MAX_BYTES_PER_KIND / NON_USER_RETENTION_DIVISOR;
 
 /// Thread-owned review history with shared payloads and bounded storage.
@@ -69,7 +73,7 @@ impl TranscriptHistory {
         let item = envelope.item.as_ref();
         if envelope
             .metadata
-            .as_ref()
+            .as_deref()
             .is_some_and(|metadata| metadata.compaction_output)
             || matches!(
                 item,
@@ -94,7 +98,7 @@ impl TranscriptHistory {
         }
         let metadata_bytes = executed_tool_call_metadata_bytes(item);
         let mut size = BoundedSize {
-            bytes: std::mem::size_of::<ResponseItemEnvelope>(),
+            bytes: RETAINED_ENVELOPE_OVERHEAD,
             max_bytes: MAX_BYTES_PER_KIND.saturating_add(metadata_bytes),
         };
         let measured = serde_json::to_writer(&mut size, item).and_then(|()| {
@@ -121,7 +125,7 @@ impl TranscriptHistory {
                     .any(|item| matches!(item, ContentItem::InputImage { .. }))
             {
                 // Measure text and metadata before cloning, without copying image data.
-                size.bytes = std::mem::size_of::<ResponseItemEnvelope>();
+                size.bytes = RETAINED_ENVELOPE_OVERHEAD;
                 if serde_json::to_writer(
                     &mut size,
                     &(id, role, phase, internal_chat_message_metadata_passthrough),
@@ -221,10 +225,10 @@ impl TranscriptHistory {
         });
         self.items.truncate(index.unwrap_or(0));
         if let Some(boundary_order) =
-            RetainedInputSource::from(boundary.metadata.as_ref()).acceptance_order()
+            RetainedInputSource::from(boundary.metadata.as_deref()).acceptance_order()
         {
             self.items.retain(|(entry, _)| {
-                match RetainedInputSource::from(entry.metadata.as_ref()) {
+                match RetainedInputSource::from(entry.metadata.as_deref()) {
                     RetainedInputSource::Local(Some(order)) => order < boundary_order,
                     // Old backups may lack delivery ordering. Do not keep ambiguous assistant
                     // sources ahead of a queued input; retained facts preserve earlier evidence.

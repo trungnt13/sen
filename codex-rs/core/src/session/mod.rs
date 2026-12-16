@@ -2665,6 +2665,7 @@ impl Session {
             self.set_auto_compact_window_estimated_prefill_for_scope(turn_context, prefix_tokens)
                 .await;
         }
+        self.state.lock().await.history.compact_idle_history();
         previous_turn_settings
     }
 
@@ -7223,9 +7224,12 @@ impl Session {
                 model_info,
                 vec![ResponseItemEnvelope {
                     item: response_item.into(),
-                    metadata: metadata.acceptance_order.map(|order| CodexHarnessMetadata {
-                        user_input_order: Some(order),
-                        ..Default::default()
+                    metadata: metadata.acceptance_order.map(|order| {
+                        CodexHarnessMetadata {
+                            user_input_order: Some(order),
+                            ..Default::default()
+                        }
+                        .into()
                     }),
                 }],
             )

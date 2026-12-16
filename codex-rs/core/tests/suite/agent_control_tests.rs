@@ -749,15 +749,18 @@ async fn hosted_child_persists_inherited_session_id(
                 .append_rollout_items(&[
                     RolloutItem::ResponseItem(ResponseItemEnvelope {
                         item: Arc::new(responses::user_message_item("ancestor instructions")),
-                        metadata: Some(CodexHarnessMetadata {
-                            user_input_order: Some(42),
-                            sender_user_messages: Some(Box::new(SenderUserMessages {
-                                receiver_turn_id: "ancestor-turn".into(),
-                                receiver_message_id: "ancestor-message".into(),
-                                text: "ancestor sender evidence".into(),
-                            })),
-                            ..Default::default()
-                        }),
+                        metadata: Some(
+                            CodexHarnessMetadata {
+                                user_input_order: Some(42),
+                                sender_user_messages: Some(Box::new(SenderUserMessages {
+                                    receiver_turn_id: "ancestor-turn".into(),
+                                    receiver_message_id: "ancestor-message".into(),
+                                    text: "ancestor sender evidence".into(),
+                                })),
+                                ..Default::default()
+                            }
+                            .into(),
+                        ),
                     }),
                     RolloutItem::RetainedContext(RetainedContextEvent::VerifiedAnswer {
                         answer: VerifiedAnswer {

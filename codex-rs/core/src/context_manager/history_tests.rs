@@ -72,10 +72,13 @@ fn sampling_checkpoint_excludes_input_appended_during_request() {
     history.record_annotated_items(
         &mut [ResponseItemEnvelope {
             item: assistant_msg("response to the earlier request").into(),
-            metadata: Some(CodexHarnessMetadata {
-                sampled_through_sequence: Some(request_sequence),
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    sampled_through_sequence: Some(request_sequence),
+                    ..Default::default()
+                }
+                .into(),
+            ),
         }],
         TruncationPolicy::Tokens(10_000),
     );
@@ -100,11 +103,15 @@ fn standalone_tool_audio_transcripts_preserve_the_tool_namespace() {
             "output": [{"type": "input_audio", "file_id": "recording-file"}],
         }))
         .unwrap(),
-        metadata: Some(CodexHarnessMetadata {
-            file_audio_transcripts: [("recording-file".to_owned(), Arc::from(transcript))].into(),
-            tool_audio_budget_applied: true,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                file_audio_transcripts: [("recording-file".to_owned(), Arc::from(transcript))]
+                    .into(),
+                tool_audio_budget_applied: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
     });
     let mut history = ContextManager::default();
     history.record_annotated_items(&mut items, TruncationPolicy::Tokens(50));
@@ -160,7 +167,7 @@ fn tool_audio_evidence_deduplicates_files_and_reports_one_budget_omission() {
     history.record_annotated_items(
         &mut [ResponseItemEnvelope {
             item,
-            metadata: Some(metadata),
+            metadata: Some(metadata.into()),
         }],
         TruncationPolicy::Tokens(50),
     );
@@ -388,10 +395,13 @@ fn conversation_history_snapshot_binds_review_mode_and_hash_to_the_latest_item(
         }))
         .expect("checkpoint fixture")
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            compaction_model_hash: Some("producer-hash".to_owned()),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                compaction_model_hash: Some("producer-hash".to_owned()),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let mut history = root_history();
     history.replace_annotated(vec![checkpoint.clone()]);
@@ -402,9 +412,11 @@ fn conversation_history_snapshot_binds_review_mode_and_hash_to_the_latest_item(
     );
     let snapshot = history.conversation_history_snapshot();
     let mut unknown = checkpoint.clone();
-    unknown.metadata = latest_hash.map(|hash| CodexHarnessMetadata {
-        compaction_model_hash: Some(hash.to_owned()),
-        ..Default::default()
+    unknown.metadata = latest_hash.map(|hash| {
+        Box::new(CodexHarnessMetadata {
+            compaction_model_hash: Some(hash.to_owned()),
+            ..Default::default()
+        })
     });
     unknown.item = serde_json::from_value(serde_json::json!({
         "type": "compaction", "id": "unknown", "encrypted_content": "newer opaque checkpoint"
@@ -575,10 +587,13 @@ fn plaintext_checkpoint_without_backup_preserves_root_instructions(
         }))
         .expect("new checkpoint")
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            compaction_model_hash: Some("reviewer".to_owned()),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                compaction_model_hash: Some("reviewer".to_owned()),
+                ..Default::default()
+            }
+            .into(),
+        ),
     }];
     history.replace_compacted(compacted.clone(), Some("reviewer"));
     let mut resumed = root_history();
@@ -708,10 +723,13 @@ fn guardian_checkpoint_applies_additional_context_policy_after_resume(include: b
     let saved = GuardianHistoryCheckpoint(vec![
         ResponseItemEnvelope {
             item: additional_context.clone().into(),
-            metadata: Some(CodexHarnessMetadata {
-                additional_context_tool_output: true,
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    additional_context_tool_output: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         },
         ResponseItemEnvelope::new(ordinary_output.clone()),
     ]);
@@ -1064,12 +1082,15 @@ async fn retains_only_harness_authored_configuration_updates() {
     };
     let trusted = ResponseItemEnvelope {
         item: update.clone().into(),
-        metadata: Some(CodexHarnessMetadata {
-            history_sequence: Some(4),
-            sampled_through_sequence: Some(0),
-            harness_authored_configuration: true,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(4),
+                sampled_through_sequence: Some(0),
+                harness_authored_configuration: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
 
     history.record_annotated_items(
@@ -1077,10 +1098,13 @@ async fn retains_only_harness_authored_configuration_updates() {
             ResponseItemEnvelope::new(update.clone()),
             ResponseItemEnvelope {
                 item: update.into(),
-                metadata: Some(CodexHarnessMetadata {
-                    client_authored: true,
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    CodexHarnessMetadata {
+                        client_authored: true,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
             },
             ResponseItemEnvelope {
                 item: ResponseItem::Message {
@@ -1096,10 +1120,13 @@ async fn retains_only_harness_authored_configuration_updates() {
                     internal_chat_message_metadata_passthrough: None,
                 }
                 .into(),
-                metadata: Some(CodexHarnessMetadata {
-                    harness_authored_configuration: true,
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    CodexHarnessMetadata {
+                        harness_authored_configuration: true,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
             },
             trusted.clone(),
         ],
@@ -1110,13 +1137,16 @@ async fn retains_only_harness_authored_configuration_updates() {
 
     let last_high = ResponseItemEnvelope {
         item: trusted.item.clone().into(),
-        metadata: Some(CodexHarnessMetadata {
-            harness_authored_configuration: true,
-            history_sequence: Some(5),
-            sampled_through_sequence: Some(0),
-            history_truncation_token_limit: Some(4096),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                harness_authored_configuration: true,
+                history_sequence: Some(5),
+                sampled_through_sequence: Some(0),
+                history_truncation_token_limit: Some(4096),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let low = ResponseItemEnvelope {
         item: ResponseItem::ConfigurationUpdate {
@@ -1125,27 +1155,36 @@ async fn retains_only_harness_authored_configuration_updates() {
             },
         }
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            history_sequence: Some(7),
-            ..last_high.metadata.clone().unwrap()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(7),
+                ..*last_high.metadata.clone().unwrap()
+            }
+            .into(),
+        ),
     };
     let untrusted = ResponseItemEnvelope {
         item: low.item.clone().into(),
-        metadata: Some(CodexHarnessMetadata {
-            history_sequence: Some(5),
-            sampled_through_sequence: Some(0),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(5),
+                sampled_through_sequence: Some(0),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let client_authored = ResponseItemEnvelope {
         item: low.item.clone().into(),
-        metadata: Some(CodexHarnessMetadata {
-            client_authored: true,
-            history_sequence: Some(6),
-            sampled_through_sequence: Some(0),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                client_authored: true,
+                history_sequence: Some(6),
+                sampled_through_sequence: Some(0),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let mut cases = vec![
         (
@@ -1173,11 +1212,14 @@ async fn retains_only_harness_authored_configuration_updates() {
                 trusted.clone(),
                 ResponseItemEnvelope {
                     item: custom_tool_call_output("orphan", "discard").into(),
-                    metadata: Some(CodexHarnessMetadata {
-                        history_sequence: Some(6),
-                        sampled_through_sequence: Some(0),
-                        ..Default::default()
-                    }),
+                    metadata: Some(
+                        CodexHarnessMetadata {
+                            history_sequence: Some(6),
+                            sampled_through_sequence: Some(0),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
                 },
                 low.clone(),
             ],
@@ -1226,10 +1268,13 @@ fn drop_last_n_user_turns_removes_post_input_configuration_update_with_its_turn(
                 reasoning: ConfigurationReasoning { effort },
             }
             .into(),
-            metadata: Some(CodexHarnessMetadata {
-                harness_authored_configuration: true,
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    harness_authored_configuration: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         });
     let surviving = vec![
         ResponseItemEnvelope::new(user_msg("first turn")),
@@ -1404,11 +1449,14 @@ fn cloned_history_shares_items_until_mutated() {
 fn annotated_history_apis_preserve_envelopes() {
     let first_envelope = ResponseItemEnvelope {
         item: assistant_msg("first").into(),
-        metadata: Some(CodexHarnessMetadata {
-            history_sequence: Some(7),
-            sampled_through_sequence: Some(4),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(7),
+                sampled_through_sequence: Some(4),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let mut history = ContextManager::default();
 
@@ -1447,10 +1495,13 @@ fn record_annotated_items_preserves_metadata_while_processing_item(
             internal_chat_message_metadata_passthrough: None,
         }
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            history_truncation_token_limit,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                history_truncation_token_limit,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let mut history = ContextManager::default();
 
@@ -1503,11 +1554,14 @@ async fn for_prompt_annotated_preserves_metadata_while_normalizing_item() {
             internal_chat_message_metadata_passthrough: None,
         }
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            history_sequence: Some(7),
-            sampled_through_sequence: Some(4),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(7),
+                sampled_through_sequence: Some(4),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let mut history = ContextManager::default();
     history.replace_annotated(vec![envelope.clone()]);
@@ -2406,10 +2460,13 @@ fn session_end_input_does_not_consume_a_rollback_turn() {
         user_input_text_msg("<environment_context>speech saved at hangup</environment_context>");
     let next = user_input_text_msg("next turn");
     let mut saved_tail = ResponseItemEnvelope::new(tail.clone());
-    saved_tail.metadata = Some(CodexHarnessMetadata {
-        realtime_session_end_input: true,
-        ..Default::default()
-    });
+    saved_tail.metadata = Some(
+        CodexHarnessMetadata {
+            realtime_session_end_input: true,
+            ..Default::default()
+        }
+        .into(),
+    );
 
     for (mut items, expected) in [
         (
@@ -2459,20 +2516,26 @@ fn oversized_direct_delivery_retains_its_incomplete_marker_across_replay() {
     let items = [
         ResponseItemEnvelope {
             item: call.into(),
-            metadata: Some(CodexHarnessMetadata {
-                user_input_order: Some(0),
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    user_input_order: Some(0),
+                    ..Default::default()
+                }
+                .into(),
+            ),
         },
         ResponseItemEnvelope {
             item: serde_json::from_value(serde_json::json!({
                 "type": "function_call_output", "call_id": call_id, "output": "Sent.",
             }))
             .unwrap(),
-            metadata: Some(CodexHarnessMetadata {
-                delivered_assistant_message_incomplete: true,
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    delivered_assistant_message_incomplete: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         },
     ];
     let saved = serde_json::to_vec(&items.map(codex_history::RolloutItem::ResponseItem)).unwrap();
@@ -2519,10 +2582,13 @@ fn rollback_removes_assistant_messages_recorded_ahead_of_queued_input() {
     ]
     .map(|(item, order)| ResponseItemEnvelope {
         item: item.into(),
-        metadata: Some(CodexHarnessMetadata {
-            user_input_order: Some(order),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                user_input_order: Some(order),
+                ..Default::default()
+            }
+            .into(),
+        ),
     });
     history.record_annotated_items(&mut items, TruncationPolicy::Tokens(10_000));
     history.drop_last_n_user_turns(/*num_turns*/ 1);
@@ -3156,7 +3222,7 @@ fn normalize_adds_missing_output_for_custom_tool_call(inherited: bool) {
         internal_chat_message_metadata_passthrough: None,
     }];
     let mut h = create_history_with_items(items);
-    Arc::make_mut(&mut h.items)[0]
+    h.items.make_mut()[0]
         .metadata
         .get_or_insert_default()
         .inherited_user_message = inherited;
@@ -3205,7 +3271,7 @@ fn normalize_adds_missing_output_for_local_shell_call_with_id(inherited: bool) {
         internal_chat_message_metadata_passthrough: None,
     }];
     let mut h = create_history_with_items(items);
-    Arc::make_mut(&mut h.items)[0]
+    h.items.make_mut()[0]
         .metadata
         .get_or_insert_default()
         .inherited_user_message = inherited;

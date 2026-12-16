@@ -533,7 +533,10 @@ async fn collect_compaction_output(
 
 fn build_v2_compacted_history(
     active: &ActiveInputContext<'_>,
-    (prompt_input, prompt_input_metadata): (Vec<ResponseItem>, Vec<Option<CodexHarnessMetadata>>),
+    (prompt_input, prompt_input_metadata): (
+        Vec<ResponseItem>,
+        Vec<Option<Box<CodexHarnessMetadata>>>,
+    ),
     compaction_output: ResponseItem,
     features: &Features,
     image_budget: RetainedImageBudget,
@@ -1189,11 +1192,14 @@ mod tests {
                     ],
                     vec![
                         None,
-                        Some(CodexHarnessMetadata {
-                            client_authored: true,
-                            ..Default::default()
-                        }),
-                        Some(CodexHarnessMetadata::default()),
+                        Some(
+                            CodexHarnessMetadata {
+                                client_authored: true,
+                                ..Default::default()
+                            }
+                            .into(),
+                        ),
+                        Some(CodexHarnessMetadata::default().into()),
                         None,
                     ],
                 ),
@@ -1205,15 +1211,18 @@ mod tests {
             let mut expected = vec![
                 ResponseItemEnvelope {
                     item: retained.clone().into(),
-                    metadata: Some(CodexHarnessMetadata::default()),
+                    metadata: Some(CodexHarnessMetadata::default().into()),
                 },
                 ResponseItemEnvelope::new(generated_notice.clone()),
                 ResponseItemEnvelope {
                     item: output.clone().into(),
-                    metadata: Some(CodexHarnessMetadata {
-                        compaction_without_file_error_sources: true,
-                        ..Default::default()
-                    }),
+                    metadata: Some(
+                        CodexHarnessMetadata {
+                            compaction_without_file_error_sources: true,
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
                 },
             ];
             if enabled {
@@ -1221,10 +1230,13 @@ mod tests {
                     0,
                     ResponseItemEnvelope {
                         item: client.clone().into(),
-                        metadata: Some(CodexHarnessMetadata {
-                            client_authored: true,
-                            ..Default::default()
-                        }),
+                        metadata: Some(
+                            CodexHarnessMetadata {
+                                client_authored: true,
+                                ..Default::default()
+                            }
+                            .into(),
+                        ),
                     },
                 );
             }
@@ -1274,7 +1286,7 @@ mod tests {
     fn retained_history_truncation_preserves_metadata() {
         let item = ResponseItemEnvelope {
             item: message("user", "word ".repeat(200).as_str(), /*phase*/ None).into(),
-            metadata: Some(CodexHarnessMetadata::default()),
+            metadata: Some(CodexHarnessMetadata::default().into()),
         };
 
         let truncated = truncate_retained_messages_for_remote_compaction(
@@ -1285,7 +1297,10 @@ mod tests {
         );
 
         assert_eq!(truncated.len(), 1);
-        assert_eq!(truncated[0].metadata, Some(CodexHarnessMetadata::default()));
+        assert_eq!(
+            truncated[0].metadata,
+            Some(CodexHarnessMetadata::default().into())
+        );
     }
 
     #[test]
@@ -1456,13 +1471,13 @@ mod tests {
         let truncated = truncate_message_text_to_token_budget(
             ResponseItemEnvelope {
                 item: item.into(),
-                metadata: Some(metadata.clone()),
+                metadata: Some(metadata.clone().into()),
             },
             /*max_tokens*/ 3,
         )
         .unwrap();
         metadata.mark_retained_sources_incomplete();
-        assert_eq!(truncated.metadata, Some(metadata));
+        assert_eq!(truncated.metadata, Some(metadata.into()));
         let truncated = vec![Arc::unwrap_or_clone(truncated.item)];
 
         assert_eq!(

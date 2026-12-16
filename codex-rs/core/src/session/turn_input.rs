@@ -1247,9 +1247,12 @@ async fn pending_turn_input(
             let metadata = (retain
                 && session.enabled(Feature::RetainClientToolOutputs)
                 && matches!(item, ResponseItem::FunctionCallOutput { name: Some(_), .. }))
-            .then(|| CodexHarnessMetadata {
-                retain_across_windows: Some(true),
-                ..Default::default()
+            .then(|| {
+                CodexHarnessMetadata {
+                    retain_across_windows: Some(true),
+                    ..Default::default()
+                }
+                .into()
             });
             TurnInput::FunctionCallOutput(ResponseItemEnvelope {
                 item: item.into(),

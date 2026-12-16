@@ -435,7 +435,7 @@ fn collect_annotated_user_messages_extracts_user_text_only(
     let items = vec![
         ResponseItemEnvelope {
             item: item.clone().into(),
-            metadata: Some(metadata.clone()),
+            metadata: Some(metadata.clone().into()),
         },
         ResponseItemEnvelope::new(ResponseItem::Other),
     ];
@@ -460,14 +460,14 @@ fn collect_annotated_user_messages_extracts_user_text_only(
     }
     let expected = ResponseItemEnvelope {
         item: item.into(),
-        metadata: Some(metadata),
+        metadata: Some(metadata.into()),
     };
     assert_eq!(
         collected,
         vec![CompactedUserMessage {
             message: expected_text.to_owned(),
             original: &items[0].item,
-            harness_metadata: items[0].metadata.as_ref(),
+            harness_metadata: items[0].metadata.as_deref(),
         }]
     );
     assert_eq!(
@@ -588,7 +588,7 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
             });
     }
     Arc::make_mut(&mut original.item).set_id(Some(ResponseItemId::with_suffix("msg", "long-user")));
-    original.metadata = Some(CodexHarnessMetadata::default());
+    original.metadata = Some(CodexHarnessMetadata::default().into());
     let history = super::build_compacted_history_with_limit(
         &Default::default(),
         std::slice::from_ref(&original),
@@ -662,7 +662,10 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
     };
     assert_eq!(summary_text, "SUMMARY");
     assert_eq!(history[0].id(), original.id());
-    assert_eq!(history[0].metadata, Some(CodexHarnessMetadata::default()));
+    assert_eq!(
+        history[0].metadata,
+        Some(CodexHarnessMetadata::default().into())
+    );
     assert_eq!(history[1].metadata, None);
 }
 
@@ -740,7 +743,7 @@ fn build_compacted_history_preserves_user_message_passthrough_metadata(attribute
         .insert("file-audio".to_string(), "discarded speech".into());
     let original = ResponseItemEnvelope {
         item: original.into(),
-        metadata: Some(harness_metadata),
+        metadata: Some(harness_metadata.into()),
     };
     let history = compact_items(std::slice::from_ref(&original), "summary text");
 
@@ -771,7 +774,7 @@ fn build_compacted_history_preserves_user_message_passthrough_metadata(attribute
                     ),
                 }
                 .into(),
-                metadata: Some(CodexHarnessMetadata::default()),
+                metadata: Some(CodexHarnessMetadata::default().into()),
             },
             ResponseItemEnvelope::new(ContextualUserFragment::into(CompactionSummary::new(
                 "summary text",

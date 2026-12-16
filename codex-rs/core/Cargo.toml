@@ -142,6 +142,7 @@ tracing = { workspace = true, features = ["log"] }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4", "v5", "v7"] }
 which = { workspace = true }
+zstd = { workspace = true }
 
 [dev-dependencies]
 codex-app-server = { workspace = true }
@@ -185,7 +186,6 @@ tracing-test = { workspace = true, features = ["no-env-filter"] }
 walkdir = { workspace = true }
 whoami = { workspace = true }
 wiremock = { workspace = true }
-zstd = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

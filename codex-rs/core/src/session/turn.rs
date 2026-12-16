@@ -2244,7 +2244,10 @@ async fn run_sampling_request(
                 prompt.input.iter().map(Arc::as_ref),
             );
             let clear_checkpoints = history.annotated_items().iter().filter_map(|envelope| {
-                rejected_audio::clear_checkpoint(envelope.item.as_ref(), envelope.metadata.as_ref())
+                rejected_audio::clear_checkpoint(
+                    envelope.item.as_ref(),
+                    envelope.metadata.as_deref(),
+                )
             });
             let submitted = rejected_audio::SubmittedFileAudio::from_request(
                 prompt.input.iter().map(Arc::as_ref),

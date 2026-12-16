@@ -564,10 +564,13 @@ impl Session {
         }
         Some(ResponseItemEnvelope {
             item: response.into(),
-            metadata: Some(CodexHarnessMetadata {
-                realtime_session_end_input: true,
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    realtime_session_end_input: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         })
     }
 }

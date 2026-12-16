@@ -162,6 +162,39 @@ pub fn truncate_mcp_tool_result(
     }
 }
 
+/// Check whether applying the output budget would change the payload.
+pub fn function_output_payload_needs_truncation(
+    output: &FunctionCallOutputPayload,
+    policy: TruncationPolicy,
+    estimate_audio_token_count: impl Fn(&AudioReference) -> usize,
+) -> bool {
+    match &output.body {
+        FunctionCallOutputBody::Text(text) => text.len() > policy.byte_budget(),
+        FunctionCallOutputBody::ContentItems(items) => {
+            let mut remaining = output_budget(policy);
+            items.iter().any(|item| {
+                let audio_tokens = match item {
+                    // Truncation removes empty text even if there is budget left.
+                    FunctionCallOutputContentItem::InputText { text } if text.is_empty() => {
+                        return true;
+                    }
+                    FunctionCallOutputContentItem::InputAudio { audio } => {
+                        estimate_audio_token_count(audio)
+                    }
+                    _ => 0,
+                };
+                match remaining.checked_sub(output_item_cost(item, policy, audio_tokens)) {
+                    Some(budget) => {
+                        remaining = budget;
+                        false
+                    }
+                    None => true,
+                }
+            })
+        }
+    }
+}
+
 /// Applies the existing byte/token budget without changing success metadata or media ordering.
 pub fn truncate_function_output_payload(
     output: &mut FunctionCallOutputPayload,
@@ -169,12 +202,17 @@ pub fn truncate_function_output_payload(
     estimate_audio_token_count: impl Fn(&AudioReference) -> usize,
 ) {
     match &mut output.body {
-        FunctionCallOutputBody::Text(text) => *text = truncate_text(text, policy),
+        FunctionCallOutputBody::Text(text) => {
+            if text.len() > policy.byte_budget() {
+                *text = truncate_text(text, policy);
+            }
+        }
         FunctionCallOutputBody::ContentItems(items) => {
-            *items = truncate_function_output_items_with_policy(
-                items,
+            *items = truncate_output_items(
+                Cow::Owned(std::mem::take(items)),
                 policy,
                 estimate_audio_token_count,
+                &mut [],
             );
         }
     }
@@ -380,10 +418,7 @@ fn truncate_measured_output_iter<'a, T>(
     emit: impl Fn(FunctionCallOutputContentItem, usize) -> T,
 ) -> Vec<T> {
     let mut out = Vec::with_capacity(items.len());
-    let mut remaining_budget = match policy {
-        TruncationPolicy::Bytes(_) => policy.byte_budget(),
-        TruncationPolicy::Tokens(_) => policy.token_budget(),
-    };
+    let mut remaining_budget = output_budget(policy);
     let mut omitted_text_items = 0usize;
     let mut omitted_audio_items = 0usize;
     let mut next_boundary = 0;
@@ -395,6 +430,7 @@ fn truncate_measured_output_iter<'a, T>(
             TruncationPolicy::Tokens(_) => TruncationPolicy::Tokens(remaining_budget),
         };
         let mut text_edit = None;
+        let cost = output_item_cost(item.as_ref(), policy, audio_tokens);
         let keep = match item.as_ref() {
             // Empty text contributes no model content but still consumes an API array slot.
             FunctionCallOutputContentItem::InputText { text } if text.is_empty() => false,
@@ -403,10 +439,6 @@ fn truncate_measured_output_iter<'a, T>(
                 false
             }
             FunctionCallOutputContentItem::InputText { text } => {
-                let cost = match policy {
-                    TruncationPolicy::Bytes(_) => text.len(),
-                    TruncationPolicy::Tokens(_) => approx_token_count(text),
-                };
                 if cost <= remaining_budget {
                     remaining_budget = remaining_budget.saturating_sub(cost);
                     true
@@ -428,10 +460,6 @@ fn truncate_measured_output_iter<'a, T>(
             FunctionCallOutputContentItem::InputImage { .. }
             | FunctionCallOutputContentItem::EncryptedContent { .. } => true,
             FunctionCallOutputContentItem::InputAudio { .. } => {
-                let cost = match policy {
-                    TruncationPolicy::Bytes(_) => approx_bytes_for_tokens(audio_tokens),
-                    TruncationPolicy::Tokens(_) => audio_tokens,
-                };
                 if cost <= remaining_budget {
                     remaining_budget = remaining_budget.saturating_sub(cost);
                     true
@@ -481,6 +509,27 @@ fn truncate_measured_output_iter<'a, T>(
         ));
     }
     out
+}
+
+fn output_budget(policy: TruncationPolicy) -> usize {
+    match policy {
+        TruncationPolicy::Bytes(limit) | TruncationPolicy::Tokens(limit) => limit,
+    }
+}
+
+fn output_item_cost(
+    item: &FunctionCallOutputContentItem,
+    policy: TruncationPolicy,
+    audio_tokens: usize,
+) -> usize {
+    use FunctionCallOutputContentItem::*;
+    match (item, policy) {
+        (InputText { text }, TruncationPolicy::Bytes(_)) => text.len(),
+        (InputText { text }, TruncationPolicy::Tokens(_)) => approx_token_count(text),
+        (InputAudio { .. }, TruncationPolicy::Bytes(_)) => approx_bytes_for_tokens(audio_tokens),
+        (InputAudio { .. }, TruncationPolicy::Tokens(_)) => audio_tokens,
+        (InputImage { .. } | EncryptedContent { .. }, _) => 0,
+    }
 }
 
 fn rendered_offset(edit: &TextTruncation, boundary: usize, header_bytes: usize) -> usize {

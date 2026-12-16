@@ -15,10 +15,13 @@ fn latest_checkpoint_keeps_its_own_producer_even_when_unusable() {
             internal_chat_message_metadata_passthrough: None,
         }
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            compaction_model_hash: Some("producer".to_owned()),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                compaction_model_hash: Some("producer".to_owned()),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     for content in [None, Some(String::new()), Some("new checkpoint".to_owned())] {
         let usable = content.as_ref().is_some_and(|text| !text.is_empty());

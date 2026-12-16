@@ -93,10 +93,13 @@ impl Session {
                     reasoning: ConfigurationReasoning { effort },
                 }
                 .into(),
-                metadata: Some(CodexHarnessMetadata {
-                    harness_authored_configuration: true,
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    CodexHarnessMetadata {
+                        harness_authored_configuration: true,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
             }],
         )
         .await;

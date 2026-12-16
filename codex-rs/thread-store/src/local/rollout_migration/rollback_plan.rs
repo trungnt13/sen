@@ -193,11 +193,11 @@ impl RollbackPlanner {
                 if let Some(boundary) = paired_delivery_boundary {
                     self.record_boundaries[index] = Some(boundary);
                     self.boundaries[boundary].message_id = response.id().cloned();
-                    self.boundaries[boundary].input_source = response.metadata.as_ref().into();
+                    self.boundaries[boundary].input_source = response.metadata.as_deref().into();
                 } else if rollback::counts_as_boundary(response) {
                     let boundary = self.start_boundary(index);
                     self.boundaries[boundary].message_id = response.id().cloned();
-                    self.boundaries[boundary].input_source = response.metadata.as_ref().into();
+                    self.boundaries[boundary].input_source = response.metadata.as_deref().into();
                     self.boundaries[boundary].is_communication =
                         matches!(response.item.as_ref(), ResponseItem::AgentMessage { .. });
                     if let ResponseItem::Message { role, content, .. } = response.item.as_ref()

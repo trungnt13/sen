@@ -58,11 +58,22 @@ use codex_protocol::protocol::SubAgentActivityKind as CoreSubAgentActivityKind;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
+use serde::de::DeserializeSeed;
+use serde::de::Error as _;
+use serde::de::MapAccess;
+use serde::de::Visitor;
+use serde::de::value::BorrowedStrDeserializer;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::value::StringDeserializer;
 use serde_json::Value as JsonValue;
 use serde_with::serde_as;
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
+use std::marker::PhantomData;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
@@ -255,7 +266,7 @@ impl CommandAction {
 }
 
 /// A thread item and its recorded lifecycle times. The payload stays flat on the wire.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[derive(Serialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "ThreadItem")]
 #[ts(export_to = "v2/", concrete(Payload = ThreadItemPayload))]
@@ -270,6 +281,80 @@ pub struct ThreadItem<Payload = ThreadItemPayload> {
     #[serde(default)]
     #[ts(type = "number | null", optional)]
     pub completed_at_ms: Option<i64>,
+}
+
+impl<'de, Payload: Deserialize<'de>> Deserialize<'de> for ThreadItem<Payload> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ItemVisitor<Payload>(PhantomData<Payload>);
+
+        impl<'de, Payload: Deserialize<'de>> Visitor<'de> for ItemVisitor<Payload> {
+            type Value = ThreadItem<Payload>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a thread item")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                // Filter the timing fields before the tagged payload buffers its fields.
+                // A derived flatten would first buffer the entire map by reference.
+                let mut fields = ThreadItemFields {
+                    map,
+                    started_at_ms: None,
+                    completed_at_ms: None,
+                };
+                let payload = Payload::deserialize(MapAccessDeserializer::new(&mut fields))?;
+                Ok(ThreadItem {
+                    payload,
+                    started_at_ms: fields.started_at_ms.flatten(),
+                    completed_at_ms: fields.completed_at_ms.flatten(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ItemVisitor(PhantomData))
+    }
+}
+
+struct ThreadItemFields<A> {
+    map: A,
+    started_at_ms: Option<Option<i64>>,
+    completed_at_ms: Option<Option<i64>>,
+}
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct ThreadItemField<'a>(#[serde(borrow)] Cow<'a, str>);
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for ThreadItemFields<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        while let Some(ThreadItemField(key)) = self.map.next_key()? {
+            let (field, name) = match key.as_ref() {
+                "startedAtMs" => (&mut self.started_at_ms, "startedAtMs"),
+                "completedAtMs" => (&mut self.completed_at_ms, "completedAtMs"),
+                _ => {
+                    let key = match key {
+                        Cow::Borrowed(key) => seed.deserialize(BorrowedStrDeserializer::new(key)),
+                        Cow::Owned(key) => seed.deserialize(StringDeserializer::new(key)),
+                    };
+                    return key.map(Some);
+                }
+            };
+            if field.is_some() {
+                return Err(A::Error::duplicate_field(name));
+            }
+            *field = Some(self.map.next_value()?);
+        }
+        Ok(None)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
 }
 
 impl ThreadItem {

@@ -113,7 +113,7 @@ struct ImagePreparation<'a> {
     mode: ImagePreparationMode,
     image_store: &'a dyn AttachmentStore,
     analytics: &'a mut Vec<ImagePreparationMetadata>,
-    history: &'a mut Option<CodexHarnessMetadata>,
+    history: &'a mut Option<Box<CodexHarnessMetadata>>,
 }
 
 const REPLAY_IMAGE_DATA_URL_PREFIX: &str = "data:application/octet-stream;base64,";

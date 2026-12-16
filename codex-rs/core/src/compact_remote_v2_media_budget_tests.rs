@@ -213,10 +213,14 @@ fn file_audio_cutoff_does_not_backfill_older_uncharged_media() {
 
     let boundary = ResponseItemEnvelope {
         item: boundary.into(),
-        metadata: Some(CodexHarnessMetadata {
-            file_audio_transcripts: [("file_audio".to_string(), "Uploaded audio".into())].into(),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                file_audio_transcripts: [("file_audio".to_string(), "Uploaded audio".into())]
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     for image_budget in [RetainedImageBudget::Disabled, RetainedImageBudget::Enabled] {
         let actual = truncate_retained_messages(
@@ -402,10 +406,13 @@ fn image_treatment_preserves_client_developer_boundary_behavior() {
     *role = "developer".to_string();
     let source = ResponseItemEnvelope {
         item: item.into(),
-        metadata: Some(CodexHarnessMetadata {
-            client_authored: true,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                client_authored: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     for max_tokens in [1871, 1879, 1880, 1950, 2200] {
         assert_eq!(

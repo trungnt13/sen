@@ -19,7 +19,7 @@ fn message(
             internal_chat_message_metadata_passthrough: None,
         }
         .into(),
-        metadata,
+        metadata: metadata.map(Box::new),
     }
 }
 

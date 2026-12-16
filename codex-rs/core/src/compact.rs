@@ -430,7 +430,7 @@ async fn run_compact_task_inner_impl(
         new_history.sort_by_key(|envelope| {
             envelope
                 .metadata
-                .as_ref()
+                .as_deref()
                 .and_then(|metadata| metadata.history_sequence)
         });
         new_history = crate::compact_remote_v2::truncate_retained_messages_for_remote_compaction(
@@ -634,7 +634,7 @@ fn annotated_user_messages(
     items: &[ResponseItemEnvelope],
 ) -> impl DoubleEndedIterator<Item = (usize, CompactedUserMessage<'_>)> {
     items.iter().enumerate().filter_map(|(position, envelope)| {
-        let message = compacted_user_message(&envelope.item, envelope.metadata.as_ref())?;
+        let message = compacted_user_message(&envelope.item, envelope.metadata.as_deref())?;
         Some((position, message))
     })
 }
@@ -785,7 +785,7 @@ fn build_compacted_history_with_limit(
             if selected.contains_key(&position) {
                 continue;
             }
-            let mut harness_metadata = message.harness_metadata.cloned();
+            let mut harness_metadata = message.harness_metadata.cloned().map(Box::new);
             if let Some(metadata) = &mut harness_metadata {
                 metadata.file_audio_transcripts.clear();
             }
@@ -975,10 +975,13 @@ async fn drain_to_completed(
                             turn_context.model_info(),
                             vec![ResponseItemEnvelope {
                                 item: item.into(),
-                                metadata: Some(CodexHarnessMetadata {
-                                    compaction_output: true,
-                                    ..Default::default()
-                                }),
+                                metadata: Some(
+                                    CodexHarnessMetadata {
+                                        compaction_output: true,
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                ),
                             }],
                         )
                         .await;

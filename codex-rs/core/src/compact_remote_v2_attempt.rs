@@ -44,7 +44,7 @@ pub(super) struct RemoteCompactV2Attempt {
     pub(super) input_goal_ids: HashSet<ResponseItemId>,
     pub(super) trace_input_history: Option<Vec<ResponseItem>>,
     pub(super) prompt_input: Vec<ResponseItem>,
-    pub(super) prompt_input_metadata: Vec<Option<CodexHarnessMetadata>>,
+    pub(super) prompt_input_metadata: Vec<Option<Box<CodexHarnessMetadata>>>,
     pub(super) compaction_output: ResponseItem,
     pub(super) compaction_response_id: String,
     pub(super) token_usage: Option<TokenUsage>,
@@ -70,7 +70,7 @@ pub(crate) struct BackgroundCompactionInput {
     window: (String, u64, codex_protocol::ContextWindowId),
     base_instructions: BaseInstructions,
     input: Vec<Arc<ResponseItem>>,
-    metadata: Vec<Option<CodexHarnessMetadata>>,
+    metadata: Vec<Option<Box<CodexHarnessMetadata>>>,
 }
 
 pub(super) async fn run_remote_compact_v2_attempt(
@@ -268,7 +268,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 .iter()
                 .zip(&prompt_input_metadata)
                 .filter_map(|(item, metadata)| {
-                    rejected_audio::clear_checkpoint(item, metadata.as_ref())
+                    rejected_audio::clear_checkpoint(item, metadata.as_deref())
                 }),
         );
         Arc::make_mut(&mut prompt)

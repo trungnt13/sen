@@ -114,7 +114,7 @@ pub(crate) fn checkpoint_input_has_no_file_error_sources(items: &[ResponseItemEn
         let mut clear = true;
         visit_sources(envelope.item.as_ref(), |source| {
             clear &= matches!(source, FileErrorSource::Opaque)
-                && clear_checkpoint(envelope.item.as_ref(), envelope.metadata.as_ref()).is_some();
+                && clear_checkpoint(envelope.item.as_ref(), envelope.metadata.as_deref()).is_some();
         });
         clear
     })
@@ -298,7 +298,7 @@ async fn unavailable_file_audio_ids(
 /// message disappears. The resulting projection also becomes the checkpoint.
 pub(crate) fn project_compaction_audio(
     input: &mut Vec<Arc<ResponseItem>>,
-    metadata: &mut Vec<Option<CodexHarnessMetadata>>,
+    metadata: &mut Vec<Option<Box<CodexHarnessMetadata>>>,
     unavailable: &BTreeSet<String>,
     durations: Option<&crate::session::FileAudioDurations>,
 ) {
@@ -317,7 +317,7 @@ pub(crate) fn project_compaction_audio(
 
 pub(crate) fn edit_compaction_input<T>(
     input: &mut Vec<Arc<ResponseItem>>,
-    metadata: &mut Vec<Option<CodexHarnessMetadata>>,
+    metadata: &mut Vec<Option<Box<CodexHarnessMetadata>>>,
     edit: impl FnOnce(&mut Vec<ResponseItemEnvelope>) -> T,
 ) -> T {
     debug_assert_eq!(input.len(), metadata.len());

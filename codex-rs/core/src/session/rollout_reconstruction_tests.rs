@@ -62,10 +62,13 @@ async fn recorded_questions_share_queued_input_order_across_resume() {
             vec![
                 ResponseItemEnvelope {
                     item: user_message("Yes.").into(),
-                    metadata: Some(codex_history::CodexHarnessMetadata {
-                        user_input_order: Some(reply_order),
-                        ..Default::default()
-                    }),
+                    metadata: Some(
+                        codex_history::CodexHarnessMetadata {
+                            user_input_order: Some(reply_order),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
                 },
                 ResponseItemEnvelope {
                     item: serde_json::from_value::<codex_protocol::models::ResponseItem>(json!({
@@ -141,18 +144,24 @@ async fn sender_context_follows_its_delivery_through_checkpoint_and_rollback() {
                 }))
                 .unwrap()
                 .into(),
-                metadata: Some(codex_history::CodexHarnessMetadata {
-                    user_input_order: acceptance_order,
-                    sender_user_messages: Some(Box::new(snapshot.clone())),
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    codex_history::CodexHarnessMetadata {
+                        user_input_order: acceptance_order,
+                        sender_user_messages: Some(Box::new(snapshot.clone())),
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
             },
             ResponseItemEnvelope {
                 item: user_message("Later user steer B.").into(),
-                metadata: Some(codex_history::CodexHarnessMetadata {
-                    user_input_order: steer_order,
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    codex_history::CodexHarnessMetadata {
+                        user_input_order: steer_order,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
             },
         ];
         // Encode delivery metadata from an old rollout, not a new live capture.
@@ -239,11 +248,14 @@ fn annotated(items: Vec<ResponseItem>) -> Vec<ResponseItemEnvelope> {
         .enumerate()
         .map(|(index, item)| ResponseItemEnvelope {
             item: item.into(),
-            metadata: Some(codex_history::CodexHarnessMetadata {
-                history_sequence: Some(index as u64 + 1),
-                sampled_through_sequence: Some(0),
-                ..Default::default()
-            }),
+            metadata: Some(
+                codex_history::CodexHarnessMetadata {
+                    history_sequence: Some(index as u64 + 1),
+                    sampled_through_sequence: Some(0),
+                    ..Default::default()
+                }
+                .into(),
+            ),
         })
         .collect()
 }
@@ -1297,11 +1309,14 @@ async fn bounded_replay_matches_full_replay_after_empty_turn_compactions(
             user_message("original task").into(),
             ResponseItemEnvelope {
                 item: assistant_message("continued working").into(),
-                metadata: Some(codex_history::CodexHarnessMetadata {
-                    history_sequence: Some(2),
-                    sampled_through_sequence: Some(0),
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    codex_history::CodexHarnessMetadata {
+                        history_sequence: Some(2),
+                        sampled_through_sequence: Some(0),
+                        ..Default::default()
+                    }
+                    .into()
+                ),
             }
         ])),
     );
@@ -1955,17 +1970,20 @@ async fn annotated_realtime_input_replays_as_the_ordinary_input() {
     item.set_turn_id_if_missing("accepted-turn");
     let envelope = ResponseItemEnvelope {
         item: item.into(),
-        metadata: Some(CodexHarnessMetadata {
-            realtime_handoff: Some(Box::new(RealtimeHandoffMetadata {
-                event_id: "event_acceptance".into(),
-                realtime_session_id: "voice".into(),
-                observed_at_ms: 42,
-                handoff_id: "handoff".into(),
-                mode: RealtimeHandoffMode::Start,
-                source_event_ids: vec!["speech".into()],
-            })),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                realtime_handoff: Some(Box::new(RealtimeHandoffMetadata {
+                    event_id: "event_acceptance".into(),
+                    realtime_session_id: "voice".into(),
+                    observed_at_ms: 42,
+                    handoff_id: "handoff".into(),
+                    mode: RealtimeHandoffMode::Start,
+                    source_event_ids: vec!["speech".into()],
+                })),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     assert!(matches!(
         envelope.realtime_handoff_item().unwrap().content,

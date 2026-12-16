@@ -87,10 +87,13 @@ async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_pro
             encrypted_content: "opaque checkpoint".to_owned(),
             internal_chat_message_metadata_passthrough: None,
         }),
-        metadata: Some(CodexHarnessMetadata {
-            compaction_model_hash: Some("producer-hash".to_owned()),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                compaction_model_hash: Some("producer-hash".to_owned()),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let items = vec![user_message("remove this message").into(), checkpoint];
     session.state.lock().await.history.replace_annotated(items);
@@ -227,7 +230,7 @@ async fn reconstruct_history_uses_replacement_history_verbatim() {
     let mut replacement_history = vec![
         ResponseItemEnvelope {
             item: summary_item.clone().into(),
-            metadata: Some(CodexHarnessMetadata::default()),
+            metadata: Some(CodexHarnessMetadata::default().into()),
         },
         ResponseItemEnvelope::new(ResponseItem::Message {
             status: None,

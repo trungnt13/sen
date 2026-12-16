@@ -216,7 +216,7 @@ fn annotate_retained_user_in_rollout(path: &Path, retained_text: &str) -> Result
             _ => None,
         })
         .context("persisted user response missing from rollout")?
-        .metadata = Some(CodexHarnessMetadata::default());
+        .metadata = Some(CodexHarnessMetadata::default().into());
 
     let contents = rollout
         .iter()

@@ -1,5 +1,6 @@
 use super::MarkdownStyles;
 use crate::markdown::render_markdown_agent_with_links_and_cwd;
+use crate::render::highlight::SyntaxTheme;
 use crate::render::highlight::set_syntax_theme;
 use crate::style::accent_color;
 use crate::terminal_hyperlinks::visible_lines;
@@ -1037,7 +1038,7 @@ fn inline_code_and_file_paths_follow_syntax_theme() {
         ("no-markup-color", "dark"),
     ] {
         let theme = if name == "no-markup-color" {
-            syntect::highlighting::Theme::default()
+            SyntaxTheme::default()
         } else {
             crate::render::highlight::resolve_theme_by_name(name, /*codex_home*/ None)
                 .expect("bundled theme")
