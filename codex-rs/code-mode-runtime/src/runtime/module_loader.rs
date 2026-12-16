@@ -10,6 +10,8 @@ pub(super) fn evaluate_main_module(
     scope: &mut v8::PinScope<'_, '_>,
     source_text: &str,
 ) -> Result<Option<v8::Global<v8::Promise>>, String> {
+    // Only the promise must stay rooted while this cell waits for a tool.
+    v8::scope!(let scope, scope);
     let tc = std::pin::pin!(v8::TryCatch::new(scope));
     let mut tc = tc.init();
     let source = v8::String::new(&tc, source_text)

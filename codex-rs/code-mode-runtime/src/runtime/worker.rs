@@ -238,12 +238,12 @@ fn worker_loop(
             recycle =
                 panicked || interrupted || exited || used > RECYCLE_HEAP_BYTES || slot.is_none();
             cells_since_collection += 1;
-            collect = stats.used_heap_size() >= COLLECT_HEAP_BYTES
+            let large = stats.used_heap_size() >= COLLECT_HEAP_BYTES
                 || external_bytes >= COLLECT_EXTERNAL_BYTES
-                || stats.external_memory() >= COLLECT_EXTERNAL_BYTES
-                || cells_since_collection >= COLLECT_INTERVAL_CELLS;
-            if requested && !recycle {
-                // Release the parked cell's buffers before acknowledging termination.
+                || stats.external_memory() >= COLLECT_EXTERNAL_BYTES;
+            collect = large || cells_since_collection >= COLLECT_INTERVAL_CELLS;
+            if requested && !recycle && large {
+                // Release large parked buffers before acknowledging termination.
                 current.low_memory_notification();
                 cells_since_collection = 0;
                 collect = false;
@@ -264,7 +264,6 @@ fn worker_loop(
             if recycle {
                 drop(current.remove_slot::<RuntimeState>());
                 current.cancel_terminate_execution();
-                current.low_memory_notification();
                 isolate = None;
                 cells_since_collection = 0;
             } else {
