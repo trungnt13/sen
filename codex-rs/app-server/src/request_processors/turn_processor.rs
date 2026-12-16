@@ -1316,23 +1316,21 @@ impl TurnRequestProcessor {
         }
 
         let side_boundary = !agent_mail
-            && matches!(items.as_slice(), [item]
-            if item.item.is_desktop_side_boundary());
-        if side_boundary {
-            if config_snapshot
+            && config_snapshot
                 .thread_source
                 .as_ref()
                 .map(ThreadSource::as_str)
                 == Some(ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)
-                && NativeRuntime::for_model(&config_snapshot.model).is_some()
-            {
-                let origin = if config_snapshot.forked_from_thread_id.is_some() {
+            && matches!(items.as_slice(), [item] if item.item.is_desktop_side_boundary());
+        if side_boundary {
+            let native = NativeRuntime::for_model(&config_snapshot.model).map(|_| {
+                if config_snapshot.forked_from_thread_id.is_some() {
                     super::desktop_side::SideOrigin::Fork
                 } else {
                     super::desktop_side::SideOrigin::Start
-                };
-                super::desktop_side::bound_native_reference(&mut items[0].item, origin);
-            }
+                }
+            });
+            super::desktop_side::replace_boundary(&mut items[0].item, native);
             let thread_state = self.thread_state_manager.thread_state(thread_id).await;
             if let Some(prompt) = thread_state
                 .lock()
@@ -1340,7 +1338,7 @@ impl TurnRequestProcessor {
                 .pending_desktop_side_prompt
                 .clone()
             {
-                items.push(prompt.into());
+                items.insert(/*index*/ 0, prompt.into());
             }
         }
         let bootstrap = match config_snapshot

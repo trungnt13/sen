@@ -1,5 +1,7 @@
 use codex_core::NATIVE_SIDE_REFERENCE_MAX_KIB;
+use codex_core::SideConversationPolicy;
 use codex_core::config::Config;
+use codex_core::side_conversation_boundary_text;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::DESKTOP_SIDE_BOUNDARY as BOUNDARY;
 use codex_protocol::models::ResponseItem;
@@ -14,7 +16,28 @@ pub(super) fn apply_instructions(
     thread_source: &mut Option<ThreadSource>,
     origin: SideOrigin,
 ) -> Option<ResponseItem> {
-    let instructions = instructions?;
+    let (instructions, prompt) = translate_instructions(instructions?, config)?;
+    config.developer_instructions = Some(instructions);
+    // TUI owns deletion of its Side attachments, not Desktop's.
+    *thread_source = Some(ThreadSource::Feature(
+        ThreadSource::DESKTOP_SIDE_CHAT_SOURCE.to_string(),
+    ));
+    // Inherited context skips initial developer instructions. Inject the policy before the boundary.
+    matches!(origin, SideOrigin::Fork).then(|| ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
+        id: None,
+        role: "developer".to_string(),
+        content: vec![ContentItem::InputText { text: prompt }].into(),
+        phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    })
+}
+
+pub(super) fn translate_instructions(
+    instructions: &str,
+    config: &Config,
+) -> Option<(String, String)> {
     let side_block_offset =
         instructions
             .match_indices(DEVELOPER_BLOCK)
@@ -25,60 +48,44 @@ pub(super) fn apply_instructions(
                 .then_some(offset)
             });
     let side_block_offset = side_block_offset?;
-    // TUI owns deletion of its Side attachments, not Desktop's.
-    *thread_source = Some(ThreadSource::Feature(
-        ThreadSource::DESKTOP_SIDE_CHAT_SOURCE.to_string(),
-    ));
-    let prompt = config
-        .side_prompt
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())?;
+    let policy = if config.ephemeral {
+        SideConversationPolicy::Temporary
+    } else {
+        SideConversationPolicy::Attached
+    };
+    let prompt = policy.instructions(config.side_prompt.as_deref());
     let mut instructions = instructions.to_string();
-    instructions.insert_str(side_block_offset, &format!("{prompt}\n\n"));
-    config.developer_instructions = Some(instructions);
-    // Inherited context skips initial developer instructions. Append the prompt with the boundary.
-    matches!(origin, SideOrigin::Fork).then(|| ResponseItem::Message {
-        status: None,
-        encrypted_content: None,
-        id: None,
-        role: "developer".to_string(),
-        content: vec![ContentItem::InputText {
-            text: format!("{prompt}\n\n{DEVELOPER_BLOCK}"),
-        }]
-        .into(),
-        phase: None,
-        internal_chat_message_metadata_passthrough: None,
-    })
+    instructions.replace_range(
+        side_block_offset..side_block_offset + DEVELOPER_BLOCK.len(),
+        &prompt,
+    );
+    Some((instructions, prompt))
 }
 
-/// Parent-backed forks have a SEN seed; standalone starts only have the client's reference.
-pub(super) fn bound_native_reference(item: &mut ResponseItem, origin: SideOrigin) {
+/// The caller matched the complete Desktop boundary. Preserve any reference suffix
+/// except for native forks (already seeded) and oversized native start references.
+pub(super) fn replace_boundary(item: &mut ResponseItem, native: Option<SideOrigin>) {
     let ResponseItem::Message { content, .. } = item else {
         return;
     };
-    let [ContentItem::InputText { text }] = content.as_slice() else {
-        return;
-    };
-    let Some(reference) = text
-        .strip_prefix(BOUNDARY)
-        .and_then(|tail| tail.strip_prefix("\n\n"))
-    else {
+    let [ContentItem::InputText { text }] = std::sync::Arc::make_mut(content).as_mut_slice() else {
         return;
     };
     let cap = NATIVE_SIDE_REFERENCE_MAX_KIB * 1024;
-    let text = match origin {
-        SideOrigin::Fork => BOUNDARY.to_owned(),
-        SideOrigin::Start
-            if reference.len() <= cap
-                && serde_json::to_string(reference).is_ok_and(|encoded| encoded.len() <= cap) =>
+    let reference = text[BOUNDARY.len()..].strip_prefix("\n\n");
+    match (native, reference) {
+        (Some(SideOrigin::Fork), _) => *text = side_conversation_boundary_text(),
+        (Some(SideOrigin::Start), Some(reference))
+            if reference.len() > cap
+                || !serde_json::to_string(reference).is_ok_and(|encoded| encoded.len() <= cap) =>
         {
-            return;
+            *text = format!(
+                "{}\n\nThe parent reference exceeded the {NATIVE_SIDE_REFERENCE_MAX_KIB} KiB Side seed limit and was not included. Ask the user for context if needed.",
+                side_conversation_boundary_text()
+            );
         }
-        SideOrigin::Start => format!(
-            "{BOUNDARY}\n\nThe parent reference exceeded the {NATIVE_SIDE_REFERENCE_MAX_KIB} KiB Side seed limit and was not included. Ask the user for context if needed."
-        ),
-    };
-    *content = vec![ContentItem::InputText { text }].into();
+        _ => text.replace_range(..BOUNDARY.len(), &side_conversation_boundary_text()),
+    }
 }
 
 pub(super) enum SideOrigin {

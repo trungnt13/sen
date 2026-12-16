@@ -19,6 +19,7 @@ pub use recap_prompt::RecapPrompt;
 pub use side_conversation::SIDE_BOUNDARY_TITLE;
 pub use side_conversation::SideConversationPolicy;
 pub use side_conversation::side_conversation_boundary;
+pub use side_conversation::side_conversation_boundary_text;
 
 /// Shared classification for compaction summaries produced by core and filtered by Guardian.
 pub const COMPACTION_SUMMARY_KIND: &str = "compaction.summary";

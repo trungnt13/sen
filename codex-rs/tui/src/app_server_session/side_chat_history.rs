@@ -22,11 +22,17 @@ pub(super) async fn side_context_checkpoint(path: Option<&Path>) -> io::Result<O
     let mut reader = codex_rollout::open_rollout_line_reader(path).await?;
     // Only inspect the child's own setup before its first turn. Desktop writes
     // the boundary without a TUI policy, including in older untagged forks.
-    let mut has_policy = false;
+    let mut has_side_marker = false;
     while let Some(line) = reader.next_line().await? {
         let record = codex_rollout::parse_rollout_line(&line)?;
         match record.item {
             RolloutItem::SessionMeta(meta) if !meta.meta.attached_thread => return Ok(None),
+            RolloutItem::SessionMeta(meta) => {
+                has_side_marker = meta.meta.thread_source.as_ref().is_some_and(|source| {
+                    source.as_str()
+                        == codex_protocol::protocol::ThreadSource::DESKTOP_SIDE_CHAT_SOURCE
+                });
+            }
             RolloutItem::ResponseItem(envelope) if envelope.item.is_desktop_side_boundary() => {
                 return Ok(Some(record.timestamp));
             }
@@ -38,8 +44,10 @@ pub(super) async fn side_context_checkpoint(path: Option<&Path>) -> io::Result<O
                     continue;
                 };
                 match role.as_str() {
-                    "developer" => has_policy |= SideConversationPolicy::matches_text(text),
-                    "user" if has_policy && text.lines().next() == Some(SIDE_BOUNDARY_TITLE) => {
+                    "developer" => has_side_marker |= SideConversationPolicy::matches_text(text),
+                    "user"
+                        if has_side_marker && text.lines().next() == Some(SIDE_BOUNDARY_TITLE) =>
+                    {
                         return Ok(Some(record.timestamp));
                     }
                     _ => {}

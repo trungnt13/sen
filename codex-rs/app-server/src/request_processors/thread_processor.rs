@@ -4783,6 +4783,19 @@ impl ThreadRequestProcessor {
                 config.personality = settings.personality;
             }
         }
+        // Desktop can resend its original developer block on a cold resume.
+        if thread_history
+            .get_resumed_thread_source()
+            .as_ref()
+            .is_some_and(|source| {
+                source.as_str() == codex_protocol::protocol::ThreadSource::DESKTOP_SIDE_CHAT_SOURCE
+            })
+            && let Some(instructions) = config.developer_instructions.as_deref()
+            && let Some((translated, _)) =
+                super::desktop_side::translate_instructions(instructions, &config)
+        {
+            config.developer_instructions = Some(translated);
+        }
         super::app_context_filter::apply(&mut config);
         let response_history = thread_history.clone();
         let mut dynamic_tools = thread_history.get_dynamic_tools().unwrap_or_default();
