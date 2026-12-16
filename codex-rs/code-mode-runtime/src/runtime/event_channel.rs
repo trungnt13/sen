@@ -57,7 +57,7 @@ impl RuntimeEventReceiver {
 }
 
 impl RuntimeEventSender {
-    /// Bounded sends run only on the dedicated V8 thread, preserving event order
+    /// Bounded sends run only on a V8 worker thread, preserving event order
     /// without making synchronous JavaScript output helpers return promises.
     /// Capacity limits the backlog between V8 and the cell actor.
     ///

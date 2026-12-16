@@ -4,7 +4,7 @@ set -euo pipefail
 tag=${1:?expected a release tag}
 output=${2:?expected a local output directory}
 v8_dir=${3:?expected a directory with the fork V8 assets and release.json}
-python=${PYTHON:-python3}
+python=${PYTHON:-/usr/bin/python3.14}
 target=x86_64-unknown-linux-musl
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
@@ -15,6 +15,14 @@ if [[ "$(uname -s):$(uname -m)" != Linux:x86_64 || "$(getconf GNU_LIBC_VERSION)"
 fi
 if ! LC_ALL=C /lib64/ld-linux-x86-64.so.2 --help | grep -F 'x86-64-v3 (supported, searched)' >/dev/null; then
   echo 'The build machine must expose the full x86-64-v3 feature set.' >&2
+  exit 1
+fi
+if [[ -n ${SEN_V3_BUILDER_ID:-} && $SEN_V3_BUILDER_ID != "$(<scripts/musl-v3-builder.id)" ]]; then
+  echo 'Use the pinned musl-v3 builder image from scripts/musl-v3-builder.id.' >&2
+  exit 1
+fi
+if ! python=$(command -v "$python") || [[ "$("$python" -I --version)" != "Python 3.14.11" ]]; then
+  echo 'Use Python 3.14.11 for musl v3. Check the builder image and PYTHON.' >&2
   exit 1
 fi
 sha=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
@@ -80,7 +88,6 @@ while :; do
   directory=$(dirname -- "$directory")
 done
 
-python=$(command -v "$python")
 rustup=$(command -v rustup)
 zig=$(command -v zig) || { echo 'Install Zig 0.14.0 for musl v3.' >&2; exit 1; }
 if [[ "$("$zig" version)" != 0.14.0 ]]; then
@@ -122,7 +129,8 @@ cache_digest() {
     "${build_env[@]}" tar -C "$sysroot" --sort=name --format=gnu -cf - bin lib
     sha256sum codex-rs/{rust-toolchain.toml,.cargo/config.toml} \
       scripts/{build-release-v3.sh,v3-rustc.sh,local-cargo.py,local-rustc-workspace.sh} \
-      scripts/pgo/{setup.py,agent-linux-musl.json} .github/scripts/install-musl-build-tools.sh
+      scripts/pgo/{setup.py,agent-linux-musl.json,code-mode-v3.order.gz,link-code-mode-v3.py,link-code-mode-v3.sh} \
+      .github/scripts/install-musl-build-tools.sh
     cat "$v8_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
     "${build_env[@]}" tar -C "$cache" --sort=name --format=gnu -cf - cargo-home target tools pgo
   ) | "${build_env[@]}" openssl dgst -sha256 -r
@@ -165,10 +173,11 @@ release_dir="$cache/target/$target/release"
 digest=$(sha256sum "$release_dir/bwrap")
 mapfile -t pgo_env < "$output/pgo.env"
 "${build_env[@]}" "${pgo_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
-  CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=s "SEN_V3_PYTHON=$python" \
   "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
   --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
 
+sha256sum "$cache/target/code-mode-v3.order" | tee "$output/code-mode-v3.order.sha256"
 for executable in codex codex-app-server codex-code-mode-host codex-exec-server bwrap; do
   elf=$(LC_ALL=C readelf -hlWd "$release_dir/$executable")
   if [[ "$elf" != *'(Position-Independent Executable file)'* || "$elf" != *GNU_RELRO* ||

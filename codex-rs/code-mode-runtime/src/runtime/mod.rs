@@ -1,3 +1,4 @@
+mod admission;
 mod audio;
 mod callbacks;
 mod event_channel;
@@ -10,8 +11,7 @@ mod value;
 mod worker;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::sync::mpsc as std_mpsc;
+use tokio::sync::mpsc;
 
 use crate::session_runtime::OutputItem;
 use crate::session_runtime::StoredValues;
@@ -23,9 +23,7 @@ pub(crate) use event_channel::RuntimeEventReceiver;
 pub(crate) use event_channel::RuntimeEventSender;
 pub(crate) use event_channel::runtime_event_channel;
 use serde_json::Value as JsonValue;
-pub(crate) use worker::RuntimeWorker;
 pub(crate) use worker::TerminateHandle;
-use worker::Termination;
 pub(crate) use worker::spawn_runtime;
 
 #[derive(Debug)]
@@ -98,7 +96,7 @@ pub(super) struct RuntimeState {
     next_tool_call_id: u64,
     next_timeout_id: u64,
     tool_call_id: String,
-    runtime_command_tx: std_mpsc::Sender<RuntimeCommand>,
+    runtime_command_tx: mpsc::UnboundedSender<RuntimeCommand>,
     exit_requested: bool,
     external_bytes: usize,
 }
@@ -106,119 +104,6 @@ pub(super) struct RuntimeState {
 pub(super) enum CompletionState {
     Pending,
     Completed { error_text: Option<String> },
-}
-
-fn run_runtime(
-    scope: &mut v8::PinScope<'_, '_>,
-    source: &str,
-    event_tx: &RuntimeEventSender,
-    command_rx: &std_mpsc::Receiver<RuntimeCommand>,
-    control_rx: &std_mpsc::Receiver<RuntimeControlCommand>,
-    pending_mode: PendingRuntimeMode,
-    termination: &Mutex<Termination>,
-) -> Option<Option<String>> {
-    let pending_promise = match module_loader::evaluate_main_module(scope, source) {
-        Ok(pending_promise) => pending_promise,
-        Err(error_text) => {
-            return Some(Some(error_text));
-        }
-    };
-
-    match module_loader::completion_state(scope, pending_promise.as_ref()) {
-        CompletionState::Completed { error_text } => {
-            return Some(error_text);
-        }
-        CompletionState::Pending => {}
-    }
-
-    let mut pending_promise = pending_promise;
-    loop {
-        {
-            let mut state = termination.lock().unwrap();
-            if !matches!(*state, Termination::InJs(_)) {
-                break;
-            }
-            *state = Termination::Parked;
-        }
-        let Some(command) = next_runtime_command(event_tx, command_rx, control_rx, pending_mode)
-        else {
-            break;
-        };
-        if matches!(command, RuntimeCommand::Terminate) {
-            break;
-        }
-        {
-            let mut state = termination.lock().unwrap();
-            if !matches!(*state, Termination::Parked) {
-                break;
-            }
-            *state = Termination::InJs(scope.thread_safe_handle());
-        }
-        match command {
-            RuntimeCommand::Terminate => unreachable!(),
-            RuntimeCommand::ToolResponse { id, result } => {
-                if let Err(error_text) =
-                    module_loader::resolve_tool_response(scope, &id, Ok(result))
-                {
-                    return Some(Some(error_text));
-                }
-            }
-            RuntimeCommand::ToolError { id, error_text } => {
-                if let Err(runtime_error) =
-                    module_loader::resolve_tool_response(scope, &id, Err(error_text))
-                {
-                    return Some(Some(runtime_error));
-                }
-            }
-            RuntimeCommand::TimeoutFired { id } => {
-                if let Err(runtime_error) = timers::invoke_timeout_callback(scope, id) {
-                    return Some(Some(runtime_error));
-                }
-            }
-            RuntimeCommand::ObservePendingFrontier => {}
-        }
-
-        match module_loader::completion_state(scope, pending_promise.as_ref()) {
-            CompletionState::Completed { error_text } => {
-                return Some(error_text);
-            }
-            CompletionState::Pending => {}
-        }
-
-        if let Some(promise) = pending_promise.as_ref() {
-            let promise = v8::Local::new(scope, promise);
-            if promise.state() != v8::PromiseState::Pending {
-                pending_promise = None;
-            }
-        }
-    }
-    None
-}
-
-fn next_runtime_command(
-    event_tx: &RuntimeEventSender,
-    command_rx: &std_mpsc::Receiver<RuntimeCommand>,
-    control_rx: &std_mpsc::Receiver<RuntimeControlCommand>,
-    pending_mode: PendingRuntimeMode,
-) -> Option<RuntimeCommand> {
-    loop {
-        match command_rx.try_recv() {
-            Ok(command) => return Some(command),
-            Err(std_mpsc::TryRecvError::Disconnected) => return None,
-            Err(std_mpsc::TryRecvError::Empty) => {}
-        }
-
-        let _ = event_tx.blocking_send(RuntimeEvent::Pending);
-        match pending_mode {
-            #[cfg(test)]
-            PendingRuntimeMode::Continue => return command_rx.recv().ok(),
-            PendingRuntimeMode::PauseUntilResumed => match control_rx.recv().ok()? {
-                RuntimeControlCommand::Continue => return command_rx.recv().ok(),
-                RuntimeControlCommand::Resume => continue,
-                RuntimeControlCommand::Terminate => return Some(RuntimeCommand::Terminate),
-            },
-        }
-    }
 }
 
 #[cfg(test)]
@@ -233,7 +118,6 @@ mod tests {
     use super::RuntimeCommand;
     use super::RuntimeControlCommand;
     use super::RuntimeEvent;
-    use super::RuntimeWorker;
     use super::spawn_runtime;
     use super::worker::supervise_runtime;
     use crate::session_runtime::CreateCellRequest;
@@ -318,7 +202,7 @@ text("continued after cancellation");
         ] {
             let (event_tx, mut event_rx) = mpsc::unbounded_channel();
             let (_runtime_tx, _runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
-                &RuntimeWorker::default(),
+                Default::default(),
                 HashMap::new(),
                 execute_request(source),
                 event_tx,
@@ -364,7 +248,7 @@ text("continued after cancellation");
     async fn pending_mode_freezes_runtime_commands_until_resume() {
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let (runtime_tx, runtime_control_tx, _runtime_terminate_handle) = spawn_runtime(
-            &RuntimeWorker::default(),
+            Default::default(),
             HashMap::new(),
             execute_request(
                 r#"
@@ -432,7 +316,7 @@ await new Promise(() => {});
     async fn timers_release_tasks_when_cleared_or_the_cell_finishes() {
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let (_runtime_tx, _runtime_control_tx, _runtime_terminate_handle) = spawn_runtime(
-            &RuntimeWorker::default(),
+            Default::default(),
             HashMap::new(),
             execute_request(
                 r#"

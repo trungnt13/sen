@@ -129,7 +129,7 @@ pub(super) fn completion_state(
     pending_promise: Option<&v8::Global<v8::Promise>>,
 ) -> CompletionState {
     // Termination during a microtask can leave the module promise pending.
-    // This isolate belongs to the exiting cell; never pump or await it again.
+    // Finish this cell without resuming its queue. Other realms may share the isolate.
     if scope
         .get_slot::<RuntimeState>()
         .is_some_and(|state| state.exit_requested)

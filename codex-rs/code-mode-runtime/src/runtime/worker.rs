@@ -1,17 +1,17 @@
+mod scheduler;
+
 use std::collections::HashMap;
-use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::Weak;
-use std::sync::atomic::AtomicU8;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::PoisonError;
 use std::thread;
-use std::time::Duration;
-use std::time::Instant;
 
+use self::scheduler::Activity;
+use self::scheduler::Collection;
+use self::scheduler::Placement;
+use super::CompletionState;
 use super::PendingRuntimeMode;
 use super::RuntimeCommand;
 use super::RuntimeControlCommand;
@@ -20,49 +20,30 @@ use super::RuntimeEventSender;
 use super::RuntimeState;
 use super::globals;
 use super::module_loader;
-use super::run_runtime;
+use super::timers;
 use crate::TaskFailureHandler;
 use crate::session_runtime::CreateCellRequest;
 use crate::session_runtime::StoredValues;
 use crate::v8_init::ensure_v8_initialized;
+use futures::FutureExt;
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
+use tokio::sync::mpsc;
 
-const MAX_IDLE_WORKERS: usize = 4;
-const IDLE_GC_DELAY: Duration = Duration::from_millis(/*millis*/ 300);
-const IDLE_RETIRE_DELAY: Duration = Duration::from_secs(/*secs*/ 30);
-const IDLE: u8 = 0;
-const BUSY: u8 = 1;
-const RETIRING: u8 = 2;
-
-static IDLE_WORKERS: Mutex<VecDeque<Weak<WorkerSlot>>> = Mutex::new(VecDeque::new());
-const COLLECT_HEAP_BYTES: usize = 2 * 1024 * 1024;
 const COLLECT_EXTERNAL_BYTES: usize = 512 * 1024;
-const COLLECT_INTERVAL_CELLS: usize = 16;
 const RECYCLE_HEAP_BYTES: usize = 24 * 1024 * 1024;
-
-/// A session's private V8 workers. Each isolate serves only one live cell.
-#[derive(Default)]
-pub(crate) struct RuntimeWorker(Mutex<Vec<Arc<WorkerSlot>>>);
-
-struct WorkerSlot {
-    sender: mpsc::Sender<WorkerMessage>,
-    state: AtomicU8,
-}
-
-enum WorkerMessage {
-    Run(RuntimeJob),
-    Retire,
-}
 
 /// An isolate may serve another cell by the time the actor cleans up. Do not
 /// let the actor retain the isolate's raw, indefinitely valid termination handle.
 pub(crate) struct TerminateHandle {
+    placement: Placement,
     state: Arc<Mutex<Termination>>,
-    commands: mpsc::Sender<RuntimeCommand>,
-    controls: mpsc::Sender<RuntimeControlCommand>,
+    commands: mpsc::UnboundedSender<RuntimeCommand>,
+    controls: mpsc::UnboundedSender<RuntimeControlCommand>,
 }
 
 #[derive(Default)]
-pub(super) enum Termination {
+enum Termination {
     #[default]
     Starting,
     InJs(v8::IsolateHandle),
@@ -73,9 +54,41 @@ pub(super) enum Termination {
 }
 
 impl TerminateHandle {
+    pub(crate) fn queued_at(&self) -> Option<tokio::time::Instant> {
+        match self.placement {
+            Placement::Exclusive => None,
+            Placement::Handoff(start) => Some(start),
+            Placement::Shared { queued_at } => queued_at,
+        }
+    }
+
+    pub(crate) fn cancel(&self, events: &mut super::RuntimeEventReceiver) {
+        self.terminate_execution();
+        // No JS is active or can start after Requested. Drain existing
+        // output without waiting for another realm to finish a callback.
+        if matches!(self.placement, Placement::Shared { .. })
+            && matches!(
+                *self.state.lock().unwrap_or_else(PoisonError::into_inner),
+                Termination::Requested
+            )
+        {
+            match events {
+                super::RuntimeEventReceiver::Legacy(rx) => rx.close(),
+                super::RuntimeEventReceiver::Bounded(rx) => rx.close(),
+            }
+        }
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn wait_for_cleanup(&self) {
+        // The command channel reports closure before draining its payloads.
+        // The control receiver drops only after the command receiver returns.
+        self.controls.closed().await;
+    }
+
     pub(crate) fn terminate_execution(&self) -> bool {
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             *state = match &*state {
                 Termination::InJs(isolate) => {
                     isolate.terminate_execution();
@@ -86,6 +99,9 @@ impl TerminateHandle {
                     return false;
                 }
             };
+        }
+        if matches!(self.placement, Placement::Handoff(_)) {
+            scheduler::cancel_queued(&self.state);
         }
         let _ = self.commands.send(RuntimeCommand::Terminate);
         let _ = self.controls.send(RuntimeControlCommand::Terminate);
@@ -103,17 +119,19 @@ struct RuntimeJob {
     request: CreateCellRequest,
     stored_values: StoredValues,
     events: RuntimeEventSender,
-    commands: mpsc::Receiver<RuntimeCommand>,
-    controls: mpsc::Receiver<RuntimeControlCommand>,
-    command_tx: mpsc::Sender<RuntimeCommand>,
+    commands: mpsc::UnboundedReceiver<RuntimeCommand>,
+    command_tx: mpsc::UnboundedSender<RuntimeCommand>,
     pending_mode: PendingRuntimeMode,
     termination: Arc<Mutex<Termination>>,
     task_failure_handler: Option<TaskFailureHandler>,
     tokio: tokio::runtime::Handle,
+    // Fields drop in declaration order. Keep this last and never close it
+    // explicitly: its drop signals completion to wait_for_cleanup.
+    controls: mpsc::UnboundedReceiver<RuntimeControlCommand>,
 }
 
 pub(crate) fn spawn_runtime(
-    worker: &RuntimeWorker,
+    scheduling_key: Arc<()>,
     stored_values: StoredValues,
     request: CreateCellRequest,
     events: impl Into<RuntimeEventSender>,
@@ -121,241 +139,199 @@ pub(crate) fn spawn_runtime(
     task_failure_handler: Option<TaskFailureHandler>,
 ) -> Result<
     (
-        mpsc::Sender<RuntimeCommand>,
-        mpsc::Sender<RuntimeControlCommand>,
+        mpsc::UnboundedSender<RuntimeCommand>,
+        mpsc::UnboundedSender<RuntimeControlCommand>,
         TerminateHandle,
     ),
     String,
 > {
-    let (command_tx, commands) = mpsc::channel();
-    let (control_tx, controls) = mpsc::channel();
-    let terminate = TerminateHandle {
-        state: Arc::default(),
-        commands: command_tx.clone(),
-        controls: control_tx.clone(),
-    };
-    let mut job = RuntimeJob {
+    let (command_tx, commands) = mpsc::unbounded_channel();
+    let (control_tx, controls) = mpsc::unbounded_channel();
+    let state = Arc::default();
+    let job = RuntimeJob {
         request,
         stored_values,
         events: events.into(),
         commands,
-        controls,
         command_tx: command_tx.clone(),
         pending_mode,
-        termination: Arc::clone(&terminate.state),
+        termination: Arc::clone(&state),
         task_failure_handler,
         tokio: tokio::runtime::Handle::current(),
+        controls,
     };
-    let mut slots = worker.0.lock().unwrap();
-    slots.retain(|worker| worker.state.load(Ordering::Acquire) != RETIRING);
-    for worker in &*slots {
-        if worker
-            .state
-            .compare_exchange(IDLE, BUSY, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            match worker.sender.send(WorkerMessage::Run(job)) {
-                Ok(()) => return Ok((command_tx, control_tx, terminate)),
-                Err(mpsc::SendError(WorkerMessage::Run(returned))) => {
-                    worker.state.store(RETIRING, Ordering::Release);
-                    job = returned;
-                }
-                Err(mpsc::SendError(WorkerMessage::Retire)) => unreachable!(),
-            }
-        }
-    }
-    slots.retain(|worker| worker.state.load(Ordering::Acquire) != RETIRING);
-    if slots.len() >= MAX_IDLE_WORKERS {
-        drop(slots);
-        thread::Builder::new()
-            .spawn(move || worker_loop(job, None))
-            .map_err(|error| error.to_string())?;
-        return Ok((command_tx, control_tx, terminate));
-    }
-    let (sender, receiver) = mpsc::channel();
-    let worker = Arc::new(WorkerSlot {
-        sender,
-        state: AtomicU8::new(BUSY),
-    });
-    let worker_ref = Arc::downgrade(&worker);
-    thread::Builder::new()
-        .spawn(move || worker_loop(job, Some((worker_ref, receiver))))
-        .map_err(|error| error.to_string())?;
-    slots.push(worker);
+
+    let terminate = TerminateHandle {
+        placement: scheduler::dispatch(scheduling_key, job)?,
+        state,
+        commands: command_tx.clone(),
+        controls: control_tx.clone(),
+    };
     Ok((command_tx, control_tx, terminate))
 }
 
-fn worker_loop(
-    mut job: RuntimeJob,
-    slot: Option<(Weak<WorkerSlot>, mpsc::Receiver<WorkerMessage>)>,
-) {
-    let mut isolate = None::<v8::OwnedIsolate>;
-    // The global handle is destroyed before replacing or dropping its isolate.
-    let mut next_context = None;
-    let mut cells_since_collection = 0;
+fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJob>) {
+    let id = thread::current().id();
+    let mut isolate = None;
+    // These futures own V8 globals and never leave this thread. Declare them
+    // after the isolate so unwind also drops their handles first.
+    let mut parked = FuturesUnordered::new();
+    let mut live_heap = 0;
+    let mut live_external = 0;
+    let mut next = Some(first);
+    let mut warm = None;
     loop {
-        let events = job.events.clone();
-        let termination = Arc::clone(&job.termination);
-        let failure = job.task_failure_handler.clone();
+        let (mut cell, command) = if let Some(job) = next.take() {
+            (Cell::new(job), None)
+        } else {
+            let pending = parked.len();
+            futures::executor::block_on(async {
+                let mut ready = std::pin::pin!(async {
+                    tokio::select! {
+                        Some(ready) = parked.next(), if !parked.is_empty() => ready,
+                        Some(job) = receiver.recv() => (Cell::new(job), None),
+                    }
+                });
+                // A tool response or another admitted job may already be
+                // ready. Publish a blocked worker only after polling both.
+                if let Some(next) = ready.as_mut().now_or_never() {
+                    return next;
+                }
+                scheduler::blocked(id, pending);
+                let next = ready.await;
+                scheduler::resumed(id);
+                next
+            })
+        };
+        let events = cell.job.events.clone();
+        let failure = cell.job.task_failure_handler.clone();
         let result = supervise_runtime(&events, failure, || {
-            if isolate.is_none() {
-                isolate = Some(new_isolate()?);
-            }
-            let isolate = isolate.as_mut().unwrap();
-            let context = match next_context.take() {
-                Some(context) => context,
-                None => fresh_context(isolate)?,
+            let current = match &mut isolate {
+                Some(current) => current,
+                None => isolate.insert(new_isolate()?),
             };
-            Ok(run_job(isolate, context, job))
+            if cell.context.is_none() {
+                cell.context = warm.take();
+            }
+            cell.step(current, command)
         });
-        let termination = {
-            let mut state = termination.lock().unwrap();
-            std::mem::replace(&mut *state, Termination::Finished)
+        let mut termination = cell
+            .job
+            .termination
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if matches!(result, Some(Ok(CompletionState::Pending)))
+            && matches!(*termination, Termination::InJs(_))
+        {
+            *termination = Termination::Parked;
+            drop(termination);
+            parked.push(cell.wait());
+            continue;
+        }
+        let stopped = std::mem::replace(&mut *termination, Termination::Finished);
+        drop(termination);
+        let requested = matches!(stopped, Termination::Requested);
+        let interrupted = matches!(stopped, Termination::Interrupted);
+        let (writes, exited, external_bytes) = match cell.state.take() {
+            Some(state) => {
+                if !state.pending_tool_calls.is_empty() {
+                    // A callback can already be sending when we close the queue.
+                    // Drain through the last in-flight send, not just ready messages.
+                    cell.job.commands.close();
+                    while cell.job.commands.blocking_recv().is_some() {}
+                }
+                (
+                    state.stored_value_writes,
+                    state.exit_requested,
+                    state.external_bytes,
+                )
+            }
+            None => (HashMap::new(), false, 0),
         };
-        let panicked = result.is_none();
-        let (event, exited, external_bytes) = match result {
-            Some(Ok(result)) => result,
-            Some(Err(error_text)) => (
-                Some(RuntimeEvent::Result {
-                    stored_value_writes: HashMap::new(),
-                    error_text: Some(error_text),
-                }),
-                false,
-                0,
-            ),
-            None => (None, false, 0),
-        };
+        drop(cell);
+        let mut heap_growth = 0;
         let mut collect = false;
-        let mut recycle = false;
-        let requested = matches!(termination, Termination::Requested);
-        let interrupted = matches!(termination, Termination::Interrupted);
         if let Some(current) = isolate.as_mut() {
             let stats = current.get_heap_statistics();
-            // V8 does not count external JSON strings in used_heap_size.
-            let used = stats
+            let reset = result.is_none() || interrupted || exited;
+            let oversized = stats
                 .used_heap_size()
-                .saturating_add(stats.external_memory());
-            recycle =
-                panicked || interrupted || exited || used > RECYCLE_HEAP_BYTES || slot.is_none();
-            cells_since_collection += 1;
-            collect = stats.used_heap_size() >= COLLECT_HEAP_BYTES
-                || external_bytes >= COLLECT_EXTERNAL_BYTES
-                || stats.external_memory() >= COLLECT_EXTERNAL_BYTES
-                || cells_since_collection >= COLLECT_INTERVAL_CELLS;
-            if requested && !recycle {
-                // Release the parked cell's buffers before acknowledging termination.
-                current.low_memory_notification();
-                cells_since_collection = 0;
-                collect = false;
+                .saturating_add(stats.external_memory())
+                > RECYCLE_HEAP_BYTES;
+            // Charge growth over the last collection, not the live buffers
+            // of parked cells. Once they drain, reclaim the full footprint.
+            if parked.is_empty() {
+                live_heap = 0;
+                live_external = 0;
             }
-        }
-        if let Some((worker, _)) = &slot
-            && let Some(worker) = worker.upgrade()
-        {
-            // Let the next sequential call queue on this worker before sending the
-            // result; it need not start a disposable isolate during post-cell cleanup.
-            worker.state.store(IDLE, Ordering::Release);
-        }
-        if let Some(event) = event.filter(|_| !requested) {
-            let _ = events.blocking_send(event);
-        }
-        drop(events);
-        if let Some(current) = isolate.as_mut() {
-            if recycle {
-                drop(current.remove_slot::<RuntimeState>());
+            heap_growth = stats.used_heap_size().saturating_sub(live_heap);
+            collect =
+                stats.external_memory().saturating_sub(live_external) >= COLLECT_EXTERNAL_BYTES;
+            if reset {
                 current.cancel_terminate_execution();
-                current.low_memory_notification();
+                collect = true;
+            }
+            // Absolute size is a retirement policy, not pressure: parked
+            // contexts can legitimately keep more than this much alive.
+            if parked.is_empty() && (reset || oversized) {
                 isolate = None;
-                cells_since_collection = 0;
-            } else {
-                if collect {
-                    current.low_memory_notification();
-                    cells_since_collection = 0;
-                }
-                next_context = fresh_context(current).ok();
             }
         }
-        let Some((worker, receiver)) = &slot else {
+        let (activity, collection) = scheduler::finish(
+            id,
+            scheduler::Pressure {
+                heap_growth,
+                collect,
+                large_reply: external_bytes >= COLLECT_EXTERNAL_BYTES,
+                has_isolate: isolate.is_some(),
+            },
+        );
+        if !requested && let Some(result) = result {
+            let error_text = match result {
+                Ok(CompletionState::Completed { error_text }) => error_text,
+                Ok(CompletionState::Pending) => Some("JavaScript execution terminated".to_string()),
+                Err(error) => Some(error),
+            };
+            let _ = events.blocking_send(RuntimeEvent::Result {
+                stored_value_writes: writes,
+                error_text: error_text.filter(|_| !exited),
+            });
+        }
+        // A cancelled cell has no Result; close its stream after cleanup.
+        let cancelled_events = requested.then_some(events);
+        if matches!(activity, Activity::Retire) {
             return;
-        };
-        register_idle_worker(worker);
-        let message = wait_until_claimed(worker, receiver, || {
-            if let Some(isolate) = isolate.as_mut() {
-                isolate.low_memory_notification();
-                cells_since_collection = 0;
-            }
-        });
-        IDLE_WORKERS
-            .lock()
-            .unwrap()
-            .retain(|entry| !entry.ptr_eq(worker));
-        match message {
-            Some(WorkerMessage::Run(next)) => job = next,
-            Some(WorkerMessage::Retire) | None => return,
         }
-    }
-}
 
-fn register_idle_worker(worker: &Weak<WorkerSlot>) {
-    let mut idle = IDLE_WORKERS.lock().unwrap();
-    if !worker
-        .upgrade()
-        .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
-    {
-        return;
-    }
-    idle.retain(|entry| {
-        entry
-            .upgrade()
-            .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
-    });
-    idle.push_back(worker.clone());
-    while idle.len() > MAX_IDLE_WORKERS {
-        if let Some(oldest) = idle.pop_front().and_then(|entry| entry.upgrade())
-            && oldest
-                .state
-                .compare_exchange(IDLE, RETIRING, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
+        if collection != Collection::Skip
+            && let Some(current) = isolate.as_mut()
         {
-            let _ = oldest.sender.send(WorkerMessage::Retire);
-        }
-    }
-}
-
-fn wait_until_claimed(
-    worker: &Weak<WorkerSlot>,
-    receiver: &mpsc::Receiver<WorkerMessage>,
-    collect: impl FnOnce(),
-) -> Option<WorkerMessage> {
-    let deadline = Instant::now() + IDLE_RETIRE_DELAY;
-    match receiver.recv_timeout(IDLE_GC_DELAY) {
-        Ok(message) => return Some(message),
-        Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            if worker
-                .upgrade()
-                .is_some_and(|worker| worker.state.load(Ordering::Acquire) == IDLE)
-            {
-                collect();
+            // A large tool response can leave several times its wire size
+            // in parsed objects. Reclaim it fully once the last realm drains.
+            if collection == Collection::Full {
+                current.low_memory_notification();
+            } else {
+                current.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+            }
+            if !parked.is_empty() {
+                let live = current.get_heap_statistics();
+                live_heap = live.used_heap_size();
+                live_external = live.external_memory();
             }
         }
-    }
-    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(message) => Some(message),
-        Err(mpsc::RecvTimeoutError::Disconnected) => None,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            let worker = worker.upgrade()?;
-            let claim =
-                worker
-                    .state
-                    .compare_exchange(IDLE, RETIRING, Ordering::AcqRel, Ordering::Acquire);
-            drop(worker);
-            match claim {
-                // A caller claimed the worker just before the deadline. The
-                // claim is published before its message is sent.
-                Err(BUSY) => receiver.recv().ok(),
-                Ok(_) | Err(RETIRING) => None,
-                Err(_) => unreachable!(),
+        drop(cancelled_events);
+        if matches!(activity, Activity::Idle) {
+            warm = isolate
+                .as_mut()
+                .and_then(|current| fresh_context(current).ok());
+            next = scheduler::wait_idle(id, &mut receiver, collection, || {
+                warm = None;
+                if let Some(current) = isolate.as_mut() {
+                    current.low_memory_notification();
+                }
+            });
+            if next.is_none() {
+                return;
             }
         }
     }
@@ -393,73 +369,130 @@ fn fresh_context(isolate: &mut v8::OwnedIsolate) -> Result<v8::Global<v8::Contex
     Ok(v8::Global::new(scope, context))
 }
 
-fn run_job(
-    isolate: &mut v8::OwnedIsolate,
-    context: v8::Global<v8::Context>,
+// Park only persistent handles, never an entered context, a scope or an
+// isolate-wide callback slot. A command re-enters exactly its own realm.
+struct Cell {
+    context: Option<v8::Global<v8::Context>>,
+    promise: Option<v8::Global<v8::Promise>>,
+    queue: Option<v8::MicrotaskQueueHandle>,
+    state: Option<RuntimeState>,
+    // Release the realm and its state before signaling job cleanup.
     job: RuntimeJob,
-) -> (Option<RuntimeEvent>, bool, usize) {
-    let _tokio = job.tokio.enter();
-    // Match V8's default checkpoints, including on a throwing callback.
-    // V8 skips automatic checkpoints while execution is terminating.
-    let queue = v8::MicrotaskQueue::new(isolate, v8::MicrotasksPolicy::Auto);
-    {
-        let mut termination = job.termination.lock().unwrap();
-        if matches!(*termination, Termination::Requested) {
-            return (None, false, 0);
+}
+
+impl Cell {
+    fn new(job: RuntimeJob) -> Self {
+        Self {
+            job,
+            context: None,
+            promise: None,
+            queue: None,
+            state: None,
         }
-        *termination = Termination::InJs(isolate.thread_safe_handle());
     }
-    v8::scope!(let scope, isolate);
-    let context = v8::Local::new(scope, &context);
-    let default_queue = context
-        .get_microtask_queue()
-        .expect("fresh context has a default queue");
-    context.set_microtask_queue(&queue);
-    let (result, state) = {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        scope.set_slot(RuntimeState {
-            event_tx: job.events.clone(),
-            pending_tool_calls: HashMap::new(),
-            pending_timeouts: HashMap::new(),
-            stored_values: job.stored_values,
-            stored_value_writes: HashMap::new(),
-            enabled_tools: job.request.enabled_tools,
-            next_tool_call_id: 1,
-            next_timeout_id: 1,
-            tool_call_id: job.request.tool_call_id,
-            runtime_command_tx: job.command_tx,
-            exit_requested: false,
-            external_bytes: 0,
-        });
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let _ = job.events.blocking_send(RuntimeEvent::Started);
-            if !job.request.tool_preloads.is_empty()
-                && let Err(error) = globals::run_tool_preloads(scope, job.request.tool_preloads)
-            {
-                return Some(Some(error));
+
+    #[tracing::instrument(skip_all)]
+    async fn wait(mut self) -> (Self, Option<RuntimeCommand>) {
+        let job = &mut self.job;
+        let command = loop {
+            match job.commands.try_recv() {
+                Ok(command) => break Some(command),
+                Err(mpsc::error::TryRecvError::Disconnected) => break None,
+                Err(mpsc::error::TryRecvError::Empty) => {}
             }
-            run_runtime(
-                scope,
-                &job.request.source,
-                &job.events,
-                &job.commands,
-                &job.controls,
-                job.pending_mode,
-                &job.termination,
-            )
-        }));
-        let state = scope
-            .remove_slot::<RuntimeState>()
-            .expect("active runtime state");
-        (result, state)
-    };
-    // No microtask from this cell may run in a subsequent realm. Detach the
-    // custom queue before dropping its handle (including on Rust unwind).
-    context.set_microtask_queue(default_queue);
-    let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    let event = result.map(|error_text| RuntimeEvent::Result {
-        stored_value_writes: state.stored_value_writes,
-        error_text: error_text.filter(|_| !state.exit_requested),
-    });
-    (event, state.exit_requested, state.external_bytes)
+            let _ = job.events.blocking_send(RuntimeEvent::Pending);
+            match job.pending_mode {
+                #[cfg(test)]
+                PendingRuntimeMode::Continue => break job.commands.recv().await,
+                PendingRuntimeMode::PauseUntilResumed => match job.controls.recv().await {
+                    Some(RuntimeControlCommand::Continue) => break job.commands.recv().await,
+                    Some(RuntimeControlCommand::Resume) => continue,
+                    Some(RuntimeControlCommand::Terminate) | None => break None,
+                },
+            }
+        };
+        let command = command.unwrap_or(RuntimeCommand::Terminate);
+        (self, Some(command))
+    }
+
+    fn step(
+        &mut self,
+        isolate: &mut v8::OwnedIsolate,
+        command: Option<RuntimeCommand>,
+    ) -> Result<CompletionState, String> {
+        let job = &mut self.job;
+        let _tokio = job.tokio.enter();
+        let context = match &mut self.context {
+            Some(context) => context,
+            None => self.context.insert(fresh_context(isolate)?),
+        };
+        let queue = self
+            .queue
+            .get_or_insert_with(|| v8::MicrotaskQueue::new(isolate, v8::MicrotasksPolicy::Auto));
+        {
+            let mut termination = job
+                .termination
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if matches!(*termination, Termination::Requested)
+                || matches!(command, Some(RuntimeCommand::Terminate))
+            {
+                *termination = Termination::Requested;
+                return Ok(CompletionState::Pending);
+            }
+            *termination = Termination::InJs(isolate.thread_safe_handle());
+        }
+        v8::scope!(let scope, isolate);
+        let context = v8::Local::new(scope, &*context);
+        let default_queue = context
+            .get_microtask_queue()
+            .ok_or("V8 context has no default microtask queue")?;
+        context.set_microtask_queue(queue);
+        let result = {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            scope.set_slot(self.state.take().unwrap_or_else(|| RuntimeState {
+                event_tx: job.events.clone(),
+                pending_tool_calls: HashMap::new(),
+                pending_timeouts: HashMap::new(),
+                stored_values: std::mem::take(&mut job.stored_values),
+                stored_value_writes: HashMap::new(),
+                enabled_tools: std::mem::take(&mut job.request.enabled_tools),
+                next_tool_call_id: 1,
+                next_timeout_id: 1,
+                tool_call_id: std::mem::take(&mut job.request.tool_call_id),
+                runtime_command_tx: job.command_tx.clone(),
+                exit_requested: false,
+                external_bytes: 0,
+            }));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                match command {
+                    None => {
+                        let _ = job.events.blocking_send(RuntimeEvent::Started);
+                        globals::run_tool_preloads(scope, job.request.tool_preloads)?;
+                        self.promise =
+                            module_loader::evaluate_main_module(scope, &job.request.source)?;
+                    }
+                    Some(RuntimeCommand::ToolResponse { id, result }) => {
+                        module_loader::resolve_tool_response(scope, &id, Ok(result))?
+                    }
+                    Some(RuntimeCommand::ToolError { id, error_text }) => {
+                        module_loader::resolve_tool_response(scope, &id, Err(error_text))?
+                    }
+                    Some(RuntimeCommand::TimeoutFired { id }) => {
+                        timers::invoke_timeout_callback(scope, id)?
+                    }
+                    Some(RuntimeCommand::ObservePendingFrontier) => {}
+                    Some(RuntimeCommand::Terminate) => unreachable!(),
+                }
+                Ok(module_loader::completion_state(
+                    scope,
+                    self.promise.as_ref(),
+                ))
+            }));
+            self.state = scope.remove_slot::<RuntimeState>();
+            result
+        };
+        context.set_microtask_queue(default_queue);
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
 }

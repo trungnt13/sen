@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use codex_code_mode_protocol::CodeModeOutputTruncation;
@@ -99,7 +98,7 @@ struct CellActorHarness {
     yield_signal: CancellationToken,
     initial_event_rx: oneshot::Receiver<Result<CellEvent, CellError>>,
     task: tokio::task::JoinHandle<()>,
-    runtime_control_rx: std_mpsc::Receiver<RuntimeControlCommand>,
+    runtime_control_rx: mpsc::UnboundedReceiver<RuntimeControlCommand>,
     _runtime_event_rx: mpsc::UnboundedReceiver<RuntimeEvent>,
 }
 
@@ -131,7 +130,7 @@ fn spawn_cell_actor_harness_with_host_and_failure_handler<H: CellHost>(
     let (initial_event_tx, initial_event_rx) = oneshot::channel();
     let (runtime_event_tx, runtime_event_rx) = mpsc::unbounded_channel();
     let (runtime_tx, _runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
-        &RuntimeWorker::default(),
+        Default::default(),
         HashMap::new(),
         CellRequest {
             tool_call_id: "call-1".to_string(),
@@ -145,7 +144,7 @@ fn spawn_cell_actor_harness_with_host_and_failure_handler<H: CellHost>(
         /*task_failure_handler*/ None,
     )
     .unwrap();
-    let (runtime_control_tx, runtime_control_rx) = std_mpsc::channel();
+    let (runtime_control_tx, runtime_control_rx) = mpsc::unbounded_channel();
     let cell_state = Arc::new(CellState::new(CancellationToken::new()));
     let handle = CellHandle::new(command_tx, Arc::clone(&cell_state));
     let yield_signal = CancellationToken::new();
@@ -553,7 +552,7 @@ async fn dropped_yield_observer_preserves_output_for_the_next_observation() {
 #[tokio::test]
 async fn dropped_pending_observer_preserves_the_frontier_for_the_next_observation() {
     let host = Arc::new(RecordingHost::default());
-    let harness = spawn_cell_actor_harness_with_host(
+    let mut harness = spawn_cell_actor_harness_with_host(
         ObserveMode::YieldAfter(Duration::from_secs(60)),
         Arc::clone(&host),
     );
@@ -610,7 +609,7 @@ async fn dropped_pending_observer_preserves_the_frontier_for_the_next_observatio
     );
     assert!(matches!(
         harness.runtime_control_rx.try_recv(),
-        Err(std_mpsc::TryRecvError::Empty)
+        Err(mpsc::error::TryRecvError::Empty)
     ));
 
     let termination = harness.handle.terminate();

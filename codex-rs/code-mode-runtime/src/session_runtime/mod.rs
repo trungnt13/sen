@@ -35,7 +35,6 @@ use crate::cell_actor::CellHost;
 use crate::cell_actor::CellState;
 use crate::cell_actor::CellToolCall;
 use crate::cell_actor::CompletionCommit;
-use crate::runtime::RuntimeWorker;
 
 pub(crate) type StoredValues = HashMap<String, Arc<StoredValue>>;
 
@@ -49,7 +48,8 @@ type RuntimeEventFuture = Pin<Box<dyn Future<Output = Result<CellEvent, Error>> 
 
 /// Owns all cells and shared state for one transport-neutral code-mode session.
 pub(crate) struct SessionRuntime {
-    worker: RuntimeWorker,
+    // Opaque identity for scheduling. The pool must not retain session data.
+    scheduling_key: Arc<()>,
     inner: Arc<Inner>,
 }
 
@@ -74,7 +74,7 @@ impl SessionRuntime {
         task_failure_handler: Option<TaskFailureHandler>,
     ) -> Self {
         Self {
-            worker: RuntimeWorker::default(),
+            scheduling_key: Arc::default(),
             inner: Arc::new(Inner {
                 stored_values: Mutex::new(HashMap::new()),
                 cells: Mutex::new(HashMap::new()),
@@ -195,7 +195,7 @@ impl SessionRuntime {
         }
         let cell_state = Arc::new(CellState::new(self.inner.shutdown_token.child_token()));
         let (handle, initial_event, task) = CellActor::prepare(
-            &self.worker,
+            Arc::clone(&self.scheduling_key),
             request,
             stored_values,
             host,

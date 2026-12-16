@@ -46,7 +46,12 @@ fn initialize_v8_with_mode(jit_mode: V8JitMode) -> Result<V8Initialization, Stri
         "--max-semi-space-size=2 --no-memory-pool --no-memory-pool-share-memory-on-teardown --single-threaded-gc",
     );
     match jit_mode {
-        V8JitMode::Enabled => {}
+        V8JitMode::Enabled => {
+            // Reduce top-tier compilation work for short-lived v3 modules.
+            if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo")) {
+                v8::V8::set_flags_from_string("--turbolev");
+            }
+        }
         V8JitMode::Disabled => v8::V8::set_flags_from_string("--jitless"),
     }
     let platform = v8::new_default_platform(

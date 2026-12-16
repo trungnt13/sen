@@ -71,7 +71,8 @@ from AVX2 alone. Build in a clean checkout of the pinned candidate. Use a
 matching local tag. Do not push a tag to start the v3 build. Use Ubuntu 22.04,
 natively or in a local container. Install the candidate toolchain with the
 `x86_64-unknown-linux-musl` target and `llvm-tools-preview`, Zig 0.14.0, and
-Python 3.11+ (set `PYTHON` if needed). Only pinned legacy voice candidates
+Python 3.14.11 for v3 only. The builder sets `PYTHON=/usr/bin/python3.14`.
+Do not pass a legacy `PYTHON` override. Only pinned legacy voice candidates
 need Bazel for the GNU voice runtime. Use absolute paths. For `v8_dir`,
 supply the archive, bindings, checksum file, and
 `release.json` from the release used by
@@ -82,6 +83,25 @@ It ignores host compiler flags and uses the tag's Bubblewrap source.
 Follow the [host checks](procedure.md#before-local-release-work). Use
 `SEN_V3_JOBS=1` for constrained builds. Keep the PGO validation report and
 check its job count against the selected setting. Do not change optimization.
+
+Use the [pinned image ID](../../../../scripts/musl-v3-builder.id) with
+`docker run --pull=never --read-only`. The [builder recipe](../../../../scripts/Dockerfile.musl-v3)
+adds CPython to the local Jammy toolchain without replacing system tools.
+To provision it on the build host, run from the checkout root:
+
+```bash
+set -eu
+base=sha256:8d9066fc98dd14657d31b5cd84878d4f9ca2068d558444543b9c0d340d8007c8
+test "$(docker image inspect --format '{{.Id}}' asm-local-musl-v3:20261129)" = "$base"
+image=$(cat scripts/musl-v3-builder.id)
+built=$(docker build --quiet --platform linux/amd64 --pull=false \
+  --build-arg SOURCE_DATE_EPOCH=1796734949 - < scripts/Dockerfile.musl-v3)
+test "$built" = "$image"
+docker run --rm --pull=never --read-only --network=none "$image" /usr/bin/python3.14 -IV
+```
+
+Stop on an ID mismatch. Verify a new builder and its host link before
+changing the pin. Start with an empty release cache after a builder change.
 
 For repeat releases, mount a dedicated, local, owner-only (0700) directory
 outside disposable storage. Keep the compiler-visible path stable: mount the
@@ -100,7 +120,7 @@ artifacts before recording the cache digest. If verification fails or a build
 was interrupted, preserve the suspect cache for inspection and use an empty
 one. Without the mount and variables, the build stays private to `output`.
 
-Provision these system packages as root before building; the build does not run APT:
+For native builds only, provision these system packages as root before building; the build does not run APT:
 
 ```bash
 apt-get install ca-certificates curl openssl musl-tools pkg-config libcap-dev g++ clang libc++-dev libc++abi-dev lld xz-utils perl make
@@ -113,7 +133,26 @@ just build-release-v3 "$tag" "$output" "$v8_dir"
 The v3 builder uses explicit LLD RELR packing and checks it on every first-party
 executable before packaging. The four v3 SEN executables use Cargo's
 size optimization level `s`; Bubblewrap and other targets keep their existing
-settings. The v3 builder keeps the linker's default text layout.
+settings. Only the v3 Code Mode host uses a pinned native function order.
+[The linker wrapper](../../../../scripts/pgo/link-code-mode-v3.py) maps
+[the order](../../../../scripts/pgo/code-mode-v3.order.gz) to defined Rust
+names in the single Fat LTO object. It prefers exact names, then accepts
+only unique matches from binutils `c++filt -i -s rust`. It passes the resulting
+list to LLD through the configured musl compiler.
+Check the selected count, unmatched symbols and applied order checksum after
+V8, compiler or feature changes. A new order invalidates the v3 build cache.
+
+The 8,550-name profile used Rust 1.99.1, V8 152.2.0, LLD 14 and the example
+training workload. Its uncompressed SHA-256 is
+`51dddbf0bf2dc5a75f4be3729d8637f98a982682870cb93a945c4bc6ac75476a`.
+To refresh, capture only the stock host link (omit the v3 linker override).
+Use [the layout trainer](../../../../scripts/pgo/code_mode_layout.py)
+with the smoke workload in its example. It verifies the original link before
+profiling under QEMU. Keep the resulting order, not the trace, as the build
+input: scheduling and JIT compilation can vary. Run
+`gzip -9n < out/order > scripts/pgo/code-mode-v3.order.gz`. Compare the
+linked host natively with the stock host before adopting a new order.
+Do not train or run QEMU during packaging.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source

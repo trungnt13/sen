@@ -33,7 +33,6 @@ use crate::runtime::RuntimeCommand;
 use crate::runtime::RuntimeControlCommand;
 use crate::runtime::RuntimeEvent;
 use crate::runtime::RuntimeEventReceiver;
-use crate::runtime::RuntimeWorker;
 use crate::runtime::TerminateHandle;
 use crate::runtime::runtime_event_channel;
 use crate::runtime::spawn_runtime;
@@ -48,7 +47,7 @@ pub(crate) struct CellActor;
 
 impl CellActor {
     pub(crate) fn prepare<H: CellHost>(
-        runtime_worker: &RuntimeWorker,
+        scheduling_key: Arc<()>,
         request: CellRequest,
         stored_values: StoredValues,
         host: Arc<H>,
@@ -68,7 +67,7 @@ impl CellActor {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (initial_response_tx, initial_response_rx) = oneshot::channel();
         let (runtime_tx, runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
-            runtime_worker,
+            scheduling_key,
             stored_values,
             request,
             event_tx,
@@ -100,8 +99,8 @@ impl CellActor {
 }
 
 struct CellContext {
-    runtime_tx: std::sync::mpsc::Sender<RuntimeCommand>,
-    runtime_control_tx: std::sync::mpsc::Sender<RuntimeControlCommand>,
+    runtime_tx: mpsc::UnboundedSender<RuntimeCommand>,
+    runtime_control_tx: mpsc::UnboundedSender<RuntimeControlCommand>,
     runtime_terminate_handle: TerminateHandle,
     cell_state: Arc<CellState>,
     output: OutputCollector,
@@ -132,12 +131,21 @@ async fn run_cell<H: CellHost>(
     let mut pending_tool_call_ids = Vec::new();
     let mut pending_frontier_ready = false;
     let mut yield_signal = Some(initial_observer.observation.yield_signal.clone());
-    let mut observer = Some(initial_observer);
     let mut termination = false;
     let mut runtime_closed = false;
     let mut runtime_paused = false;
     let mut runtime_failure_reported = false;
-    let mut yield_timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    // Count time queued for sharing or handoff. Direct starts begin at Started.
+    let mut yield_timer = match (
+        runtime_terminate_handle.queued_at(),
+        initial_observer.observation.mode,
+    ) {
+        (Some(start), ObserveMode::YieldAfter(duration)) => Some(Box::pin(tokio::time::sleep(
+            duration.saturating_sub(start.elapsed()),
+        ))),
+        (None, _) | (Some(_), ObserveMode::PendingFrontier) => None,
+    };
+    let mut observer = Some(initial_observer);
     let mut notification_tasks = JoinSet::new();
     let mut tool_tasks = JoinSet::new();
     let mut command_rx = Some(command_rx);
@@ -152,7 +160,7 @@ async fn run_cell<H: CellHost>(
                 yield_timer = None;
                 yield_signal = None;
                 drop(command_rx.take());
-                runtime_terminate_handle.terminate_execution();
+                runtime_terminate_handle.cancel(&mut event_rx);
                 if runtime_closed {
                     finish_callbacks(
                         &callback_cancellation_token,
@@ -323,7 +331,9 @@ async fn run_cell<H: CellHost>(
                     RuntimeEvent::Started | RuntimeEvent::Pending | RuntimeEvent::YieldRequested
                         if termination => {}
                     RuntimeEvent::Started => {
-                        yield_timer = observer.as_ref().and_then(observer_timer);
+                        if runtime_terminate_handle.queued_at().is_none() {
+                            yield_timer = observer.as_ref().and_then(observer_timer);
+                        }
                     }
                     RuntimeEvent::Pending => {
                         runtime_paused = true;
@@ -464,6 +474,11 @@ async fn run_cell<H: CellHost>(
         task_failure_handler.as_ref(),
     )
     .await;
+    if termination {
+        // The observer already has its response. Keep the host permit until
+        // the worker has released the cell and any queued tool payloads.
+        runtime_terminate_handle.wait_for_cleanup().await;
+    }
     host.closed().await;
 }
 
@@ -551,8 +566,8 @@ fn observer_timer(observer: &Observer) -> Option<std::pin::Pin<Box<tokio::time::
 fn resume_for_observation(
     mode: ObserveMode,
     runtime_paused: &mut bool,
-    runtime_tx: &std::sync::mpsc::Sender<RuntimeCommand>,
-    runtime_control_tx: &std::sync::mpsc::Sender<RuntimeControlCommand>,
+    runtime_tx: &mpsc::UnboundedSender<RuntimeCommand>,
+    runtime_control_tx: &mpsc::UnboundedSender<RuntimeControlCommand>,
 ) {
     if *runtime_paused {
         let control = match mode {

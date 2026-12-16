@@ -10,7 +10,6 @@ use tokio::sync::TryAcquireError;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tonic::Status;
 
 use crate::MAX_ACTIVE_CELLS;
 
@@ -25,14 +24,16 @@ pub(super) struct EventSender {
 }
 
 struct QueuedEvent {
-    message: proto::SessionEvent,
+    // Both per-session channels allocate blocks of slots. Keep one box
+    // through both queues instead of reserving a full notification per slot.
+    message: Box<proto::SessionEvent>,
     _queue_permit: OwnedSemaphorePermit,
     _cell_permit: Option<OwnedSemaphorePermit>,
 }
 
 impl EventSender {
     pub(super) fn new(
-        output: mpsc::Sender<Result<proto::SessionEvent, Status>>,
+        output: mpsc::Sender<Box<proto::SessionEvent>>,
         closed: CancellationToken,
     ) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel::<QueuedEvent>();
@@ -54,7 +55,7 @@ impl EventSender {
                 } = event;
                 tokio::select! {
                     _ = writer_closed.cancelled() => return,
-                    result = output.send(Ok(message)) => {
+                    result = output.send(message) => {
                         if result.is_err() {
                             writer_closed.cancel();
                             return;
@@ -129,7 +130,7 @@ impl EventSender {
     ) -> Result<(), String> {
         self.sender
             .send(QueuedEvent {
-                message,
+                message: Box::new(message),
                 _queue_permit: permit,
                 _cell_permit: cell_permit,
             })

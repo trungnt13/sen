@@ -1,0 +1,26 @@
+# Use the existing local Jammy toolchain. Verify its image ID before building.
+FROM asm-local-musl-v3:20261129 AS jammy
+
+FROM jammy AS python
+ARG SOURCE_DATE_EPOCH
+WORKDIR /build
+# Only the build stage needs headers for Jammy's installed zlib.
+ADD --checksum=sha256:679f94589586a433c31fa9f705a6fd2e3bfa2407542ba06227ce14f821647764 \
+    https://archive.ubuntu.com/ubuntu/pool/main/z/zlib/zlib1g-dev_1.2.11.dfsg-2ubuntu9.2_amd64.deb zlib-dev.deb
+ADD --checksum=sha256:700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335 \
+    https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz python.tar.xz
+RUN --network=none dpkg-deb -x zlib-dev.deb / && \
+    tar -xJf python.tar.xz --strip-components=1 && \
+    ./configure --prefix=/usr --without-ensurepip --disable-test-modules && \
+    nice -n 10 make -j4 && \
+    nice -n 10 make altinstall DESTDIR=/stage
+
+FROM jammy
+ARG SOURCE_DATE_EPOCH
+# Include both parent directories: installing files changes their timestamps.
+RUN --network=none --mount=from=python,source=/stage/usr,target=/stage \
+    cp /stage/bin/python3.14 /usr/bin/ && \
+    cp -a /stage/lib/python3.14 /usr/lib/ && \
+    find /usr/bin/python3.14 /usr/lib/python3.14 -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} + && \
+    touch -d "@$SOURCE_DATE_EPOCH" /usr/bin /usr/lib
+ENV PYTHON=/usr/bin/python3.14
