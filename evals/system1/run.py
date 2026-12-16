@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import time
 import tomllib
+from itertools import product
 from pathlib import Path
 
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
@@ -48,37 +49,98 @@ def agents(args, parser):
     for name in args.env:
         if not name.isidentifier() or not name.isascii() or name not in os.environ:
             parser.error(f"invalid or missing environment variable: {name}")
-    result = []
+    builds = []
     for binary in binaries:
         if not binary:
             parser.error("pass --candidate or put codex on PATH")
         cli = Path(binary).resolve(strict=True)
         helper = cli.with_name(cli.name + "-code-mode-host")
-        hashes = [digest(cli), digest(helper)]
-        for config in configs:
-            cfg = tomllib.loads(config.read_text())
-            if system1_enabled(cfg) and not cfg.get("diagnostic_log_capture"):
-                parser.error(
-                    "System1 requires diagnostic_log_capture = true for evaluation"
+        builds.append((str(cli), [digest(cli), digest(helper)]))
+    profiles = []
+    for config in configs:
+        raw = config.read_bytes()
+        cfg = tomllib.loads(raw.decode())
+        if system1_enabled(cfg) and not cfg.get("diagnostic_log_capture"):
+            parser.error(
+                "System1 requires diagnostic_log_capture = true for evaluation"
+            )
+        profiles.append((str(config.resolve()), hashlib.sha256(raw).hexdigest()))
+    return [
+        AgentConfig(
+            import_path="sen:Sen",
+            model_name=model,
+            skip_model_parsing=True,
+            override_timeout_sec=args.timeout,
+            kwargs={
+                "binary": cli,
+                "hashes": hashes,
+                "config": config,
+                "config_hash": config_hash,
+                "env_names": args.env,
+                "rates": args.rates or SUITE["rates"].get(model),
+            },
+        )
+        for (cli, hashes), (config, config_hash), model in product(
+            builds, profiles, args.models
+        )
+    ]
+
+
+def tasks_for_run(selection, directory, parser):
+    public = SUITE["public"]
+    private = SUITE["private"]["tasks"]
+    groups = {"public": public, "private": private, **SUITE["groups"]}
+    names = dict.fromkeys(name for key in selection for name in groups.get(key, [key]))
+    tasks = {}
+    for name in names:
+        if name in public:
+            package, rev = public[name].split("@")
+            tasks[name] = TaskConfig(name=package, ref=rev)
+        elif name in private:
+            # Freeze one standalone Harbor task for all variants and repeats.
+            path = directory / "tasks" / name
+            for source in ("_base", name):
+                shutil.copytree(
+                    ROOT / "tasks" / source,
+                    path,
+                    dirs_exist_ok=True,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__"),
                 )
-            for model in args.models:
-                result.append(
-                    AgentConfig(
-                        import_path="sen:Sen",
-                        model_name=model,
-                        skip_model_parsing=True,
-                        override_timeout_sec=args.timeout,
-                        kwargs={
-                            "binary": str(cli),
-                            "hashes": hashes,
-                            "config": str(config.resolve()),
-                            "config_hash": digest(config),
-                            "env_names": args.env,
-                            "rates": args.rates or SUITE["rates"].get(model),
-                        },
-                    )
-                )
-    return result
+            tasks[name] = TaskConfig(path=path)
+        else:
+            parser.error(f"unknown task: {name}")
+    return tasks
+
+
+def schedule(tasks, variants, repeats, seed):
+    rng = random.Random(seed)
+    # Rotate each shuffled order so every variant gets every launch position.
+    orders = {name: rng.sample(range(variants), variants) for name in tasks}
+    for repeat in range(1, repeats + 1):
+        for name in rng.sample(list(tasks), len(tasks)):
+            order = orders[name]
+            for position, i in enumerate(order):
+                yield name, repeat, position, i
+            orders[name] = order[1:] + order[:1]
+
+
+def outcome(result):
+    # A saved artifact may pass grading even when the agent missed the deadline.
+    status = "error"
+    if error := result.exception_info:
+        if error.exception_type == "AgentTimeoutError":
+            status = "timeout"
+    elif result.reward_valid:
+        status = "pass" if result.verifier_result.rewards["reward"] == 1 else "fail"
+
+    agent = result.agent_result
+    meta = agent.metadata if agent and agent.metadata else {}
+    elapsed = meta.get("seconds")
+    timing = result.agent_execution
+    if elapsed is None and timing and timing.finished_at:
+        elapsed = (timing.finished_at - timing.started_at).total_seconds()
+    return status, elapsed, agent.cost_usd if agent else None, meta
 
 
 async def main():
@@ -106,36 +168,20 @@ async def main():
         "--check", action="store_true", help="Run Harbor nop and oracle instead of SEN"
     )
     parser.add_argument(
-        "--tasks", nargs="+", help="Names from tasks.toml, public, private or quick"
+        "--tasks",
+        nargs="+",
+        default=["public", "private"],
+        help="Names from tasks.toml, public, private or quick",
     )
     args = parser.parse_args()
     if min(args.timeout, args.jobs, args.repeats) < 1:
         parser.error("timeout, jobs and repeats must be positive")
     if args.rates and len(args.models) > 1:
         parser.error("set per-model rates in tasks.toml instead")
-    public = SUITE["public"]
-    private = SUITE["private"]["tasks"]
-    groups = {
-        "public": list(public),
-        "private": private,
-        "quick": ["session-window-debug", "tiny-ir-optimizer", "transactional-config"],
-    }
-    tasks = {}
-    for key in args.tasks or ["public", "private"]:
-        for name in groups.get(key, [key]):
-            if name in public:
-                package, rev = public[name].split("@")
-                tasks[name] = TaskConfig(name=package, ref=rev)
-            elif name in private:
-                path = ROOT / "tasks" / name
-                if not (path / "task.toml").is_file():
-                    parser.error(f"missing task: {path}")
-                tasks[name] = TaskConfig(path=path)
-            else:
-                parser.error(f"unknown task: {name}")
     variants = agents(args, parser)
     directory = ROOT / "results" / str(time.time_ns())
     directory.mkdir(parents=True)
+    tasks = tasks_for_run(args.tasks, directory, parser)
     print(directory, flush=True)
     limit = asyncio.Semaphore(args.jobs)
     db = sqlite3.connect(directory.parent / "evals.db")
@@ -150,41 +196,19 @@ async def main():
             config = TrialConfig(
                 task=tasks[name], trials_dir=directory, agent=variants[i]
             )
-            status = "error"
-            meta = {}
-            elapsed = cost = added = complexity = checksum = None
+            checksum = None
             try:
                 trial = await Trial.create(config)
                 if not args.check:
                     trial.add_hook(TrialEvent.AGENT_END, trial.agent.collect)
                 result = await trial.run()
                 checksum = result.task_checksum
-                if result.exception_info:
-                    status = (
-                        "timeout"
-                        if result.exception_info.exception_type == "AgentTimeoutError"
-                        else "error"
-                    )
-                    print(name, i, result.exception_info.exception_type, flush=True)
-                elif result.reward_valid:
-                    status = (
-                        "pass"
-                        if result.verifier_result.rewards["reward"] == 1
-                        else "fail"
-                    )
-                if result.agent_result:
-                    cost = result.agent_result.cost_usd
-                    meta = result.agent_result.metadata or {}
-                    added, complexity = meta.get("added"), meta.get("complexity")
-                    elapsed = meta.get("seconds")
-                if (
-                    elapsed is None
-                    and (timing := result.agent_execution)
-                    and timing.finished_at
-                ):
-                    elapsed = (timing.finished_at - timing.started_at).total_seconds()
-            except Exception as exc:  # noqa: BLE001 - record one failed Harbor trial without losing the batch
+                status, elapsed, cost, meta = outcome(result)
+                if error := result.exception_info:
+                    print(name, i, error.exception_type, flush=True)
+            except Exception as exc:  # noqa: BLE001 - record the error without losing the batch
                 print(name, i, type(exc).__name__, flush=True)
+                status, elapsed, cost, meta = "error", None, None, {}
             print(name, repeat, i, status, flush=True)
             with db:
                 db.execute(
@@ -197,8 +221,8 @@ async def main():
                         status,
                         elapsed,
                         cost,
-                        added,
-                        complexity,
+                        meta.get("added"),
+                        meta.get("complexity"),
                         checksum,
                         config.trial_name,
                         repeat,
@@ -207,32 +231,20 @@ async def main():
                     ),
                 )
 
-    rng = random.Random(directory.name)
-    # Rotate a shuffled variant order for each task so each variant gets
-    # every launch position once per complete cycle of repeats.
-    orders = {name: rng.sample(range(len(variants)), len(variants)) for name in tasks}
-    schedule = []
-    for repeat in range(1, args.repeats + 1):
-        for name in rng.sample(list(tasks), len(tasks)):
-            order = orders[name]
-            for position, i in enumerate(order):
-                schedule.append(execute(name, repeat, position, i))
-            orders[name] = order[1:] + order[:1]
-    await asyncio.gather(*schedule)
+    trials = schedule(tasks, len(variants), args.repeats, directory.name)
+    await asyncio.gather(*(execute(*trial) for trial in trials))
     db.row_factory = sqlite3.Row
     rows = []
+    checksums = {}
     for row in db.execute(
         "SELECT * FROM attempts WHERE run=? ORDER BY task,repeat,variant",
         (directory.name,),
     ):
+        name, checksum = row["task"], row["checksum"]
+        if checksum and checksums.setdefault(name, checksum) != checksum:
+            raise SystemExit(f"Task changed during comparison: {name}")
         rows.append(dict(row) | {"metadata": json.loads(row["metadata"])})
     db.close()
-    for name in tasks:
-        if (
-            len({r["checksum"] for r in rows if r["task"] == name and r["checksum"]})
-            > 1
-        ):
-            raise SystemExit(f"Task changed during comparison: {name}")
     incomplete = report(directory, rows)
     if incomplete or (
         args.check and any(r["status"] != ("fail", "pass")[r["variant"]] for r in rows)

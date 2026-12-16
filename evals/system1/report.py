@@ -76,6 +76,31 @@ def selector_stats(records):
     ]
 
 
+def compare(index, baseline, candidate):
+    pairs = [
+        (baseline[k], row)
+        for k, row in candidate.items()
+        if not row["issue"] and not baseline[k]["issue"]
+    ]
+    passed = [(a, b) for a, b in pairs if a["success"] and b["success"]]
+    gains, losses = [], []
+    for a, b in pairs:
+        if a["success"] != b["success"]:
+            changes = gains if b["success"] else losses
+            changes.append(f"{b['task']} #{b['repeat']}")
+    return [
+        index,
+        f"{len(pairs)}/{len(candidate)}",
+        delta(pairs, "success", 1),
+        ", ".join(gains) or "—",
+        ", ".join(losses) or "—",
+        len(passed),
+        delta(passed, "seconds", 2),
+        delta(passed, "reasoning", 1),
+        delta(passed, "cost", 5),
+    ]
+
+
 def report(directory, rows):
     groups = defaultdict(dict)
     matched = set()
@@ -104,7 +129,8 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
         f"<p>Run {directory.name} · {len(matched)} clean task/repeat passes shared by all variants.</p>",
     ]
 
-    def table(headers, items):
+    def table(columns, items):
+        headers = columns.split("|")
         parts.append(
             "<table><tr>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr>"
         )
@@ -125,19 +151,14 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     for i, group in sorted(groups.items()):
         config = json.loads(next(iter(group.values()))["settings"])
         opts = config["kwargs"]
-        label = " · ".join(
-            filter(
-                None,
-                [
-                    str(i),
-                    config["name"] or config["model_name"],
-                    (opts.get("hashes") or [""])[0][:10],
-                    opts.get("config"),
-                ],
-            )
-        )
+        label = [str(i), config["name"] or config["model_name"]]
+        if opts.get("hashes"):
+            label.append(opts["hashes"][0][:10])
+        if opts.get("config"):
+            label.append(opts["config"])
+        title = escape(" · ".join(label))
         parts.append(
-            f"<details><summary>{escape(label)}</summary><pre>{escape(json.dumps(config, indent=2))}</pre></details>"
+            f"<details><summary>{title}</summary><pre>{escape(json.dumps(config, indent=2))}</pre></details>"
         )
         wins = sum(r["status"] == "pass" for r in group.values())
         issues = sum(bool(r["issue"]) for r in group.values())
@@ -164,32 +185,8 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
         if records:
             observed = sum("efforts" in s for s in records)
             selectors.append([i, f"{observed}/{len(group)}", *selector_stats(records)])
-        if not i or not config["import_path"]:
-            continue
-        pairs = [
-            (groups[0][k], b)
-            for k, b in group.items()
-            if not b["issue"] and not groups[0][k]["issue"]
-        ]
-        passed = [(a, b) for a, b in pairs if a["success"] and b["success"]]
-        gains, losses = [], []
-        for a, b in pairs:
-            if a["success"] != b["success"]:
-                (gains if b["success"] else losses).append(
-                    f"{b['task']} #{b['repeat']}"
-                )
-        comparisons.append(
-            [
-                i,
-                f"{len(pairs)}/{len(group)}",
-                delta(pairs, "success", 1),
-                *(", ".join(names) or "—" for names in (gains, losses)),
-                len(passed),
-                delta(passed, "seconds", 2),
-                delta(passed, "reasoning", 1),
-                delta(passed, "cost", 5),
-            ]
-        )
+        if i and config["import_path"]:
+            comparisons.append(compare(i, groups[0], group))
 
     incomplete = sum(bool(r["issue"]) for r in rows)
     if incomplete:
@@ -197,15 +194,7 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             f'<p class="error">Incomplete comparison: {incomplete} flagged attempts. Raw passes include flagged results; paired estimates exclude affected pairs.</p>'
         )
     table(
-        [
-            "Variant",
-            "Raw passes",
-            "Flagged",
-            "Est. $",
-            "$/pass",
-            "Shared median s",
-            "Shared median reasoning tokens",
-        ],
+        "Variant|Raw passes|Flagged|Est. $|$/pass|Shared median s|Shared median reasoning tokens",
         summary,
     )
     parts.append(
@@ -216,50 +205,23 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
             "<h2>Paired differences vs variant 0</h2><p>Candidate minus baseline. Success uses clean pairs, including timeouts as failures. Resource differences use only shared passes for that pair. Each task has equal weight. Brackets: exploratory 95% task bootstrap interval (5+ tasks).</p>"
         )
         table(
-            [
-                "Variant",
-                "Clean pairs",
-                "Δ pass pp",
-                "New passes",
-                "Regressions",
-                "Shared passes",
-                "Δ s",
-                "Δ reasoning tokens",
-                "Δ est. $",
-            ],
+            "Variant|Clean pairs|Δ pass pp|New passes|Regressions|Shared passes|Δ s|Δ reasoning tokens|Δ est. $",
             comparisons,
         )
 
-    headers = [
-        "Accepted",
-        "Nonaccepted",
-        "Native selections",
-        "Unpaired/invalid",
-        "HTTP steps + warmups",
-        "Step ms",
-        "Raises / immediate returns",
-        "Accepted efforts",
-    ]
+    selector_columns = (
+        "Accepted|Nonaccepted|Native selections|Unpaired/invalid|HTTP steps + warmups|"
+        "Step ms|Raises / immediate returns|Accepted efforts"
+    )
     if selectors:
         parts.append(
             "<h2>System1 · root thread</h2><p>Includes degraded attempts. Accepted fraction uses completed ordinary decisions. Native selections are not application receipts. Step time is cumulative, already inside agent time. HTTP counts are not billed costs.</p>"
         )
-        table(["Variant", "Logs / trials", *headers], selectors)
+        table("Variant|Logs / trials|" + selector_columns, selectors)
 
     parts.append("<h2>Attempts</h2>")
     table(
-        [
-            "Task",
-            "Repeat",
-            "Variant",
-            "Result",
-            "Issues",
-            "Seconds",
-            "Reasoning tokens",
-            "Est. $",
-            "+ Python LOC",
-            "Δ complexity",
-        ],
+        "Task|Repeat|Variant|Result|Issues|Seconds|Reasoning tokens|Est. $|+ Python LOC|Δ complexity",
         (
             [
                 r["task"],
@@ -278,7 +240,7 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     )
     if selectors:
         table(
-            ["Task", "Repeat", "Variant", *headers],
+            "Task|Repeat|Variant|" + selector_columns,
             (
                 [
                     r["task"],

@@ -1,19 +1,20 @@
 # SEN System1 evaluation
 
 Compare one change at a time: **binary**, **model** or **SEN config**. Run from
-`evals/system1/` with uv, Python 3.14.10 and Docker Compose on Linux. Harbor starts fresh
-containers. First use downloads tasks and images; allow extra time and disk space.
+`evals/system1/` with uv and Docker Compose on Linux. [The launcher](run)
+syncs a dedicated Python 3.14.10 `.venv` from the [hash-locked requirements](requirements.txt).
+Harbor starts fresh containers. First use downloads tasks and images.
 
 ```sh
 # Check all ten graders without SEN or a provider. Expect nop to fail and oracle to pass.
-uv run --locked run.py --check
+./run --check
 
 # Compare the previous release to a build. Set CODEX_API_KEY outside this command.
-uv run --locked run.py --baseline /old/codex --candidate /new/codex \
+./run --baseline /old/codex --candidate /new/codex \
   --env CODEX_API_KEY --tasks session-window-debug
 
 # Same binary from PATH; compare two isolated configs, e.g. System1 off vs on.
-uv run --locked run.py --configs /path/off.toml /path/on.toml \
+./run --configs /path/off.toml /path/on.toml \
   --env CODEX_API_KEY --env DECISION_API_KEY --tasks quick
 ```
 
@@ -31,14 +32,22 @@ uv run --locked run.py --configs /path/off.toml /path/on.toml \
   point `SEN_EVAL_AUTH` at a temporary access-only auth file without a refresh token.
   Keep credentials, trial directories and reports private.
 
+To update dependencies, edit [pyproject.toml](pyproject.toml), run
+`uv export --upgrade --no-emit-project --no-annotate -o requirements.txt`
+and review the pins. Commit the export, not the local `uv.lock`.
+
 ## Tasks and budget
 
 [The manifest](tasks.toml) pins three Terminal-Bench 4.0.0 tasks (event processing,
 warranty claims, phonology) and two Terminal-Bench Science 7.0.1 tasks (wave
 localization, foraging). They retain their original environments and graders.
 
-The five [SEN tasks](tasks/) use Python 3.14. Harbor gives the agent only
-the starter environment and prompt, not the reference solution or grader.
+The five [SEN tasks](tasks/) use Python 3.14. The runner copies [shared Harbor
+files](tasks/_base/) then overlays each task once in `results/<run>/tasks/<name>/`.
+Use that directory for standalone Harbor runs. Agents receive the starter and
+prompt, never the grader or reference. To add a task, register it in the manifest
+and supply `instruction.md`, `environment/solution.py`, `solution/reference.py`
+and `tests/check.py`. Override shared files only where needed.
 
 | Task | Main constraint |
 | --- | --- |
@@ -63,7 +72,7 @@ task checksums, provider and budget fixed within each comparison. Record the
 deadline and concurrency with the score.
 
 ```sh
-uv run --locked run.py --candidate /path/codex --env CODEX_API_KEY \
+./run --candidate /path/codex --env CODEX_API_KEY \
   --tasks private --repeats 4 --jobs 5
 ```
 
@@ -89,7 +98,7 @@ Specify the effort descriptions explicitly if the binary defaults have
 changed. The runner checks hashes, not semantic equivalence.
 
 ```sh
-uv run --locked run.py --candidate /path/codex --models MODEL \
+./run --candidate /path/codex --models MODEL \
   --configs previous.toml proposed.toml fixed-high.toml \
   --env CODEX_API_KEY --env DECISION_API_KEY --tasks quick --repeats 3
 ```
