@@ -50,6 +50,13 @@ fn initialize_v8_with_mode(jit_mode: V8JitMode) -> Result<V8Initialization, Stri
             // Reduce top-tier compilation work for short-lived v3 modules.
             if matches!(option_env!("ASM_BUILD_VARIANT"), Some("x86-64-v3-pgo")) {
                 v8::V8::set_flags_from_string("--turbolev");
+                // Code Mode does not inspect arrays from native allocation
+                // callbacks. Older V8 archives return the unrecognized flag
+                // unchanged and keep the standard fill implementation.
+                let _ = v8::V8::set_flags_from_command_line(vec![
+                    "sen-code-mode-host".to_string(),
+                    "--sen-sparse-array-fill".to_string(),
+                ]);
             }
         }
         V8JitMode::Disabled => v8::V8::set_flags_from_string("--jitless"),
