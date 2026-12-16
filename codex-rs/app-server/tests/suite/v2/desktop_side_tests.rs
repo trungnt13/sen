@@ -19,12 +19,6 @@ async fn rpc(mcp: &mut TestAppServer, method: &str, params: Value) -> Result<Val
     timeout(TIMEOUT, mcp.read_response(id)).await?
 }
 
-fn shipped_text(name: &str) -> Result<String> {
-    let relative = format!("src/request_processors/desktop_side_{name}.txt");
-    let path = codex_utils_cargo_bin::find_resource!(relative)?;
-    Ok(std::fs::read_to_string(path)?)
-}
-
 async fn inject(mcp: &mut TestAppServer, id: &str, text: &str) -> Result<()> {
     rpc(
         mcp,
@@ -77,7 +71,10 @@ async fn desktop_side_picker_choices_persist(
     )
     .await??;
     mcp.clear_message_buffer();
-    let developer = format!("Base instructions\n\n{}", shipped_text("instructions")?);
+    let instructions = std::fs::read_to_string(codex_utils_cargo_bin::find_resource!(
+        "src/request_processors/desktop_side_instructions.txt"
+    )?)?;
+    let developer = format!("Base instructions\n\n{instructions}");
     let side = if kind == "start" {
         serde_json::to_value(
             mcp.start_thread(serde_json::from_value(json!({
@@ -109,7 +106,7 @@ async fn desktop_side_picker_choices_persist(
     let boundary = if kind == "start" {
         "Generated parent reference context".to_string()
     } else {
-        shipped_text("boundary")?
+        codex_protocol::models::DESKTOP_SIDE_BOUNDARY.to_owned()
     };
     inject(&mut mcp, id, &boundary).await?;
     timeout(

@@ -1,12 +1,12 @@
 use codex_core::NATIVE_SIDE_REFERENCE_MAX_KIB;
 use codex_core::config::Config;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::DESKTOP_SIDE_BOUNDARY as BOUNDARY;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ThreadSource;
 // Desktop 26.1027.51404 supplies these complete blocks, but no structured side marker.
 // Unknown client wording deliberately retains ordinary thread behavior.
 const DEVELOPER_BLOCK: &str = include_str!("desktop_side_instructions.txt");
-const BOUNDARY: &str = include_str!("desktop_side_boundary.txt");
 
 pub(super) fn apply_instructions(
     instructions: Option<&str>,
@@ -49,14 +49,6 @@ pub(super) fn apply_instructions(
         phase: None,
         internal_chat_message_metadata_passthrough: None,
     })
-}
-
-pub(super) fn is_desktop_side_boundary(item: &ResponseItem) -> bool {
-    matches!(item, ResponseItem::Message { role, content, encrypted_content: None, .. }
-        if role == "user" && matches!(content.as_slice(),
-            [ContentItem::InputText { text }]
-                if text.strip_prefix(BOUNDARY).is_some_and(|tail|
-                    tail.is_empty() || tail.starts_with("\n\n"))))
 }
 
 /// Parent-backed forks have a SEN seed; standalone starts only have the client's reference.

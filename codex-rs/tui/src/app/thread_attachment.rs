@@ -217,10 +217,7 @@ pub(super) async fn prepare(
 ) -> Result<PreparedAttachment> {
     let mut resume_config = config.clone();
     if resume_settings == ResumeModelSettings::PreserveSideConversation {
-        resume_config.developer_instructions = Some(
-            codex_context_fragments::SideConversationPolicy::Attached
-                .instructions(resume_config.developer_instructions.as_deref()),
-        );
+        crate::app_server_session::SideChatStorage::Attached.configure_fork(&mut resume_config);
     }
     match app_server
         .resume_thread(local_settings, resume_config, thread_id, resume_settings)
