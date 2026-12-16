@@ -8,6 +8,7 @@ use super::rate_limit_refresh::RateLimitRefreshOutcome;
 use super::session_lifecycle::FreshSessionStart;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
+use crate::app_event::OverviewRemoval;
 use crate::app_event::RateLimitReadError;
 use crate::app_event::RecapTrigger;
 use crate::app_event::ThreadTitleDestination;
@@ -16,6 +17,7 @@ use crate::app_server_session::ForkModelProvider;
 use crate::app_server_session::ThreadSettingsOwner;
 use crate::app_server_session::UnsupportedLegacyPermissionProfile;
 use crate::app_server_session::turn_permissions_overrides;
+use crate::backend_id::ThreadKey;
 use crate::config_update::format_config_error;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::session_resume::cwds_differ;
@@ -188,6 +190,7 @@ impl App {
                     | AppEvent::AgentsOverviewWorktreeCreated(_)
                     | AppEvent::AgentsOverviewPinToggled { .. }
                     | AppEvent::ThreadNameSaved { .. }
+                    | AppEvent::ArchivePrimaryChecked(..)
                     | AppEvent::ArchiveFinished { .. }
                     | AppEvent::OpenAgentsOverview
                     | AppEvent::OpenAgentsOverviewFromKey(_)
@@ -839,33 +842,75 @@ impl App {
                     );
                 }
             }
-            AppEvent::ArchiveFinished { backend_id, thread_id, result } => {
-                if self.threads.overview.pending_archives.remove(&thread_id).is_some() {
-                    match result {
-                        Ok(()) => {
-                            // The server already closed the archived task and canceled its requests.
-                            let source = thread_id.to_string();
-                            for (_, task) in self.threads.dynamic_tool_tasks.extract_if(|(backend, _), task| *backend == backend_id && task.source == source) {
-                                if let Some(job) = task.task { job.abort(); }
+            AppEvent::ArchivePrimaryChecked(key, removes_primary) => {
+                if let Some(archive) = self.threads.overview.pending_archives.get_mut(&key) {
+                    archive.targets.extend(archive.unchecked_primary.take().filter(|_| removes_primary));
+                    if !removes_primary {
+                        let input = archive.input_hold.take_if(|(k, _)| !archive.targets.contains(&k.thread_id) && !archive.restored.contains(&k.thread_id));
+                        self.resume_archive_work(key, input);
+                    }
+                    self.repaint_agents_overview();
+                }
+            }
+            AppEvent::ArchiveFinished { backend_id, thread_id, result, mut overview } => {
+                let key = backend_id.thread(thread_id);
+                if let Some(mut archive) = self.threads.overview.pending_archives.remove(&key) {
+                    if result.is_ok() {
+                        if let Some(removal) = &overview && removal.removes_subtree {
+                            archive.targets.extend(self.known_thread_subtree(thread_id));
+                            archive.targets.extend(removal.detached);
+                        }
+                        self.threads.overview.refresh_thread_ids.extend(archive.targets.intersection(&archive.restored));
+                        archive.targets.retain(|id| !archive.restored.contains(id));
+                        if let Some(removal) = &mut overview {
+                            removal.detached = self.primary_thread_id.filter(|id| archive.targets.contains(id));
+                            if backend_id == app_server.backend_id() && removal.detached.is_some() && !removal.removes_subtree {
+                                self.capture_session_inputs(backend_id).await;
+                                self.retain_thread_subscriptions();
+                                self.threads.thread_event_channels.remove(&thread_id);
                             }
-                            self.discard_thread_local_state(thread_id).await;
+                            self.prepare_agents_overview_removal(&archive.targets);
+                        }
+                        self.threads.dynamic_tool_tasks.retain(|(backend, _), task| {
+                            *backend != backend_id || !ThreadId::from_string(&task.source).is_ok_and(|id| archive.targets.contains(&id))
+                        });
+                        for thread_id in archive.targets {
                             if backend_id == app_server.backend_id() {
                                 self.agents_overview.input_states.remove(&thread_id);
                             }
                             self.threads.overview.dispatched_requests.remove(&thread_id);
                             self.track_agents_overview_notification(&ServerNotification::ThreadArchived(
                                 codex_app_server_protocol::ThreadArchivedNotification {
-                                    thread_id: source,
+                                    thread_id: thread_id.to_string(),
                                 },
                             ));
-                        }
-                        Err(error) => {
-                            self.threads.overview.refresh_thread_ids.insert(thread_id);
-                            self.add_agents_overview_error(format!("Failed to archive thread {thread_id}: {error}"));
+                            if self.check_thread_owner(backend_id.thread(thread_id)).is_ok() {
+                                self.discard_thread_local_state(thread_id).await;
+                            }
+                            if overview.is_some() {
+                                self.threads.overview.refresh_notifications.remove(&thread_id);
+                            }
                         }
                     }
+                    let input = archive.input_hold.take_if(|(k, _)| result.is_err()
+                        && !archive.restored.contains(&k.thread_id)
+                        && overview.as_ref().and_then(|r| r.detached) != Some(k.thread_id));
+                    self.resume_archive_work(key, input);
+                    if let Some(mut removal) = overview {
+                        removal.detached = removal.detached.filter(|id| !archive.restored.contains(id));
+                        if result.is_err() && removal.removes_subtree && let Some(id) = removal.detached {
+                            self.discard_thread_local_state(id).await;
+                        }
+                        let result = result.map_err(|error| format!("{thread_id}: {error}"));
+                        self.finish_overview_removal(tui, app_server, backend_id, removal, result).await?;
+                        return Ok(AppRunControl::Continue);
+                    }
+                    if let Err(error) = result {
+                        self.threads.overview.refresh_thread_ids.insert(thread_id);
+                        self.add_agents_overview_error(format!("Failed to archive thread {thread_id}: {error}"));
+                    }
                     self.repaint_agents_overview();
-                    if backend_id == app_server.backend_id() && !self.reconnect.offline {
+                    if !self.reconnect.offline && (backend_id == app_server.backend_id() || archive.restored.contains(&thread_id)) {
                         self.refresh_changed_agents_overview_threads(app_server);
                     }
                 }
@@ -1301,7 +1346,15 @@ impl App {
                         } else if !self.conversation_frame.side_pane().is_some_and(|panes| panes.focused == area) {
                             return Ok(AppRunControl::Continue);
                         }
-                        self.handle_owned_transcript_event(tui, app_server, &TuiEvent::Mouse(press))?;
+                        // Document clicks finish in the original pane. If restoring the composer
+                        // moved a file under a plain press, the press can still start a selection.
+                        if self.transcript_view.has_document_link_at((press.column, press.row).into()) {
+                            let current = self.thread_views.current_mut();
+                            current.transcript_view.handle_selection_mouse(press, &current.transcript_cells, /*patch_approval*/ None);
+                            tui.frame_requester().schedule_frame();
+                        } else {
+                            self.handle_owned_transcript_event(tui, app_server, &TuiEvent::Mouse(press))?;
+                        }
                     }
                 }
             }
@@ -3424,7 +3477,7 @@ impl App {
                 return Box::pin(thread_links::open_thread_link(self, tui, app_server, thread_id)).await;
             }
             AppEvent::SelectAgentsOverviewThread { thread_id }
-                if self.threads.overview.pending_archives.contains_key(&thread_id) => {}
+                if self.threads.overview.blocks_open(&thread_id) => {}
             AppEvent::SelectAgentsOverviewThread { thread_id } => {
                 let selection = self.docked_selection(thread_id);
                 let result = crate::boxed_future!(self.select_agents_overview_thread(tui, app_server, thread_id)).await;
@@ -3749,10 +3802,9 @@ impl App {
                     }
                 }
             }
-            AppEvent::OpenSidebarDocument { backend_id, source, link } => {
+            AppEvent::OpenSidebarDocument { backend_id, source, focused_thread, link } => {
                 if app_server.backend_id() == backend_id
-                    && self.current_displayed_thread_id() == Some(source)
-                    && self.document_preview_available(tui, app_server)
+                    && self.document_request_is_current(tui, app_server, focused_thread, source)
                 {
                     Box::pin(self.open_document(tui, app_server, source, link)).await?;
                 }
@@ -3768,7 +3820,7 @@ impl App {
                 pending.push_back(document);
                 tui.frame_requester().schedule_frame();
             }
-            AppEvent::SidebarDocumentResolved { backend_id, parent, source, request, original_path, path, location, } => {
+            AppEvent::SidebarDocumentResolved { backend_id, parent, source, focused_thread, request, original_path, path, location, } => {
                 let requested = self.threads.sidebars.get_mut(&Some(parent))
                     .and_then(|pane| pane.focus_document_request.take_if(|id| *id == request))
                     .is_some();
@@ -3781,11 +3833,17 @@ impl App {
                 {
                     // Late opens can add their tabs without taking back the user's focus.
                     let focus = requested
-                        && self.current_displayed_thread_id() == Some(source)
-                        && self.document_preview_available(tui, app_server);
+                        && self.document_request_is_current(tui, app_server, focused_thread, source);
                     match path {
                         Ok(path) => Box::pin(self.open_resolved_document(tui, app_server, source, original_path, path, location, focus)).await?,
-                        Err(error) if focus => self.chat_widget.add_error_message(format!("Could not open {original_path}: {error}")),
+                        Err(error) if focus => {
+                            let message = format!("Could not open {original_path}: {error}");
+                            if focused_thread == source {
+                                self.chat_widget.add_error_message(message);
+                            } else if let Some(companion) = self.threads.side_companions.get_mut(&source) {
+                                companion.cells.push(Arc::new(history_cell::new_error_event(message)));
+                            }
+                        }
                         Err(_) => {}
                     }
                 }
@@ -4551,11 +4609,6 @@ impl App {
     ) -> AppRunControl {
         self.reconnect.cloud_resume = None;
         for (_, task) in std::mem::take(&mut self.threads.dynamic_tool_tasks) {
-            if ThreadId::from_string(&task.source)
-                .is_ok_and(|id| self.threads.overview.pending_archives.contains_key(&id))
-            {
-                continue;
-            }
             let response = crate::dynamic_tools::failure_response(
                 "TUI disconnected while handling a dynamic tool call",
             );
@@ -4612,7 +4665,7 @@ impl App {
         }
     }
 
-    async fn reset_after_leaving_thread(&mut self, tui: &mut tui::Tui) {
+    pub(super) async fn reset_after_leaving_thread(&mut self, tui: &mut tui::Tui) {
         self.pending_thread_switch_resets += 1;
         self.app_event_tx
             .send(AppEvent::ResetTranscriptForThreadSwitch);
@@ -4635,6 +4688,10 @@ impl App {
                 .add_error_message("A thread must start before it can be archived.".to_string());
             return Ok(AppRunControl::Continue);
         };
+        let key = app_server.backend_id().thread(thread_id);
+        if self.threads.overview.blocks_archive(key) {
+            return Ok(AppRunControl::Continue);
+        }
         if self.threads.side_threads.contains_key(&thread_id) {
             self.chat_widget.add_error_message(
                 "'/archive' is unavailable in side conversations. Press Ctrl+C to return to the main thread first."
@@ -4687,31 +4744,63 @@ impl App {
         self.reset_for_thread_switch(tui)?;
         self.reset_after_leaving_thread(tui).await;
         let mut server = app_server.request_view();
-        let backend_id = server.backend_id();
-        let tx = self.saved_openings.tx.clone();
-        let (outcome_tx, outcome_rx) = tokio::sync::oneshot::channel();
-        let mut archive = Box::pin(async move {
+        let targets = HashSet::from([thread_id]);
+        self.queue_archive(key, targets, /*unchecked_primary*/ None, async move {
             let result = server
                 .thread_archive(thread_id)
                 .await
                 .map_err(|error| error.to_string());
-            let _ = outcome_tx.send(result.clone());
+            (result, None)
+        })
+        .await;
+        self.open_agents_overview(app_server);
+        Ok(AppRunControl::Continue)
+    }
+
+    fn resume_archive_work(&mut self, key: ThreadKey, input: Option<(ThreadKey, Arc<()>)>) {
+        self.resume_tools_after_archive(key.backend_id);
+        if let Some((source, hold)) = input
+            && self.thread_views.current_key() == Some(source)
+        {
+            drop(hold);
+            self.chat_widget.maybe_send_next_queued_input();
+        }
+    }
+
+    pub(super) async fn queue_archive(
+        &mut self,
+        key: ThreadKey,
+        targets: HashSet<ThreadId>,
+        unchecked_primary: Option<ThreadId>,
+        operation: impl Future<Output = (Result<(), String>, Option<OverviewRemoval>)> + Send + 'static,
+    ) {
+        let tx = self.saved_openings.tx.clone();
+        let (pending, outcome_tx) = self.threads.overview.start_archive(key, targets);
+        pending.unchecked_primary = unchecked_primary;
+        // Continue processing turn events without sending the next queued input.
+        if let Some(source) = self.thread_views.current_key()
+            && source.backend_id == key.backend_id
+            && pending.protects(&source.thread_id)
+        {
+            let widget = &mut self.thread_views.current_mut().chat_widget;
+            pending.input_hold = Some((source, widget.pause_input_for_resume_handoff()));
+        }
+        let mut archive = Box::pin(async move {
+            let (result, overview) = operation.await;
+            let detached = overview.as_ref().and_then(|removal| removal.detached);
+            let _ = outcome_tx.send(result.clone().map(|()| detached));
+            let (backend_id, thread_id) = (key.backend_id, key.thread_id);
             tx.send(AppEvent::ArchiveFinished {
                 backend_id,
                 thread_id,
                 result,
+                overview,
             });
         });
         // Start queueing the archive before the overview starts its refresh.
         if futures::poll!(archive.as_mut()).is_pending() {
             tokio::spawn(archive);
         }
-        self.threads
-            .overview
-            .pending_archives
-            .insert(thread_id, outcome_rx);
-        self.open_agents_overview(app_server);
-        Ok(AppRunControl::Continue)
     }
 
     pub(super) async fn delete_current_thread(

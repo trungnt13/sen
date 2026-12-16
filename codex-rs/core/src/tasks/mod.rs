@@ -984,6 +984,17 @@ impl Session {
             PersistContext::Standard,
         )
         .await;
+        let recheck_deferred_mail = if !pending_input.is_empty()
+            && can_continue
+            && !sampling_interrupted
+            && let Ok(recorded) = &record_result
+            && let Some(sequence) = *recorded
+        {
+            self.mark_deferred_mail_for_wake(&turn_context, sequence)
+                .await
+        } else {
+            false
+        };
         self.reject_realtime_handoffs_for_turn(&turn_context.sub_id)
             .await;
         if let Some(task) = unadmitted_task {
@@ -1251,7 +1262,7 @@ impl Session {
         if let Some(reservation) = successor {
             self.start_reserved_pending_work(uuid::Uuid::new_v4().to_string(), reservation)
                 .await;
-        } else if cleared_active_turn {
+        } else if cleared_active_turn || recheck_deferred_mail {
             self.maybe_start_turn_for_pending_work().await;
         }
         None

@@ -1,3 +1,4 @@
+use crate::launch_flags::ExecLaunchFlags;
 use clap::Args;
 use clap::FromArgMatches;
 use clap::Parser;
@@ -13,13 +14,19 @@ use std::path::PathBuf;
     override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"
 )]
 pub struct Cli {
+    #[command(flatten)]
+    pub(crate) launch_flags: ExecLaunchFlags,
+
     /// Action to perform. If omitted, runs a new non-interactive session.
     #[command(subcommand)]
     pub command: Option<Command>,
 
+    #[command(flatten)]
+    pub conversation: crate::ConversationOptions,
+
     /// Connect to an existing app server.
-    /// Explicit --model and -c model_reasoning_effort overrides update the remote thread
-    /// for this turn and subsequent turns; omitted settings are inherited from the server.
+    /// New turns inherit the thread's model and effort. Use --model and --effort to update
+    /// those defaults. A prompt joining an active goal turn uses that turn's settings.
     #[arg(
         id = "exec_remote",
         long = "remote",

@@ -5,6 +5,12 @@
 
 use super::*;
 
+// Preserve embedded storage failures so the CLI can show diagnostic guidance.
+fn startup_io_error(err: color_eyre::Report) -> std::io::Error {
+    err.downcast::<std::io::Error>()
+        .unwrap_or_else(|err| std::io::Error::other(err.to_string()))
+}
+
 // These targets log raw upgrade headers, signaling data, messages, or reversible frame hex.
 // Filter before *all* TUI log sinks: marking individual headers sensitive cannot redact bytes.
 fn safe_to_log(metadata: &tracing::Metadata<'_>) -> bool {
@@ -179,7 +185,9 @@ pub(super) async fn run_main_inner(
         cli_kv_overrides.push(("web_search".into(), "live".into()));
     }
 
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let implicit_connection = !cli.cloud.enabled && explicit_remote_endpoint.is_none();
+    if !interactive {
         let validation_target = app_server_target_for_launch(
             cli.cloud.enabled,
             explicit_remote_endpoint.clone(),
@@ -355,7 +363,6 @@ pub(super) async fn run_main_inner(
         screen,
     )?;
 
-    let implicit_connection = !cli.cloud.enabled && explicit_remote_endpoint.is_none();
     let default_daemon = if implicit_connection && reuse_implicit_local_daemon {
         startup_draft
             .run_until(maybe_probe_default_daemon_socket(&codex_home))
@@ -465,7 +472,7 @@ pub(super) async fn run_main_inner(
                 &embedded_network_policy,
             ))
             .await?
-            .map_err(|err| std::io::Error::other(err.to_string()))?;
+            .map_err(startup_io_error)?;
         config = destination;
         cloud_config_bundle = bundle;
         if app_server_target.uses_embedded_network_policy() {
@@ -722,22 +729,6 @@ pub(super) async fn run_main_inner(
         launch_tags
     };
     let launch_telemetry = daemon_telemetry::Launch(Some(launch_telemetry));
-    let state_db = startup_draft
-        .run_until(init_state_db_for_app_server_target(
-            &config,
-            &app_server_target,
-        ))
-        .await??;
-    let config_toml_log_dir_configured = config
-        .config_layer_stack
-        .effective_config()
-        .as_table()
-        .is_some_and(|table| table.contains_key("log_dir"))
-        || config
-            .config_layer_stack
-            .requirements_toml()
-            .log_dir
-            .is_some();
 
     set_default_client_residency_requirement(config.enforce_residency.value());
 
@@ -788,24 +779,33 @@ pub(super) async fn run_main_inner(
         }
     }
 
-    let (tui_file_layer, _tui_file_log_guard) = if config.diagnostic_log_capture
-        && config_toml_log_dir_configured
-    {
-        let log_dir = config.log_dir.clone();
-        std::fs::create_dir_all(&log_dir)?;
-        let mut log_file_opts = OpenOptions::new();
-        log_file_opts.create(true).append(true);
+    // An unavailable optional text log must not prevent the server from
+    // recovering storage when the configured directories overlap.
+    let text_log = config
+        .diagnostic_log_capture
+        .then(|| config.configured_log_dir())
+        .flatten()
+        .map(|log_dir| {
+            std::fs::create_dir_all(log_dir)?;
+            let mut log_file_opts = OpenOptions::new();
+            log_file_opts.create(true).append(true);
 
-        // Ensure the file is only readable and writable by the current user.
-        // Doing the equivalent to `chmod 600` on Windows is quite a bit more
-        // code and requires the Windows API crates.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            log_file_opts.mode(0o600);
-        }
+            // Ensure the file is only readable and writable by the current user.
+            // Doing the equivalent to `chmod 600` on Windows is quite a bit more
+            // code and requires the Windows API crates.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                log_file_opts.mode(0o600);
+            }
 
-        let log_file = log_file_opts.open(log_dir.join(TUI_LOG_FILE_NAME))?;
+            log_file_opts.open(log_dir.join(TUI_LOG_FILE_NAME))
+        });
+    let (text_log, text_log_error) = match text_log.transpose() {
+        Ok(file) => (file, None),
+        Err(err) => (None, Some(err)),
+    };
+    let (tui_file_layer, _tui_file_log_guard) = if let Some(log_file) = text_log {
         let (non_blocking, guard) = non_blocking(log_file);
         let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
                 EnvFilter::new(
@@ -838,31 +838,19 @@ pub(super) async fn run_main_inner(
 
     let otel_tracing_layer = otel.as_ref().and_then(|o| o.tracing_layer());
 
-    let log_db = state_db
-        .clone()
-        .filter(|_| config.diagnostic_log_capture)
-        .map(|state_db| log_db::start(state_db, std::sync::Arc::new(feedback.clone())));
-    let log_db_layer = log_db
-        .clone()
-        .map(|layer| layer.with_filter(log_db::default_filter()));
-
+    let (embedded_storage, embedded_layer) = EmbeddedStorage::with_log_layer();
     let _ = tracing_subscriber::registry()
         .with(tui_file_layer)
         .with(feedback_layer)
         .with(feedback_metadata_layer)
-        .with(log_db_layer)
+        .with(embedded_layer)
         .with(otel_logger_layer)
         .with(otel_tracing_layer)
         .with(tracing_subscriber::filter::filter_fn(safe_to_log))
         .try_init();
-    if let Some(error) = state_db.as_ref().and_then(|db| db.diagnostic_logs_error()) {
-        tracing::warn!(
-            event.name = "diagnostic_database_unavailable",
-            error,
-            "diagnostic database unavailable"
-        );
+    if let Some(err) = text_log_error {
+        tracing::warn!("Could not open the configured TUI text log: {err}");
     }
-
     if let Err(err) = screen_reader_result {
         tracing::warn!("Could not save screen-reader detection: {err}");
     }
@@ -882,10 +870,9 @@ pub(super) async fn run_main_inner(
         cli_kv_overrides,
         cloud_config_bundle,
         feedback,
-        log_db,
-        state_db,
         environment_manager,
         embedded_network_policy,
+        embedded_storage,
         managed_worktree.clone(),
         daemon_startup_warning,
         managed_daemon,
@@ -893,10 +880,7 @@ pub(super) async fn run_main_inner(
         startup_draft,
     ))
     .await
-    .map_err(|err| {
-        err.downcast::<std::io::Error>()
-            .unwrap_or_else(|err| std::io::Error::other(err.to_string()))
-    });
+    .map_err(startup_io_error);
 
     if let Some(worktree) = managed_worktree.as_ref() {
         worktree.report_startup_failure();

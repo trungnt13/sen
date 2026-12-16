@@ -4,8 +4,10 @@
 //! channels, submits thread-scoped operations through the app server, and replays buffered events
 //! when the visible thread changes.
 
+use super::agents_overview_actions::ACTION_VIEW_ID;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
+use crate::backend_id::ThreadKey;
 use crate::chatwidget::ThreadInputStateRestoreMode;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::TurnInterruptParams;
@@ -29,11 +31,33 @@ impl App {
         &self,
         thread_id: ThreadId,
     ) -> Option<crate::backend_id::BackendId> {
+        self.channel_backend_id(thread_id)
+            .or_else(|| self.backend_registry.owner(thread_id))
+    }
+
+    fn channel_backend_id(&self, thread_id: ThreadId) -> Option<crate::backend_id::BackendId> {
         self.threads
             .thread_event_channels
             .get(&thread_id)
             .and_then(|channel| channel.backend_id)
-            .or_else(|| self.backend_registry.owner(thread_id))
+    }
+
+    // The registry, channel, and selected view must agree on the backend.
+    pub(super) fn check_thread_owner(&self, key: ThreadKey) -> Result<()> {
+        let matches = |owner| owner == key.backend_id;
+        let registered = self.backend_registry.owner(key.thread_id);
+        let channel = self.channel_backend_id(key.thread_id);
+        let selected = self
+            .thread_views
+            .current_key()
+            .filter(|view| view.thread_id == key.thread_id);
+        color_eyre::eyre::ensure!(
+            registered.is_none_or(matches)
+                && channel.is_none_or(matches)
+                && selected.is_none_or(|view| view.backend_id == key.backend_id),
+            "conversation belongs to a different backend"
+        );
+        Ok(())
     }
 
     pub(super) async fn stop_realtime_conversation(&mut self, app_server: &mut AppServerSession) {
@@ -130,7 +154,21 @@ impl App {
             .is_some_and(|channel| !channel.pending_events.is_empty())
     }
 
+    /// Defer an agent's return while its root is guarded or a lifecycle dialog is open.
+    pub(super) fn ready_thread_event(&self) -> Option<&ThreadBufferedEvent> {
+        let next = self.active_thread_channel()?.pending_events.front()?;
+        if let ThreadBufferedEvent::Notification(notification) = next
+            && let Some((_, root)) = self.active_non_primary_shutdown_target(notification)
+            && (self.threads.overview.blocks_open(&root)
+                || self.chat_widget.active_view_is(ACTION_VIEW_ID))
+        {
+            return None;
+        }
+        Some(next)
+    }
+
     pub(super) fn pop_active_thread_event(&mut self) -> Option<ThreadBufferedEvent> {
+        self.ready_thread_event()?;
         let id = self.active_thread_id()?;
         self.threads
             .thread_event_channels
@@ -324,6 +362,7 @@ impl App {
         if self.chat_widget.has_provider_error()
             || self.chat_widget.thread_stream_disconnected
             || self.active_thread_id() != Some(target_session.thread_id)
+            || self.threads.overview.blocks_open(&target_session.thread_id)
             || self
                 .threads
                 .thread_event_channels

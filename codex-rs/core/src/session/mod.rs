@@ -373,7 +373,6 @@ use crate::rollout::map_session_init_error;
 use crate::session::startup_prewarm::SessionStartupPrewarmHandle;
 use crate::shell;
 use crate::state::AutoCompactWindowIds;
-use crate::state::AutoCompactWindowSnapshot;
 use crate::state::PendingApproval;
 use crate::state::ReasoningEffortPin;
 use crate::state::SessionServices;
@@ -2208,11 +2207,6 @@ impl Session {
     pub(crate) async fn get_total_token_usage(&self) -> i64 {
         let state = self.state.lock().await;
         state.get_total_token_usage()
-    }
-
-    pub(crate) async fn auto_compact_window_snapshot(&self) -> AutoCompactWindowSnapshot {
-        let state = self.state.lock().await;
-        state.auto_compact_window_snapshot()
     }
 
     pub(crate) async fn estimated_tokens_since_last_usage(&self) -> i64 {
@@ -4782,38 +4776,22 @@ impl Session {
     fn response_item_from_user_input_with_image_positions(
         input: &[ResolvedUserInput],
     ) -> (ResponseItem, HashMap<usize, usize>) {
-        let (message, image_positions) =
+        let (message, mapping) =
             ResolvedUserInput::into_message(input, LocalImagePreparation::Defer);
         let mut item = ResponseItem::from(message);
         if let ResponseItem::Message {
-            content,
             internal_chat_message_metadata_passthrough,
             ..
         } = &mut item
         {
-            let content_item_kinds = content
-                .iter()
-                .map(|content| {
-                    ContentItemKind(
-                        match content {
-                            ContentItem::InputText { .. } | ContentItem::OutputText { .. } => {
-                                "user.text"
-                            }
-                            ContentItem::InputImage { .. } => "user.image",
-                            ContentItem::InputAudio { .. } => "user.audio",
-                        }
-                        .to_string(),
-                    )
-                })
-                .collect();
             *internal_chat_message_metadata_passthrough =
                 Some(InternalChatMessageMetadataPassthrough {
-                    content_item_kinds: Some(content_item_kinds),
-                    content_item_metadata: Some(vec![ContentItemMetadata::user(); content.len()]),
+                    content_item_kinds: Some(mapping.kinds),
+                    content_item_metadata: Some(mapping.sources),
                     ..Default::default()
                 });
         }
-        (item, image_positions)
+        (item, mapping.image_positions)
     }
 
     /// Appends to history, persists the prepared items, then notifies raw-item observers.

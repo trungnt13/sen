@@ -160,7 +160,6 @@ use codex_protocol::openai_models::ModelAvailabilityNux;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelUpgrade;
 use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
-use codex_rollout::StateDbHandle;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_approval_presets::builtin_permission_profile_for_active_permission_profile;
 use color_eyre::eyre::Result;
@@ -610,11 +609,6 @@ pub(crate) struct App {
     launch_cwd: PathBuf,
     /// Resume anchor selected by `/cd`; ordinary resumes retain the immutable launch cwd.
     runtime_working_directory_override: Option<PathBuf>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "retain the state runtime for the app lifetime")
-    )]
-    pub(crate) state_db: Option<StateDbHandle>,
     cli_kv_overrides: Vec<(String, TomlValue)>,
     harness_overrides: ConfigOverrides,
     loader_overrides: LoaderOverrides,
@@ -918,7 +912,8 @@ impl App {
         self.transcript_view.agent_links = self
             .side_retention_enabled(tui)
             .then(|| app_server.backend_id());
-        self.transcript_view.document_links = self.document_preview_available(tui, app_server);
+        self.transcript_view.document_links = self.document_preview_available(tui, app_server)
+            && self.chat_widget.has_preview_workspace();
         crate::markdown_render::preferences::set_document_links(
             self.transcript_view.document_links,
         );
@@ -1041,7 +1036,7 @@ impl App {
             }
             self.backtrack.select_exit_key = None;
         }
-        if self.continue_passive_link_drag(tui, &event)?
+        if self.continue_passive_link_drag(tui, app_server, &event)?
             || self.handle_divider_event(tui, &event).await?
             || self.handle_rendered_selection_event(tui, &event)?
         {
@@ -1126,13 +1121,18 @@ impl App {
         };
         if let TuiEvent::Key(key) = &event
             && crate::text_selection::is_copy_key(*key)
-            && !transcript_owns_input
             && self.conversation_focus_available(tui)
             && let Some(painted) = self.conversation_frame.side_pane()
             && let Some(current) =
                 side_pane::layout(self, tui, tui.terminal.last_known_screen_size.into())
             && current.passive_thread == painted.passive_thread
-            && self.handle_passive_transcript_event(tui, current.passive_thread, &event)
+            // Find can own Ctrl+C even after a drag selected text in the other chat.
+            && (!transcript_owns_input
+                || (self.transcript_view.is_search_editing()
+                    && !self.transcript_view.has_selection_range()
+                    && self.threads.side_companions.get(&current.passive_thread)
+                        .is_some_and(|peer| peer.view.has_selection_range())))
+            && self.handle_passive_transcript_event(tui, app_server, current.passive_thread, &event)
         {
             self.cancel_pending_key_chord();
             return Ok(AppRunControl::Continue);
@@ -1286,24 +1286,16 @@ impl App {
                 && painted.passive.union(painted.focused) == self.workspace_chat_area(size.into())
             {
                 let painted_area = painted.passive;
-                if let Some(link) = self.transcript_link_at(*press) {
-                    use crate::terminal_hyperlinks::ReaderLink;
+                if self.transcript_link_at(*press).is_some() {
                     if press.modifiers.is_empty() {
-                        self.passive_link_drag = Some((current.passive_thread, painted.passive));
-                        self.handle_passive_transcript_event(tui, current.passive_thread, &event);
-                    } else {
-                        match link {
-                            ReaderLink::Agent(agent) => {
-                                self.app_event_tx.send(AppEvent::OpenSidebarAgent {
-                                    backend: app_server.backend_id(),
-                                    source: current.passive_thread,
-                                    agent,
-                                });
-                            }
-                            ReaderLink::External(url) => self.open_url_in_browser(url),
-                            ReaderLink::Document(link) => self.open_url_in_browser(link.path),
-                        }
+                        self.passive_link_drag = Some((current.passive_thread, painted_area));
                     }
+                    self.handle_passive_transcript_event(
+                        tui,
+                        app_server,
+                        current.passive_thread,
+                        &event,
+                    );
                     return Ok(AppRunControl::Continue);
                 }
                 if self.reconnect.offline {

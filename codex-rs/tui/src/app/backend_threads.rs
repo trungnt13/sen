@@ -114,11 +114,7 @@ impl App {
                 .overview
                 .blank_sessions
                 .contains_key(&thread_id)
-            || self
-                .threads
-                .overview
-                .pending_archives
-                .contains_key(&thread_id)
+            || self.threads.overview.archive_blocks_work(key)
             || self
                 .threads
                 .temporary_structured_requests

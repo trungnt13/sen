@@ -477,6 +477,7 @@ fn mcp_audio_producer_limit_is_transient_until_history_admission(file_backed_too
                 is_error: None,
                 meta: None,
             },
+            output_mode: Default::default(),
             result_metadata_capture_allowed: false,
             result_capture: Default::default(),
             wall_time: Duration::ZERO,

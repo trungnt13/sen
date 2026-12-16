@@ -257,6 +257,7 @@ async fn decode_chat_stream(
 
     let _ = events
         .send(Ok(ResponseEvent::Completed {
+            interrupted: false,
             response_id,
             token_usage: usage,
             usage_metadata: None,

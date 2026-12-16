@@ -338,7 +338,6 @@ impl App {
         is_first_run: bool,
         should_prompt_windows_sandbox_nux_at_startup: bool,
         app_server_target: AppServerTarget,
-        state_db: Option<StateDbHandle>,
         environment_manager: Arc<EnvironmentManager>,
         startup_elapsed_before_app: Duration,
         startup_bootstrap: Option<AppServerBootstrap>,
@@ -1225,14 +1224,6 @@ impl App {
                 history_cell::StartupWarningsCell::new(vec![warning]),
             )));
         }
-        // Automatic NFS detection is Linux-only; manual migration supports Unix.
-        #[cfg(target_os = "linux")]
-        if !app_server_target.uses_remote_workspace() {
-            tokio::spawn(startup_warnings::warn_about_nfs_migration(
-                config.sqlite_config().clone(),
-                app_event_tx.clone(),
-            ));
-        }
         let file_search = FileSearchManager::new(config.cwd.to_path_buf(), app_event_tx.clone());
         let runtime_keymap = RuntimeKeymap::for_session(
             &local_settings.tui.keymap,
@@ -1274,7 +1265,6 @@ See the Codex keymap documentation for supported actions and examples."
             local_settings,
             launch_cwd,
             runtime_working_directory_override: None,
-            state_db,
             cli_kv_overrides,
             harness_overrides,
             loader_overrides,
@@ -1837,7 +1827,7 @@ See the Codex keymap documentation for supported actions and examples."
                     .recheck_statusline_input(backends.session_at(displayed_session))
                     .await;
                 let title_refresh = app.chat_widget.terminal_title_next_refresh;
-                let has_queued_thread_events = app.has_queued_thread_events();
+                let has_queued_thread_events = app.ready_thread_event().is_some();
                 let control = select! {
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
@@ -1865,7 +1855,7 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     Some(event) = app.saved_openings.next_event(&mut app_event_rx) => {
                         let Some(event) = app.route_queued_event(tui, backends.session_at(displayed_session), event, &mut app_event_rx) else { continue };
-                        if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()) } = &event
+                        if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()), .. } = &event
                             && *backend_id != displayed_owner
                             && let Some(slot) = backends.slot(*backend_id)
                         {

@@ -56,7 +56,6 @@ pub(super) async fn run_startup_for_test(
         /*is_first_run*/ false,
         /*should_prompt_windows_sandbox_nux_at_startup*/ false,
         app_server_target,
-        /*state_db*/ None,
         Arc::new(EnvironmentManager::default_for_tests()),
         Duration::ZERO,
         bootstrap,
@@ -682,7 +681,7 @@ requires_openai_auth = false
                 .filter(|params| !params["cwd"].is_null())
                 .collect::<Vec<_>>(),
             vec![
-                serde_json::json!({"cwd": server_config.cwd.display().to_string(), "includeLayers": true})
+                serde_json::json!({"cwd": server_config.cwd.display().to_string(), "includeLayers": true, "excludeOrigins": null})
             ],
         );
         if matches!(choice, "saved" | "embedded_saved") {

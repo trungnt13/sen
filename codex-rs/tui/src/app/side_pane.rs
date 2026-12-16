@@ -541,7 +541,10 @@ impl SidePaneLayout {
         settings: &LocalSettings,
         watch_only: bool,
     ) {
-        companion.flush_answer();
+        crate::markdown_render::preferences::with_document_links(
+            companion.view.document_links,
+            || companion.flush_answer(),
+        );
         // Only the content is capped; keep the split and focus hit area unchanged.
         let area = Rect {
             width: settings.conversation_width(self.passive.width),
@@ -583,16 +586,19 @@ impl SidePaneLayout {
                 row.render(status_area, frame.buffer);
             }
         }
-        crate::markdown_render::preferences::with_visible_local_paths(|| {
-            companion.view.render_parked(
-                transcript,
-                frame.buffer,
-                &companion.cells,
-                companion.display.active.as_deref(),
-                &companion.display.auxiliary,
-                /*collapse_turn_details*/ false,
-            );
-        });
+        crate::markdown_render::preferences::with_document_links(
+            companion.view.document_links,
+            || {
+                companion.view.render_parked(
+                    transcript,
+                    frame.buffer,
+                    &companion.cells,
+                    companion.display.active.as_deref(),
+                    &companion.display.auxiliary,
+                    /*collapse_turn_details*/ false,
+                );
+            },
+        );
         frame
             .image_placements
             .extend(companion.view.image_placements());

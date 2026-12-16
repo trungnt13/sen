@@ -901,7 +901,6 @@ fn sample_thread_start_response() -> ThreadStartResponse {
         system1_revision: 0,
         system1_error: None,
         system1_failure_episode: 0,
-        isolated_dynamic_tools: false,
         disabled_plugin_ids: Vec::new(),
         thread: codex_app_server_protocol::Thread {
             originator: None,

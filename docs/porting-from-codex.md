@@ -233,7 +233,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `4312352326d71718b252baee84d4022d611c4253`, 2026-12-15. Subject: Honor loopback IPs and explicit ports in MCP OAuth callbacks (#68346).
+Last incorporated commit: `9f2d2897b2c9c16699906f01b3ebda7f51503ec2`, 2026-12-16. Subject: Remove the redundant `Sandboxable` trait from tool runtimes (#68630).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

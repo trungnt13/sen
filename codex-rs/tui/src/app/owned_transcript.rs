@@ -353,6 +353,10 @@ impl App {
         let content = available.unwrap_or_default();
         let layout = available.and_then(|area| sidebar::paint_layout(self, tui, area));
         let displayed = self.current_displayed_thread_id();
+        let preview_links = conversation_available
+            && self.sidebar_chooser_available()
+            && self.app_server_target.thread_params_mode() != crate::ThreadParamsMode::Cloud
+            && (self.app_server_target.uses_remote_workspace() || !cfg!(windows));
         let chat = match displayed.and_then(|id| self.side_pair_key(id)) {
             Some(child) if Some(child) == displayed => TabState::Active,
             Some(_) => TabState::Inactive,
@@ -541,7 +545,12 @@ impl App {
                         companion.view.agent_links = thread_view.transcript_view.agent_links;
                         companion.view.image_protocol = thread_view.transcript_view.image_protocol;
                         companion.view.cell_size = thread_view.transcript_view.cell_size;
+                        companion.view.document_links =
+                            preview_links && companion.has_preview_workspace;
                         panes.paint_companion(companion, frame, &self.local_settings, watch_only);
+                        companion
+                            .view
+                            .paint_document_links(frame.buffer, link_pointer);
                         if let Some(local_workspace) = local_workspace {
                             let streaming = companion
                                 .answer
@@ -1465,7 +1474,7 @@ impl App {
                 && panes.passive.contains((mouse.column, mouse.row).into())
             {
                 let id = panes.passive_thread;
-                let handled = self.handle_passive_transcript_event(tui, id, event);
+                let handled = self.handle_passive_transcript_event(tui, app_server, id, event);
                 if mouse.kind == MouseEventKind::ScrollUp
                     && app_server.has_older_history(id)
                     && self
@@ -1788,11 +1797,7 @@ impl App {
             } else if let ViewAction::OpenDocument(link) = action
                 && let Some(source) = self.current_displayed_thread_id()
             {
-                self.app_event_tx.send(AppEvent::OpenSidebarDocument {
-                    backend_id: app_server.backend_id(),
-                    source,
-                    link,
-                });
+                self.queue_document_open(app_server, source, link);
             }
         }
         if was_select_mode && !self.transcript_view.is_select_mode() {
