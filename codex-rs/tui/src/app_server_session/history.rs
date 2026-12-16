@@ -231,10 +231,10 @@ impl AppServerSession {
             remaining = remaining.saturating_sub(page.data.len());
             cursor = page.next_cursor;
             for entry in page.data {
-                if let Some(index) = loaded.get(&(entry.turn_id.as_str(), entry.item.id())) {
+                if let Some(&index) = loaded.get(&(entry.turn_id.as_str(), entry.item.id())) {
                     let mut item = ThreadItem::try_from(entry)?;
                     compress_command_output(&mut item.payload);
-                    surviving[*index].push(item);
+                    surviving[index].push(item);
                 }
             }
         }
