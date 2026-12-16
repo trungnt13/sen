@@ -18,13 +18,20 @@ def optimize(code):
         a, b = known.get(a, a), known.get(b, b)
         if op == "emit":
             out.append((op, d, a, 0))
-        elif isinstance(a, int) and isinstance(b, int):
-            known[d] = {"add": a + b, "mul": a * b, "sub": a - b}[op]
-        elif a == d and (b == 0 and op in ("add", "sub") or b == 1 and op == "mul"):
             continue
+        if isinstance(a, int) and isinstance(b, int):
+            value = {"add": a + b, "mul": a * b, "sub": a - b}[op]
+        elif (op, a) in (("add", 0), ("mul", 1)):
+            value = b
+        elif (op, b) in (("add", 0), ("sub", 0), ("mul", 1)):
+            value = a
+        elif (op == "mul" and 0 in (a, b)) or (op == "sub" and a == b):
+            value = 0
         else:
-            known.pop(d, None)
-            out.append((op, d, a, b))
+            # Keep aliases valid even when their source register is overwritten.
+            value = f"_{len(out)}"
+            out.append((op, value, a, b))
+        known[d] = value
     used = set()
     live = []
     for row in reversed(out):

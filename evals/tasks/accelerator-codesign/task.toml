@@ -10,4 +10,4 @@ timeout_sec = 300
 
 [verifier]
 environment_mode = "separate"
-timeout_sec = 15
+timeout_sec = 30

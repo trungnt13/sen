@@ -43,24 +43,62 @@ grader. Harbor gives the agent only the starter environment and prompt.
 Omit `--tasks` for all ten. Select `public` for Terminal-Bench, `private` for the
 five SEN tasks, individual names or `quick` (session windows, IR, transactions).
 Here `private` means custom, not confidential. No separate task download is
-needed for the SEN tasks. Defaults: `--jobs 4 --timeout 300` (seconds per
-agent, not setup or verification). Use `--jobs 1` for less timing interference.
-Task order is shuffled; variant launch order alternates. One attempt per pair
-is a regression screen, not an official leaderboard result or a speed guarantee.
+needed for the SEN tasks. Defaults: `--jobs 1 --repeats 1 --timeout 300`.
+The timeout covers agent execution. Setup, measurement (separate 60 s limit)
+and verification are outside it. Use one job for timing. Parallel jobs can
+compete for resources and provider limits. One attempt is a regression screen.
+
+## Compare System1 policies
+
+Use the same binary and model. Keep the provider, baseline effort, selector
+profile, cadence and bounds identical for the two adaptive configs. Enable
+`diagnostic_log_capture` at the top level in all files. For adaptive variants,
+set `enabled = true` under `[system1]` and configure the required
+[features and profile](../docs/porting-from-codex.md#system1).
+Specify the effort descriptions explicitly if the binary defaults have
+changed. The runner checks hashes, not semantic equivalence.
+
+```sh
+uv run --locked run.py --candidate /path/codex --models MODEL \
+  --configs previous.toml proposed.toml fixed-high.toml \
+  --env CODEX_API_KEY --env DECISION_API_KEY --tasks quick --repeats 3
+```
+
+This costs 27 trials. The first variant is the reference. For a five-way
+comparison add fixed Medium and XHigh configs and use five repeats. Each
+round shuffles tasks. Per task, a random initial variant order rotates by
+one each round. Each variant occupies each launch position once per full
+cycle. Only a serial run guarantees execution in that order.
 
 ## Reading results
 
-Open the printed `results/<run>/report.html`. SQLite stores one row per attempt
-in `results/evals.db`; Harbor keeps raw trials in the run directory.
+Open the printed `results/<run>/report.html`. SQLite stores each attempt
+in `results/evals.db` (table `attempts`, keyed by run, task, repeat and
+variant). Position is zero-based. Harbor keeps raw trials in the run directory.
 
-- Only full reward passes. Timeouts count as failures; infrastructure errors make
-  success incomplete. Compare median agent time only on tasks all variants pass.
-- For System1 comparisons, set both `diagnostic_log_capture = true` at the top
-  level and `enabled = true` under `[system1]`. In each Harbor `result.json`,
-  `agent_result.metadata.system1` records accepted step `efforts` in order
-  (applied or unchanged), plus `nonaccepted` and `missing` counts. Warmups do
-  not count. Missing logs, unpaired records or zero accepted steps make the
-  run incomplete. Without these flags the runner does not check System1.
+- Only full reward passes. Agent timeouts count as failures. Infrastructure
+  errors, explicit model reroutes, measurement errors and degraded selection
+  flag the comparison and give a nonzero exit. Raw grades remain visible.
+  Do not interpret a clean subset as overall improvement.
+- For each candidate, pair by task and repeat against variant 0. Exclude a
+  pair if either attempt is flagged. Compare pass rate in percentage points
+  first, then time, reasoning tokens and cost on mutual passes. Average the
+  differences within each task, then across tasks. With at least five contributing
+  tasks, show an exploratory 95% percentile interval from 2,000 resamples of
+  whole tasks. Repeats are not independent tasks. The suite is small and curated.
+- System1 requires diagnostics. `agent_result.metadata.system1` in Harbor's
+  `result.json` records root-thread step decisions. Applied and unchanged
+  decisions count as accepted. Any nonaccepted decision marks a degraded run.
+  The report separates native selections from applied efforts. A selection
+  alone does not confirm application. Completed native turns count for outcomes.
+  Unpaired records or a lack of accepted or native decisions flag a completed trial.
+  Agent timeouts stay in pass rates even if no selector log was collected.
+  An immediate return undoes a raise on the next logged decision; cadence
+  skips are invisible. Step latency includes unsuccessful decisions, excludes
+  warmups and is already part of agent time. HTTP attempts are not invoices.
+- The CLI can emit zero reasoning tokens for missing usage details. Retain the
+  raw count, but show ambiguous zeros as unknown and suppress affected medians
+  and paired token differences.
 - Estimated USD uses reported turn usage, not invoices. Helper calls and retries
   can be missing. Set `--rates INPUT CACHED WRITE OUTPUT` in USD per million for
   one model or add per-model rates to the manifest. Unknown costs suppress totals.

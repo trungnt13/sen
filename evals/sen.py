@@ -1,13 +1,14 @@
 """Harbor adapter for an existing Linux SEN CLI and its matching helper."""
 
+import asyncio
 import hashlib
 import json
 import os
-import re
 import shlex
 import tempfile
 import time
 import tomllib
+from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 from uuid import UUID
@@ -15,13 +16,17 @@ from uuid import UUID
 import lizard
 from harbor.agents.base import BaseAgent
 
-EFFORT = re.compile("none|minimal|low|medium|high|xhigh|max|ultra|persistent")
+EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 SNAPSHOT = """import json, pathlib
 print(json.dumps({str(p): p.read_text(errors='replace')
     for p in pathlib.Path('/app').rglob('*.py')
     if not p.is_symlink() and p.is_file() and p.stat().st_size < 1000000
     and not any(part.startswith('.') for part in p.parts)}))
 """
+
+
+def system1_enabled(cfg):
+    return cfg.get("system1", cfg.get("adaptive_reasoning", {})).get("enabled", False)
 
 
 async def snapshot(environment):
@@ -86,8 +91,7 @@ class Sen(BaseAgent):
                 config.write_bytes(raw)
                 await environment.upload_file(config, "/tmp/sen/home/config.toml")
                 cfg = tomllib.loads(raw.decode())
-                enabled = cfg.get("system1", {}).get("enabled")
-                if enabled and cfg.get("diagnostic_log_capture"):
+                if system1_enabled(cfg) and cfg.get("diagnostic_log_capture"):
                     root = Path("/tmp/sen/home") / cfg.get("log_dir", "log")
                     self.decision_dir = root / "system1"
             exports = Path(folder) / "env"
@@ -108,6 +112,7 @@ class Sen(BaseAgent):
         )
         if check.return_code:
             raise RuntimeError("SEN binary cannot run in task image")
+        self.environment = environment
         self.before = await snapshot(environment)
 
     async def run(self, instruction, environment, context):
@@ -125,13 +130,31 @@ class Sen(BaseAgent):
                 instruction,
             ]
         )
+        # Mark expected evidence before the command can time out.
+        context.metadata = {"system1": {"missing": 1}} if self.decision_dir else {}
         start = time.monotonic()
         result = await environment.exec(
             "set -e; . /tmp/sen/env; rm /tmp/sen/env; export CODEX_HOME=/tmp/sen/home; exec "
             + cmd
             + " > /tmp/sen/events.jsonl 2>/tmp/sen/stderr"
         )
-        context.metadata = {"seconds": time.monotonic() - start}
+        context.metadata["seconds"] = time.monotonic() - start
+        if result.return_code:
+            raise RuntimeError(f"SEN exited with {result.return_code}")
+
+    async def collect(self, event):
+        # AGENT_END also fires when Harbor cancels run(). Preserve that timeout.
+        context = event.result.agent_result
+        if "seconds" not in (context.metadata or {}):
+            return
+        try:
+            async with asyncio.timeout(60):
+                await self.measure(context)
+        except Exception as exc:  # noqa: BLE001 - measurement must not replace the grader outcome
+            context.metadata["measurement_error"] = type(exc).__name__
+
+    async def measure(self, context):
+        environment = self.environment
         await environment.exec("rm -f /tmp/sen/home/auth.json")
         # Docker Compose combines stderr with stdout, so read the JSONL separately.
         with tempfile.TemporaryDirectory() as folder:
@@ -140,40 +163,30 @@ class Sen(BaseAgent):
             self.read_usage(events, context)
             if self.decision_dir:
                 meta = context.metadata
-                meta["system1"] = {"efforts": [], "nonaccepted": 0, "missing": 1}
                 thread = str(UUID(meta["thread"]))
                 source = self.decision_dir / thread / "decision.jsonl"
                 log = Path(folder) / "decision.jsonl"
                 await environment.download_file(str(source), log)
                 meta["system1"] = decision_summary(log, thread)
-                if not meta["system1"]["efforts"] or meta["system1"]["missing"]:
-                    raise RuntimeError("Incomplete System1 step evidence")
-        if result.return_code or "usage" not in context.metadata:
-            raise RuntimeError(
-                f"SEN did not complete a turn (exit {result.return_code})"
-            )
+        if "usage" not in context.metadata:
+            context.metadata["measurement_error"] = "missing turn completion"
         after = await snapshot(environment)
         if self.before is not None and after is not None and (self.before or after):
-            added = delta = 0
-            for name in self.before.keys() | after.keys():
-                old = self.before.get(name, "")
-                new = after.get(name, "")
-                if old == new:
-                    continue
-                diff = SequenceMatcher(None, old.splitlines(), new.splitlines())
-                added += sum(
-                    end - start
-                    for op, _, _, start, end in diff.get_opcodes()
-                    if op != "equal"
-                )
-                delta += complexity(name, new) - complexity(name, old)
-            context.metadata.update(added=added, complexity=delta)
+            context.metadata.update(
+                await asyncio.to_thread(code_delta, self.before, after)
+            )
 
     def read_usage(self, events, context):
         for line in events.read_bytes().splitlines():
             event = json.loads(line)
             if event["type"] == "thread.started":
                 context.metadata["thread"] = event["thread_id"]
+            item = event.get("item", {})
+            if item.get("type") == "error" and item["message"].startswith(
+                "model rerouted:"
+            ):
+                context.metadata["rerouted"] = True
+                context.cost_usd = None
             if event["type"] != "turn.completed":
                 continue
             usage = event["usage"]
@@ -183,34 +196,90 @@ class Sen(BaseAgent):
             context.n_output_tokens = usage["output_tokens"]
             write = usage.get("cache_write_input_tokens", 0)
             fresh = context.n_input_tokens - context.n_cache_tokens - write
-            if self.rates and fresh >= 0 and context.n_input_tokens > 0:
+            if (
+                self.rates
+                and not context.metadata.get("rerouted")
+                and fresh >= 0
+                and context.n_input_tokens > 0
+            ):
                 counts = [fresh, context.n_cache_tokens, write, context.n_output_tokens]
                 context.cost_usd = (
                     sum(n * p for n, p in zip(counts, self.rates, strict=True)) / 1e6
                 )
 
 
+def code_delta(before, after):
+    added = delta = 0
+    for name in before.keys() | after.keys():
+        old = before.get(name, "")
+        new = after.get(name, "")
+        if old == new:
+            continue
+        diff = SequenceMatcher(None, old.splitlines(), new.splitlines())
+        added += sum(
+            end - start for op, _, _, start, end in diff.get_opcodes() if op != "equal"
+        )
+        delta += complexity(name, new) - complexity(name, old)
+    return {"added": added, "complexity": delta}
+
+
 def decision_summary(log, thread):
-    pending = set()
+    pending = {}
+    seen = set()
     efforts = []
-    nonaccepted = missing = 0
+    failures = Counter()
+    selected = []
+    missing = elapsed = escalations = reversals = requests = warmups = 0
+    last_raise = None
     for row in map(json.loads, log.read_bytes().splitlines()):
-        if row["thread_id"] != thread or row["purpose"] != "step":
+        if row["thread_id"] != thread:
+            continue
+        if row["purpose"] == "warmup":
+            warmups += row["phase"] == "end" and row["http_attempted"]
+            continue
+        if row["purpose"] != "step":
             continue
         attempt = row["attempt_id"]
-        if row["phase"] == "start" and attempt not in pending:
-            pending.add(attempt)
+        if row["phase"] == "start" and attempt not in seen:
+            seen.add(attempt)
+            pending[attempt] = row["current_effort"]
             continue
         if row["phase"] != "end" or attempt not in pending:
             missing += 1
+            last_raise = None
             continue
-        pending.remove(attempt)
+        previous = pending.pop(attempt)
+        elapsed += row["elapsed_ms"]
+        requests += row["http_attempted"]
         effort = row["selected_effort"]
-        if row["disposition"] not in ("applied", "unchanged"):
-            nonaccepted += 1
-        elif row["api"] == "success" and EFFORT.fullmatch(effort or ""):
-            efforts.append(effort)
-        else:
+        disposition = row["disposition"]
+        if disposition == "selected":
+            # Native selection is not confirmation from the runtime.
+            if row["api"] == "success" and effort in EFFORTS:
+                selected.append(effort)
+            else:
+                missing += 1
+        elif disposition not in ("applied", "unchanged"):
+            failures[row["api"] if row["api"] != "success" else disposition] += 1
+        elif row["api"] != "success" or effort not in EFFORTS:
             missing += 1
-    missing += len(pending)
-    return {"efforts": efforts, "nonaccepted": nonaccepted, "missing": missing}
+        else:
+            efforts.append(effort)
+            reversals += last_raise == (effort, previous)
+            if previous in EFFORTS and EFFORTS.index(effort) > EFFORTS.index(previous):
+                escalations += 1
+                last_raise = (previous, effort)
+                continue
+        last_raise = None
+    return {
+        "efforts": efforts,
+        "failures": failures,
+        "nonaccepted": failures.total(),
+        "selected": selected,
+        "missing": missing + len(pending),
+        "elapsed_ms": elapsed,
+        "escalations": escalations,
+        "reversals": reversals,
+        "requests": requests,
+        "warmups": warmups,
+    }
