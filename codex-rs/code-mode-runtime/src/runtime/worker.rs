@@ -241,7 +241,13 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                     while cell.job.commands.blocking_recv().is_some() {}
                 }
                 (
-                    state.stored_value_writes,
+                    // A cancelled cell sends no result. Drop its writes before
+                    // signalling cleanup, not when the idle worker wakes up.
+                    if requested {
+                        HashMap::new()
+                    } else {
+                        state.stored_value_writes
+                    },
                     state.exit_requested,
                     state.external_bytes,
                 )
