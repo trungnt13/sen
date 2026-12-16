@@ -78,7 +78,7 @@ impl ImageCandidate {
                 };
                 image_url.clone()
             }
-            ImageSource::Local { mime, bytes } => data_url_from_bytes(mime, bytes),
+            ImageSource::Local { mime, bytes } => data_url_from_bytes(mime, bytes).into(),
         };
         let image = load_data_url_for_prompt_uncached(
             &source,

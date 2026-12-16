@@ -1377,10 +1377,16 @@ impl ChatWidget {
             if self.review.is_review_mode {
                 return;
             }
+            let editable_reply = display.editable_reply_text();
+            let text_elements = if editable_reply.is_some() {
+                Vec::new()
+            } else {
+                display.text_elements.clone()
+            };
             self.bottom_pane
                 .record_replayed_user_message_history(HistoryEntry {
-                    text: display.message.clone(),
-                    text_elements: display.text_elements.clone(),
+                    text: editable_reply.unwrap_or_else(|| display.message.clone()),
+                    text_elements,
                     local_image_paths: display.local_images.clone(),
                     remote_image_urls: display.remote_image_urls.clone(),
                     mention_bindings: mention_bindings_from_user_inputs(items, &display.message),
@@ -1845,16 +1851,16 @@ impl ChatWidget {
         self.bottom_pane.insert_str(text);
     }
 
-    pub(crate) fn set_remote_image_urls(&mut self, remote_image_urls: Vec<String>) {
+    pub(crate) fn set_remote_image_urls(&mut self, remote_image_urls: Vec<Arc<str>>) {
         self.bottom_pane.set_remote_image_urls(remote_image_urls);
     }
 
-    fn take_remote_image_urls(&mut self) -> Vec<String> {
+    fn take_remote_image_urls(&mut self) -> Vec<Arc<str>> {
         self.bottom_pane.take_remote_image_urls()
     }
 
     #[cfg(test)]
-    pub(crate) fn remote_image_urls(&self) -> Vec<String> {
+    pub(crate) fn remote_image_urls(&self) -> Vec<Arc<str>> {
         self.bottom_pane.remote_image_urls()
     }
 

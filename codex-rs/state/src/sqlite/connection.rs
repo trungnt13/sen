@@ -30,10 +30,17 @@ impl JournalModePolicy {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DatabaseKind {
+    Runtime,
+    PrivateImages,
+}
+
 pub(super) async fn connect_once(
     options: &SqliteConnectOptions,
     journal_mode_policy: JournalModePolicy,
     max_connections: u32,
+    kind: DatabaseKind,
 ) -> Result<SqlitePool, Error> {
     // SQLx retries after_connect errors, eventually replacing them with PoolTimedOut.
     // Return the first initialization error directly while opening this pool.
@@ -111,9 +118,13 @@ pub(super) async fn connect_once(
                 .fetch_one(&mut *connection)
                 .await?;
             if mode == 0 {
-                sqlx::query("PRAGMA auto_vacuum = INCREMENTAL")
-                    .execute(&mut *connection)
-                    .await?;
+                // A concurrent opener may have finished the image migration since the
+                // mode check. All initializers must agree on the database's final mode.
+                let pragma = match kind {
+                    DatabaseKind::Runtime => "PRAGMA auto_vacuum = INCREMENTAL",
+                    DatabaseKind::PrivateImages => "PRAGMA auto_vacuum = FULL",
+                };
+                sqlx::query(pragma).execute(&mut *connection).await?;
             }
             let pragma = match journal_mode_policy {
                 JournalModePolicy::InitializeWal => "PRAGMA journal_mode = WAL",

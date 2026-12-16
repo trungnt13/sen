@@ -1,8 +1,10 @@
-//! Account-bound Daybreak intent for native helpers and live goals.
+//! Account-bound Daybreak intent for native helpers, queued messages and live goals.
 
 pub(crate) mod goal;
+pub(crate) mod queue;
 pub(crate) mod turn;
 
+use crate::config::Config;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use codex_features::Feature;
@@ -49,13 +51,16 @@ pub(crate) async fn spawning_intent(
     {
         return None;
     }
-    if *enrollment == Enrollment::NativeHelper {
-        // A nested spawn inherits the choice recorded for the sending turn, including
-        // when a concrete override is forwarded independently in the spawn options.
-        return turn
+    if let Some(intent) = turn.extension_data.get::<SavedIntent>() {
+        return Some(intent.as_ref().clone());
+    }
+    if *enrollment == Enrollment::NativeHelper
+        || turn
             .extension_data
-            .get::<SavedIntent>()
-            .map(|intent| intent.as_ref().clone());
+            .get::<queue::QueuedWithoutChoice>()
+            .is_some()
+    {
+        return None;
     }
     let choice = match saved_choice(parent).await {
         Ok(Some(enabled)) => Ok(SavedDaybreakChoice::from(Some(enabled))),
@@ -96,4 +101,12 @@ pub(crate) async fn saved_choice(session: &Session) -> Result<Option<bool>, Stri
         Err(error) => return Err(read_error(error)),
     };
     Ok(pending.resolve(stored))
+}
+
+fn supported_config(config: &Config) -> bool {
+    config.features.enabled(Feature::DaybreakProgramPropagation)
+        && config.model_provider_id == codex_model_provider_info::OPENAI_PROVIDER_ID
+        && config
+            .model_provider
+            .supports_cyber_access_programs(&config.model_provider_id)
 }

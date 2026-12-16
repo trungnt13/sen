@@ -29,6 +29,7 @@ use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use sha2::Digest;
 use sha2::Sha256;
+use std::sync::Arc;
 
 use super::GeneratedImageOutput;
 use super::ImageRequest;
@@ -120,10 +121,10 @@ async fn referenced_files_record_the_exact_bytes_read_for_each_request() {
                 images: inputs
                     .iter()
                     .map(|(_, bytes)| ImageReference::Inline {
-                        image_url: format!(
+                        image_url: Arc::from(format!(
                             "data:image/png;base64,{}",
                             base64::engine::general_purpose::STANDARD.encode(bytes)
-                        ),
+                        )),
                     })
                     .collect(),
                 prompt: args.prompt.clone(),
@@ -345,7 +346,7 @@ async fn recent_image_fallback_selects_newest_images_in_chronological_order() {
             id: Some(ResponseItemId::with_suffix("ig", "generated-call")),
             status: "completed".to_string(),
             revised_prompt: None,
-            result: "generated".to_string(),
+            result: Arc::from("generated"),
             internal_chat_message_metadata_passthrough: None,
         },
         ResponseItem::FunctionCallOutput {
@@ -568,7 +569,7 @@ fn generated_output_returns_image_input_and_output_hint() {
     let output_hint =
         image_generation_output_hint("/tmp", "/tmp/call-1.png").expect("hint should fit");
     let output = GeneratedImageOutput {
-        result: RESULT.to_string(),
+        result: Arc::from(RESULT),
         output_hint: Some(output_hint.clone()),
     };
 
@@ -587,7 +588,7 @@ fn generated_output_returns_image_input_and_output_hint() {
         vec![
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: format!("data:image/png;base64,{RESULT}")
+                    image_url: Arc::from(format!("data:image/png;base64,{RESULT}"))
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
@@ -599,7 +600,7 @@ fn generated_output_returns_image_input_and_output_hint() {
 #[test]
 fn generated_output_returns_generated_image_helper_input_in_code_mode() {
     let output = GeneratedImageOutput {
-        result: RESULT.to_string(),
+        result: Arc::from(RESULT),
         output_hint: Some("generated image save hint".to_string()),
     };
 
@@ -616,7 +617,7 @@ fn generated_output_returns_generated_image_helper_input_in_code_mode() {
 fn generated_output_omits_oversized_output_hint() {
     let long_path = "x".repeat(1024);
     let output = GeneratedImageOutput {
-        result: RESULT.to_string(),
+        result: Arc::from(RESULT),
         output_hint: image_generation_output_hint("/tmp", long_path),
     };
 
@@ -641,7 +642,7 @@ fn generated_output_omits_oversized_output_hint() {
         content_items,
         vec![FunctionCallOutputContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: format!("data:image/png;base64,{RESULT}")
+                image_url: Arc::from(format!("data:image/png;base64,{RESULT}"))
             },
             detail: Some(DEFAULT_IMAGE_DETAIL),
         }]
@@ -651,7 +652,7 @@ fn generated_output_omits_oversized_output_hint() {
 fn input_image(image: &str) -> ContentItem {
     ContentItem::InputImage {
         image: ImageReference::Inline {
-            image_url: format!("data:image/png;base64,{image}"),
+            image_url: Arc::from(format!("data:image/png;base64,{image}")),
         },
         detail: None,
     }
@@ -660,7 +661,7 @@ fn input_image(image: &str) -> ContentItem {
 fn image_output(image: &str) -> FunctionCallOutputPayload {
     FunctionCallOutputPayload::from_content_items(vec![FunctionCallOutputContentItem::InputImage {
         image: ImageReference::Inline {
-            image_url: format!("data:image/png;base64,{image}"),
+            image_url: Arc::from(format!("data:image/png;base64,{image}")),
         },
         detail: None,
     }])
@@ -672,7 +673,7 @@ fn expected_edit_request(prompt: &str, images: &[&str]) -> ImageEditRequest {
         images: images
             .iter()
             .map(|image| ImageReference::Inline {
-                image_url: format!("data:image/png;base64,{image}"),
+                image_url: Arc::from(format!("data:image/png;base64,{image}")),
             })
             .collect(),
         prompt: prompt.to_string(),

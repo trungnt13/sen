@@ -6,6 +6,7 @@ use crate::terminal_capabilities::terminal_probe::release_may_be_queued;
 use pretty_assertions::assert_eq;
 use std::fs::File;
 use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -31,24 +32,29 @@ fn console_mode(input: &File) -> u32 {
     mode
 }
 
+fn run_console_test(test: &str, child: &str) -> String {
+    let output = Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            &format!("tui::windows_console_tests::{test}"),
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, child)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .output()
+        .expect("run isolated console test");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    stdout
+}
+
 fn private_console(test: &str) -> Option<File> {
     if std::env::var_os(CHILD_ENV).is_none() {
-        let output = Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                &format!("tui::windows_console_tests::{test}"),
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .creation_flags(CREATE_NEW_CONSOLE)
-            .output()
-            .expect("run isolated console test");
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
+        run_console_test(test, /*child*/ "default");
         return None;
     }
 
@@ -158,15 +164,29 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
     use windows_sys::Win32::System::Console::STD_INPUT_HANDLE;
     use windows_sys::Win32::System::Console::SetStdHandle;
 
-    let Some(input) =
-        private_console("editor_handoff_preserves_partial_paste_and_discards_queued_enter")
-    else {
+    let test = "editor_handoff_preserves_partial_paste_and_discards_queued_enter";
+    let Ok(report) = std::env::var(CHILD_ENV) else {
+        // ConPTY can report 9001 as enabled even before SEN requests it.
+        for (report, restore) in [("1", 'h'), ("2", 'l')] {
+            let output = run_console_test(test, report);
+            let (first, rest) = output.split_once("editor started").unwrap();
+            let (second, exit) = rest.split_once("editor restarted").unwrap();
+            let (before_probe, _) = second.split_once("\x1b[?9001$p").unwrap();
+            assert!(before_probe.contains("\x1b[?9001h"), "{before_probe:?}");
+            let (_, cleanup) = exit.split_once("exiting").unwrap();
+            let (cleanup, _) = cleanup.split_once("exited").unwrap();
+            for (output, expected) in [(first, 'l'), (second, 'l'), (cleanup, restore)] {
+                let (_, last_report) = output.rsplit_once("\x1b[?9001").unwrap();
+                assert!(last_report.starts_with(expected), "{output:?}");
+            }
+        }
         return;
     };
+    let input = private_console(test).expect("private console");
     struct RestoreInput(HANDLE);
     impl Drop for RestoreInput {
         fn drop(&mut self) {
-            let _ = super::windows_console::restore_input_mode();
+            let _ = super::windows_console::restore_input_mode(/*handoff*/ None);
             // SAFETY: restore the original standard handle before the console file closes.
             unsafe { SetStdHandle(STD_INPUT_HANDLE, self.0) };
         }
@@ -212,7 +232,7 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
         );
         assert_eq!(written as usize, records.len());
     };
-    inject("\x1b[?2004;1$y\x1b[?9001;2$y");
+    inject(&format!("\x1b[?2004;1$y\x1b[?9001;{report}$y"));
     super::windows_console::negotiate_framed_paste();
     assert!(super::windows_console::framed_paste_enabled());
     let framed_mode = console_mode(&input);
@@ -285,8 +305,15 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
             "queued key reached the draft before launch: {frame:?}"
         );
     }
+    tui.set_owned_screen(/*owned*/ true).unwrap();
+    assert!(tui.is_alt_screen_active());
+    assert!(super::ALTERNATE_SCREEN.is_mouse_active());
     let edited = tui
         .with_restored(super::TerminalHandoff::KeepScreen, || async {
+            assert!(super::ALTERNATE_SCREEN.is_active());
+            assert!(!super::ALTERNATE_SCREEN.is_mouse_active());
+            assert_eq!(console_mode(&input) & ENABLE_VIRTUAL_TERMINAL_INPUT, 0);
+            writeln!(std::io::stdout(), "editor started")?;
             Ok::<_, std::io::Error>("edited".to_string())
         })
         .await
@@ -312,4 +339,19 @@ async fn editor_handoff_preserves_partial_paste_and_discards_queued_enter() {
         panic!("fresh Enter must submit the draft");
     };
     assert_eq!(text, "edited!");
+
+    // This console never answers resume probes. Even after a full handoff restores
+    // reporting, the next editor must get ordinary input and exit must restore it.
+    drop(events);
+    tui.with_restored(super::TerminalHandoff::Restore, || async { Ok(()) })
+        .await
+        .unwrap();
+    tui.with_restored(super::TerminalHandoff::KeepScreen, || async {
+        writeln!(std::io::stdout(), "editor restarted")
+    })
+    .await
+    .unwrap();
+    writeln!(std::io::stdout(), "exiting").unwrap();
+    super::restore_after_exit_with_events(Some(&tui.event_broker)).unwrap();
+    writeln!(std::io::stdout(), "exited").unwrap();
 }

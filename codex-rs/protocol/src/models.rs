@@ -61,6 +61,7 @@ pub use item_metadata::ContentItemKind;
 pub use item_metadata::ContentItemMetadata;
 pub use item_metadata::ContentItemNamespace;
 pub use item_metadata::ContentItemProvenance;
+pub use mcp_content::McpToolOutput;
 
 /// Controls the per-command sandbox override requested by a shell-like tool call.
 #[derive(
@@ -1005,7 +1006,7 @@ impl ContentItem {
 #[serde(untagged)]
 #[ts(untagged)]
 pub enum ImageReference {
-    Inline { image_url: String },
+    Inline { image_url: Arc<str> },
     File { file_id: String },
 }
 
@@ -1392,7 +1393,7 @@ pub enum ResponseItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         revised_prompt: Option<String>,
-        result: String,
+        result: Arc<str>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         internal_chat_message_metadata_passthrough: Option<InternalChatMessageMetadataPassthrough>,
@@ -2111,7 +2112,9 @@ pub fn local_image_content_items(
         });
     }
     items.push(ContentItem::InputImage {
-        image: ImageReference::Inline { image_url },
+        image: ImageReference::Inline {
+            image_url: Arc::from(image_url),
+        },
         detail: Some(detail),
     });
     if label_number.is_some() {
@@ -2839,7 +2842,7 @@ mod tests {
             content_item,
             ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,abc".to_string(),
+                    image_url: Arc::from("data:image/png;base64,abc"),
                 },
                 detail: Some(ImageDetail::Auto),
             }
@@ -2896,7 +2899,7 @@ mod tests {
             items,
             vec![FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,Zm9v".to_string(),
+                    image_url: Arc::from("data:image/png;base64,Zm9v"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             }]
@@ -2921,7 +2924,7 @@ mod tests {
                 id: Some(ResponseItemId::with_suffix("ig", "123")),
                 status: "completed".to_string(),
                 revised_prompt: Some("A small blue square".to_string()),
-                result: "Zm9v".to_string(),
+                result: Arc::from("Zm9v"),
                 internal_chat_message_metadata_passthrough: None,
             }
         );
@@ -2944,7 +2947,7 @@ mod tests {
                 id: Some(ResponseItemId::with_suffix("ig", "123")),
                 status: "completed".to_string(),
                 revised_prompt: None,
-                result: "Zm9v".to_string(),
+                result: Arc::from("Zm9v"),
                 internal_chat_message_metadata_passthrough: None,
             }
         );
@@ -3235,7 +3238,7 @@ mod tests {
             items,
             vec![FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,Zm9v".to_string(),
+                    image_url: Arc::from("data:image/png;base64,Zm9v"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             }]
@@ -3305,7 +3308,7 @@ mod tests {
             },
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,AAA".to_string(),
+                    image_url: Arc::from("data:image/png;base64,AAA"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
@@ -3326,7 +3329,7 @@ mod tests {
             },
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,AAA".to_string(),
+                    image_url: Arc::from("data:image/png;base64,AAA"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },
@@ -3355,7 +3358,7 @@ mod tests {
             },
             FunctionCallOutputContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,AAA".to_string(),
+                    image_url: Arc::from("data:image/png;base64,AAA"),
                 },
                 detail: Some(DEFAULT_IMAGE_DETAIL),
             },

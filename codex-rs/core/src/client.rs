@@ -947,6 +947,25 @@ impl ModelClient {
         self
     }
 
+    fn request_access_programs(
+        &self,
+        prompt: &Prompt,
+        setup: &CurrentClientSetup,
+    ) -> Result<Option<codex_api::AccessPrograms>> {
+        if let Some(saved) = &prompt.saved_program
+            && setup.auth_owner.as_ref() != Some(saved.validate()?)
+        {
+            return Err(CodexErr::TurnAborted);
+        }
+        let programs = cyber_access_program::for_auth(
+            setup.auth.as_ref(),
+            prompt.cyber_access_program,
+            self.api_key_cyber_access_programs,
+        )?;
+        self.validate_required_cyber_access_program(programs)?;
+        Ok(programs)
+    }
+
     pub(crate) fn validate_required_cyber_access_program(
         &self,
         programs: Option<codex_api::AccessPrograms>,
@@ -2475,13 +2494,7 @@ impl ResponsesHttpExecutor<'_> {
                     .extra_headers
                     .insert(X_CODEX_ROUTING_HINT_HEADER, header_value);
             }
-            request.access_programs = cyber_access_program::for_auth(
-                client_setup.auth.as_ref(),
-                prompt.cyber_access_program,
-                self.client.api_key_cyber_access_programs,
-            )?;
-            self.client
-                .validate_required_cyber_access_program(request.access_programs)?;
+            request.access_programs = self.client.request_access_programs(prompt, &client_setup)?;
             let mut history_ids =
                 inference_trace.stripped_output_ids(request.input.iter().map(Arc::as_ref));
             self.client
@@ -2743,13 +2756,7 @@ impl ModelClientSession {
             if self.client.uses_codex_backend(client_setup.auth.as_ref()) {
                 request.request_country = responses_metadata.request_country.clone();
             }
-            request.access_programs = cyber_access_program::for_auth(
-                client_setup.auth.as_ref(),
-                prompt.cyber_access_program,
-                self.client.api_key_cyber_access_programs,
-            )?;
-            self.client
-                .validate_required_cyber_access_program(request.access_programs)?;
+            request.access_programs = self.client.request_access_programs(prompt, &client_setup)?;
             let mut websocket_metadata = responses_metadata.clone();
             websocket_metadata.routing_hint = self.client.build_routing_hint_header(
                 client_setup.auth.as_ref(),

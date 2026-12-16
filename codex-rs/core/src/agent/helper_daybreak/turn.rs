@@ -1,12 +1,13 @@
-//! Resolve a native helper's saved Daybreak choice once, before its turn starts.
+//! Resolve a native helper or queued message's saved Daybreak choice once, before its turn starts.
 //! The existing turn program then travels with normal and compaction requests.
 use super::Enrollment;
 use super::SavedIntent;
 use super::eligible_owner;
+use super::queue::QueuedDaybreak;
+use super::queue::QueuedWithoutChoice;
 use super::saved_choice;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use codex_features::Feature;
 use codex_login::AuthOwner;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
@@ -18,6 +19,7 @@ const ACCOUNT_CHANGED: &str =
     "The account for this subagent's saved Daybreak choice has changed. Start a new subagent.";
 
 /// An implicit program stays bound to the account whose choice selected it.
+#[derive(Debug)]
 pub(crate) struct SavedProgramResolution(Result<AuthOwner, String>, &'static str);
 
 impl SavedProgramResolution {
@@ -25,9 +27,9 @@ impl SavedProgramResolution {
         Self(owner, account_changed)
     }
 
-    pub(crate) fn validate(&self) -> CodexResult<()> {
+    pub(crate) fn validate(&self) -> CodexResult<&AuthOwner> {
         match &self.0 {
-            Ok(owner) if owner.is_current() => Ok(()),
+            Ok(owner) if owner.is_current() => Ok(owner),
             Ok(_) => Err(CodexErr::InvalidRequest(self.1.to_owned())),
             Err(error) => Err(CodexErr::InvalidRequest(error.clone())),
         }
@@ -48,7 +50,7 @@ impl InheritedProgram {
 }
 
 /// A helper resolves automatic choices from saved intent on its own turn.
-pub(crate) fn explicit_program_for_spawn(turn: &TurnContext) -> Option<CyberAccessProgram> {
+pub(crate) fn explicit_program_for_agent(turn: &TurnContext) -> Option<CyberAccessProgram> {
     if turn
         .extension_data
         .get::<SavedProgramResolution>()
@@ -60,11 +62,14 @@ pub(crate) fn explicit_program_for_spawn(turn: &TurnContext) -> Option<CyberAcce
     }
 }
 
-/// The chat account at admission, captured before preparing the new turn.
-pub(crate) struct HelperTurnAdmission(pub(crate) AuthOwner);
+/// Owner at helper admission or immutable queued selection, including an unset choice.
+pub(crate) enum DaybreakTurnAdmission {
+    Helper(AuthOwner),
+    Queue(Option<QueuedDaybreak>),
+}
 
-impl HelperTurnAdmission {
-    pub(crate) fn capture(session: &Session) -> Option<Self> {
+impl DaybreakTurnAdmission {
+    pub(crate) fn for_helper(session: &Session) -> Option<Self> {
         let enrollment = session.services.thread_extension_data.get::<Enrollment>()?;
         if *enrollment != Enrollment::NativeHelper {
             return None;
@@ -77,26 +82,29 @@ impl HelperTurnAdmission {
                     .get::<SavedIntent>()?;
                 (!inherited.owner.is_current()).then(|| inherited.owner.clone())
             })
-            .map(Self)
+            .map(Self::Helper)
     }
 
     pub(crate) async fn capture_intent(&self, session: &Session, turn: &mut TurnContext) {
+        let admitted_owner = match self {
+            Self::Helper(owner) => owner,
+            Self::Queue(Some(snapshot)) => return snapshot.apply(session, turn),
+            Self::Queue(None) => {
+                turn.extension_data.insert(QueuedWithoutChoice);
+                return;
+            }
+        };
         let mut fallback = None;
-        if !turn
-            .config
-            .features
-            .enabled(Feature::DaybreakProgramPropagation)
-            || turn.config.model_provider_id != codex_model_provider_info::OPENAI_PROVIDER_ID
+        if !super::supported_config(&turn.config)
             || !codex_model_provider::provider_uses_first_party_auth_path(turn.provider.info())
-            || !turn
-                .config
-                .model_provider
-                .supports_cyber_access_programs(&turn.config.model_provider_id)
         {
             return;
         }
         let (choice, owner) = match saved_choice(session).await {
-            Ok(Some(enabled)) => (Ok(SavedDaybreakChoice::from(Some(enabled))), self.0.clone()),
+            Ok(Some(enabled)) => (
+                Ok(SavedDaybreakChoice::from(Some(enabled))),
+                admitted_owner.clone(),
+            ),
             Ok(None) => {
                 let Some(inherited) = session.services.thread_extension_data.get::<SavedIntent>()
                 else {
@@ -112,10 +120,11 @@ impl HelperTurnAdmission {
                 (inherited.choice.clone(), inherited.owner.clone())
             }
             Err(_) if turn.cyber_access_program.is_some() => return,
-            Err(error) => (Err(error), self.0.clone()),
+            Err(error) => (Err(error), admitted_owner.clone()),
         };
         if turn.cyber_access_program.is_none() {
-            let resolution = if owner != self.0 || eligible_owner(session).as_ref() != Some(&self.0)
+            let resolution = if &owner != admitted_owner
+                || eligible_owner(session).as_ref() != Some(admitted_owner)
             {
                 Err(ACCOUNT_CHANGED.to_owned())
             } else {

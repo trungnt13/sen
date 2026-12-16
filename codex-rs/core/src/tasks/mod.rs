@@ -27,7 +27,7 @@ use tracing::trace;
 use tracing::trace_span;
 use tracing::warn;
 
-use crate::agent::helper_daybreak::turn::HelperTurnAdmission;
+use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
 use crate::codex_thread::BackgroundTerminalInfo;
 use crate::config::Config;
 use crate::context::ContextualUserFragment;
@@ -667,7 +667,7 @@ impl Session {
         let turn_state = reservation.turn_state;
         let previous_options = reservation.previous_options;
 
-        let helper_admission = HelperTurnAdmission::capture(self);
+        let daybreak_admission = DaybreakTurnAdmission::for_helper(self).map(Arc::new);
         self.services
             .models_manager
             .refresh_after_auth_change(self.get_config().await.http_client_factory())
@@ -685,7 +685,7 @@ impl Session {
             final_output_json_schema: start_options.final_output_json_schema,
             prompt_cache_ttl: start_options.prompt_cache_ttl,
             cyber_access_program: start_options.cyber_access_program,
-            helper_admission: triggered.then_some(helper_admission).flatten(),
+            daybreak_admission: triggered.then_some(daybreak_admission).flatten(),
             goal_daybreak: None,
         };
         let turn_context = self
