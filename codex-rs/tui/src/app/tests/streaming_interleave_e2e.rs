@@ -163,9 +163,8 @@ async fn command_start_before_message_completion_does_not_duplicate_preamble() -
                                         status.clone(),
                                         *exit_code,
                                         aggregated_output
-                                            .as_deref()
-                                            .map(|text| text.trim())
-                                            .map(str::to_owned),
+                                            .as_ref()
+                                            .map(|output| output.text().trim().to_owned()),
                                     ));
                                 }
                             }

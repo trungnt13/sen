@@ -2747,7 +2747,9 @@ async fn turn_start_exec_approval_toggle_v2() -> Result<()> {
                         assert_eq!(completed.item.started_at_ms, Some(approval_started_at_ms));
                         assert_eq!(command, expected_display_command);
                         assert_eq!(exit_code, Some(0));
-                        assert!(aggregated_output.is_some_and(|output| output.contains("True")));
+                        assert!(
+                            aggregated_output.is_some_and(|output| output.text().contains("True"))
+                        );
                         saw_completed_command = true;
                     }
                     _ => {}

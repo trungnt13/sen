@@ -4052,7 +4052,10 @@ async fn websocket_v2_tool_call_delegated_turn_can_execute_shell_tool() -> Resul
     assert_eq!(id.as_str(), "shell_call");
     assert_eq!(status, CommandExecutionStatus::Completed);
     assert_eq!(
-        aggregated_output.as_deref().map(String::as_str),
+        aggregated_output
+            .as_ref()
+            .map(|output| output.text())
+            .as_deref(),
         Some("realtime-tool-ok")
     );
 

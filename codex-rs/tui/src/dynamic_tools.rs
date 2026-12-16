@@ -1617,7 +1617,7 @@ fn turn_summary(turn: &Turn, include_outputs: bool, output_chars: usize) -> Valu
                     "durationMs": duration_ms
                 });
                 if include_outputs && let Some(output) = aggregated_output {
-                    item["output"] = output_summary(output, output_chars);
+                    item["output"] = output_summary(&output.text(), output_chars);
                 }
                 item
             }

@@ -118,7 +118,10 @@ async fn thread_shell_command_history_responses_exclude_persisted_command_execut
     assert_eq!(source, &CommandExecutionSource::UserShell);
     assert_eq!(status, &CommandExecutionStatus::Completed);
     assert_eq!(
-        aggregated_output.as_deref().map(String::as_str),
+        aggregated_output
+            .as_ref()
+            .map(|output| output.text())
+            .as_deref(),
         Some(expected_output.as_str())
     );
     assert_eq!(*exit_code, Some(0));
@@ -339,14 +342,17 @@ async fn check_thread_shell_command_in_active_turn(timeout_ms: Option<i64>) -> R
     if timeout_ms.is_some() {
         assert_eq!(status, &CommandExecutionStatus::Failed);
         assert_eq!(*exit_code, Some(-1));
-        let output = aggregated_output.as_deref().expect("timeout output");
+        let output = aggregated_output.as_ref().expect("timeout output").text();
         assert!(output.contains("Timeout"));
         assert!(output.contains(expected_output.trim()));
     } else {
         assert_eq!(status, &CommandExecutionStatus::Completed);
         assert_eq!(*exit_code, Some(0));
         assert_eq!(
-            aggregated_output.as_deref().map(String::as_str),
+            aggregated_output
+                .as_ref()
+                .map(|output| output.text())
+                .as_deref(),
             Some(expected_output.as_str())
         );
     }
@@ -459,7 +465,7 @@ async fn thread_shell_command_honors_optional_timeout() -> Result<()> {
         else {
             unreachable!("helper returns command execution item");
         };
-        let output = aggregated_output.expect("shell output");
+        let output = aggregated_output.expect("shell output").into_string();
         if expires {
             assert_eq!(status, CommandExecutionStatus::Failed);
             assert_eq!(exit_code, Some(-1));

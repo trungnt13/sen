@@ -8,13 +8,13 @@
 //! compact display, while the expanded transcript retains its position between commands.
 
 use std::borrow::Cow;
-use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
 use super::command_output_line;
 use super::live_output::LiveCommandOutput;
 use crate::history_cell::ActivityGroup;
+use codex_app_server_protocol::CommandExecutionOutput;
 use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
 use codex_app_server_protocol::CommandExecutionStatus;
 use codex_protocol::parse_command::ParsedCommand;
@@ -25,7 +25,7 @@ pub(crate) struct CommandOutput {
     pub(crate) exit_code: i32,
     has_reported_exit_code: bool,
     /// The finalized, interleaved stderr and stdout that replaces any streamed preview.
-    aggregated_output: Option<Arc<String>>,
+    aggregated_output: Option<CommandExecutionOutput>,
     /// Keep the streaming buffers out of every completed call in long transcripts.
     live_output: Option<Box<LiveCommandOutput>>,
 }
@@ -35,7 +35,7 @@ impl CommandOutput {
         status: CommandExecutionStatus,
         exit_code: Option<i32>,
         source: ExecCommandSource,
-        output: Option<Arc<String>>,
+        output: Option<CommandExecutionOutput>,
     ) -> Self {
         let reported_exit_code = exit_code;
         let exit_code = if status == CommandExecutionStatus::Completed {
@@ -60,13 +60,21 @@ impl CommandOutput {
         Self {
             exit_code,
             has_reported_exit_code: true,
-            aggregated_output: Some(Arc::new(aggregated_output)),
+            aggregated_output: Some(aggregated_output.into()),
             live_output: None,
         }
     }
 
-    fn completed_text(&self) -> &str {
-        self.aggregated_output.as_deref().map_or("", String::as_str)
+    /// Read output for one render, without retaining its decoded text.
+    pub(super) fn text(&self) -> OutputText<'_> {
+        match &self.live_output {
+            Some(output) => OutputText::Live(output),
+            None => OutputText::Completed(
+                self.aggregated_output
+                    .as_ref()
+                    .map_or(Cow::Borrowed(""), CommandExecutionOutput::text),
+            ),
+        }
     }
 
     pub(crate) fn reported_nonzero_exit(&self) -> Option<i32> {
@@ -79,25 +87,35 @@ impl CommandOutput {
         match self.live_output.as_ref() {
             Some(output) => (output.total_lines(), output.retained_lines()),
             None => {
-                let total = self.completed_text().lines().count();
+                let total = self
+                    .aggregated_output
+                    .as_ref()
+                    .map_or(0, CommandExecutionOutput::line_count);
                 (total, total)
             }
         }
     }
+}
 
+pub(super) enum OutputText<'a> {
+    Live(&'a LiveCommandOutput),
+    Completed(Cow<'a, str>),
+}
+
+impl OutputText<'_> {
     /// Returns retained preview lines with reverse traversal for efficient tail rendering.
     pub(super) fn lines(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
-        match self.live_output.as_ref() {
-            Some(output) => Either::Left(output.lines()),
-            None => Either::Right(self.completed_text().lines().map(command_output_line)),
+        match self {
+            Self::Live(output) => Either::Left(output.lines()),
+            Self::Completed(text) => Either::Right(text.lines().map(command_output_line)),
         }
     }
 
     /// Returns lines for the expanded transcript, including any storage-level omission marker.
     pub(super) fn transcript_lines(&self) -> impl Iterator<Item = Cow<'_, str>> {
-        match self.live_output.as_ref() {
-            Some(output) => Either::Left(output.transcript_lines()),
-            None => Either::Right(self.completed_text().lines().map(command_output_line)),
+        match self {
+            Self::Live(output) => Either::Left(output.transcript_lines()),
+            Self::Completed(text) => Either::Right(text.lines().map(command_output_line)),
         }
     }
 }

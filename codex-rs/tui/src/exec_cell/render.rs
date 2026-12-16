@@ -146,8 +146,9 @@ pub(crate) fn output_lines(
     let (total, retained) = output.line_counts();
     let mut out: Vec<Line<'static>> = Vec::new();
 
+    let text = output.text();
     let head_end = total.min(line_limit).min(retained);
-    for (i, raw) in output.lines().take(head_end).enumerate() {
+    for (i, raw) in text.lines().take(head_end).enumerate() {
         let mut line = dimmed_output_line(raw.as_ref());
         let prefix = if !include_prefix {
             ""
@@ -170,7 +171,7 @@ pub(crate) fn output_lines(
         out.push(ExecCell::output_ellipsis_line(omitted));
     }
 
-    let tail = output.lines().rev().take(tail_len).collect_vec();
+    let tail = text.lines().rev().take(tail_len).collect_vec();
     for raw in tail.into_iter().rev() {
         let mut line = dimmed_output_line(raw.as_ref());
         if include_prefix {
@@ -196,7 +197,10 @@ fn dimmed_output_line(raw: &str) -> Line<'static> {
 fn output_preview_lines(output: &CommandOutput, width: usize) -> Vec<HyperlinkLine> {
     let (total, _) = output.line_counts();
     tool_output_hyperlink_preview(
-        output.lines().map(|raw| dimmed_output_line(raw.as_ref())),
+        output
+            .text()
+            .lines()
+            .map(|raw| dimmed_output_line(raw.as_ref())),
         width,
         total,
     )

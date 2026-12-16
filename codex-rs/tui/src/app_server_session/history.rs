@@ -11,6 +11,7 @@ use crate::terminal_capabilities::resize_reflow_max_rows;
 use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::thread_items_to_transcript_cells;
 use codex_app_server_protocol::ClientRequest;
+use codex_app_server_protocol::CommandExecutionStatus;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
@@ -231,7 +232,9 @@ impl AppServerSession {
             cursor = page.next_cursor;
             for entry in page.data {
                 if let Some(index) = loaded.get(&(entry.turn_id.as_str(), entry.item.id())) {
-                    surviving[*index].push(ThreadItem::try_from(entry)?);
+                    let mut item = ThreadItem::try_from(entry)?;
+                    compress_command_output(&mut item.payload);
+                    surviving[*index].push(item);
                 }
             }
         }
@@ -508,7 +511,8 @@ impl AppServerSession {
             };
             if !turn.items.iter().any(|item| item.id() == entry.item.id()) {
                 let turn_id = entry.turn_id.clone();
-                let item = ThreadItem::try_from(entry)?;
+                let mut item = ThreadItem::try_from(entry)?;
+                compress_command_output(&mut item.payload);
                 items.push((turn_id, item.payload.clone()));
                 turn.items.insert(/*index*/ 0, item);
                 turn.items_view = TurnItemsView::Summary;
@@ -538,6 +542,8 @@ impl AppServerSession {
                 let latest = Box::pin(self.thread_read(thread_id, /*include_turns*/ true)).await?;
                 thread.status = latest.status;
                 thread.turns = latest.turns;
+            } else {
+                compress_turn_outputs(&mut thread.turns);
             }
             self.history_pagination.entry(thread_id).or_default();
             return Ok(());
@@ -685,6 +691,29 @@ impl AppServerSession {
             self.history_pagination.insert(thread_id, state);
         }
         Ok(())
+    }
+}
+
+pub(super) fn compress_turn_outputs(turns: &mut [Turn]) {
+    for turn in turns {
+        for item in &mut turn.items {
+            compress_command_output(&mut item.payload);
+        }
+    }
+}
+
+/// Compress before sharing the item with replay or rendering; streamed output stays plain.
+pub(super) fn compress_command_output(item: &mut ThreadItemPayload) {
+    if let ThreadItemPayload::CommandExecution {
+        aggregated_output: Some(output),
+        status:
+            CommandExecutionStatus::Completed
+            | CommandExecutionStatus::Failed
+            | CommandExecutionStatus::Declined,
+        ..
+    } = item
+    {
+        output.compress();
     }
 }
 

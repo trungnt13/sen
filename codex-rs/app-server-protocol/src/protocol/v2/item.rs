@@ -1,4 +1,5 @@
 use super::AdditionalPermissionProfile;
+use super::CommandExecutionOutput;
 use super::ExecPolicyAmendment;
 use super::McpToolCallError;
 use super::McpToolCallResult;
@@ -421,8 +422,9 @@ pub enum ThreadItemPayload {
         /// be composed of many commands piped together.
         command_actions: Vec<CommandAction>,
         /// The command's output, aggregated from stdout and stderr.
-        // Replay, parked views and completed cells can share the same immutable output.
-        aggregated_output: Option<std::sync::Arc<String>>,
+        #[schemars(with = "Option<String>")]
+        #[ts(as = "Option<String>")]
+        aggregated_output: Option<CommandExecutionOutput>,
         /// The command's exit code.
         exit_code: Option<i32>,
         /// The duration of the command execution in milliseconds.
@@ -1079,7 +1081,7 @@ impl From<CoreTurnItem> for ThreadItemPayload {
                     aggregated_output: command
                         .aggregated_output
                         .filter(|output| !output.is_empty())
-                        .map(std::sync::Arc::new),
+                        .map(CommandExecutionOutput::from),
                     exit_code: command.exit_code,
                     duration_ms: command
                         .duration
