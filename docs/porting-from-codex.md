@@ -253,7 +253,9 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 
 ### WebSocket startup and warmup
 
-For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools, keep the startup reasoning-effort baseline, and send the first prompt directly. Instructions and tool declarations arrive with that turn.
+For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools. Once startup commits to skipping the empty request, prepare the first turn while its socket connects. Wait for the same worker before compaction or sampling. Keep the startup reasoning-effort baseline after successful preconnect. Instructions and tool declarations arrive with the first prompt. Each child starts its own handshake with its assigned identity and route; never borrow a parent socket.
+
+On a cold app-server start with the default ChatGPT route, allow one concurrent discovery of built-in Apps declarations with cached credentials. Stop on auth changes, shutdown or after five seconds. Use only matching account, home and client scope. Never write these speculative declarations to disk or use them as execution authority. Required tools and calls still use the thread's own client.
 
 For other automatic WebSocket warmups, including resumes and forks, let an admitted regular turn skip a speculative request before the worker commits to sending it. Reuse the connection and let the first generation establish the request effort if not already pinned. If the worker wins, finish the warmup and reuse its continuation when compatible. Keep explicit warmups, history uploads, runtime authentication, subagent tier selection and HTTP fallback intact. Do not disconnect a pending warmup on cancellation during turn-start callbacks.
 

@@ -544,6 +544,7 @@ impl MessageProcessor {
             config_manager.clone(),
             app_list_shutdown_token,
         );
+        apps_processor.preload_apps(Arc::clone(&config));
         let catalog_processor = CatalogRequestProcessor::new(
             outgoing.clone(),
             Arc::clone(&skills_watcher),

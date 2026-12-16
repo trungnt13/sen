@@ -9,10 +9,10 @@ use codex_protocol::protocol::SubAgentSource;
 use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
-use crate::client::ModelClientSession;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
+use crate::session::startup_prewarm::FirstTurnClient;
 use crate::session::startup_prewarm::SessionStartupPrewarmResolution;
 use crate::session::turn::McpStartupRequirements;
 use crate::session::turn::record_input_entries;
@@ -121,7 +121,7 @@ impl SessionTask for RegularTask {
             }
             SessionStartupPrewarmResolution::Unavailable { .. } => None,
             SessionStartupPrewarmResolution::Ready(prewarmed_client_session) => {
-                Some(*prewarmed_client_session)
+                Some(prewarmed_client_session)
             }
         };
         if let Some(resolution) = ctx.extension_data.get::<SavedProgramResolution>()
@@ -157,7 +157,7 @@ impl RegularTask {
         ctx: Arc<TurnContext>,
         mut next_input: Vec<TurnInput>,
         mut mcp_startup_requirements: McpStartupRequirements,
-        mut prewarmed_client_session: Option<ModelClientSession>,
+        mut prewarmed_client_session: Option<FirstTurnClient>,
         cancellation_token: CancellationToken,
     ) -> BoxFuture<'static, SessionTaskResult> {
         Box::pin(async move {

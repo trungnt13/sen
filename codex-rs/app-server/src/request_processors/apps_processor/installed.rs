@@ -54,21 +54,20 @@ impl AppsRequestProcessor {
                     let config = thread.config().await;
                     (config.as_ref().clone(), Some(thread))
                 }
-                None => (
-                    self.load_latest_config(/*fallback_cwd*/ None).await?,
-                    None,
-                ),
+                None => (self.load_latest_config(/*fallback_cwd*/ None).await?, None),
             };
-            let mcp_manager = thread.as_ref().map(|thread| thread.mcp_manager())
+            let mcp_manager = thread
+                .as_ref()
+                .map(|thread| thread.mcp_manager())
                 .unwrap_or_else(|| self.thread_manager.mcp_manager());
             let auth_manager = mcp_manager.auth_manager();
             let auth = auth_manager.auth().await;
             let runtime_enabled = !thread
                 .as_ref()
                 .is_some_and(|thread| thread.subagent_mcp_disabled())
-                && config
-                    .features
-                    .apps_enabled_for_auth(auth.as_ref().is_some_and(CodexAuth::uses_codex_backend));
+                && config.features.apps_enabled_for_auth(
+                    auth.as_ref().is_some_and(CodexAuth::uses_codex_backend),
+                );
 
             let cache_key = connector_runtime_context_key(auth.as_ref());
             let previous_snapshot = mcp_manager
@@ -84,80 +83,16 @@ impl AppsRequestProcessor {
                         snapshot_age = Some(Duration::ZERO);
                         return Ok(snapshot.tools);
                     }
-                    let mcp_config = mcp_manager.runtime_config(McpServerContributionContext::global(&config)).await;
-                    let mut mcp_servers = effective_mcp_servers(&mcp_config, auth.as_ref());
-                    let codex_apps_server = codex_mcp::McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME);
-                    mcp_servers.retain(|key, _| key == &codex_apps_server);
-                    let mcp_config = Arc::new(mcp_config.for_threadless_operations(&mcp_servers));
-                    anyhow::ensure!(
-                        !mcp_servers.is_empty(),
-                        "host-owned MCP server '{CODEX_APPS_MCP_SERVER_NAME}' is not enabled"
-                    );
-                    let startup_timeout = mcp_servers
-                        .get(&codex_apps_server)
-                        .and_then(|server| server.config().startup_timeout_sec)
-                        .unwrap_or(CONNECTOR_RUNTIME_REFRESH_TIMEOUT);
-                    let runtime_context = McpRuntimeContext::new(
-                        self.thread_manager.environment_manager(),
-                        config.cwd.to_path_buf(),
-                    );
-                    let cancellation_token = CancellationToken::new();
-                    let codex_apps_auth_manager =
-                        host_owned_codex_apps_enabled(&mcp_config, auth.as_ref())
-                            .then(|| Arc::clone(&auth_manager));
-                    self.thread_manager.runtime_auth_for_mcp_manager(&config, &mcp_manager)?;
-                    let runtime = McpRuntime::new(McpRuntimeInput {
-                        network_policy_metadata: None,
-                        runtime_auth: mcp_manager.runtime_auth_for_config(&config),
-                        // A background reconnect could publish a new snapshot after this
-                        // request has already observed a failed refresh.
-                        startup_policy: McpStartupPolicy::EagerWithoutAppsReconnect,
-                        config: Arc::clone(&mcp_config),
-                        plugins_available: false,
-                        ready_selected_capability_roots: Vec::new(),
-                        mcp_servers,
-                        submit_id: APPS_INSTALLED_SUBMIT_ID.to_string(),
-                        tx_event: None,
-                        startup_cancellation_token: cancellation_token.clone(),
-                        runtime_context,
-                        codex_apps_tools_cache: mcp_manager.codex_apps_tools_cache(),
-                        tool_catalog_cache: mcp_manager.tool_catalog_cache(),
-                        codex_apps_tools_cache_key: cache_key.clone(),
-                        client_mcp_extensions: ClientMcpExtensions::default(),
-                        auth: auth.clone(),
-                        auth_manager: codex_apps_auth_manager,
-                        elicitation_reviewer: None,
-                        elicitation_lifecycle: None,
-                    })
-                    .await;
-
-                    let result = if runtime
-                        .latest_wait_for_server_ready(
-                            CODEX_APPS_MCP_SERVER_NAME,
-                            startup_timeout,
-                        )
-                        .await
-                    {
-                        mcp_manager
-                            .codex_apps_tools_cache()
-                            .load_snapshot(config.codex_home.to_path_buf(), cache_key.clone())
-                            .await
-                            .ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "hosted connector refresh completed without publishing a snapshot"
-                                )
-                            })
-                    } else {
-                        Err(anyhow::anyhow!(
-                            "failed to refresh tools for MCP server '{CODEX_APPS_MCP_SERVER_NAME}'"
-                        ))
-                    };
-                    cancellation_token.cancel();
-                    runtime.shutdown().await;
-                    result.map(|snapshot| {
-                        snapshot_age = Some(snapshot.age());
-                        snapshot.tools().to_vec()
-                    })
+                    let snapshot = discover_apps(
+                        &self.thread_manager,
+                        &config,
+                        &mcp_manager,
+                        auth,
+                        Discovery::Refresh,
+                    )
+                    .await?;
+                    snapshot_age = Some(snapshot.age());
+                    anyhow::Ok(snapshot.tools().to_vec())
                 }
                 .await;
 
@@ -224,6 +159,177 @@ impl AppsRequestProcessor {
         }
         result
     }
+}
+
+enum Discovery {
+    Refresh,
+    Preload,
+}
+
+impl AppsRequestProcessor {
+    pub(crate) fn preload_apps(&self, config: Arc<Config>) {
+        if config.model_provider_id != codex_model_provider_info::OPENAI_PROVIDER_ID
+            || !codex_model_provider::provider_uses_first_party_auth_path(&config.model_provider)
+            || config
+                .model_provider
+                .base_url
+                .as_deref()
+                .is_some_and(|url| {
+                    url.trim_end_matches('/') != codex_model_provider::CHATGPT_CODEX_BASE_URL
+                })
+            || config
+                .model
+                .as_deref()
+                .is_some_and(codex_protocol::openai_models::is_native_runtime_model)
+            || config.chatgpt_base_url.trim_end_matches('/')
+                != codex_model_provider::DEFAULT_CHATGPT_BASE_URL.trim_end_matches('/')
+            || config.use_search_mcp == Some(true)
+            || config.features.enabled(Feature::RuntimeAgentInstances)
+        {
+            return;
+        }
+        let manager = Arc::clone(&self.thread_manager);
+        let shutdown = self.shutdown_token.clone();
+        tokio::spawn(async move {
+            let mcp = manager.mcp_manager();
+            let auth_manager = mcp.auth_manager();
+            let mut auth_changes = auth_manager.auth_change_state_receiver();
+            let preload = async {
+                let Some(auth) = auth_manager.auth_cached() else {
+                    return;
+                };
+                if auth_manager.needs_proactive_refresh()
+                    || !matches!(auth_manager.is_chatgpt_refresh_unsettled(&auth), Ok(false))
+                    || auth_manager.refresh_failure_for_auth(&auth).is_some()
+                    || !auth.is_chatgpt_auth()
+                    || auth.get_account_id().is_none()
+                    || !config
+                        .features
+                        .apps_enabled_for_auth(auth.uses_codex_backend())
+                {
+                    return;
+                }
+                let identity = codex_connectors::ConnectorRuntimeIdentity {
+                    codex_home: config.codex_home.to_path_buf(),
+                    key: connector_runtime_context_key(Some(&auth)),
+                };
+                let Some(sender) = mcp
+                    .codex_apps_tools_cache()
+                    .begin_startup_preload(identity)
+                    .await
+                else {
+                    return;
+                };
+                if let Ok(snapshot) =
+                    discover_apps(&manager, &config, &mcp, Some(auth), Discovery::Preload).await
+                {
+                    // The account entry holds only a weak reference. Drop these hints
+                    // on shutdown, auth change or the original monotonic deadline.
+                    if sender.send(Arc::downgrade(&snapshot)).is_ok() {
+                        sender.closed().await;
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => {},
+                _ = auth_changes.changed() => {},
+                _ = tokio::time::timeout(Duration::from_secs(5), preload) => {},
+            }
+        });
+    }
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn discover_apps(
+    thread_manager: &ThreadManager,
+    config: &Config,
+    mcp_manager: &McpManager,
+    auth: Option<CodexAuth>,
+    mode: Discovery,
+) -> anyhow::Result<Arc<codex_connectors::ConnectorRuntimeSnapshot<ToolInfo>>> {
+    let auth_manager = mcp_manager.auth_manager();
+    let cache_key = connector_runtime_context_key(auth.as_ref());
+    let mcp_config = mcp_manager
+        .runtime_config(McpServerContributionContext::global(config))
+        .await;
+    let cache = match mode {
+        Discovery::Refresh => mcp_manager.codex_apps_tools_cache(),
+        Discovery::Preload => {
+            anyhow::ensure!(
+                mcp_config.can_preload_apps(),
+                "Apps not eligible for preload"
+            );
+            codex_mcp::CodexAppsToolsCache::new_without_cache()
+        }
+    };
+    let mut mcp_servers = effective_mcp_servers(&mcp_config, auth.as_ref());
+    let codex_apps_server = codex_mcp::McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME);
+    mcp_servers.retain(|key, _| key == &codex_apps_server);
+    let mcp_config = Arc::new(mcp_config.for_threadless_operations(&mcp_servers));
+    anyhow::ensure!(
+        !mcp_servers.is_empty(),
+        "host-owned MCP server '{CODEX_APPS_MCP_SERVER_NAME}' is not enabled"
+    );
+    let startup_timeout = mcp_servers
+        .get(&codex_apps_server)
+        .and_then(|server| server.config().startup_timeout_sec)
+        .unwrap_or(CONNECTOR_RUNTIME_REFRESH_TIMEOUT);
+    let runtime_context = McpRuntimeContext::new(
+        thread_manager.environment_manager(),
+        config.cwd.to_path_buf(),
+    );
+    let cancellation_token = CancellationToken::new();
+    let _cancel_on_drop = cancellation_token.clone().drop_guard();
+    // Background discovery may use cached credentials but never start an
+    // interactive refresh or race rotating credentials against its deadline.
+    let codex_apps_auth_manager = (matches!(mode, Discovery::Refresh)
+        && host_owned_codex_apps_enabled(&mcp_config, auth.as_ref()))
+    .then_some(auth_manager);
+    thread_manager.runtime_auth_for_mcp_manager(config, mcp_manager)?;
+    let runtime = McpRuntime::new(McpRuntimeInput {
+        network_policy_metadata: None,
+        runtime_auth: mcp_manager.runtime_auth_for_config(config),
+        // A background reconnect could publish a new snapshot after this
+        // request has already observed a failed refresh.
+        startup_policy: McpStartupPolicy::EagerWithoutAppsReconnect,
+        config: Arc::clone(&mcp_config),
+        plugins_available: false,
+        ready_selected_capability_roots: Vec::new(),
+        mcp_servers,
+        submit_id: APPS_INSTALLED_SUBMIT_ID.to_string(),
+        tx_event: None,
+        startup_cancellation_token: cancellation_token.clone(),
+        runtime_context,
+        codex_apps_tools_cache: cache.clone(),
+        tool_catalog_cache: mcp_manager.tool_catalog_cache(),
+        codex_apps_tools_cache_key: cache_key.clone(),
+        client_mcp_extensions: ClientMcpExtensions::default(),
+        auth,
+        auth_manager: codex_apps_auth_manager,
+        elicitation_reviewer: None,
+        elicitation_lifecycle: None,
+    })
+    .await;
+
+    let result = if runtime
+        .latest_wait_for_server_ready(CODEX_APPS_MCP_SERVER_NAME, startup_timeout)
+        .await
+    {
+        cache
+            .load_snapshot(config.codex_home.to_path_buf(), cache_key)
+            .await
+            .ok_or_else(|| {
+                anyhow::anyhow!("hosted connector refresh completed without publishing a snapshot")
+            })
+    } else {
+        Err(anyhow::anyhow!(
+            "failed to refresh tools for MCP server '{CODEX_APPS_MCP_SERVER_NAME}'"
+        ))
+    };
+    cancellation_token.cancel();
+    runtime.shutdown().await;
+    result
 }
 
 fn connector_runtime_tool(tool: &ToolInfo) -> ConnectorRuntimeTool<'_> {

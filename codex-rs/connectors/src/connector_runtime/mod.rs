@@ -10,6 +10,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -231,6 +232,22 @@ impl<T: ConnectorRuntimePayload + 'static> ConnectorRuntimeManager<T> {
         .await
     }
 
+    /// Reserve one process-local discovery result for a cold account. The producer
+    /// uses a separate in-memory manager: it must not publish to account storage
+    /// or to clients subscribed to an executable catalog.
+    pub async fn begin_startup_preload(
+        &self,
+        identity: ConnectorRuntimeIdentity,
+    ) -> Option<watch::Sender<Weak<ConnectorRuntimeSnapshot<T>>>> {
+        let context = self.context(identity, /*mcp*/ None)?;
+        if context.load_snapshot().await.is_some() {
+            return None;
+        }
+        let (sender, receiver) = watch::channel(Weak::new());
+        context.entry.preload.set(receiver).ok()?;
+        Some(sender)
+    }
+
     /// Bind a server to its catalog, or look up the shared account catalog if no
     /// server is specified. A private entry requires the server's MCP config.
     pub fn context(
@@ -405,6 +422,33 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
             Arc::make_mut(&mut snapshot).tool_list_meta = None;
         }
         Some(snapshot)
+    }
+
+    /// Race only against a pending Apps client. The producer owns the lifetime
+    /// of these declarations. No list metadata or executable bindings transfer.
+    pub async fn preloaded_tools(&self) -> Option<Vec<T>> {
+        let catalog = self.live_catalog.as_ref()?;
+        if self.discovery_model.is_some() {
+            return None;
+        }
+        let mut preload = self.entry.preload.get()?.clone();
+        preload.changed().await.ok()?;
+        let snapshot = preload.borrow().upgrade()?;
+        if snapshot.model_scoped
+            || !snapshot
+                .discovery_scope
+                .starts_with(&catalog.discovery_scope())
+        {
+            return None;
+        }
+        if self.entry.live_snapshot().is_some() {
+            return self
+                .load_snapshot()
+                .await
+                .map(|current| current.tools().to_vec());
+        }
+        tracing::debug!("using matching startup Apps declarations");
+        Some(snapshot.tools().to_vec())
     }
 
     /// Inspect the live listing for this client's discovery scope while reading
@@ -595,6 +639,7 @@ struct ConnectorRuntimeEntry<T: ConnectorRuntimePayload> {
     mcp: Option<Arc<AppsMcpConfig>>,
     persistence: Arc<dyn AppsCatalogPersistence<T>>,
     snapshot: watch::Sender<SnapshotState<T>>,
+    preload: OnceLock<watch::Receiver<Weak<ConnectorRuntimeSnapshot<T>>>>,
     next_fetch_generation: AtomicU64,
     last_accepted_generation: Mutex<u64>,
     live_catalogs: Mutex<HashMap<Vec<String>, Weak<CatalogProvider<T>>>>,
@@ -628,6 +673,7 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeEntry<T> {
             mcp,
             persistence,
             snapshot: watch::channel(snapshot).0,
+            preload: OnceLock::new(),
             next_fetch_generation: AtomicU64::new(0),
             last_accepted_generation: Mutex::new(0),
             live_catalogs: Mutex::new(HashMap::new()),

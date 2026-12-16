@@ -303,6 +303,26 @@ impl McpConfig {
         })
     }
 
+    /// Background discovery is limited to the built-in Apps registration, never
+    /// a user server, credential override or extension-supplied request hook.
+    pub fn can_preload_apps(&self) -> bool {
+        let key = McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME);
+        let Some(server) = self.mcp_server_catalog.server(&key) else {
+            return false;
+        };
+        let config = server.config();
+        server
+            .source()
+            .is_host_owned_apps(CODEX_APPS_MCP_SERVER_NAME, config)
+            && server.request_hook().is_none()
+            && server.request_auth_provider().is_none()
+            && config.enabled
+            && config.auth == McpServerAuth::ChatGpt
+            && matches!(&config.transport, McpServerTransportConfig::StreamableHttp {
+                url, bearer_token_env_var: None, env_http_headers: None, http_headers_helper: None, ..
+            } if url == "https://chatgpt.com/backend-api/ps/mcp")
+    }
+
     /// Standalone discovery and resource reads must not inherit thread execution authority.
     pub fn for_threadless_operations(
         &self,
