@@ -33,13 +33,14 @@ def agents(args, parser):
             AgentConfig(name=name, override_timeout_sec=args.timeout)
             for name in ("nop", "oracle")
         ]
-    if not (args.env or any(args.configs) or os.getenv("SEN_EVAL_AUTH")):
+    if not (args.env or args.configs or os.getenv("SEN_EVAL_AUTH")):
         parser.error(
             "provide --env NAME, --configs or SEN_EVAL_AUTH; no ambient SEN login"
         )
     if args.baseline and not args.candidate:
         parser.error("--baseline needs --candidate")
-    if sum([bool(args.baseline), len(args.models) > 1, len(args.configs) > 1]) > 1:
+    configs = args.configs or [ROOT / "fixed-high.toml"]
+    if sum([bool(args.baseline), len(args.models) > 1, len(configs) > 1]) > 1:
         parser.error("vary one axis at a time: binary, model or config")
     binaries = [args.candidate or shutil.which("codex")]
     if args.baseline:
@@ -54,13 +55,12 @@ def agents(args, parser):
         cli = Path(binary).resolve(strict=True)
         helper = cli.with_name(cli.name + "-code-mode-host")
         hashes = [digest(cli), digest(helper)]
-        for config in args.configs:
-            if config:
-                cfg = tomllib.loads(config.read_text())
-                if system1_enabled(cfg) and not cfg.get("diagnostic_log_capture"):
-                    parser.error(
-                        "System1 requires diagnostic_log_capture = true for evaluation"
-                    )
+        for config in configs:
+            cfg = tomllib.loads(config.read_text())
+            if system1_enabled(cfg) and not cfg.get("diagnostic_log_capture"):
+                parser.error(
+                    "System1 requires diagnostic_log_capture = true for evaluation"
+                )
             for model in args.models:
                 result.append(
                     AgentConfig(
@@ -71,8 +71,8 @@ def agents(args, parser):
                         kwargs={
                             "binary": str(cli),
                             "hashes": hashes,
-                            "config": str(config.resolve()) if config else None,
-                            "config_hash": digest(config) if config else None,
+                            "config": str(config.resolve()),
+                            "config_hash": digest(config),
                             "env_names": args.env,
                             "rates": args.rates or SUITE["rates"].get(model),
                         },
@@ -86,7 +86,7 @@ async def main():
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--models", nargs="+", default=["gpt-6.1-terra"])
-    parser.add_argument("--configs", nargs="+", type=Path, default=[None])
+    parser.add_argument("--configs", nargs="+", type=Path)
     parser.add_argument(
         "--env",
         action="append",
@@ -97,7 +97,7 @@ async def main():
     parser.add_argument(
         "--rates", nargs=4, type=float, metavar=("INPUT", "CACHED", "WRITE", "OUTPUT")
     )
-    parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument(
         "--repeats", type=int, default=1, help="Paired attempts per task"

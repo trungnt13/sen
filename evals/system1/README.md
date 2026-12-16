@@ -19,8 +19,10 @@ uv run --locked run.py --configs /path/off.toml /path/on.toml \
 
 - Supply a Linux CLI with its matching `codex-code-mode-host` beside it. Use
   immutable builds. The runner records both hashes and the config hash.
-- Default: `gpt-6.1-terra`. Use `--models NAME [NAME ...]` for other SEN models.
-  Use a dedicated `--configs FILE` for providers or System1. The runner passes
+- Default: `gpt-6.1-terra` at fixed High, standard tier, System1 off
+  ([fixed-high.toml](fixed-high.toml)). Use `--models NAME [NAME ...]` for
+  other SEN models. An explicit `--configs FILE [FILE ...]` replaces the
+  default config; it does not inherit from it. The runner passes
   model names through to SEN. Provider endpoints must be reachable inside Docker;
   external runtimes also need their executables in the image.
 - **Only run trusted tasks with scoped credentials.** SEN runs unsandboxed inside
@@ -43,36 +45,35 @@ the starter environment and prompt, not the reference solution or grader.
 | [Accelerator](tasks/accelerator-codesign/instruction.md) | Find the exact minimum cycle count for a batch sharing one chip and five tile slots. |
 | [IR optimizer](tasks/tiny-ir-optimizer/instruction.md) | Reduce instruction count and compile representable fixed-width functions with one register product per output. |
 | [Ledger](tasks/fragmented-ledger/instruction.md) | Resolve historical ownership and voids under skew within a SQLite instruction budget. |
-| [Job pool](tasks/concurrent-job-scheduler/instruction.md) | Detect dependency cycles across independent jobs, cancellation and eager starts. |
-| [Transactions](tasks/transactional-config/instruction.md) | Preserve nested rollback, inheritance and ordered notifications. |
+| [Job pool](tasks/concurrent-job-scheduler/instruction.md) | Find a minimum deadlock witness when a job can wait for any of several alternatives. |
+| [Transactions](tasks/transactional-config/instruction.md) | Page through 64 concurrent snapshots and detect range conflicts within 8 MiB of extra memory. |
 
 Omit `--tasks` for all ten. Select `public` for Terminal-Bench, `private` for the
 five SEN tasks, individual names or `quick` (session windows, IR, transactions).
 Here `private` means custom, not confidential. No separate task download is
-needed for the SEN tasks. Defaults: `--jobs 1 --repeats 1 --timeout 300`.
+needed for the SEN tasks. Defaults: `--jobs 1 --repeats 1 --timeout 180`.
 The timeout covers agent execution. Setup, measurement (separate 60 s limit)
 and verification are outside it. Use one job for timing. Parallel jobs can
 compete for resources and provider limits. One attempt is a regression screen.
 
 ## Calibrate difficulty
 
-For a fixed High baseline, set `model_reasoning_effort = "high"` at top
-level and `enabled = false` under `[system1]`. Run all five tasks with equal
-attempt counts. Keep the binary, task checksums, provider and budget fixed
-within each comparison. Record the deadline and concurrency with the score.
+Use the five custom tasks with equal attempt counts. Keep the binary,
+task checksums, provider and budget fixed within each comparison. Record the
+deadline and concurrency with the score.
 
 ```sh
-uv run --locked run.py --candidate /path/codex --models gpt-6.1-terra \
-  --configs fixed-high.toml --env CODEX_API_KEY --tasks private \
-  --repeats 2 --jobs 5 --timeout 180
+uv run --locked run.py --candidate /path/codex --env CODEX_API_KEY \
+  --tasks private --repeats 4 --jobs 5
 ```
 
-The example measures completion within three minutes. The runner default
-is five minutes. A valid artifact saved before an agent timeout still fails
-the on-time metric. Keep verifier results and timeouts separate when judging
-difficulty: a shorter deadline can penalize speed without testing correctness.
+Target **30–40% on-time passes** across the five tasks at the default
+180 seconds (6–8 of the 20 attempts above). This is a calibration target,
+not a pass threshold for a candidate. A correct artifact from a timed-out
+attempt does not count as an on-time pass. Report those grades separately
+to distinguish speed from correctness. Use `--timeout 300` for a separate
+longer run.
 
-Aim for 50–60% full passes to leave room for improvement and regression.
 Report every attempt, including timeouts. Do not mix task revisions, retry
 only failures, or score infrastructure errors as evidence of difficulty.
 A small calibration run is not an estimate of general capability.
