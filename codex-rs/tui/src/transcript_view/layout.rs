@@ -161,6 +161,7 @@ struct RenderState {
     foreground: Option<(u8, u8, u8)>,
     background: Option<(u8, u8, u8)>,
     color_level: crate::terminal_palette::StdoutColorLevel,
+    reply_color_level: crate::terminal_palette::StdoutColorLevel,
     cell_size: Option<(u32, u32)>,
 }
 
@@ -464,6 +465,7 @@ impl LayoutCache {
             foreground: crate::terminal_palette::default_fg(),
             background: crate::terminal_palette::default_bg(),
             color_level: crate::terminal_palette::stdout_color_level(),
+            reply_color_level: crate::terminal_palette::effective_stdout_color_level(),
             cell_size,
         };
         let changed = self.render_state.as_ref() != Some(&state);

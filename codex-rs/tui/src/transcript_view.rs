@@ -19,6 +19,7 @@ mod image_requests;
 mod input;
 mod layout;
 mod mutations;
+mod painted_rows;
 mod prompt_header;
 mod search;
 mod select_mode;
@@ -49,6 +50,7 @@ use ratatui::widgets::Clear;
 use ratatui::widgets::Widget;
 
 use layout::LayoutCache;
+use painted_rows::PaintedRows;
 use search::Search;
 use select_mode::SelectMode;
 use selection::Selection;
@@ -101,6 +103,7 @@ struct VisibleRow {
 
 enum RenderContent {
     Transcript,
+    ParkedTranscript,
     Document,
 }
 
@@ -125,6 +128,7 @@ pub(crate) struct TranscriptView {
     composer_tip: Option<(Rect, HyperlinkLine)>,
     turn_tip_key: Option<EntryKey>,
     cache: LayoutCache,
+    painted_rows: Option<PaintedRows>,
     live: Option<Arc<TextLayout>>,
     live_separated: Option<Arc<TextLayout>>,
     live_key: Option<(u16, ActiveCellTranscriptKey)>,
@@ -178,6 +182,7 @@ impl Default for TranscriptView {
             composer_tip: None,
             turn_tip_key: None,
             cache: LayoutCache::default(),
+            painted_rows: None,
             live: None,
             live_separated: None,
             live_key: None,
@@ -274,6 +279,7 @@ impl TranscriptView {
         self.composer_tip = None;
         self.prompt_header_target = None;
         if self.cache.begin_frame(area.height, self.cell_size) {
+            self.painted_rows = None;
             self.collapsed_tools.invalidate_layouts();
         }
         self.sync_history_tail(cells);
@@ -292,7 +298,6 @@ impl TranscriptView {
         let snapshot = self.snapshot_cells();
         let cells = snapshot.as_deref().unwrap_or(current_cells);
         let suppressed_prompt_header = self.suppressed_prompt_header.take();
-        Clear.render(area, buf);
         let previous_height = self.area.height;
         let resized = self.last_rendered_width != area.width || self.area.bottom() != area.bottom();
         self.last_rendered_width = area.width;
@@ -309,6 +314,7 @@ impl TranscriptView {
         }
         self.visible.clear();
         if area.is_empty() {
+            self.painted_rows = None;
             self.tail_visible = false;
             return;
         }
@@ -374,6 +380,7 @@ impl TranscriptView {
             start = render_start(self);
             if let Some((header, key)) = self.prompt_header_line(cells, start.0, area.width) {
                 let header_area = Rect::new(area.x, area.y, area.width, /*height*/ 1);
+                Clear.render(header_area, buf);
                 header.render(header_area, buf);
                 self.prompt_header_target = Some((header_area, key));
             } else {
@@ -387,6 +394,19 @@ impl TranscriptView {
             }
         }
         let area = body;
+        if matches!(self.content, RenderContent::Transcript) && area.intersection(buf.area) == area
+        {
+            if self
+                .painted_rows
+                .as_ref()
+                .is_none_or(|paint| paint.area != area)
+            {
+                self.painted_rows = Some(PaintedRows::new(area));
+            }
+        } else {
+            self.painted_rows = None;
+            Clear.render(area, buf);
+        }
         let (mut index, mut row) = start;
         let mut y = area.top();
         while y < area.bottom() {
@@ -399,7 +419,11 @@ impl TranscriptView {
                 let activity_ids = self.displayed_activity_ids(cells, index);
                 for row in row..end {
                     let row_area = Rect::new(area.x, y, area.width, /*height*/ 1);
-                    layout.render(row_area, buf, row);
+                    if let Some(paint) = &mut self.painted_rows {
+                        paint.paint(row_area, buf, &layout, row);
+                    } else {
+                        layout.render(row_area, buf, row);
+                    }
                     if self.agent_links.is_some() {
                         layout.underline_agent_links(row_area, buf, row);
                     }
@@ -425,6 +449,17 @@ impl TranscriptView {
                 row = 0;
             }
         }
+        if let Some(paint) = &mut self.painted_rows {
+            paint.truncate(y);
+            Clear.render(
+                Rect {
+                    y,
+                    height: area.bottom() - y,
+                    ..area
+                },
+                buf,
+            );
+        }
         if let Some(pointer) = self
             .selection
             .as_ref()
@@ -434,7 +469,9 @@ impl TranscriptView {
             self.extend_selection(pointer.x, pointer.y);
         }
         self.tail_visible = match self.content {
-            RenderContent::Transcript => self.current_tail_is_visible(current_cells),
+            RenderContent::Transcript | RenderContent::ParkedTranscript => {
+                self.current_tail_is_visible(current_cells)
+            }
             // Documents have immutable chunks and no hidden reasoning or live tail.
             RenderContent::Document => !self.document_has_rows_below(cells),
         };
@@ -447,6 +484,10 @@ impl TranscriptView {
             self.scroll(current_cells, /*rows*/ 0);
         }
         self.render_search(buf);
+    }
+
+    pub(crate) fn discard_painted_rows(&mut self) {
+        self.painted_rows = None;
     }
 
     pub(crate) fn has_document_link_at(&self, pointer: ScreenPosition) -> bool {
@@ -641,7 +682,8 @@ impl TranscriptView {
             });
         }
         let position = self.position;
-        self.render(area, buffer, cells);
+        self.paint_rows(area, buffer, cells, RenderContent::ParkedTranscript);
+        self.finish_collapse_layout(cells);
         if self.is_select_mode() && self.position != position {
             self.position = position;
             // Reveal again if this pane becomes active without another resize.
