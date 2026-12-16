@@ -103,6 +103,7 @@ struct VisibleRow {
 
 enum RenderContent {
     Transcript,
+    ParkedTranscript,
     Document,
 }
 
@@ -468,7 +469,9 @@ impl TranscriptView {
             self.extend_selection(pointer.x, pointer.y);
         }
         self.tail_visible = match self.content {
-            RenderContent::Transcript => self.current_tail_is_visible(current_cells),
+            RenderContent::Transcript | RenderContent::ParkedTranscript => {
+                self.current_tail_is_visible(current_cells)
+            }
             // Documents have immutable chunks and no hidden reasoning or live tail.
             RenderContent::Document => !self.document_has_rows_below(cells),
         };
@@ -679,7 +682,8 @@ impl TranscriptView {
             });
         }
         let position = self.position;
-        self.render(area, buffer, cells);
+        self.paint_rows(area, buffer, cells, RenderContent::ParkedTranscript);
+        self.finish_collapse_layout(cells);
         if self.is_select_mode() && self.position != position {
             self.position = position;
             // Reveal again if this pane becomes active without another resize.
