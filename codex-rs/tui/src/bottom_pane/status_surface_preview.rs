@@ -64,7 +64,7 @@ impl StatusSurfacePreviewItem {
             StatusSurfacePreviewItem::CurrentDir => "~/my-project/subdir",
             StatusSurfacePreviewItem::Hostname => "my-host",
             StatusSurfacePreviewItem::Status => "Working",
-            StatusSurfacePreviewItem::ActiveAgents => "↳2·◫1",
+            StatusSurfacePreviewItem::ActiveAgents => "↳2:5·◫1",
             StatusSurfacePreviewItem::ThreadName => "thread name",
             StatusSurfacePreviewItem::ThreadTitle => "thread title",
             StatusSurfacePreviewItem::GitBranch => "feat/awesome-feature",

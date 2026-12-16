@@ -24,6 +24,7 @@ pub(super) struct TurnAgentCounts {
     active: HashMap<ThreadId, ActiveTurnAgents>,
     // Rebuilt on lifecycle samples, not on redraws. A parent can be idle while its children run.
     running_subagents: HashMap<ThreadId, usize>,
+    total_subagents: HashMap<ThreadId, usize>,
     completed: HashMap<(ThreadId, String), usize>,
     native: HashMap<(ThreadId, String), HashSet<(ThreadId, String, String)>>,
     // V2 spawn activity can arrive without a child thread metadata notification.
@@ -38,6 +39,13 @@ struct ActiveTurnAgents {
 }
 
 impl TurnAgentCounts {
+    fn track_parent(&mut self, agent: ThreadId, parent: ThreadId) {
+        if self.parents.insert(agent, parent) != Some(parent) {
+            // A newly discovered ancestor can connect an entire subtree.
+            self.total_subagents.clear();
+        }
+    }
+
     fn is_running(&self, id: ThreadId, threads: &HashMap<ThreadId, Option<Thread>>) -> bool {
         if let Some((running, _)) = self.running.get(&id) {
             return *running;
@@ -160,7 +168,7 @@ impl App {
         if let Some((turn_id, activity)) = activity {
             let agent_id = activity.thread_id;
             if activity.is_running_hint {
-                state.parents.insert(agent_id, thread_id);
+                state.track_parent(agent_id, thread_id);
                 // A fast child may have finished before its parent's spawn item arrives.
                 state.running.entry(agent_id).or_insert((true, refresh_id));
                 if state
@@ -254,15 +262,23 @@ impl App {
                     parent_thread_id, ..
                 }) = &thread.source
             {
-                state.parents.insert(*agent_id, *parent_thread_id);
+                state.track_parent(*agent_id, *parent_thread_id);
             }
         }
+        let recount = state.total_subagents.is_empty();
         state.running_subagents.clear();
         for &agent in state.parents.keys() {
-            if !state.is_running(agent, threads) {
+            let running = state.is_running(agent, threads);
+            if !running && !recount {
                 continue;
             }
             for parent in agent_ancestors(&state.parents, agent) {
+                if recount {
+                    *state.total_subagents.entry(parent).or_default() += 1;
+                }
+                if !running {
+                    continue;
+                }
                 *state.running_subagents.entry(parent).or_default() += 1;
                 if let Some(turn) = state.active.get_mut(&parent) {
                     turn.agents.insert(agent);
@@ -281,6 +297,9 @@ impl App {
                 .get(&root)
                 .copied()
                 .unwrap_or_default();
+            if counts.subagents > 0 {
+                counts.total_subagents = state.total_subagents[&root];
+            }
             counts.side_chats = self
                 .threads
                 .side_threads

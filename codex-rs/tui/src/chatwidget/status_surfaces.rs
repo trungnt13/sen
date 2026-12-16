@@ -91,6 +91,7 @@ pub(super) struct CachedProjectRootName {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ActiveAgentCounts {
     pub(crate) subagents: usize,
+    pub(crate) total_subagents: usize,
     pub(crate) side_chats: usize,
 }
 
@@ -947,11 +948,12 @@ impl ChatWidget {
             }),
             StatusLineItem::OutputTps => self.output_tps.clone(),
             StatusLineItem::ActiveAgents => {
+                let total = self.active_agents.total_subagents;
                 match (self.active_agents.subagents, self.active_agents.side_chats) {
                     (0, 0) => None,
-                    (agents, 0) => Some(format!("↳{agents}")),
+                    (agents, 0) => Some(format!("↳{agents}:{total}")),
                     (0, sides) => Some(format!("◫{sides}")),
-                    (agents, sides) => Some(format!("↳{agents}·◫{sides}")),
+                    (agents, sides) => Some(format!("↳{agents}:{total}·◫{sides}")),
                 }
             }
             StatusLineItem::ThreadCredits => self
