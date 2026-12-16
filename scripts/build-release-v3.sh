@@ -122,7 +122,8 @@ cache_digest() {
     "${build_env[@]}" tar -C "$sysroot" --sort=name --format=gnu -cf - bin lib
     sha256sum codex-rs/{rust-toolchain.toml,.cargo/config.toml} \
       scripts/{build-release-v3.sh,v3-rustc.sh,local-cargo.py,local-rustc-workspace.sh} \
-      scripts/pgo/{setup.py,agent-linux-musl.json,code-mode-v3.order.gz,link-code-mode-v3.py} .github/scripts/install-musl-build-tools.sh
+      scripts/pgo/{setup.py,agent-linux-musl.json,code-mode-v3.order.gz,link-code-mode-v3.py,link-code-mode-v3.sh} \
+      .github/scripts/install-musl-build-tools.sh
     cat "$v8_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
     "${build_env[@]}" tar -C "$cache" --sort=name --format=gnu -cf - cargo-home target tools pgo
   ) | "${build_env[@]}" openssl dgst -sha256 -r
@@ -165,7 +166,7 @@ release_dir="$cache/target/$target/release"
 digest=$(sha256sum "$release_dir/bwrap")
 mapfile -t pgo_env < "$output/pgo.env"
 "${build_env[@]}" "${pgo_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
-  CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=s "SEN_V3_PYTHON=$python" \
   "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
   --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
 
