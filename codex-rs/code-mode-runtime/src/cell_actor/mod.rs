@@ -477,7 +477,7 @@ async fn run_cell<H: CellHost>(
     if termination {
         // The observer already has its response. Keep the host permit until
         // the worker has released the cell and any queued tool payloads.
-        runtime_tx.closed().await;
+        runtime_terminate_handle.wait_for_cleanup().await;
     }
     host.closed().await;
 }

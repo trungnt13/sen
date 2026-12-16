@@ -79,6 +79,13 @@ impl TerminateHandle {
         }
     }
 
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn wait_for_cleanup(&self) {
+        // The command channel reports closure before draining its payloads.
+        // The control receiver drops only after the command receiver returns.
+        self.controls.closed().await;
+    }
+
     pub(crate) fn terminate_execution(&self) -> bool {
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -113,12 +120,14 @@ struct RuntimeJob {
     stored_values: StoredValues,
     events: RuntimeEventSender,
     commands: mpsc::UnboundedReceiver<RuntimeCommand>,
-    controls: mpsc::UnboundedReceiver<RuntimeControlCommand>,
     command_tx: mpsc::UnboundedSender<RuntimeCommand>,
     pending_mode: PendingRuntimeMode,
     termination: Arc<Mutex<Termination>>,
     task_failure_handler: Option<TaskFailureHandler>,
     tokio: tokio::runtime::Handle,
+    // Fields drop in declaration order. Keep this last and never close it
+    // explicitly: its drop signals completion to wait_for_cleanup.
+    controls: mpsc::UnboundedReceiver<RuntimeControlCommand>,
 }
 
 pub(crate) fn spawn_runtime(
@@ -144,12 +153,12 @@ pub(crate) fn spawn_runtime(
         stored_values,
         events: events.into(),
         commands,
-        controls,
         command_tx: command_tx.clone(),
         pending_mode,
         termination: Arc::clone(&state),
         task_failure_handler,
         tokio: tokio::runtime::Handle::current(),
+        controls,
     };
 
     let terminate = TerminateHandle {
@@ -224,11 +233,19 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
         let requested = matches!(stopped, Termination::Requested);
         let interrupted = matches!(stopped, Termination::Interrupted);
         let (writes, exited, external_bytes) = match cell.state.take() {
-            Some(state) => (
-                state.stored_value_writes,
-                state.exit_requested,
-                state.external_bytes,
-            ),
+            Some(state) => {
+                if !state.pending_tool_calls.is_empty() {
+                    // A callback can already be sending when we close the queue.
+                    // Drain through the last in-flight send, not just ready messages.
+                    cell.job.commands.close();
+                    while cell.job.commands.blocking_recv().is_some() {}
+                }
+                (
+                    state.stored_value_writes,
+                    state.exit_requested,
+                    state.external_bytes,
+                )
+            }
             None => (HashMap::new(), false, 0),
         };
         drop(cell);
@@ -359,8 +376,7 @@ struct Cell {
     promise: Option<v8::Global<v8::Promise>>,
     queue: Option<v8::MicrotaskQueueHandle>,
     state: Option<RuntimeState>,
-    // Drop the command receiver last: the actor waits on it before
-    // returning the active-cell permit after a parked cancellation.
+    // Release the realm and its state before signaling job cleanup.
     job: RuntimeJob,
 }
 

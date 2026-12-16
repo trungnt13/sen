@@ -60,11 +60,11 @@ pub(super) fn classify(request: &CreateCellRequest) -> Admission {
         return Admission::Share(calls.lane);
     }
 
-    // Only tool pipelines may wait for a draining worker. Match syntax,
-    // not words in comments or strings. Never share these cells.
+    // Only actual calls on tools can justify waiting for a draining worker.
+    // Property reads such as report.tools are not tool pipelines.
     let mut cursor = root.walk();
     let mut awaits = false;
-    let mut tools = false;
+    let mut calls_tool = false;
     loop {
         if Instant::now() >= deadline {
             return Admission::Immediate;
@@ -72,17 +72,25 @@ pub(super) fn classify(request: &CreateCellRequest) -> Admission {
         let node = cursor.node();
         match node.kind() {
             "await_expression" => awaits = true,
-            "identifier" | "property_identifier" => match &source[node.byte_range()] {
-                b"tools" => tools = true,
-                b"yield_control" => return Admission::Immediate,
-                _ => {}
-            },
+            "identifier" | "property_identifier"
+                if &source[node.byte_range()] == b"yield_control" =>
+            {
+                return Admission::Immediate;
+            }
+            "call_expression" if !calls_tool => {
+                calls_tool = node
+                    .child_by_field_name("function")
+                    .and_then(|callee| callee.child_by_field_name("object"))
+                    .is_some_and(|object| {
+                        object.kind() == "identifier" && &source[object.byte_range()] == b"tools"
+                    });
+            }
             _ => {}
         }
         if !cursor.goto_first_child() {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
-                    return if awaits && tools {
+                    return if awaits && calls_tool {
                         Admission::Handoff
                     } else {
                         Admission::Immediate
