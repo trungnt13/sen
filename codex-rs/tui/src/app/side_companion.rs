@@ -7,6 +7,7 @@ use super::thread_views::ThreadView;
 use crate::app_event::CapturedSideDisplay;
 use crate::app_event::CapturedSideStream;
 use crate::app_event::CapturedSideWork;
+use crate::chatwidget::ParkedReplayState;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::history_cell;
 use crate::history_cell::AgentMarkdownCell;
@@ -29,6 +30,8 @@ pub(super) struct SideCompanion {
     pub(super) view: TranscriptView,
     pub(super) answer: Option<SideAnswer>,
     pub(super) parked_tail: usize,
+    pub(super) replay_state: Option<(u64, ParkedReplayState)>,
+    pub(super) active_document_links: bool,
 }
 
 pub(super) struct SideAnswer {
@@ -93,13 +96,16 @@ impl SideCompanion {
                 .replace_group(cells, range.clone(), &replacement);
             cells.splice(range, [replacement]);
         }
-        view.transcript_view.document_links = false;
+        let active_document_links =
+            std::mem::replace(&mut view.transcript_view.document_links, false);
         Self {
             display,
             parked_tail: view.transcript_cells.len(),
             cells: std::mem::take(&mut view.transcript_cells),
             view: std::mem::take(&mut view.transcript_view),
             answer,
+            replay_state: None,
+            active_document_links,
         }
     }
 
@@ -121,7 +127,26 @@ impl SideCompanion {
             view: TranscriptView::default(),
             answer: None,
             parked_tail: 0,
+            replay_state: None,
+            active_document_links: false,
         }
+    }
+
+    pub(super) fn ensure_idle_transcript(&self) -> Result<(), &'static str> {
+        if self.cells.is_empty() {
+            return Err("empty_companion");
+        }
+        if self.display.active.is_some()
+            || !self.display.auxiliary.is_empty()
+            || self.display.work.is_some()
+            || self.answer.is_some()
+        {
+            return Err("live_companion");
+        }
+        if self.view.is_loading_history() {
+            return Err("companion_loading_history");
+        }
+        Ok(())
     }
 
     pub(super) fn apply_notification(
@@ -239,6 +264,7 @@ impl SideCompanion {
         range: std::ops::Range<usize>,
         cells: Vec<Arc<dyn HistoryCell>>,
     ) {
+        self.replay_state = None;
         let shift = |index: usize| {
             if index >= range.end {
                 index - range.len() + cells.len()

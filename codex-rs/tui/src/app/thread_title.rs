@@ -369,7 +369,7 @@ impl App {
 
             recent_conversation_messages(
                 store
-                    .turns
+                    .turn_metadata()
                     .iter()
                     .flat_map(Turn::item_payloads)
                     .chain(store.buffer.iter().filter_map(|event| {

@@ -4417,6 +4417,7 @@ dependencies = [
  "winsplit",
  "wiremock",
  "zbus",
+ "zstd",
 ]
 
 [[package]]

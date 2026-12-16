@@ -352,6 +352,15 @@ impl App {
         self.conversation_frame.command_center = center;
         let content = available.unwrap_or_default();
         let layout = available.and_then(|area| sidebar::paint_layout(self, tui, area));
+        let passive_thread = match &layout {
+            Some(sidebar::SidebarLayout::Chat(panes)) => Some(panes.passive_thread),
+            Some(sidebar::SidebarLayout::Panel { .. }) | None => None,
+        };
+        for (thread_id, companion) in &mut self.threads.side_companions {
+            if Some(*thread_id) != passive_thread {
+                companion.view.evict_layout_cache();
+            }
+        }
         let displayed = self.current_displayed_thread_id();
         let chat = match displayed.and_then(|id| self.side_pair_key(id)) {
             Some(child) if Some(child) == displayed => TabState::Active,

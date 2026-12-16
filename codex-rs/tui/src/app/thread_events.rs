@@ -6,7 +6,9 @@
 //! together with the replay behavior that consumes them.
 
 use super::*;
+use crate::exec_cell::CompactCommandOutputs;
 use std::borrow::Cow;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone)]
@@ -122,11 +124,19 @@ pub(super) enum ThreadEventAttachment {
     ExternalWriter,
 }
 
+static NEXT_TRANSCRIPT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug)]
 pub(super) struct ThreadEventStore {
+    pub(super) transcript_generation: u64,
     pub(super) session: Option<ThreadSessionState>,
     pub(super) inferred_session: bool,
-    pub(super) turns: Vec<Turn>,
+    turns: Vec<Turn>,
+    // Large finalized outputs are losslessly detached while their turns are idle. Keep the
+    // item envelopes and payload metadata intact, including fields skipped by wire serde.
+    // Key by turn and item ID so prepending a history page never requires decoding old output.
+    compact_outputs: CompactCommandOutputs,
+    turns_compacted: bool,
     pub(super) buffer: VecDeque<ThreadBufferedEvent>,
     pub(super) attachment_prefix: Option<usize>,
     pub(super) pending_interactive_replay: PendingInteractiveReplayState,
@@ -150,6 +160,29 @@ pub(super) struct ThreadEventStore {
     pub(super) buffered_agent_message_delta_bytes: usize,
     delegated_turns: VecDeque<String>,
     recap_progress: recap::RecapProgress,
+}
+
+fn restore_command_outputs(turns: &mut [Turn], outputs: &CompactCommandOutputs) {
+    if outputs.is_empty() {
+        return;
+    }
+    for turn in turns {
+        let Some(outputs) = outputs.get(&turn.id) else {
+            continue;
+        };
+        for item in &mut turn.items {
+            if let ThreadItemPayload::CommandExecution {
+                id,
+                aggregated_output,
+                ..
+            } = &mut item.payload
+                && aggregated_output.is_none()
+                && let Some(data) = outputs.get(id)
+            {
+                *aggregated_output = Some(Arc::new(data.decompress()));
+            }
+        }
+    }
 }
 
 impl ThreadEventStore {
@@ -184,9 +217,13 @@ impl ThreadEventStore {
 
     pub(super) fn new(capacity: usize) -> Self {
         Self {
+            transcript_generation: NEXT_TRANSCRIPT_GENERATION
+                .fetch_add(/*val*/ 1, Ordering::Relaxed),
             session: None,
             inferred_session: false,
             turns: Vec::new(),
+            compact_outputs: HashMap::new(),
+            turns_compacted: false,
             buffer: VecDeque::new(),
             attachment_prefix: None,
             pending_interactive_replay: PendingInteractiveReplayState::default(),
@@ -245,6 +282,7 @@ impl ThreadEventStore {
     }
 
     pub(super) fn rebase_buffer(&mut self, keep: impl FnMut(&mut ThreadBufferedEvent) -> bool) {
+        self.invalidate_transcript_generation();
         self.buffer_truncated = false;
         let tail = self
             .attachment_prefix
@@ -268,7 +306,139 @@ impl ThreadEventStore {
         }
     }
 
+    pub(super) fn idle_replay_blocker(&self) -> Option<&'static str> {
+        if self.replay_may_have_output || self.buffer_truncated {
+            return Some("unreconciled_output");
+        }
+        if self.active_turn_id().is_some()
+            || self.pending_cloud_turn.is_some()
+            || self.active_reasoning_item.is_some()
+            || self.pending_interrupt_turn_id.is_some()
+        {
+            return Some("active_turn");
+        }
+        if self.attachment_prefix.is_some() || !self.delegated_turns.is_empty() {
+            return Some("attachment_or_voice");
+        }
+        if self.side_parent_pending_status().is_some() {
+            return Some("pending_request");
+        }
+        if let Some(event) = self.buffer.iter().find(|event| {
+            !matches!(event, ThreadBufferedEvent::Notification(notification) if match notification.as_ref() {
+                // The parked cells already contain warnings from this settled startup. The
+                // capture also retains their deduplication state. A newer event while parked
+                // invalidates its generation even when its method appears in this allowlist.
+                ServerNotification::Warning(_)
+                | ServerNotification::McpServerStatusUpdated(_)
+                | ServerNotification::ThreadGoalCleared(_)
+                | ServerNotification::ThreadStarted(_)
+                | ServerNotification::ThreadReadStateChanged(_) => true,
+                ServerNotification::ThreadStatusChanged(status) => {
+                    status.status == codex_app_server_protocol::ThreadStatus::Idle
+                }
+                _ => false,
+            })
+        }) {
+            return Some(match event {
+                ThreadBufferedEvent::Notification(notification) => {
+                    tracing::debug!(target: "codex_tui::app::session_lifecycle", thread_id = ?self.session.as_ref().map(|session| session.thread_id), method = %notification, "buffered notification prevents parked transcript restore");
+                    "buffered_notification"
+                }
+                ThreadBufferedEvent::Request(_) => "buffered_request",
+                ThreadBufferedEvent::HistoryEntryResponse(_) => "buffered_history_lookup",
+                ThreadBufferedEvent::FeedbackSubmission(_) => "buffered_feedback",
+                ThreadBufferedEvent::InterruptFailure(_) => "buffered_interrupt_failure",
+            });
+        }
+        if self.inferred_session
+            || self
+                .session
+                .as_ref()
+                .is_none_or(|session| session.read_only_history)
+        {
+            return Some("unverified_session");
+        }
+        if self.turns.is_empty() {
+            return Some("empty_history");
+        }
+        if self.input_state.as_ref().is_none_or(|input| {
+            input.recovered_queue
+                || input.recovered_answers
+                || input.reconnect_pending
+                || input.has_unconfirmed_messages()
+                || input.questions.is_some()
+        }) {
+            return Some("unsettled_or_uncaptured_input");
+        }
+        None
+    }
+
+    pub(super) fn invalidate_transcript_generation(&mut self) {
+        // A newly attached store must not match a capture from its predecessor.
+        self.transcript_generation =
+            NEXT_TRANSCRIPT_GENERATION.fetch_add(/*val*/ 1, Ordering::Relaxed);
+    }
+
+    /// Turn and item metadata; large command outputs may be held separately.
+    pub(super) fn turn_metadata(&self) -> &[Turn] {
+        &self.turns
+    }
+
+    pub(super) fn clone_turns(&self) -> Vec<Turn> {
+        let mut turns = self.turns.clone();
+        restore_command_outputs(&mut turns, &self.compact_outputs);
+        turns
+    }
+
+    pub(super) fn compact_outputs(&self) -> &CompactCommandOutputs {
+        &self.compact_outputs
+    }
+
+    pub(super) fn turns_mut(&mut self) -> &mut Vec<Turn> {
+        self.invalidate_transcript_generation();
+        restore_command_outputs(&mut self.turns, &self.compact_outputs);
+        self.compact_outputs.clear();
+        self.turns_compacted = false;
+        &mut self.turns
+    }
+
+    pub(super) fn merge_older_turns(&mut self, older: Vec<Turn>) {
+        self.invalidate_transcript_generation();
+        super::history_pagination::merge_older_turns(&mut self.turns, older);
+        self.turns_compacted = false;
+        self.compact_idle_turns();
+    }
+
+    pub(super) fn compact_idle_turns(&mut self) {
+        if self.turns_compacted
+            || self.active_turn_id().is_some()
+            || self.pending_cloud_turn.is_some()
+        {
+            return;
+        }
+        self.turns_compacted = true;
+        for turn in &mut self.turns {
+            for item in &mut turn.items {
+                if let ThreadItemPayload::CommandExecution {
+                    id,
+                    aggregated_output,
+                    ..
+                } = &mut item.payload
+                    && let Some(text) = aggregated_output.as_ref().filter(|text| text.len() >= 4096)
+                    && let Some(data) = crate::exec_cell::CompressedOutput::new(text)
+                {
+                    self.compact_outputs
+                        .entry(turn.id.clone())
+                        .or_default()
+                        .insert(id.clone(), data);
+                    *aggregated_output = None;
+                }
+            }
+        }
+    }
+
     pub(super) fn set_turns(&mut self, turns: Vec<Turn>) {
+        self.invalidate_transcript_generation();
         self.evicted_active_turn = None;
         if self.active_reasoning_item.as_ref().is_some_and(|started| {
             turns.iter().any(|turn| {
@@ -301,9 +471,12 @@ impl ThreadEventStore {
             self.reasoning_state.suppressed_turn_id = None;
         }
         self.turns = turns;
+        self.compact_outputs.clear();
+        self.turns_compacted = false;
     }
 
     pub(super) fn set_active_turn_id(&mut self, turn_id: String) {
+        self.invalidate_transcript_generation();
         self.reasoning_state = Default::default();
         self.pending_cloud_turn = None;
         self.latest_turn_id = Some(turn_id.clone());
@@ -542,6 +715,7 @@ impl ThreadEventStore {
     }
 
     pub(super) fn retain_notifications(&mut self) {
+        self.invalidate_transcript_generation();
         self.buffer.retain(|event| {
             matches!(
                 event,
@@ -567,34 +741,47 @@ impl ThreadEventStore {
         Some(self.snapshot())
     }
 
-    pub(super) fn snapshot(&self) -> ThreadEventSnapshot {
-        let mut snapshot = ThreadEventSnapshot {
+    pub(super) fn snapshot_without_turns(&self) -> ThreadEventSnapshot {
+        ThreadEventSnapshot {
             session: self.session.clone(),
             inferred_session: self.inferred_session,
             delegated_turns: self.delegated_turns.iter().cloned().collect(),
-            turns: self.turns.clone(),
-            // Thread switches replay buffered events into a rebuilt ChatWidget. Only replay
-            // interactive prompts that are still pending, or answered approvals/input will reappear.
-            events: self
-                .buffer
-                .iter()
-                .filter(|event| match event {
-                    ThreadBufferedEvent::Request(request) => self
-                        .pending_interactive_replay
-                        .should_replay_snapshot_request(request.as_ref()),
-                    ThreadBufferedEvent::Notification(_)
-                    | ThreadBufferedEvent::HistoryEntryResponse(_)
-                    | ThreadBufferedEvent::InterruptFailure(_)
-                    | ThreadBufferedEvent::FeedbackSubmission(_) => true,
-                })
-                .cloned()
-                .collect(),
+            turns: Vec::new(),
+            events: Vec::new(),
             active_reasoning_item: self.active_reasoning_item.clone(),
             reasoning_state: self.reasoning_state.clone(),
             latest_turn_id: self.latest_turn_id.clone(),
             input_state: self.input_state.clone(),
             output_tps: self.output_tps,
-        };
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> ThreadEventSnapshot {
+        let mut snapshot = self.snapshot_for_render();
+        restore_command_outputs(&mut snapshot.turns, &self.compact_outputs);
+        snapshot
+    }
+
+    /// Keep outputs compressed when the caller only needs to replay into transcript cells.
+    pub(super) fn snapshot_for_render(&self) -> ThreadEventSnapshot {
+        let mut snapshot = self.snapshot_without_turns();
+        snapshot.turns = self.turns.clone();
+        // Thread switches replay buffered events into a rebuilt ChatWidget. Only replay
+        // interactive prompts that are still pending, or answered approvals/input will reappear.
+        snapshot.events = self
+            .buffer
+            .iter()
+            .filter(|event| match event {
+                ThreadBufferedEvent::Request(request) => self
+                    .pending_interactive_replay
+                    .should_replay_snapshot_request(request.as_ref()),
+                ThreadBufferedEvent::Notification(_)
+                | ThreadBufferedEvent::HistoryEntryResponse(_)
+                | ThreadBufferedEvent::InterruptFailure(_)
+                | ThreadBufferedEvent::FeedbackSubmission(_) => true,
+            })
+            .cloned()
+            .collect();
         if let Some(started) = self.evicted_active_turn.as_deref()
             && self.active_turn_id() == Some(started.id.as_str())
             && !snapshot.turns.iter().any(|turn| turn.id == started.id)
@@ -757,6 +944,7 @@ impl ThreadEventStore {
     }
 
     pub(super) fn clear_active_turn_id(&mut self) {
+        self.invalidate_transcript_generation();
         self.active_turn_id = None;
         self.evicted_active_turn = None;
     }
@@ -1157,7 +1345,7 @@ mod tests {
                 active_flags: Vec::new(),
             },
         ));
-        refreshed_store.set_turns(store.turns.clone());
+        refreshed_store.set_turns(store.clone_turns());
         refreshed_store.rebase_buffer_after_session_refresh();
         assert_eq!(refreshed_store.active_turn_id(), Some("turn-2"));
         assert_eq!(refreshed_store.snapshot().events.len(), 1);
@@ -1165,7 +1353,7 @@ mod tests {
         // Idle can also arrive after subscription before the history is installed.
         refreshed_store.attachment_prefix = Some(0);
         refreshed_store.push_notification(idle.clone());
-        refreshed_store.set_turns(store.turns);
+        refreshed_store.set_turns(store.clone_turns());
         refreshed_store.rebase_buffer_after_session_refresh();
         assert_eq!(refreshed_store.active_turn_id(), None);
         refreshed_store.push_notification(turn_started_notification(thread_id, "turn-3"));

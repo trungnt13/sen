@@ -29,8 +29,10 @@ impl App {
             && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
         {
             let store = channel.store.lock().await;
-            let confirmed =
-                super::thread_events::confirmed_user_message_ids(&store.turns, store.buffer.iter());
+            let confirmed = super::thread_events::confirmed_user_message_ids(
+                store.turn_metadata(),
+                store.buffer.iter(),
+            );
             input.reconcile_confirmed_messages(&confirmed);
         }
     }

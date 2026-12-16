@@ -3875,7 +3875,8 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     assert_eq!(channel.attachment(), ThreadEventAttachment::Live);
     {
         let store = channel.store.lock().await;
-        let [restored] = store.turns.as_slice() else {
+        let turns = store.clone_turns();
+        let [restored] = turns.as_slice() else {
             panic!("expected only the completed child turn");
         };
         assert_eq!(restored.items, expected_child_turn.items);
@@ -8233,7 +8234,7 @@ async fn side_thread_snapshot_hides_forked_parent_transcript() {
     let stored_session = store.session.as_ref().expect("side session");
     assert_eq!(stored_session.thread_id, side_thread_id);
     assert_eq!(stored_session.forked_from_id, None);
-    assert_eq!(store.turns, Vec::<Turn>::new());
+    assert!(store.turn_metadata().is_empty());
     assert_eq!(store.active_turn_id(), None);
 }
 
@@ -11872,7 +11873,7 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
             .lock()
             .await;
         // The selected prompt can outlive its bounded replay-buffer entries.
-        store.turns.truncate(/*len*/ 2);
+        store.turns_mut().truncate(/*len*/ 2);
         store.push_notification(turn_started_notification(
             source_thread_id,
             &selected_turn.id,

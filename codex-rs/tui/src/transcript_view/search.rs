@@ -501,6 +501,7 @@ impl TranscriptView {
         if width == self.area.width {
             return;
         }
+        self.painted_rows = None;
         if let Position::Reading(anchor) = &mut self.position
             && anchor.offset == 0
             && let Some(visible) = self.visible.iter().find(|visible| {

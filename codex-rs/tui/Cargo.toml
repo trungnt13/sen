@@ -143,6 +143,7 @@ url = { workspace = true }
 urlencoding = { workspace = true }
 webbrowser = { workspace = true }
 uuid = { workspace = true }
+zstd = { workspace = true }
 
 tokio-util = { workspace = true, features = ["time"] }
 

@@ -13,7 +13,7 @@ use super::*;
 const MIN_ENTRY_LIMIT: usize = 64;
 // Bound the work of the linear lookup even for exceptionally tall viewports.
 const MAX_ENTRY_LIMIT: usize = 512;
-const MAX_CACHED_LAYOUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CACHED_LAYOUT_BYTES: usize = 2 * 1024 * 1024;
 
 /// The selected activity presentation and any live content that follows it.
 pub(crate) struct ActivityTranscriptLines {
@@ -161,6 +161,7 @@ struct RenderState {
     foreground: Option<(u8, u8, u8)>,
     background: Option<(u8, u8, u8)>,
     color_level: crate::terminal_palette::StdoutColorLevel,
+    reply_color_level: crate::terminal_palette::StdoutColorLevel,
     cell_size: Option<(u32, u32)>,
 }
 
@@ -186,7 +187,59 @@ pub(super) struct CellPresentation {
     image_protocol: Option<crate::terminal_capabilities::images::ImageProtocol>,
 }
 
+/// Cache only immutable base row paint; interaction overlays still run on every frame.
+pub(super) struct PaintedRows {
+    pub(super) buffer: Buffer,
+    pub(super) spare_rows: Vec<VisibleRow>,
+}
+
+impl PaintedRows {
+    pub(super) fn paint(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        row: usize,
+        layout: &Arc<TextLayout>,
+    ) {
+        let cached_area = self.buffer.area;
+        if area.x != cached_area.x
+            || area.width != cached_area.width
+            || area.height != 1
+            || !(cached_area.y..cached_area.bottom()).contains(&area.y)
+        {
+            Clear.render(area, buf);
+            layout.render(area, buf, row);
+            return;
+        }
+        let index = usize::from(area.y - cached_area.y);
+        if self
+            .spare_rows
+            .get(index)
+            .is_none_or(|previous| previous.row != row || !Arc::ptr_eq(&previous.layout, layout))
+        {
+            Clear.render(area, &mut self.buffer);
+            layout.render(area, &mut self.buffer, row);
+        }
+        let start = self.buffer.index_of(area.x, area.y);
+        let target = buf.index_of(area.x, area.y);
+        let width = usize::from(area.width);
+        buf.content[target..target + width]
+            .clone_from_slice(&self.buffer.content[start..start + width]);
+    }
+}
+
 impl TranscriptView {
+    pub(crate) fn evict_layout_cache(&mut self) {
+        if self.visible.capacity() != 0 || self.cache.entries.capacity() != 0 {
+            self.collapsed_tools.invalidate_layouts();
+        }
+        self.cache.entries = Vec::new();
+        self.cache.images = Default::default();
+        self.visible = Vec::new();
+        self.live_separated = None;
+        self.painted_rows = None;
+    }
+
     fn rich_image_protocol(
         &self,
         mode: HistoryRenderMode,
@@ -464,6 +517,7 @@ impl LayoutCache {
             foreground: crate::terminal_palette::default_fg(),
             background: crate::terminal_palette::default_bg(),
             color_level: crate::terminal_palette::stdout_color_level(),
+            reply_color_level: crate::terminal_palette::effective_stdout_color_level(),
             cell_size,
         };
         let changed = self.render_state.as_ref() != Some(&state);

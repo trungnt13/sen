@@ -180,38 +180,37 @@ impl App {
     /// This mirrors terminal scrollback behavior and avoids making startup replay cheaper or more
     /// expensive than a later resize rebuild of the same transcript.
     pub(super) fn finish_initial_history_replay_buffer(&mut self, tui: &mut tui::Tui) {
-        let Some(buffer) = self.initial_history_replay_buffer.take() else {
-            return;
-        };
-        if tui.is_owned_screen() {
-            self.discard_scrollback_render_work(tui);
-            tui.frame_requester().schedule_frame();
-            return;
+        if let Some(buffer) = self.initial_history_replay_buffer.take() {
+            if tui.is_owned_screen() {
+                self.discard_scrollback_render_work(tui);
+                tui.frame_requester().schedule_frame();
+            } else if buffer.render_from_transcript_tail || self.overlay.is_some() {
+                // Reflow clears pre-replay or partial history using the reserved history width.
+                // It waits for the overlay to close before rebuilding.
+                self.schedule_immediate_resize_reflow(tui);
+            } else if buffer.retained_lines.is_empty() {
+                self.request_scrollback_history_top_up(/*rendered_rows*/ 0);
+            } else {
+                let mut retained_lines = buffer.retained_lines.into_iter().collect::<Vec<_>>();
+                let width = self
+                    .chat_widget
+                    .history_wrap_width(tui.terminal.last_known_screen_size.width);
+                self.prepend_scrollback_history_notice(
+                    &mut retained_lines,
+                    buffer.was_truncated,
+                    width,
+                );
+                let retained_rows = retained_lines.len();
+                tui.insert_history_hyperlink_lines_with_wrap_policy(
+                    retained_lines,
+                    self.history_line_wrap_policy(),
+                );
+                self.request_scrollback_history_top_up(retained_rows);
+            }
         }
-
-        if buffer.render_from_transcript_tail || self.overlay.is_some() {
-            // Reflow clears any pre-replay or partially emitted history and applies the reserved
-            // history width. It also waits for an active overlay to close before rebuilding.
-            self.schedule_immediate_resize_reflow(tui);
-            return;
+        if self.pending_thread_switch_resets == 0 {
+            super::session_lifecycle::maybe_trim_allocator();
         }
-
-        if buffer.retained_lines.is_empty() {
-            self.request_scrollback_history_top_up(/*rendered_rows*/ 0);
-            return;
-        }
-
-        let mut retained_lines = buffer.retained_lines.into_iter().collect::<Vec<_>>();
-        let width = self
-            .chat_widget
-            .history_wrap_width(tui.terminal.last_known_screen_size.width);
-        self.prepend_scrollback_history_notice(&mut retained_lines, buffer.was_truncated, width);
-        let retained_rows = retained_lines.len();
-        tui.insert_history_hyperlink_lines_with_wrap_policy(
-            retained_lines,
-            self.history_line_wrap_policy(),
-        );
-        self.request_scrollback_history_top_up(retained_rows);
     }
 
     pub(super) fn insert_history_cell_lines_with_initial_replay_buffer(

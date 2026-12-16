@@ -169,7 +169,7 @@ impl App {
                         .await
                         .map_err(|_| CloudHistoryCheck::LockTimedOut)?;
                     let terminal = store.active_turn_id.is_none();
-                    let saved = store.turns.iter().flat_map(|turn| {
+                    let saved = store.turn_metadata().iter().flat_map(|turn| {
                         turn.items.iter().map(move |item| {
                             (
                                 item.id(),
@@ -272,7 +272,7 @@ impl App {
                         // Live completion clears the active ID but can leave the saved header
                         // in progress. Recover its terminal status before merging the prefix.
                         store
-                            .turns
+                            .turn_metadata()
                             .iter()
                             .filter(|turn| terminal && turn.status == TurnStatus::InProgress)
                             .map(|turn| turn.id.clone())
@@ -512,7 +512,7 @@ impl App {
             let store = attempt.store.lock().await;
             trimmed_complete = app_server.preserve_rendered_history_boundary(
                 thread_id,
-                &store.turns,
+                store.turn_metadata(),
                 &seen,
                 &mut thread.turns,
                 &mut metadata,
@@ -561,7 +561,7 @@ impl App {
                 if partial && !trimmed_complete {
                     super::history_pagination::merge_older_turns(
                         &mut thread.turns,
-                        std::mem::take(&mut store.turns),
+                        std::mem::take(store.turns_mut()),
                     );
                 }
                 store.set_turns(thread.turns);

@@ -246,7 +246,7 @@ impl App {
             && (!self.chat_widget.token_usage().is_zero()
                 || channels.get(&thread_id).is_some_and(|channel| {
                     channel.store.try_lock().map_or(/*default*/ true, |store| {
-                        !store.turns.is_empty()
+                        !store.turn_metadata().is_empty()
                             || store.buffer.iter().any(|event| {
                                 matches!(
                                     event,

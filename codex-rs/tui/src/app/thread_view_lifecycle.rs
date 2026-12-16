@@ -2,7 +2,14 @@
 //! state, including the yank register and last-written title, follows focus into the new widget.
 
 use super::*;
+use crate::chatwidget::ParkedReplay;
+use crate::exec_cell::CompactCommandOutputs;
 use crate::streaming::commit_tick::CommitTickScope;
+
+pub(super) enum SelectionReplay {
+    Parked(Box<ParkedReplay>),
+    Snapshot(CompactCommandOutputs),
+}
 
 impl App {
     pub(super) async fn render_thread_snapshot(
@@ -12,6 +19,26 @@ impl App {
         thread_id: ThreadId,
         snapshot: ThreadEventSnapshot,
         resume_restored_queue: bool,
+    ) -> Result<()> {
+        self.render_thread_selection(
+            tui,
+            app_server,
+            thread_id,
+            snapshot,
+            resume_restored_queue,
+            SelectionReplay::Snapshot(CompactCommandOutputs::new()),
+        )
+        .await
+    }
+
+    pub(super) async fn render_thread_selection(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        snapshot: ThreadEventSnapshot,
+        resume_restored_queue: bool,
+        replay: SelectionReplay,
     ) -> Result<()> {
         let mut config = self.config.clone();
         if !self.threads.side_threads.contains_key(&thread_id)
@@ -68,7 +95,17 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
-        self.replay_thread_snapshot(snapshot, resume_restored_queue);
+        match replay {
+            SelectionReplay::Parked(replay) => {
+                // Restore after the outgoing edits and reset, before new composer notices.
+                self.app_event_tx
+                    .send(AppEvent::RestoreParkedTranscript(thread_id));
+                self.replay_parked_snapshot(snapshot, *replay);
+            }
+            SelectionReplay::Snapshot(outputs) => {
+                self.replay_thread_snapshot_with_outputs(snapshot, resume_restored_queue, &outputs);
+            }
+        }
         self.app_event_tx
             .send(AppEvent::RestoreBackgroundTerminals(thread_id));
         archived_thread::show_cached_read_only_thread(self, thread_id);

@@ -14,6 +14,7 @@ impl ThreadEventStore {
         if let ServerNotification::AgentMessageDelta(delta) = notification.as_ref()
             && delta.delta.len() > MAX_BUFFERED_AGENT_MESSAGE_DELTA_BYTES
         {
+            self.invalidate_transcript_generation();
             self.buffer_truncated = true;
             return;
         }
@@ -29,6 +30,7 @@ impl ThreadEventStore {
                 <= MAX_COALESCED_AGENT_MESSAGE_DELTA_BYTES
         {
             previous.delta.push_str(&delta.delta);
+            self.invalidate_transcript_generation();
             self.buffered_agent_message_delta_bytes = self
                 .buffered_agent_message_delta_bytes
                 .saturating_add(delta.delta.len());
@@ -42,6 +44,7 @@ impl ThreadEventStore {
     }
 
     pub(super) fn push_buffered_event(&mut self, event: ThreadBufferedEvent) {
+        self.invalidate_transcript_generation();
         if let ThreadBufferedEvent::Notification(notification) = &event
             && let ServerNotification::AgentMessageDelta(delta) = notification.as_ref()
         {
@@ -53,7 +56,7 @@ impl ThreadEventStore {
         if let ThreadBufferedEvent::Notification(notification) = &event
             && let ServerNotification::ThreadStatusChanged(status) = notification.as_ref()
             && status.status == codex_app_server_protocol::ThreadStatus::Idle
-            && self.turns.last().is_some_and(|turn| {
+            && self.turn_metadata().last().is_some_and(|turn| {
                 turn.status == codex_app_server_protocol::TurnStatus::InProgress
                     && self.active_turn_id() == Some(turn.id.as_str())
             })

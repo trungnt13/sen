@@ -12,6 +12,7 @@ use super::thread_attachment::ChannelMode;
 use super::thread_attachment::PreparedAttachment;
 use super::thread_attachment::Selection;
 use super::thread_attachment::SelectionMode;
+use super::thread_view_lifecycle::SelectionReplay;
 use super::*;
 use crate::app_server_session::CloudThreadStart;
 use crate::app_server_session::SessionAccount;
@@ -20,6 +21,7 @@ use crate::app_server_session::is_server_shutting_down_error;
 use crate::app_server_session::source_agent_path;
 use crate::app_server_session::thread_blocks_direct_input;
 use crate::bottom_pane::MentionBinding;
+use crate::chatwidget::ParkedReplay;
 use crate::chatwidget::ThreadInputStateRestoreMode;
 use crate::chatwidget::UserMessage;
 use crate::startup_draft::StartupDraftPump;
@@ -28,6 +30,24 @@ use codex_app_server_protocol::ThreadNameUpdatedNotification;
 use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use std::collections::HashSet;
+
+pub(super) fn maybe_trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    tokio::task::spawn_blocking(|| {
+        static LAST_TRIM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        let Ok(mut last_trim) = LAST_TRIM.try_lock() else {
+            return;
+        };
+        if last_trim.is_some_and(|last| last.elapsed() < Duration::from_secs(/*secs*/ 1)) {
+            return;
+        }
+        *last_trim = Some(Instant::now());
+        // SAFETY: glibc permits trimming across threads while allocations are live.
+        unsafe {
+            libc::malloc_trim(/*pad*/ 0)
+        };
+    });
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResumeOrigin {
@@ -74,6 +94,12 @@ pub(super) struct LoadedSubagentBackfill {
 }
 
 impl App {
+    pub(super) async fn compact_idle_history(&mut self, thread_id: ThreadId) {
+        if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
+            channel.store.lock().await.compact_idle_turns();
+        }
+    }
+
     pub(super) async fn open_agent_picker(&mut self, app_server: &mut AppServerSession) {
         let backfill = if self.primary_thread_id.is_none() {
             self.backfill_loaded_subagent_threads(app_server).await
@@ -99,7 +125,7 @@ impl App {
                 };
                 let has_active_turn = store.active_turn_id().is_some();
                 let has_terminal_snapshot = store
-                    .turns
+                    .turn_metadata()
                     .last()
                     .is_some_and(|turn| !matches!(turn.status, TurnStatus::InProgress));
                 drop(store);
@@ -576,7 +602,9 @@ impl App {
             match self.threads.thread_event_channels.get(&thread_id) {
                 Some(channel) => {
                     let store = channel.store.lock().await;
-                    store.replay_may_have_output || store.session.is_none() || store.turns != turns
+                    store.replay_may_have_output
+                        || store.session.is_none()
+                        || store.clone_turns() != turns
                 }
                 None => true,
             }
@@ -812,7 +840,34 @@ impl App {
             return Ok(None);
         };
         let store = Arc::clone(&channel.store);
-        let mut snapshot = store.lock().await.snapshot();
+        let (mut snapshot, replay, reason) = {
+            let store = store.lock().await;
+            match self.take_parked_replay(
+                tui,
+                app_server,
+                thread_id,
+                Selection { mode, reattaching },
+                &store,
+            ) {
+                Ok((snapshot, replay)) => {
+                    (snapshot, SelectionReplay::Parked(Box::new(replay)), None)
+                }
+                Err(reason) => {
+                    let metadata = store.snapshot_without_turns();
+                    let (snapshot, outputs) = if self.should_refresh_snapshot_session(
+                        thread_id,
+                        mode != SelectionMode::Live,
+                        &metadata,
+                    ) {
+                        // Refresh compares full command payloads against the server response.
+                        (store.snapshot(), Default::default())
+                    } else {
+                        (store.snapshot_for_render(), store.compact_outputs().clone())
+                    };
+                    (snapshot, SelectionReplay::Snapshot(outputs), Some(reason))
+                }
+            }
+        };
         let session_verified = self
             .refresh_snapshot_session_if_needed(
                 app_server,
@@ -882,7 +937,7 @@ impl App {
                 .conversation_area(tui.terminal.last_known_screen_size.into())
                 .width;
             self.sync_owned_transcript(conversation_width);
-            self.queue_side_capture(pair, old);
+            self.queue_side_capture(pair, old).await;
         }
         if is_replay_only && let Some(session) = snapshot.session.as_mut() {
             session.read_only_history = true;
@@ -898,14 +953,96 @@ impl App {
         if adopt_settings {
             self.clear_runtime_permission_overrides();
         }
-        self.render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)
-            .await?;
+        let restored_parked = matches!(replay, SelectionReplay::Parked(_));
+        self.render_thread_selection(
+            tui,
+            app_server,
+            thread_id,
+            snapshot,
+            !is_replay_only,
+            replay,
+        )
+        .await?;
+        tracing::debug!(
+            target: "codex_tui::app::session_lifecycle",
+            %thread_id,
+            restored_parked,
+            reason,
+            "selected thread replay path",
+        );
         if adopt_settings {
             self.adopt_attached_permissions(thread_id);
         }
         self.restore_automatic_thread_title(thread_id, self.chat_widget.thread_name().as_deref())
             .await;
         Ok(Some(mode))
+    }
+
+    fn take_parked_replay(
+        &mut self,
+        tui: &tui::Tui,
+        app_server: &AppServerSession,
+        thread_id: ThreadId,
+        selection: Selection,
+        store: &ThreadEventStore,
+    ) -> Result<(ThreadEventSnapshot, ParkedReplay), &'static str> {
+        if self.pending_thread_switch_resets != 0 {
+            return Err("switch_in_flight");
+        }
+        if !self.side_retention_enabled(tui)
+            || selection.reattaching
+            || selection.mode != SelectionMode::Live
+            || matches!(self.app_server_target, AppServerTarget::Cloud)
+            || self.threads.agent_navigation.is_parent_owned(thread_id)
+        {
+            return Err("not_owned_live_selection");
+        }
+        if self.background_voice.is_some()
+            || self
+                .threads
+                .pending_realtime_transcript_replay
+                .contains_key(&thread_id)
+            || self
+                .threads
+                .pending_realtime_speech_replay
+                .contains_key(&thread_id)
+        {
+            return Err("voice_replay");
+        }
+        // A pagination cursor alone does not block restore. Only the interval between a
+        // page request and its response can race the queued transcript replacement.
+        if app_server.pending_older_history_cursor(thread_id).is_some() {
+            return Err("history_request_in_flight");
+        }
+        if let Some(reason) = store.idle_replay_blocker() {
+            return Err(reason);
+        }
+        if !store.session.as_ref().is_some_and(|session| {
+            session.model_provider_id == self.chat_widget.quota_provider_id()
+                && !session.daybreak_enabled
+        }) {
+            return Err("provider_or_daybreak");
+        }
+        let snapshot = store.snapshot_without_turns();
+        if self.should_refresh_snapshot_session(thread_id, /*is_replay_only*/ false, &snapshot) {
+            return Err("session_refresh");
+        }
+        let companion = self
+            .threads
+            .side_companions
+            .get_mut(&thread_id)
+            .ok_or("not_parked")?;
+        companion.ensure_idle_transcript()?;
+        let (generation, _) = companion.replay_state.as_ref().ok_or("uncaptured_widget")?;
+        if *generation != store.transcript_generation {
+            return Err("generation_changed");
+        }
+        let prompts = ChatWidget::parked_replay_prompts(store.turn_metadata())?;
+        let (_, state) = companion.replay_state.take().ok_or("uncaptured_widget")?;
+        Ok((
+            snapshot,
+            ParkedReplay::new(state, &mut companion.display, prompts),
+        ))
     }
 
     async fn finish_thread_selection(
@@ -2225,7 +2362,7 @@ impl App {
         if let Some(channel) = owned_channel {
             let store = channel.store.lock().await;
             confirmed_message_ids.extend(super::thread_events::confirmed_user_message_ids(
-                &store.turns,
+                store.turn_metadata(),
                 store.buffer.iter(),
             ));
         }

@@ -326,9 +326,9 @@ fn evicted_voice_delegation_marker_still_suppresses_private_replay() {
         duration_ms: None,
     }]);
     resumed.push_notification(delta("thread", "voice-turn", "unfinished"));
-    let mut newer = resumed.turns[0].clone();
+    let mut newer = resumed.turn_metadata()[0].clone();
     newer.id = "newer-turn".into();
-    resumed.set_turns(vec![resumed.turns[0].clone(), newer]);
+    resumed.set_turns(vec![resumed.turn_metadata()[0].clone(), newer]);
     assert!(resumed.snapshot().events.is_empty());
     resumed.push_notification(delta("thread", "newer-turn", "unfinished"));
     assert!(resumed.snapshot().events.is_empty());

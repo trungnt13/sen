@@ -89,7 +89,7 @@ impl App {
             if let Some(state) = self.threads.automatic_thread_titles.get_mut(&thread_id) {
                 state.completed_turns.extend(
                     store
-                        .turns
+                        .turn_metadata()
                         .iter()
                         .filter(|turn| turn.status == TurnStatus::Completed)
                         .map(|turn| turn.id.clone()),

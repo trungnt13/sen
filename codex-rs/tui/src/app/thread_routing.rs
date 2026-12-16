@@ -6,7 +6,9 @@
 
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
+use crate::chatwidget::ParkedReplay;
 use crate::chatwidget::ThreadInputStateRestoreMode;
+use crate::exec_cell::CompactCommandOutputs;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::TurnInterruptParams;
 use codex_app_server_protocol::TurnInterruptResponse;
@@ -1189,29 +1191,33 @@ impl App {
             && channel.recovered_cloud_history
         {
             let store = channel.store.lock().await;
-            if store.turns.iter().any(|turn| match &mut notification {
-                ServerNotification::TurnStarted(event) => turn.id == event.turn.id,
-                ServerNotification::TurnCompleted(event) => {
-                    turn.id == event.turn.id
-                        && turn.status != TurnStatus::InProgress
-                        && turn.status == event.turn.status
-                }
-                ServerNotification::ItemCompleted(event) if turn.id == event.turn_id => {
-                    match &mut event.item.payload {
-                        ThreadItemPayload::UserMessage { .. } => {
-                            turn.items.iter().any(|item| item.id() == event.item.id())
-                        }
-                        ThreadItemPayload::AgentMessage { questions, .. }
-                            if turn.status != TurnStatus::InProgress =>
-                        {
-                            *questions = None;
-                            false
-                        }
-                        _ => false,
+            if store
+                .turn_metadata()
+                .iter()
+                .any(|turn| match &mut notification {
+                    ServerNotification::TurnStarted(event) => turn.id == event.turn.id,
+                    ServerNotification::TurnCompleted(event) => {
+                        turn.id == event.turn.id
+                            && turn.status != TurnStatus::InProgress
+                            && turn.status == event.turn.status
                     }
-                }
-                _ => false,
-            }) {
+                    ServerNotification::ItemCompleted(event) if turn.id == event.turn_id => {
+                        match &mut event.item.payload {
+                            ThreadItemPayload::UserMessage { .. } => {
+                                turn.items.iter().any(|item| item.id() == event.item.id())
+                            }
+                            ThreadItemPayload::AgentMessage { questions, .. }
+                                if turn.status != TurnStatus::InProgress =>
+                            {
+                                *questions = None;
+                                false
+                            }
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                })
+            {
                 return Ok(());
             }
         }
@@ -2124,8 +2130,21 @@ impl App {
 
     pub(super) fn replay_thread_snapshot(
         &mut self,
+        snapshot: ThreadEventSnapshot,
+        resume_restored_queue: bool,
+    ) {
+        self.replay_thread_snapshot_with_outputs(
+            snapshot,
+            resume_restored_queue,
+            &CompactCommandOutputs::new(),
+        );
+    }
+
+    pub(super) fn replay_thread_snapshot_with_outputs(
+        &mut self,
         mut snapshot: ThreadEventSnapshot,
         resume_restored_queue: bool,
+        outputs: &CompactCommandOutputs,
     ) {
         if let Some(session) = snapshot.session.as_ref() {
             self.threads
@@ -2176,19 +2195,7 @@ impl App {
             .as_ref()
             .is_some_and(|session| session.collaboration_mode.is_some());
         if let Some(session) = snapshot.session {
-            if session.reasoning_effort != Some(ReasoningEffortConfig::Ultra) {
-                self.thread_views
-                    .current_mut()
-                    .chat_widget
-                    .set_plan_mode_reasoning_effort(self.config.plan_mode_reasoning_effort.clone());
-            }
-            if self.threads.side_threads.contains_key(&session.thread_id) {
-                self.chat_widget.handle_side_thread_session(session);
-            } else if suppress_replay_notices {
-                self.chat_widget.handle_thread_session_quiet(session);
-            } else {
-                self.chat_widget.handle_thread_session(session);
-            }
+            self.configure_switch_session(session, suppress_replay_notices);
         }
         let retained_assistant_captions =
             self.prepare_realtime_transcript_replay(replayed_voice_texts);
@@ -2218,10 +2225,11 @@ impl App {
             self.thread_views
                 .current_mut()
                 .chat_widget
-                .replay_backend_thread_turns(
+                .replay_backend_turns_with_outputs(
                     snapshot.turns,
                     ReplayKind::ThreadSnapshot,
                     &self.app_server_target,
+                    outputs,
                 );
         }
         for (event, changes) in snapshot.events.into_iter().zip(request_changes) {
@@ -2253,9 +2261,24 @@ impl App {
             retained_assistant_captions,
         );
         self.restore_voice_owner_after_replay();
+        self.finish_switch_replay(
+            snapshot.reasoning_state,
+            snapshot.latest_turn_id,
+            snapshot.output_tps,
+            resume_restored_queue,
+        );
+    }
+
+    fn finish_switch_replay(
+        &mut self,
+        reasoning_state: crate::session_state::ThreadReasoningState,
+        latest_turn_id: Option<String>,
+        output_tps: Option<(ThreadId, f64)>,
+        resume_restored_queue: bool,
+    ) {
         self.restore_thread_rename();
         self.chat_widget
-            .restore_reasoning_state(snapshot.reasoning_state, snapshot.latest_turn_id);
+            .restore_reasoning_state(reasoning_state, latest_turn_id);
         self.chat_widget
             .set_queue_autosend_suppressed(/*suppressed*/ false);
         self.chat_widget
@@ -2264,10 +2287,51 @@ impl App {
         if resume_restored_queue {
             self.chat_widget.maybe_send_next_queued_input();
         }
-        if let Some((thread_id, tps)) = snapshot.output_tps {
+        if let Some((thread_id, tps)) = output_tps {
             self.chat_widget.cache_output_tps(thread_id, tps);
         }
         self.refresh_status_line();
+    }
+
+    fn configure_switch_session(&mut self, session: ThreadSessionState, quiet: bool) {
+        if session.reasoning_effort != Some(ReasoningEffortConfig::Ultra) {
+            self.thread_views
+                .current_mut()
+                .chat_widget
+                .set_plan_mode_reasoning_effort(self.config.plan_mode_reasoning_effort.clone());
+        }
+        if self.threads.side_threads.contains_key(&session.thread_id) {
+            self.chat_widget.handle_side_thread_session(session);
+        } else if quiet {
+            self.chat_widget.handle_thread_session_quiet(session);
+        } else {
+            self.chat_widget.handle_thread_session(session);
+        }
+    }
+
+    pub(super) fn replay_parked_snapshot(
+        &mut self,
+        snapshot: ThreadEventSnapshot,
+        replay: ParkedReplay,
+    ) {
+        self.chat_widget
+            .set_queue_autosend_suppressed(/*suppressed*/ true);
+        if let Some(session) = snapshot.session {
+            self.configure_switch_session(session, /*quiet*/ true);
+        }
+        self.chat_widget.restore_thread_input_state(
+            snapshot.input_state,
+            ThreadInputStateRestoreMode {
+                preserve_in_flight_turn: true,
+            },
+        );
+        self.chat_widget.restore_parked_replay_state(replay);
+        self.finish_switch_replay(
+            snapshot.reasoning_state,
+            snapshot.latest_turn_id,
+            snapshot.output_tps,
+            /*resume_restored_queue*/ true,
+        );
     }
 
     pub(super) fn should_wait_for_initial_session(session_selection: &SessionSelection) -> bool {

@@ -944,7 +944,13 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                 .await?;
             tui.set_owned_screen(/*owned*/ false)?;
             assert!(!app.scrollback_has_older_history);
-            let saved = app.ensure_thread_channel(id).store.lock().await.turns[0].clone();
+            let saved = app
+                .ensure_thread_channel(id)
+                .store
+                .lock()
+                .await
+                .clone_turns()
+                .remove(/*index*/ 0);
             assert_eq!(saved.status, TurnStatus::Completed);
             if wider {
                 assert_eq!(saved.items[0].payload, old_reply);
@@ -970,16 +976,21 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                 assert_eq!(saved.items, saved_turns[0].items);
             }
         }
-        let store = app.ensure_thread_channel(id).store.lock().await;
+        let turns = app
+            .ensure_thread_channel(id)
+            .store
+            .lock()
+            .await
+            .clone_turns();
         if case == Changed {
-            assert_eq!(store.turns.len(), 1);
-            assert_eq!(store.turns[0].id, "missed");
-            assert_eq!(store.turns[0].items.len(), 1);
-            assert_eq!(store.turns[0].items[0].id(), "new-user-message");
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].id, "missed");
+            assert_eq!(turns[0].items.len(), 1);
+            assert_eq!(turns[0].items[0].id(), "new-user-message");
         } else if case == FinishedLive {
-            assert_eq!(store.turns.len(), 2);
-            assert_eq!(store.turns[0].id, "saved");
-            let items = store.turns[1].item_payloads().collect::<Vec<_>>();
+            assert_eq!(turns.len(), 2);
+            assert_eq!(turns[0].id, "saved");
+            let items = turns[1].item_payloads().collect::<Vec<_>>();
             if ended {
                 assert_eq!(
                     items,
@@ -989,10 +1000,10 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                 assert_eq!(items, [&question, &reply, &tail]);
             }
         } else if matches!(case, Interrupted(Some(_))) {
-            let last = store.turns[1].items.last().unwrap();
+            let last = turns[1].items.last().unwrap();
             assert_eq!(last.payload, test_agent_message("live-reply", expected));
         } else {
-            assert_eq!(store.turns, saved_turns);
+            assert_eq!(turns, saved_turns);
         }
     }
     Ok(())
@@ -1422,7 +1433,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 if pages != Legacy {
                     expected.items_view = codex_app_server_protocol::TurnItemsView::Summary;
                 }
-                assert_eq!(store.turns[0], expected);
+                assert_eq!(store.clone_turns()[0], expected);
                 let title = &store.session.as_ref().unwrap().fork_parent_title;
                 assert_eq!(title.as_deref(), Some("Known parent"));
             }

@@ -143,7 +143,7 @@ impl App {
                         .get(&thread_id)
                         .is_some_and(|channel| {
                             channel.store.try_lock().map_or(/*default*/ true, |store| {
-                                !store.turns.is_empty() || store.buffer.iter().any(|event| {
+                                !store.turn_metadata().is_empty() || store.buffer.iter().any(|event| {
                                     matches!(event, ThreadBufferedEvent::Notification(notification)
                                         if matches!(notification.as_ref(),
                                             ServerNotification::TurnStarted(_)
