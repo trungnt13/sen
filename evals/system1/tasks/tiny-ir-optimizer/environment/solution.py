@@ -13,3 +13,7 @@ def execute(code, inputs):
 
 def optimize(code):
     return code.copy()
+
+
+def compile_fixed(code, bits):
+    return None

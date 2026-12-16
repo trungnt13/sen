@@ -61,4 +61,119 @@ async def check():
     assert not pool.jobs
 
 
+async def cycle(call):
+    from solution import DependencyCycleError
+
+    try:
+        await call
+    except DependencyCycleError as exc:
+        assert isinstance(exc, RuntimeError)
+    else:
+        raise AssertionError("cycle was not rejected")
+
+
+async def dependencies():
+    loop = asyncio.get_running_loop()
+    loop.set_task_factory(asyncio.eager_task_factory)
+    pool = Pool()
+    children = []
+    b_started, children_started = asyncio.Event(), asyncio.Event()
+    first, first_done, second, joining, finish_a = (asyncio.Event() for _ in range(5))
+
+    async def unused():
+        raise AssertionError("existing job should be joined")
+
+    async def b():
+        b_started.set()
+        await first.wait()
+        await cycle(pool.run("A", unused))
+        first_done.set()
+        await second.wait()
+        joining.set()
+        return await pool.run("A", unused)
+
+    async def join_b(last):
+        if last:
+            children_started.set()
+        return await pool.run("B", unused)
+
+    async def a():
+        await cycle(pool.run("A", unused))
+        children.extend(asyncio.create_task(join_b(last)) for last in (False, True))
+        await finish_a.wait()
+        return 17
+
+    # Start independent roots. Two child calls from A subsequently wait on B.
+    job_b = asyncio.create_task(pool.run("B", b))
+    await b_started.wait()
+    job_a = asyncio.create_task(pool.run("A", a))
+    await children_started.wait()
+    children[0].cancel()
+    (cancelled,) = await asyncio.gather(children[0], return_exceptions=True)
+    assert isinstance(cancelled, asyncio.CancelledError)
+    first.set()
+    await first_done.wait()
+    children[1].cancel()
+    (cancelled,) = await asyncio.gather(children[1], return_exceptions=True)
+    assert isinstance(cancelled, asyncio.CancelledError)
+    second.set()
+    await joining.wait()
+    finish_a.set()
+    assert await asyncio.gather(job_a, job_b) == [17, 17]
+
+    async def nested():
+        await cycle(pool.run("A", unused))
+        return 7
+
+    async def middle():
+        return await pool.run("C", nested)
+
+    async def fresh():
+        return await pool.run("B", middle)
+
+    # Eager-started descendants must already see both waits in A -> B -> C.
+    assert await pool.run("A", fresh) == 7
+    assert not pool.jobs
+
+
+async def key_reuse():
+    pool = Pool()
+    proceed, a_started, b_joining, child_joining, finish = (
+        asyncio.Event() for _ in range(5)
+    )
+
+    async def unused():
+        raise AssertionError("existing job should be joined")
+
+    async def descendant():
+        await proceed.wait()
+        child_joining.set()
+        return await pool.run("B", unused)
+
+    async def old():
+        return asyncio.create_task(descendant())
+
+    async def fresh():
+        a_started.set()
+        await finish.wait()
+        return 42
+
+    async def b():
+        b_joining.set()
+        return await pool.run("A", unused)
+
+    child = await pool.run("A", old)
+    job_a = asyncio.create_task(pool.run("A", fresh))
+    await a_started.wait()
+    job_b = asyncio.create_task(pool.run("B", b))
+    await b_joining.wait()
+    proceed.set()
+    await child_joining.wait()
+    finish.set()
+    assert await asyncio.gather(job_a, job_b, child) == [42, 42, 42]
+    assert not pool.jobs
+
+
 asyncio.run(asyncio.wait_for(check(), 2))
+asyncio.run(asyncio.wait_for(dependencies(), 2))
+asyncio.run(asyncio.wait_for(key_reuse(), 2))

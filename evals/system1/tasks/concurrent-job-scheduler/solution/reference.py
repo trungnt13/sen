@@ -1,20 +1,63 @@
 import asyncio
+from collections import Counter
+from contextvars import ContextVar
+
+
+class DependencyCycleError(RuntimeError):
+    pass
+
+
+class Job:
+    def __init__(self):
+        self.result = asyncio.get_running_loop().create_future()
+        self.waits = Counter()
+        self.task = None
 
 
 class Pool:
     def __init__(self):
         self.jobs = {}
+        self.origin = ContextVar("origin", default=None)
 
     async def run(self, key, factory):
-        task = self.jobs.get(key)
-        if task is None or task.done():
-            task = self.jobs[key] = asyncio.create_task(factory())
+        source = self.origin.get()
+        if source is not None and source.result.done():
+            source = None
+        target = self.jobs.get(key)
+        new = target is None
+        if new:
+            target = self.jobs[key] = Job()
+        if source is not None:
+            pending = [target]
+            seen = set()
+            while pending:
+                job = pending.pop()
+                if job.result.done() or job in seen:
+                    continue
+                if job is source:
+                    raise DependencyCycleError(key)
+                seen.add(job)
+                pending.extend(job.waits)
+            source.waits[target] += 1
+        try:
+            if new:
+                # Reserve the job and add its incoming wait before eager execution.
+                target.task = asyncio.create_task(self._execute(key, factory, target))
+            return await asyncio.shield(target.result)
+        finally:
+            if source is not None:
+                source.waits[target] -= 1
+                if not source.waits[target]:
+                    del source.waits[target]
 
-            def clear(done):
-                if self.jobs.get(key) is done:
-                    del self.jobs[key]
-                if not done.cancelled():
-                    done.exception()
-
-            task.add_done_callback(clear)
-        return await asyncio.shield(task)
+    async def _execute(self, key, factory, job):
+        token = self.origin.set(job)
+        try:
+            job.result.set_result(await factory())
+        except BaseException as exc:  # noqa: BLE001 - forward cancellation and failures to all waiters
+            job.result.set_exception(exc)
+            # The last waiter may already have cancelled.
+            job.result.exception()
+        finally:
+            self.origin.reset(token)
+            del self.jobs[key]

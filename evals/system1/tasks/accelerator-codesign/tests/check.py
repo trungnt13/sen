@@ -30,3 +30,37 @@ for name, shapes, budget in workloads:
         base += cycles(*shape, (32, 2, 16, 16, 8, 2))
     print(name, total, base)
     assert 100 * total <= budget * base, name
+
+
+def check_batch(shapes, optimum):
+    from solution import schedule_batch
+
+    start = time.monotonic()
+    plans = [tuple(p) for p in schedule_batch(shapes.copy())]
+    assert time.monotonic() - start < 2
+    assert len({p[:2] for p in plans}) == 1
+    assert len(set(plans)) <= 5
+    for _, _, a, b, c, _ in plans:
+        assert {a, b} <= {1, 2, 4, 8, 12, 16, 24, 32, 48, 64}
+        assert c in (1, 2, 4, 8, 16, 32)
+    value = sum(cycles(*s, p) for s, p in zip(shapes, plans, strict=True))
+    print("batch", value, optimum)
+    assert value == optimum
+
+
+# Optimal totals for the fixed cycle model, not a prescribed assignment.
+check_batch([dense[0]], 1668)
+check_batch([thin[1], thin[1], thin[5]], 36850)
+check_batch(dense[4:8] + shallow[4:7] + thin[5:8], 2161704)
+check_batch(thin[2:7] + [(n, k, m) for m, k, n in thin[2:7]], 239718)
+check_batch(dense[-10:], 3608020)
+
+# Larger batches make partitioning all subsets of the shapes impractical.
+r = random.Random(8971)
+for limits, optimum in [
+    ((512, 512, 512), 15783474),
+    ((512, 16, 512), 2578274),
+    ((16, 512, 512), 1124370),
+    ((14, 512, 14), 65383),
+]:
+    check_batch([tuple(r.randint(1, x) for x in limits) for _ in range(40)], optimum)

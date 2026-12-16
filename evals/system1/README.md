@@ -35,10 +35,16 @@ uv run --locked run.py --configs /path/off.toml /path/on.toml \
 warranty claims, phonology) and two Terminal-Bench Science 7.0.1 tasks (wave
 localization, foraging). They retain their original environments and graders.
 
-The five [SEN tasks](tasks/) use Python 3.14: hardware/software co-design, IR
-optimization, SQLite repair and query optimization, concurrent scheduling and
-nested transactions. Each includes the prompt, starter, reference solution and
-grader. Harbor gives the agent only the starter environment and prompt.
+The five [SEN tasks](tasks/) use Python 3.14. Harbor gives the agent only
+the starter environment and prompt, not the reference solution or grader.
+
+| Task | Main constraint |
+| --- | --- |
+| [Accelerator](tasks/accelerator-codesign/instruction.md) | Find the exact minimum cycle count for a batch sharing one chip and five tile slots. |
+| [IR optimizer](tasks/tiny-ir-optimizer/instruction.md) | Reduce instruction count and compile representable fixed-width functions with one register product per output. |
+| [Ledger](tasks/fragmented-ledger/instruction.md) | Resolve historical ownership and voids under skew within a SQLite instruction budget. |
+| [Job pool](tasks/concurrent-job-scheduler/instruction.md) | Detect dependency cycles across independent jobs, cancellation and eager starts. |
+| [Transactions](tasks/transactional-config/instruction.md) | Preserve nested rollback, inheritance and ordered notifications. |
 
 Omit `--tasks` for all ten. Select `public` for Terminal-Bench, `private` for the
 five SEN tasks, individual names or `quick` (session windows, IR, transactions).
@@ -47,6 +53,29 @@ needed for the SEN tasks. Defaults: `--jobs 1 --repeats 1 --timeout 300`.
 The timeout covers agent execution. Setup, measurement (separate 60 s limit)
 and verification are outside it. Use one job for timing. Parallel jobs can
 compete for resources and provider limits. One attempt is a regression screen.
+
+## Calibrate difficulty
+
+For a fixed High baseline, set `model_reasoning_effort = "high"` at top
+level and `enabled = false` under `[system1]`. Run all five tasks with equal
+attempt counts. Keep the binary, task checksums, provider and budget fixed
+within each comparison. Record the deadline and concurrency with the score.
+
+```sh
+uv run --locked run.py --candidate /path/codex --models gpt-6.1-terra \
+  --configs fixed-high.toml --env CODEX_API_KEY --tasks private \
+  --repeats 2 --jobs 5 --timeout 180
+```
+
+The example measures completion within three minutes. The runner default
+is five minutes. A valid artifact saved before an agent timeout still fails
+the on-time metric. Keep verifier results and timeouts separate when judging
+difficulty: a shorter deadline can penalize speed without testing correctness.
+
+Aim for 50–60% full passes to leave room for improvement and regression.
+Report every attempt, including timeouts. Do not mix task revisions, retry
+only failures, or score infrastructure errors as evidence of difficulty.
+A small calibration run is not an estimate of general capability.
 
 ## Compare System1 policies
 

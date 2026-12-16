@@ -7,6 +7,8 @@ def seed(db, size=20000):
             f"create table {name}(txn integer, acct integer, revision integer, delta integer, void integer)"
         )
         db.execute(f"create index {name}_acct on {name}(acct,txn,revision)")
+        db.execute(f"create index {name}_asof on {name}(acct,revision,txn)")
+        db.execute(f"create unique index {name}_history on {name}(txn,revision)")
     for i in range(28):
         db.execute(f"create table ledger_{i}(txn, acct, revision, delta, void)")
         db.execute(f"insert into ledger_{i} values(1,1,1,1234567,0)")
