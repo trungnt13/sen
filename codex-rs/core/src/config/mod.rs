@@ -746,6 +746,9 @@ pub struct Config {
     /// Percentage of the model's full context window at which background compaction starts.
     pub async_compaction_threshold_percent: u8,
 
+    pub(crate) subagent_post_turn_compact_threshold_percent: Option<u8>,
+    pub(crate) subagent_async_compact_threshold_percent: Option<u8>,
+
     /// Key into the model_providers map that specifies which provider to use.
     pub model_provider_id: String,
     // Keep the configured default separate from the provider assigned to a thread.
@@ -3745,12 +3748,6 @@ impl Config {
                 )
             })?;
         }
-        if cfg.model_post_turn_compact_threshold_percent.is_some_and(|percent| percent > 100) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "model_post_turn_compact_threshold_percent must be between 0 and 100",
-            ));
-        }
         let async_compaction_threshold_percent = cfg.features.as_ref()
             .and_then(|features| features.async_compaction.as_ref())
             .and_then(|feature| match feature {
@@ -3758,11 +3755,18 @@ impl Config {
                 FeatureToml::Config(config) => config.model_async_compact_threshold_percent,
             })
             .unwrap_or(DEFAULT_ASYNC_COMPACTION_THRESHOLD_PERCENT);
-        if !(1..=100).contains(&async_compaction_threshold_percent) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "model_async_compact_threshold_percent must be between 1 and 100",
-            ));
+        for (key, percent, min) in [
+            ("model_post_turn_compact_threshold_percent", cfg.model_post_turn_compact_threshold_percent, 0),
+            ("subagent_post_turn_compact_threshold_percent", cfg.subagent_post_turn_compact_threshold_percent, 0),
+            ("model_async_compact_threshold_percent", Some(async_compaction_threshold_percent), 1),
+            ("subagent_async_compact_threshold_percent", cfg.subagent_async_compact_threshold_percent, 1),
+        ] {
+            if percent.is_some_and(|percent| !(min..=100).contains(&percent)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("{key} must be between {min} and 100"),
+                ));
+            }
         }
         if let Some(responses_api_metadata) = cfg.responses_api_metadata.as_ref() {
             validate_extra_metadata(responses_api_metadata.iter()).map_err(|message| {
@@ -5116,6 +5120,8 @@ impl Config {
                 .model_post_turn_compact_threshold_percent
                 .unwrap_or_default(),
             async_compaction_threshold_percent,
+            subagent_post_turn_compact_threshold_percent: cfg.subagent_post_turn_compact_threshold_percent,
+            subagent_async_compact_threshold_percent: cfg.subagent_async_compact_threshold_percent,
             model_provider_id,
             base_model_provider_id,
             model_provider,
