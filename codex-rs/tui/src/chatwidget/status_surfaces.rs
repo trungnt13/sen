@@ -88,7 +88,30 @@ pub(super) struct CachedProjectRootName {
     pub(super) root_name: Option<String>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ActiveAgentCounts {
+    pub(crate) subagents: usize,
+    pub(crate) side_chats: usize,
+}
+
 impl ChatWidget {
+    pub(crate) fn set_active_agents(&mut self, counts: ActiveAgentCounts) {
+        if self.active_agents == counts {
+            return;
+        }
+        self.active_agents = counts;
+        if self
+            .local_settings
+            .tui
+            .status_line
+            .as_ref()
+            .is_some_and(|items| items.iter().any(|id| id == "active-agents"))
+            && self.selected_statusline_provider().is_none()
+        {
+            self.refresh_status_line_from_selections(&self.status_surface_selections());
+        }
+    }
+
     pub(crate) fn cache_output_tps(&mut self, thread_id: ThreadId, tps: f64) {
         if self.thread_id == Some(thread_id) && tps.is_finite() && tps >= 0.0 {
             // Use the existing token-usage refresh; caching must not request a frame.
@@ -923,6 +946,14 @@ impl ChatWidget {
                 )
             }),
             StatusLineItem::OutputTps => self.output_tps.clone(),
+            StatusLineItem::ActiveAgents => {
+                match (self.active_agents.subagents, self.active_agents.side_chats) {
+                    (0, 0) => None,
+                    (agents, 0) => Some(format!("↳{agents}")),
+                    (0, sides) => Some(format!("◫{sides}")),
+                    (agents, sides) => Some(format!("↳{agents}·◫{sides}")),
+                }
+            }
             StatusLineItem::ThreadCredits => self
                 .status_line_thread_credits_micros()
                 .map(|credits| format!("{} credits", format_credit_micros(credits))),
@@ -975,6 +1006,7 @@ impl ChatWidget {
             StatusSurfacePreviewItem::ProjectName => return self.terminal_title_project_name(),
             StatusSurfacePreviewItem::ProjectRoot => StatusLineItem::ProjectRoot,
             StatusSurfacePreviewItem::Status => return Some(self.run_state_status_text()),
+            StatusSurfacePreviewItem::ActiveAgents => StatusLineItem::ActiveAgents,
             StatusSurfacePreviewItem::TaskProgress => return self.terminal_title_task_progress(),
             StatusSurfacePreviewItem::CurrentDir => StatusLineItem::CurrentDir,
             StatusSurfacePreviewItem::Hostname => StatusLineItem::Hostname,

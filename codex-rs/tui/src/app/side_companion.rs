@@ -66,6 +66,8 @@ impl SideCompanion {
     pub(super) fn capture(view: &mut ThreadView) -> Self {
         let width = view.transcript_view.remaining_area().width.max(1);
         let commit_activity = view.chat_widget.has_completed_tool_activity();
+        // The passive footer is a snapshot. Only the focused pane can keep these counts current.
+        view.chat_widget.set_active_agents(Default::default());
         let (stream, mut display) = view.chat_widget.take_side_display(width);
         // This is the last callback for the retiring view. Commit its finished
         // tool group here so it precedes any trailing stream in the transcript.
