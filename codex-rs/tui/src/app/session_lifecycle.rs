@@ -31,6 +31,24 @@ use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use std::collections::HashSet;
 
+pub(super) fn maybe_trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    tokio::task::spawn_blocking(|| {
+        static LAST_TRIM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        let Ok(mut last_trim) = LAST_TRIM.try_lock() else {
+            return;
+        };
+        if last_trim.is_some_and(|last| last.elapsed() < Duration::from_secs(/*secs*/ 1)) {
+            return;
+        }
+        *last_trim = Some(Instant::now());
+        // SAFETY: glibc permits trimming across threads while allocations are live.
+        unsafe {
+            libc::malloc_trim(/*pad*/ 0)
+        };
+    });
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResumeOrigin {
     Manual,
@@ -80,6 +98,7 @@ impl App {
         if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
             channel.store.lock().await.compact_idle_turns();
         }
+        maybe_trim_allocator();
     }
 
     pub(super) async fn open_agent_picker(&mut self, app_server: &mut AppServerSession) {
