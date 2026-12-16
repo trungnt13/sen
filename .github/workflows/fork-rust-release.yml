@@ -231,7 +231,7 @@ jobs:
           fi
           build_args=(--locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings)
           if [[ "$BUILD_JOBS" != 0 ]]; then build_args+=(--jobs "$BUILD_JOBS"); fi
-          cargo build "${build_args[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build "${build_args[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
 
       # A new dispatch can resume a candidate pinned before the voice cutover.
       - name: Detect a candidate that still builds Linux voice

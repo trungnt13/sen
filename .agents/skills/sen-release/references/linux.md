@@ -131,9 +131,9 @@ just build-release-v3 "$tag" "$output" "$v8_dir"
 ```
 
 The v3 builder uses explicit LLD RELR packing and checks it on every first-party
-executable before packaging. The four v3 SEN executables use Cargo's
-size optimization level `s`; Bubblewrap and other targets keep their existing
-settings. Only the v3 Code Mode host uses a pinned native function order.
+executable before packaging. All release targets use Cargo's size optimization
+level `s` for the four SEN executables. Bubblewrap keeps its default optimization.
+Only the v3 Code Mode host uses a pinned native function order.
 [The linker wrapper](../../../../scripts/pgo/link-code-mode-v3.py) maps
 [the order](../../../../scripts/pgo/code-mode-v3.order.gz) to defined Rust
 names in the single Fat LTO object. It prefers exact names, then accepts
