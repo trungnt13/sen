@@ -1529,6 +1529,15 @@ impl ResponseItem {
         matches!(self, Self::Message { role, .. } if role == "user")
     }
 
+    /// Desktop can append parent references after the complete boundary paragraph.
+    pub fn is_desktop_side_boundary(&self) -> bool {
+        matches!(self, Self::Message { role, content, encrypted_content: None, .. }
+            if role == "user" && matches!(content.as_slice(),
+                [ContentItem::InputText { text }]
+                    if text.strip_prefix(DESKTOP_SIDE_BOUNDARY).is_some_and(|tail|
+                        tail.is_empty() || tail.starts_with("\n\n"))))
+    }
+
     /// Returns the Responses API item ID, if present.
     pub fn id(&self) -> Option<&ResponseItemId> {
         match self {
@@ -1812,6 +1821,8 @@ impl ResponseItem {
         }
     }
 }
+
+pub const DESKTOP_SIDE_BOUNDARY: &str = include_str!("prompts/desktop_side_boundary.txt");
 
 pub const BASE_INSTRUCTIONS_DEFAULT: &str = include_str!("prompts/base_instructions/default.md");
 

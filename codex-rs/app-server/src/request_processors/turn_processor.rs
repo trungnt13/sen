@@ -1317,7 +1317,7 @@ impl TurnRequestProcessor {
 
         let side_boundary = !agent_mail
             && matches!(items.as_slice(), [item]
-            if super::desktop_side::is_desktop_side_boundary(&item.item));
+            if item.item.is_desktop_side_boundary());
         if side_boundary {
             if config_snapshot
                 .thread_source
