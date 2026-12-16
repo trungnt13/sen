@@ -4649,6 +4649,7 @@ async fn command_execution_notifications_include_process_id(
         assert!(
             aggregated_output
                 .context("launch diagnostic")?
+                .text()
                 .starts_with("Failed to create unified exec process:")
         );
     } else if completed_status == CommandExecutionStatus::Completed {
