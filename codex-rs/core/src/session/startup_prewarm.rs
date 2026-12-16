@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -71,6 +72,7 @@ pub(crate) enum PrewarmEligibility {
 pub(super) struct WarmupRequest {
     turn_waiting: AtomicBool,
     decision: OnceLock<WarmupDecision>,
+    socket_only: Option<Notify>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,11 +97,40 @@ pub(crate) struct SessionStartupPrewarmHandle {
 
 pub(crate) enum SessionStartupPrewarmResolution {
     Cancelled,
-    Ready(Box<ModelClientSession>),
+    Ready(FirstTurnClient),
     Unavailable {
         status: &'static str,
         prewarm_duration: Option<Duration>,
     },
+}
+
+/// Only a committed socket-only warmup can be used after preparation starts.
+/// A request (including pre-turn compaction) always takes the fully resolved client.
+pub(crate) enum FirstTurnClient {
+    Ready(Box<ModelClientSession>),
+    Connecting(AbortOnDropHandle<SessionStartupPrewarmResolution>),
+}
+
+impl FirstTurnClient {
+    #[instrument(level = "trace", skip_all)]
+    pub(super) async fn ready(
+        &mut self,
+        session: &Session,
+    ) -> CodexResult<&mut ModelClientSession> {
+        loop {
+            let handle = match self {
+                Self::Ready(client) => return Ok(client),
+                Self::Connecting(handle) => handle,
+            };
+            *self = match handle.await? {
+                SessionStartupPrewarmResolution::Ready(client) => client,
+                SessionStartupPrewarmResolution::Cancelled => return Err(CodexErr::TurnAborted),
+                SessionStartupPrewarmResolution::Unavailable { .. } => {
+                    Self::Ready(Box::new(session.services.model_client.new_session()))
+                }
+            };
+        }
+    }
 }
 
 impl SessionStartupPrewarmHandle {
@@ -233,9 +264,9 @@ impl SessionStartupPrewarmHandle {
         started_at: Instant,
     ) -> SessionStartupPrewarmResolution {
         match result {
-            Ok(Ok(prewarmed_session)) => {
-                SessionStartupPrewarmResolution::Ready(Box::new(prewarmed_session))
-            }
+            Ok(Ok(prewarmed_session)) => SessionStartupPrewarmResolution::Ready(
+                FirstTurnClient::Ready(Box::new(prewarmed_session)),
+            ),
             Ok(Err(err)) => {
                 warn!("startup websocket prewarm setup failed: {err:#}");
                 SessionStartupPrewarmResolution::Unavailable {
@@ -334,7 +365,10 @@ impl Session {
         );
         // Capture before or_current() can substitute the startup request span.
         let producer_span_link = SpanLink::capture(&prewarm_span);
-        let request = Arc::new(WarmupRequest::default());
+        let request = Arc::new(WarmupRequest {
+            socket_only: matches!(input, PrewarmInput::FreshChatgpt).then(Notify::new),
+            ..Default::default()
+        });
         if explicit {
             request.commit(WarmupDecision::Send);
         }
@@ -400,9 +434,38 @@ impl Session {
                 prewarm_duration: None,
             };
         };
-        startup_prewarm
-            .resolve(&self.services.session_telemetry, cancellation_token)
-            .await
+        let request = Arc::clone(&startup_prewarm.request);
+        let telemetry = &self.services.session_telemetry;
+        if let Some(socket_only) = &request.socket_only
+            && !startup_prewarm.task.is_finished()
+            && request.decision.get().is_none()
+        {
+            // Keep the original deadline and cancellation active while the turn
+            // prepares input. The turn owns both tasks through the resolver.
+            let telemetry = telemetry.clone();
+            let cancellation = cancellation_token.clone();
+            let mut resolver = AbortOnDropHandle::new(tokio::spawn(async move {
+                startup_prewarm.resolve(&telemetry, &cancellation).await
+            }));
+            let result = tokio::select! {
+                biased;
+                result = &mut resolver => result,
+                () = socket_only.notified() => {
+                    // The turn exclusively owns a worker that was not upgraded
+                    // by an explicit caller before the handoff.
+                    request.commit(WarmupDecision::Skip);
+                    return SessionStartupPrewarmResolution::Ready(FirstTurnClient::Connecting(resolver));
+                }
+            };
+            return result.unwrap_or_else(|err| {
+                warn!("startup prewarm resolver failed: {err:#}");
+                SessionStartupPrewarmResolution::Unavailable {
+                    status: "join_failed",
+                    prewarm_duration: None,
+                }
+            });
+        }
+        startup_prewarm.resolve(telemetry, cancellation_token).await
     }
 }
 
@@ -492,10 +555,31 @@ async fn schedule_startup_prewarm_inner(
         context_window_id,
     );
     // Start the handshake with the expected route while capturing tools.
-    let fresh_chatgpt = matches!(input, PrewarmInput::FreshChatgpt);
+    let fresh_chatgpt = request.socket_only.is_some();
     let restoring = matches!(input, PrewarmInput::Restoring(_));
     let loaded_history = matches!(input, PrewarmInput::History);
-    let ((step_context, base_instructions), ()) = tokio::try_join!(
+    // Authentication can yield before the network dial. Keep CPU-heavy cached tool
+    // capture from blocking the next handshake poll on the same task.
+    let telemetry = startup_turn_context.session_telemetry.clone();
+    let preconnect = async move {
+        client_session
+            .preconnect_websocket(
+                &preconnect_model_info,
+                preconnect_service_tier,
+                &telemetry,
+                &handshake_metadata,
+            )
+            .await?;
+        Ok::<_, CodexErr>(client_session)
+    };
+    let (mut client_session, (step_context, base_instructions, socket_only)) = tokio::try_join!(
+        async {
+            if fresh_chatgpt {
+                AbortOnDropHandle::new(tokio::spawn(preconnect.in_current_span())).await?
+            } else {
+                preconnect.await
+            }
+        },
         async {
             // Restoration can change settings and the context window. Only the handshake
             // may use their provisional values.
@@ -521,15 +605,34 @@ async fn schedule_startup_prewarm_inner(
                 built_tools_started_at.elapsed(),
                 /*status*/ None,
             );
-            Ok((step_context, base_instructions))
+            let provider = &step_context.turn.provider;
+            let info = provider.info();
+            let socket_only = fresh_chatgpt
+                && provider.runtime_auth().is_none()
+                && info.is_openai()
+                && codex_model_provider::provider_uses_first_party_auth_path(info)
+                && info.base_url.as_deref().is_none_or(|url| {
+                    url.trim_end_matches('/') == codex_model_provider::CHATGPT_CODEX_BASE_URL
+                })
+                && session
+                    .current_window_uses_incremental_tools(&step_context)
+                    .await;
+            if socket_only && let Some(ready) = &request.socket_only {
+                // Signal eligibility only. An idle worker can still be upgraded
+                // by an explicit caller until its handshake completes.
+                ready.notify_one();
+            }
+            Ok((step_context, base_instructions, socket_only))
         },
-        client_session.preconnect_websocket(
-            &preconnect_model_info,
-            preconnect_service_tier,
-            &startup_turn_context.session_telemetry,
-            &handshake_metadata,
-        ),
     )?;
+    if socket_only && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip {
+        session
+            .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
+            .await;
+        tracing::debug!("skipping empty startup request after websocket preconnect");
+        return Ok(client_session);
+    }
+
     // A 426 disables WebSockets for the session. Generation will prepare its own HTTP input.
     if restoring && !session.services.model_client.responses_websocket_enabled() {
         return Ok(client_session);
@@ -563,26 +666,6 @@ async fn schedule_startup_prewarm_inner(
         .current_window_uses_incremental_tools(&step_context)
         .await;
     let provider = &step_context.turn.provider;
-    let info = provider.info();
-    if fresh_chatgpt
-        && incremental_tools
-        && provider.runtime_auth().is_none()
-        && info.is_openai()
-        && codex_model_provider::provider_uses_first_party_auth_path(info)
-        && info.base_url.as_deref().is_none_or(|url| {
-            url.trim_end_matches('/') == codex_model_provider::CHATGPT_CODEX_BASE_URL
-        })
-        && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip
-    {
-        // Instructions and tool declarations arrive with the first turn. Keep the
-        // socket without an empty request. Runtime auth requires request admission.
-        // Preserve SEN's startup effort baseline on this unconditional fast path.
-        session
-            .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
-            .await;
-        tracing::debug!("skipping empty startup request after websocket preconnect");
-        return Ok(client_session);
-    }
     let startup_prompt = build_prompt(
         prompt_input,
         step_context.as_ref(),

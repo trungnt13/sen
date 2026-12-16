@@ -1277,6 +1277,7 @@ pub struct McpRuntimeContext {
     /// Hint for the initial hosted Apps listing. The sampling step can override it.
     pub apps_discovery_model: Option<String>,
     pub(crate) connection_pool: Option<McpConnectionPool>,
+    pub(crate) apps_prefetch: Weak<codex_rmcp_client::AppsPrefetch>,
     environment_manager: Arc<EnvironmentManager>,
     environment_selections: Arc<[TurnEnvironmentSelection]>,
     ready_environments: HashMap<String, Arc<Environment>>,
@@ -1336,6 +1337,7 @@ impl McpRuntimeContext {
         Self {
             apps_discovery_model: None,
             connection_pool: None,
+            apps_prefetch: Weak::new(),
             environment_manager,
             environment_selections: Arc::default(),
             ready_environments: HashMap::new(),

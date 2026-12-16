@@ -45,6 +45,7 @@ use crate::session::TurnInput;
 use crate::session::daemon_recovery::RecordedTurnInput;
 use crate::session::sampling_interrupt::SamplingInterrupt;
 use crate::session::session::Session;
+use crate::session::startup_prewarm::FirstTurnClient;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::skills::emit_explicit_skill_invocations;
@@ -228,7 +229,7 @@ pub(crate) async fn run_turn(
     turn_context: Arc<TurnContext>,
     mut input: Vec<TurnInput>,
     mcp_startup_requirements: &mut McpStartupRequirements,
-    prewarmed_client_session: Option<ModelClientSession>,
+    prewarmed_client_session: Option<FirstTurnClient>,
     cancellation_token: CancellationToken,
 ) -> CodexResult<Option<String>> {
     let model_info = turn_context.capture_current_model_info();
@@ -251,8 +252,9 @@ pub(crate) async fn run_turn(
     }
     let auto_compaction_enabled = sess.allows_auto_compaction();
 
-    let mut client_session =
-        prewarmed_client_session.unwrap_or_else(|| sess.services.model_client.new_session());
+    let mut client = prewarmed_client_session.unwrap_or_else(|| {
+        FirstTurnClient::Ready(Box::new(sess.services.model_client.new_session()))
+    });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
     // TODO(ccunningham): Pre-turn compaction runs before context updates and the
     // new user message are recorded. Estimate pending incoming items (context
@@ -264,12 +266,7 @@ pub(crate) async fn run_turn(
             &turn_context,
             &mut input,
             reads_host_roster,
-            run_pre_sampling_compact(
-                &sess,
-                &turn_context,
-                &mut client_session,
-                &cancellation_token,
-            ),
+            run_pre_sampling_compact(&sess, &turn_context, &mut client, &cancellation_token),
         )
         .await?
     {
@@ -489,6 +486,7 @@ pub(crate) async fn run_turn(
         .await;
     }
 
+    let client_session = client.ready(&sess).await?;
     if super::async_compaction::enabled(&sess, &turn_context) {
         let token_status = super::context_window::context_window_token_status(
             sess.as_ref(),
@@ -690,7 +688,7 @@ pub(crate) async fn run_turn(
                 Arc::clone(&step_context),
                 Arc::clone(&turn_context.extension_data),
                 Arc::clone(&turn_diff_tracker),
-                &mut client_session,
+                client_session,
                 sampling_request_input,
                 &mut unfinished_plan_id,
                 cancellation_token.child_token(),
@@ -840,7 +838,7 @@ pub(crate) async fn run_turn(
                             &sess,
                             Arc::clone(&step_context),
                             Arc::clone(&step_context),
-                            &mut client_session,
+                            client_session,
                             if new_context_requested {
                                 CompactionReason::UserRequested
                             } else {
@@ -984,7 +982,7 @@ pub(crate) async fn run_turn(
                                 &sess,
                                 Arc::clone(&step_context),
                                 Arc::clone(&step_context),
-                                &mut client_session,
+                                client_session,
                                 CompactionReason::ContextLimit,
                                 CompactionPhase::PostTurn,
                                 candidate,
@@ -1756,7 +1754,7 @@ async fn build_extension_turn_input_items(
 async fn run_pre_sampling_compact(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
-    client_session: &mut ModelClientSession,
+    client_session: &mut FirstTurnClient,
     cancellation_token: &CancellationToken,
 ) -> CodexResult<()> {
     maybe_run_previous_model_inline_compact(sess, turn_context, client_session, cancellation_token)
@@ -1775,7 +1773,7 @@ async fn run_pre_sampling_compact(
             sess,
             Arc::clone(&step_context),
             step_context,
-            client_session,
+            client_session.ready(sess).await?,
             CompactionReason::ContextLimit,
             CompactionPhase::PreTurn,
             candidate,
@@ -1800,7 +1798,7 @@ fn comp_hash_changed(previous: Option<&str>, current: Option<&str>) -> bool {
 async fn maybe_run_previous_model_inline_compact(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
-    client_session: &mut ModelClientSession,
+    client_session: &mut FirstTurnClient,
     cancellation_token: &CancellationToken,
 ) -> CodexResult<()> {
     let Some(previous_turn_settings) = sess.previous_turn_settings().await else {
@@ -1872,7 +1870,7 @@ async fn maybe_run_previous_model_inline_compact(
         sess,
         step_context,
         replacement_step_context,
-        client_session,
+        client_session.ready(sess).await?,
         reason,
         CompactionPhase::PreTurn,
         /*candidate*/ None,

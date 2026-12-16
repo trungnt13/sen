@@ -1088,8 +1088,34 @@ impl McpConnectionSet {
                 } else {
                     (None, None)
                 };
-            let codex_apps_tools_cache_context = apps_cache_context();
+            let mut codex_apps_tools_cache_context = apps_cache_context();
             let initial_measurement = Arc::new(OnceLock::new());
+            let mut context = runtime_context.clone();
+            if eligible_for_apps_cache
+                && openai_runtime.is_none()
+                && runtime_context.apps_discovery_model.is_none()
+                && protocol_mode == McpProtocolMode::Legacy
+                && !defer_startup
+                && !retry_only
+                && resolved_environment
+                    .as_ref()
+                    .is_ok_and(|env| env.as_ref().is_none_or(|env| !env.is_remote()))
+                && let Some(pool) = &runtime_context.connection_pool
+                && let Some(manager) = &auth_manager
+                && let Some(crate::auth::McpAuthProvider::Credentials(_)) = &runtime_auth_provider
+                && let Some(cache) = &mut codex_apps_tools_cache_context
+                && let Some(prepared) = pool.claim_apps(
+                    &config,
+                    &configured_config,
+                    manager,
+                    &codex_apps_tools_cache_key,
+                    &runtime_context,
+                    &client_mcp_extensions,
+                )
+            {
+                cache.bind_first_listing(prepared.first_listing);
+                context.apps_prefetch = prepared.exchange;
+            }
             let mut async_managed_client = AsyncManagedClient::new(
                 connection_auth,
                 server_key.clone(),
@@ -1104,7 +1130,7 @@ impl McpConnectionSet {
                 elicitation_requests.clone(),
                 codex_apps_tools_cache_context,
                 tool_catalog_cache_context,
-                runtime_context.clone(),
+                context,
                 resolved_environment,
                 runtime_auth_provider,
                 client_elicitation_capability.clone(),

@@ -1844,6 +1844,7 @@ pub(crate) async fn make_rmcp_client(
                 redirect_mode,
                 oauth_refresh_mode,
                 server.request_hook().cloned(),
+                runtime_context.apps_prefetch.clone(),
             )
             .await
             .map_err(StartupOutcomeError::from)

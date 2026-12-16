@@ -104,6 +104,7 @@ pub(crate) struct HttpHandshake {
 
 #[derive(Clone)]
 pub(crate) struct StreamableHttpClientAdapter {
+    pub(crate) apps_prefetch: std::sync::Weak<crate::AppsPrefetch>,
     request_hook: Option<crate::McpRequestHookProvider>,
     handshake_rejection: Option<Arc<std::sync::OnceLock<String>>>,
     http_client: Arc<dyn HttpClient>,
@@ -167,6 +168,7 @@ impl StreamableHttpClientAdapter {
         handshake: Arc<Mutex<HttpHandshake>>,
     ) -> Self {
         Self {
+            apps_prefetch: std::sync::Weak::new(),
             request_hook: None,
             handshake_rejection: None,
             http_client: Arc::new(SameOriginRedirectHttpClient::new(http_client)),
@@ -464,18 +466,24 @@ impl StreamableHttpClientAdapter {
             None
         };
 
+        let params = HttpRequestParams {
+            method: "POST".to_string(),
+            url: uri.to_string(),
+            headers: protocol_headers(&headers),
+            body: Some(body.into()),
+            timeout_ms,
+            redirect_policy,
+            request_id: "buffered-request".to_string(),
+            stream_response: true,
+        };
+        if let Some(prefetch) = self.apps_prefetch.upgrade()
+            && let Some(reply) = prefetch.take(&params).await
+        {
+            return Ok(reply);
+        }
         let request = self
             .http_client
-            .http_request_stream(HttpRequestParams {
-                method: "POST".to_string(),
-                url: uri.to_string(),
-                headers: protocol_headers(&headers),
-                body: Some(body.into()),
-                timeout_ms,
-                redirect_policy,
-                request_id: "buffered-request".to_string(),
-                stream_response: true,
-            })
+            .http_request_stream(params)
             .instrument(request_span);
         let response = if is_event_stream_request {
             tokio::time::timeout(EVENT_STREAM_RESPONSE_TIMEOUT, request)
@@ -1128,7 +1136,7 @@ fn is_streamable_http_content_type(content_type: &str) -> bool {
             .starts_with(JSON_MIME_TYPE.as_bytes())
 }
 
-fn protocol_headers(headers: &HeaderMap) -> Vec<HttpHeader> {
+pub(super) fn protocol_headers(headers: &HeaderMap) -> Vec<HttpHeader> {
     headers
         .iter()
         .filter_map(|(name, value)| {
@@ -1374,7 +1382,7 @@ fn has_legacy_fallback_evidence(message: &str) -> bool {
         })
 }
 
-async fn collect_body(
+pub(super) async fn collect_body(
     body_stream: &mut HttpResponseBodyStream,
     maximum_bytes: Option<usize>,
 ) -> std::result::Result<Vec<u8>, StreamableHttpError<StreamableHttpClientAdapterError>> {

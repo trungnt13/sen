@@ -2195,6 +2195,18 @@ impl Config {
         self.to_mcp_config_with_loaded_plugins(&loaded_plugins, additional_plugin_registrations)
     }
 
+    pub(crate) fn mcp_elicitation_capability(&self) -> ElicitationCapability {
+        if self.features.enabled(Feature::AuthElicitation) {
+            ElicitationCapability::new()
+                .with_form(FormElicitationCapability::new())
+                .with_url(UrlElicitationCapability::new())
+        } else {
+            // https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation#capabilities
+            // indicates this should be an empty object.
+            ElicitationCapability::default()
+        }
+    }
+
     pub(crate) fn to_mcp_config_with_loaded_plugins(
         &self,
         loaded_plugins: &PluginLoadOutcome,
@@ -2279,15 +2291,7 @@ impl Config {
                 protocol_mode: self.mcp_protocol_mode(),
                 discover_local_stdio: self.features.enabled(Feature::McpConnectionSharing),
                 mcp_tool_list_changed: self.features.enabled(Feature::McpToolListChanged),
-                client_elicitation_capability: if self.features.enabled(Feature::AuthElicitation) {
-                    ElicitationCapability::new()
-                        .with_form(FormElicitationCapability::new())
-                        .with_url(UrlElicitationCapability::new())
-                } else {
-                    // https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation#capabilities
-                    // indicates this should be an empty object.
-                    ElicitationCapability::default()
-                },
+                client_elicitation_capability: self.mcp_elicitation_capability(),
             },
             apps_mcp_product_sku: self.apps_mcp_product_sku.clone(),
             codex_home: self.codex_home.to_path_buf(),
