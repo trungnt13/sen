@@ -427,12 +427,12 @@ impl CodexThread {
         self.session.services.session_telemetry.clone()
     }
 
-    /// Schedule the same background model warmup used at startup for an idle thread.
+    /// Explicitly warm an idle thread, even if a turn arrives during connection setup.
     /// The next turn consumes the warmup through the existing startup handoff.
     /// Call after installing host services such as the thread's attestation routing.
     pub async fn prewarm(&self) {
         self.session
-            .schedule_startup_prewarm(PrewarmInput::Base)
+            .schedule_startup_prewarm(PrewarmInput::Explicit)
             .await;
     }
 
