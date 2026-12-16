@@ -38,6 +38,8 @@ pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HistoryHydrationScope<'a> {
     Initial,
+    /// A bounded thread read whose command output is not retained by a view.
+    TransientRead,
     /// Initial history on the scoped handle returned by prepare_thread_resume.
     PreparedCloud,
     CloudRecovery(Option<&'a str>),
@@ -84,7 +86,9 @@ impl HistoryLoadBudget {
             (Initial | PreparedCloud, Some(_), Some(max_rows)) => {
                 Some(max_rows.saturating_add(HISTORY_ITEM_SCAN_LIMIT))
             }
-            (Initial | PreparedCloud, None, _) => Some(HISTORY_ITEM_PAGE_LIMIT as usize),
+            (Initial | PreparedCloud, None, _) | (HistoryHydrationScope::TransientRead, _, _) => {
+                Some(HISTORY_ITEM_PAGE_LIMIT as usize)
+            }
         };
         Self { rows, items }
     }
@@ -394,7 +398,14 @@ impl AppServerSession {
             return Ok(Vec::new());
         };
         let items = self
-            .merge_thread_item_page(thread_id, page, &mut state, turns, usize::MAX)
+            .merge_thread_item_page(
+                thread_id,
+                page,
+                &mut state,
+                turns,
+                usize::MAX,
+                /*compress_outputs*/ true,
+            )
             .await?;
         mark_loaded_interruptions(turns, state.next_item_cursor.as_deref());
         state.loading_older = false;
@@ -462,6 +473,7 @@ impl AppServerSession {
         state: &mut ThreadHistoryPagination,
         turns: &mut Vec<Turn>,
         max_pages: usize,
+        compress_outputs: bool,
     ) -> Result<Vec<(String, ThreadItemPayload)>> {
         state.next_item_cursor = recovery_cursor(
             state.next_item_cursor.as_deref(),
@@ -512,7 +524,9 @@ impl AppServerSession {
             if !turn.items.iter().any(|item| item.id() == entry.item.id()) {
                 let turn_id = entry.turn_id.clone();
                 let mut item = ThreadItem::try_from(entry)?;
-                compress_command_output(&mut item.payload);
+                if compress_outputs {
+                    compress_command_output(&mut item.payload);
+                }
                 items.push((turn_id, item.payload.clone()));
                 turn.items.insert(/*index*/ 0, item);
                 turn.items_view = TurnItemsView::Summary;
@@ -537,12 +551,14 @@ impl AppServerSession {
     ) -> Result<()> {
         let thread_id = ThreadId::from_string(&thread.id)
             .wrap_err("invalid thread id in bounded history response")?;
+        let compress_outputs = scope != HistoryHydrationScope::TransientRead;
         if thread.history_mode == ThreadHistoryMode::Legacy {
             if thread.turns.is_empty() {
                 let latest = Box::pin(self.thread_read(thread_id, /*include_turns*/ true)).await?;
                 thread.status = latest.status;
                 thread.turns = latest.turns;
-            } else {
+            }
+            if compress_outputs {
                 compress_turn_outputs(&mut thread.turns);
             }
             self.history_pagination.entry(thread_id).or_default();
@@ -631,7 +647,14 @@ impl AppServerSession {
             }
             scanned_items = scanned_items.saturating_add(page.data.len());
             let items = self
-                .merge_thread_item_page(thread_id, page, &mut state, &mut thread.turns, max_pages)
+                .merge_thread_item_page(
+                    thread_id,
+                    page,
+                    &mut state,
+                    &mut thread.turns,
+                    max_pages,
+                    compress_outputs,
+                )
                 .await?;
             // Finish the anchor turn so prompt editing can detect earlier steers,
             // but do not scan history older than the displayed transcript.

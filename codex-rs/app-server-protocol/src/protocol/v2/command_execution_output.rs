@@ -113,8 +113,17 @@ impl From<&str> for CommandExecutionOutput {
 
 impl PartialEq for CommandExecutionOutput {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-            || (self.len_bytes() == other.len_bytes() && self.text() == other.text())
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.len_bytes() != other.len_bytes() {
+            return false;
+        }
+        matches!(
+            (self.0.as_ref(), other.0.as_ref()),
+            (Storage::Compressed { bytes: left, .. }, Storage::Compressed { bytes: right, .. })
+                if left == right
+        ) || self.text() == other.text()
     }
 }
 

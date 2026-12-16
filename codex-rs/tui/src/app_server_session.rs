@@ -2308,12 +2308,10 @@ impl AppServerSession {
             })
             .await;
         let mut response: ThreadReadResponse = match response {
-            Ok(mut response) => {
+            Ok(response) => {
                 Self::validate_thread_response(&response.thread, thread_id)?;
                 // Freeze the metadata revision observed before history hydration.
-                if include_turns {
-                    history::compress_turn_outputs(&mut response.thread.turns);
-                } else {
+                if !include_turns {
                     self.remember_read_state(thread_id, response.read_state);
                 }
                 return Ok(response.thread);
@@ -2344,7 +2342,7 @@ impl AppServerSession {
             /*item_cursor*/ None,
             /*config*/ None,
             /*local_settings*/ None,
-            HistoryHydrationScope::Initial,
+            HistoryHydrationScope::TransientRead,
         )
         .await?;
         Ok(response.thread)
