@@ -106,32 +106,6 @@ pub(super) enum CompletionState {
     Completed { error_text: Option<String> },
 }
 
-async fn next_runtime_command(
-    event_tx: &RuntimeEventSender,
-    command_rx: &mut mpsc::UnboundedReceiver<RuntimeCommand>,
-    control_rx: &mut mpsc::UnboundedReceiver<RuntimeControlCommand>,
-    pending_mode: PendingRuntimeMode,
-) -> Option<RuntimeCommand> {
-    loop {
-        match command_rx.try_recv() {
-            Ok(command) => return Some(command),
-            Err(mpsc::error::TryRecvError::Disconnected) => return None,
-            Err(mpsc::error::TryRecvError::Empty) => {}
-        }
-
-        let _ = event_tx.blocking_send(RuntimeEvent::Pending);
-        match pending_mode {
-            #[cfg(test)]
-            PendingRuntimeMode::Continue => return command_rx.recv().await,
-            PendingRuntimeMode::PauseUntilResumed => match control_rx.recv().await? {
-                RuntimeControlCommand::Continue => return command_rx.recv().await,
-                RuntimeControlCommand::Resume => continue,
-                RuntimeControlCommand::Terminate => return Some(RuntimeCommand::Terminate),
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

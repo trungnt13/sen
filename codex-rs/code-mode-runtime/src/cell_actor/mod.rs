@@ -99,8 +99,8 @@ impl CellActor {
 }
 
 struct CellContext {
-    runtime_tx: tokio::sync::mpsc::UnboundedSender<RuntimeCommand>,
-    runtime_control_tx: tokio::sync::mpsc::UnboundedSender<RuntimeControlCommand>,
+    runtime_tx: mpsc::UnboundedSender<RuntimeCommand>,
+    runtime_control_tx: mpsc::UnboundedSender<RuntimeControlCommand>,
     runtime_terminate_handle: TerminateHandle,
     cell_state: Arc<CellState>,
     output: OutputCollector,
@@ -135,16 +135,15 @@ async fn run_cell<H: CellHost>(
     let mut runtime_closed = false;
     let mut runtime_paused = false;
     let mut runtime_failure_reported = false;
-    // A shared worker may still be delivering another cell's tool result.
-    // Include that queue delay without charging cold isolate startup.
+    // Count time queued for sharing or handoff. Direct starts begin at Started.
     let mut yield_timer = match (
-        runtime_terminate_handle.queued_at,
+        runtime_terminate_handle.queued_at(),
         initial_observer.observation.mode,
     ) {
         (Some(start), ObserveMode::YieldAfter(duration)) => Some(Box::pin(tokio::time::sleep(
             duration.saturating_sub(start.elapsed()),
         ))),
-        _ => None,
+        (None, _) | (Some(_), ObserveMode::PendingFrontier) => None,
     };
     let mut observer = Some(initial_observer);
     let mut notification_tasks = JoinSet::new();
@@ -332,7 +331,7 @@ async fn run_cell<H: CellHost>(
                     RuntimeEvent::Started | RuntimeEvent::Pending | RuntimeEvent::YieldRequested
                         if termination => {}
                     RuntimeEvent::Started => {
-                        if runtime_terminate_handle.queued_at.is_none() {
+                        if runtime_terminate_handle.queued_at().is_none() {
                             yield_timer = observer.as_ref().and_then(observer_timer);
                         }
                     }
@@ -567,8 +566,8 @@ fn observer_timer(observer: &Observer) -> Option<std::pin::Pin<Box<tokio::time::
 fn resume_for_observation(
     mode: ObserveMode,
     runtime_paused: &mut bool,
-    runtime_tx: &tokio::sync::mpsc::UnboundedSender<RuntimeCommand>,
-    runtime_control_tx: &tokio::sync::mpsc::UnboundedSender<RuntimeControlCommand>,
+    runtime_tx: &mpsc::UnboundedSender<RuntimeCommand>,
+    runtime_control_tx: &mpsc::UnboundedSender<RuntimeControlCommand>,
 ) {
     if *runtime_paused {
         let control = match mode {

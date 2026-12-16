@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use codex_code_mode_protocol::CodeModeToolResult;
 use pretty_assertions::assert_eq;
@@ -77,10 +76,7 @@ async fn tool_callback_panic_rejects_the_js_promise_and_reports_failure() {
         .await
         .expect("tool callback task")
         .expect("tool callback wrapper");
-    let command = tokio::time::timeout(Duration::from_secs(1), runtime_rx.recv())
-        .await
-        .unwrap()
-        .expect("tool error command");
+    let command = runtime_rx.try_recv().expect("tool error command");
     let RuntimeCommand::ToolError { id, error_text } = command else {
         panic!("expected a tool error command");
     };
