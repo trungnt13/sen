@@ -11,7 +11,7 @@ use std::sync::Weak;
 
 pub(super) struct PaintedRows {
     pub(super) area: Rect,
-    keys: Vec<(Weak<TextLayout>, usize)>,
+    keys: Vec<Option<(Weak<TextLayout>, usize)>>,
     cells: Vec<Cell>,
 }
 
@@ -39,9 +39,14 @@ impl PaintedRows {
         let offset = screen_row * width;
         let cached = offset..offset + width;
         // Weak identity prevents pointer reuse without keeping old layouts alive.
-        if self.keys.get(screen_row).is_some_and(|(previous, index)| {
-            *index == row && previous.as_ptr() == Arc::as_ptr(layout)
-        }) {
+        if self
+            .keys
+            .get(screen_row)
+            .and_then(Option::as_ref)
+            .is_some_and(|(previous, index)| {
+                *index == row && previous.as_ptr() == Arc::as_ptr(layout)
+            })
+        {
             target.content[start..start + width].clone_from_slice(&self.cells[cached]);
             return;
         }
@@ -49,13 +54,22 @@ impl PaintedRows {
         Clear.render(area, target);
         layout.render(area, target, row);
         let painted = &target.content[start..start + width];
-        let key = (Arc::downgrade(layout), row);
-        if let Some(previous) = self.keys.get_mut(screen_row) {
-            *previous = key;
+        if screen_row == self.keys.len() {
+            self.keys.push(None);
+            self.cells.resize(offset + width, Cell::EMPTY);
+        }
+        // OSC 8 destinations can be repeated in every linked cell. Do not retain
+        // arbitrary symbol bytes on top of the geometry-bounded cell storage.
+        const MAX_SYMBOL_BYTES_PER_COLUMN: usize = 32;
+        let symbol_bytes = painted
+            .iter()
+            .map(|cell| cell.symbol().len())
+            .sum::<usize>();
+        if symbol_bytes <= width * MAX_SYMBOL_BYTES_PER_COLUMN {
+            self.keys[screen_row] = Some((Arc::downgrade(layout), row));
             self.cells[cached].clone_from_slice(painted);
-        } else {
-            self.keys.push(key);
-            self.cells.extend_from_slice(painted);
+        } else if self.keys[screen_row].take().is_some() {
+            self.cells[cached].fill(Cell::EMPTY);
         }
     }
 
