@@ -684,6 +684,7 @@ Opt in with `[tui] click_to_quote = true` (default `false`). Use only in owned f
 - On plain Enter in an empty generated comment, clear its number and leave a general-message blank line. Do not submit. Keep references, prior comments, and modified submit unchanged.
 - Track generated prefixes separately from user lists. Escape generated comment numbers in submitted Markdown. Keep displayed indices when comments are omitted. Submit all references and only entered comments. On removal, renumber associated comments. Keep the removed reference's entered comment as ordinary text. Restore associations with drafts. After external edits, detach uncertain associations rather than guessing.
 - Preserve the draft when removing a quote. Enter sends the Markdown blockquote and optional comment through the existing path.
+- Sending or queueing a draft with attached quotes preserves the transcript's current reading position or live-follow mode.
 - Reject references alone or a complete quote and comment above 10,000 UTF-8 bytes, including quoting and expanded pastes. Keep existing references and comments. Never truncate or limit reference count. Keep unquoted limits.
 - Items can exceed 1K tokens. Review changes manually. Do not add hidden instructions or API fields. Do not rewrite history.
 

@@ -192,7 +192,7 @@
 //!   Their prefixes retain quote identity through edits and draft restoration.
 //!   Submission drops empty generated comments and escapes numbered prefixes to keep their labels.
 //!   Quote-plus-comment submissions are rejected above 10,000 UTF-8 bytes without losing the draft.
-//!   Attached quotes keep slash and shell comments literal.
+//!   Attached quotes keep slash and shell comments literal and preserve the transcript position.
 //!   Each [×] removes its quote and generated prefix, preserving entered comment text.
 //!   Whole-draft restores install their quote before importing text; text-only edits keep the quote.
 //! - Stages pasted image files privately.
@@ -712,6 +712,7 @@ pub(crate) struct ChatComposer {
     effort_observed: bool,
     luna_reserve_active: bool,
     attachments: AttachmentState,
+    pub(super) recent_submission_had_quotes: bool,
     placeholder_text: String,
     blocks_direct_input: bool,
     is_task_running: bool,
@@ -882,6 +883,7 @@ impl ChatComposer {
             effort_observed: false,
             luna_reserve_active: false,
             attachments: AttachmentState::default(),
+            recent_submission_had_quotes: false,
             placeholder_text,
             blocks_direct_input: false,
             is_task_running: false,
@@ -3344,6 +3346,7 @@ impl ChatComposer {
         }
         self.draft.pending_pastes.clear();
         self.draft.quote_comments.clear();
+        self.recent_submission_had_quotes = !self.attachments.quotes.is_empty();
         self.attachments.quotes.clear();
         Some((text, text_elements, action))
     }
