@@ -1,7 +1,7 @@
-# SEN evals
+# SEN System1 evaluation
 
 Compare one change at a time: **binary**, **model** or **SEN config**. Run from
-`evals/` with uv, Python 3.14.10 and Docker Compose on Linux. Harbor starts fresh
+`evals/system1/` with uv, Python 3.14.10 and Docker Compose on Linux. Harbor starts fresh
 containers. First use downloads tasks and images; allow extra time and disk space.
 
 ```sh
@@ -54,7 +54,7 @@ Use the same binary and model. Keep the provider, baseline effort, selector
 profile, cadence and bounds identical for the two adaptive configs. Enable
 `diagnostic_log_capture` at the top level in all files. For adaptive variants,
 set `enabled = true` under `[system1]` and configure the required
-[features and profile](../docs/porting-from-codex.md#system1).
+[features and profile](../../docs/porting-from-codex.md#system1).
 Specify the effort descriptions explicitly if the binary defaults have
 changed. The runner checks hashes, not semantic equivalence.
 

@@ -71,9 +71,9 @@ Before PR readiness, use [sen-live-check](../.agents/skills/sen-live-check/SKILL
 
 After approved integration, reuse checks and the verified CLI and helper pair only if effective source, generated files, dependencies, toolchain, features, flags, and pair provenance match. Keep caches isolated by checkout. Do not copy fingerprints to make builds look fresh. If integration or version changes affect inputs, rebuild and rerun affected checks.
 
-### SEN evals
+### System1 evals
 
-Use the opt-in [Harbor runner](../evals/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/tasks](../evals/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
+Use the opt-in [Harbor runner](../evals/system1/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/system1/tasks](../evals/system1/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
 
 ### Shared config compatibility
 
