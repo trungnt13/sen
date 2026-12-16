@@ -28,7 +28,6 @@ use codex_protocol::config_types::MultiAgentMode;
 use codex_protocol::items::AgentMessageContent as CoreAgentMessageContent;
 use codex_protocol::items::TurnItem as CoreTurnItem;
 use codex_protocol::models::MessagePhase;
-use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::RolloutItem;
@@ -143,8 +142,6 @@ pub(crate) struct ThreadState {
     pub(crate) cancel_tx: Option<oneshot::Sender<()>>,
     pub(crate) experimental_raw_events: bool,
     pub(crate) listener_generation: u64,
-    /// Developer prompt to inject alongside the Desktop Side fork boundary.
-    pub(crate) pending_desktop_side_prompt: Option<ResponseItem>,
     /// The listener no longer consumes terminal events from this runtime. Unlike Core's
     /// agent status, this stays closed when a detached finalizer completes after shutdown.
     pub(crate) listener_shutdown: bool,
@@ -171,7 +168,6 @@ impl Default for ThreadState {
             cancel_tx: None,
             experimental_raw_events: false,
             listener_generation: 0,
-            pending_desktop_side_prompt: None,
             listener_shutdown: false,
             last_thread_settings: None,
             listener_command_tx: None,

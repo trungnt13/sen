@@ -4783,6 +4783,19 @@ impl ThreadRequestProcessor {
                 config.personality = settings.personality;
             }
         }
+        // Desktop can resend its original developer block on a cold resume.
+        if thread_history
+            .get_resumed_thread_source()
+            .as_ref()
+            .is_some_and(|source| {
+                source.as_str() == codex_protocol::protocol::ThreadSource::DESKTOP_SIDE_CHAT_SOURCE
+            })
+            && let Some(instructions) = config.developer_instructions.as_deref()
+            && let Some((translated, _)) =
+                super::desktop_side::translate_instructions(instructions, &config)
+        {
+            config.developer_instructions = Some(translated);
+        }
         super::app_context_filter::apply(&mut config);
         let response_history = thread_history.clone();
         let mut dynamic_tools = thread_history.get_dynamic_tools().unwrap_or_default();
@@ -6306,7 +6319,7 @@ impl ThreadRequestProcessor {
             .await?
         };
 
-        let pending_side_prompt = super::desktop_side::apply_instructions(
+        let side_policy = super::desktop_side::apply_instructions(
             side_instructions.as_deref(),
             &mut options.config,
             &mut thread_source,
@@ -6365,6 +6378,31 @@ impl ThreadRequestProcessor {
                 });
             }
         };
+
+        // A restart can separate thread/fork from Desktop's boundary injection.
+        // Checkpoint the developer policy before the client can use the fork.
+        if let Some(policy) = side_policy
+            && let Err(err) = forked_thread.inject_response_items(vec![policy]).await
+        {
+            // The client has no child ID yet. Do not leave an invisible attachment
+            // that blocks deletion of the parent if the checkpoint failed.
+            drop(forked_thread);
+            let failure = format!("failed to save Desktop side policy for {thread_id}: {err}");
+            self.prepare_thread_for_removal(thread_id, "discard incomplete fork")
+                .await
+                .map_err(|cleanup| internal_error(format!("{failure}; {}", cleanup.message)))?;
+            if !ephemeral {
+                self.thread_store
+                    .delete_thread(codex_thread_store::DeleteThreadParams { thread_id })
+                    .await
+                    .map_err(|cleanup| {
+                        internal_error(format!(
+                            "{failure}; failed to delete incomplete fork: {cleanup}"
+                        ))
+                    })?;
+            }
+            return Err(internal_error(failure));
+        }
 
         if let Some(settings) = inherited_settings {
             // Construct the restore future off the fork handler's stack
@@ -6556,14 +6594,6 @@ impl ThreadRequestProcessor {
         };
 
         let notif = thread_started_notification(thread);
-        if let Some(prompt) = pending_side_prompt {
-            self.thread_state_manager
-                .thread_state(thread_id)
-                .await
-                .lock()
-                .await
-                .pending_desktop_side_prompt = Some(prompt);
-        }
         let connection_id = request_id.connection_id;
         self.outgoing
             .send_response_with_thread_originator(request_id, response, thread_originator)

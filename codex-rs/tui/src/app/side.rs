@@ -86,17 +86,10 @@ mod tests {
         let [ContentItem::InputText { text }] = content.as_slice() else {
             panic!("expected hidden side boundary prompt text");
         };
-        assert!(text.contains("Side conversation boundary."));
-        assert!(text.contains("Everything before this boundary is inherited history"));
-        assert!(text.contains("It is not your current task."));
-        assert!(text.contains("Only messages submitted after this boundary are active"));
-        assert!(text.contains("Do not continue, execute, or complete"));
-        assert!(text.contains("separate from the main thread"));
-        assert!(
-            text.contains("External tools may be available according to this thread's current")
+        assert_eq!(
+            text,
+            "Side conversation boundary.\n\nEverything before this boundary is inherited parent history, provided for reference only. Do not resume prior tasks. Only requests submitted after this boundary are active. If there is no new request, wait for one."
         );
-        assert!(text.contains("Any tool calls or outputs visible before this boundary happened"));
-        assert!(text.contains("Sub-agents are off-limits in this side conversation."));
     }
 
     #[test]
@@ -130,6 +123,14 @@ mod tests {
         assert!(
             developer_instructions.contains("You are in a side conversation, not the main thread.")
         );
+        assert!(developer_instructions.contains("Do not continue, execute, or complete"));
+        assert!(
+            developer_instructions
+                .contains("External tools may be available according to this thread's current")
+        );
+        assert!(developer_instructions.contains(
+            "Any MCP or external tool calls or outputs visible in the inherited history happened"
+        ));
         assert!(
             developer_instructions.contains("Sub-agents are off-limits in this side conversation.")
         );
