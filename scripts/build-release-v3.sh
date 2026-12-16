@@ -4,7 +4,7 @@ set -euo pipefail
 tag=${1:?expected a release tag}
 output=${2:?expected a local output directory}
 v8_dir=${3:?expected a directory with the fork V8 assets and release.json}
-python=${PYTHON:-python3}
+python=${PYTHON:-/usr/bin/python3.14}
 target=x86_64-unknown-linux-musl
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
@@ -15,6 +15,14 @@ if [[ "$(uname -s):$(uname -m)" != Linux:x86_64 || "$(getconf GNU_LIBC_VERSION)"
 fi
 if ! LC_ALL=C /lib64/ld-linux-x86-64.so.2 --help | grep -F 'x86-64-v3 (supported, searched)' >/dev/null; then
   echo 'The build machine must expose the full x86-64-v3 feature set.' >&2
+  exit 1
+fi
+if [[ -n ${SEN_V3_BUILDER_ID:-} && $SEN_V3_BUILDER_ID != "$(<scripts/musl-v3-builder.id)" ]]; then
+  echo 'Use the pinned musl-v3 builder image from scripts/musl-v3-builder.id.' >&2
+  exit 1
+fi
+if ! python=$(command -v "$python") || [[ "$("$python" -I --version)" != "Python 3.14.11" ]]; then
+  echo 'Use Python 3.14.11 for musl v3. Check the builder image and PYTHON.' >&2
   exit 1
 fi
 sha=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
@@ -80,7 +88,6 @@ while :; do
   directory=$(dirname -- "$directory")
 done
 
-python=$(command -v "$python")
 rustup=$(command -v rustup)
 zig=$(command -v zig) || { echo 'Install Zig 0.14.0 for musl v3.' >&2; exit 1; }
 if [[ "$("$zig" version)" != 0.14.0 ]]; then
