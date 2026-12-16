@@ -122,11 +122,6 @@ fn main() -> anyhow::Result<()> {
     if cli.codex_ui_plugin_process {
         return codex_code_mode_runtime::run_ui_sandbox().map_err(Into::into);
     }
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        release_idle_memory();
-        codex_code_mode_runtime::set_idle_callback(release_idle_memory);
-    }
     run(cli)
 }
 
@@ -138,41 +133,4 @@ fn build_trace_provider(endpoint: &str) -> anyhow::Result<OtelProvider> {
     }
     .traces(endpoint)
     .map_err(|error| anyhow::anyhow!("failed to build code-mode host OTEL provider: {error}"))
-}
-
-// V8 startup touches large immutable tables. Let the host fault them back
-// from the page cache on demand, leaving code and writable segments alone.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn release_idle_memory() {
-    // SAFETY: glibc releases only unused pages, without invalidating allocations.
-    unsafe {
-        libc::malloc_trim(/*pad*/ 0)
-    };
-    unsafe extern "C" fn visit(
-        info: *mut libc::dl_phdr_info,
-        _size: usize,
-        _data: *mut libc::c_void,
-    ) -> libc::c_int {
-        // SAFETY: the loader supplies the main executable's headers first
-        // and keeps them valid throughout this callback.
-        let info = unsafe { &*info };
-        let headers =
-            unsafe { std::slice::from_raw_parts(info.dlpi_phdr, usize::from(info.dlpi_phnum)) };
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-        for header in headers {
-            if header.p_type == libc::PT_LOAD && header.p_flags == libc::PF_R {
-                let base = info.dlpi_addr as usize + header.p_vaddr as usize;
-                let start = base.next_multiple_of(page);
-                let end = (base + header.p_filesz as usize) / page * page;
-                if end > start {
-                    // SAFETY: only complete file-backed pages of the read-only
-                    // segment. Never discard relocated or executable pages.
-                    unsafe { libc::madvise(start as *mut _, end - start, libc::MADV_DONTNEED) };
-                }
-            }
-        }
-        1
-    }
-    // SAFETY: the synchronous callback does not retain loader pointers.
-    unsafe { libc::dl_iterate_phdr(Some(visit), std::ptr::null_mut()) };
 }

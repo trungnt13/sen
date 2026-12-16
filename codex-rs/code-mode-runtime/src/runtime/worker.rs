@@ -14,6 +14,7 @@ use super::RuntimeControlCommand;
 use super::RuntimeEvent;
 use super::RuntimeEventSender;
 use super::RuntimeState;
+use super::admission::Lane;
 use super::globals;
 use super::module_loader;
 use super::next_runtime_command;
@@ -39,8 +40,7 @@ struct Worker {
     sender: mpsc::UnboundedSender<RuntimeJob>,
     // Includes newly admitted jobs, running JS and parked cells.
     live: usize,
-    last_large_result: Option<Instant>,
-    shared: bool,
+    lane: Lane,
 }
 
 const COLLECT_HEAP_BYTES: usize = 2 * 1024 * 1024;
@@ -137,19 +137,26 @@ pub(crate) fn spawn_runtime(
 > {
     let (command_tx, commands) = mpsc::unbounded_channel();
     let (control_tx, controls) = mpsc::unbounded_channel();
-    // Give small bursts dedicated workers without parsing on the host
-    // executor. An exclusive job stays safe if load changes before dispatch.
-    let contended = WORKERS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|worker| worker.live > 0)
-        .count()
-        >= 2;
-    let shared = contended && super::admission::shareable(&request);
+    // Prefer a free worker without parsing, but keep enough shareable
+    // workers under sustained load. Otherwise each newly free worker
+    // becomes exclusive and the pool expands as the shared lanes drain.
+    let contended = {
+        let workers = WORKERS.lock().unwrap();
+        let active = workers.iter().filter(|w| w.live > 0);
+        let busy = active.clone().count();
+        busy >= 2
+            && (busy == workers.len()
+                || (busy >= WARM_WORKERS
+                    && active.filter(|w| w.lane != Lane::Exclusive).count() < 2))
+    };
+    let lane = if contended {
+        super::admission::classify(&request)
+    } else {
+        Lane::Exclusive
+    };
     let mut terminate = TerminateHandle {
         queued_at: None,
-        shared,
+        shared: lane != Lane::Exclusive,
         state: Arc::default(),
         commands: command_tx.clone(),
         controls: control_tx.clone(),
@@ -168,27 +175,14 @@ pub(crate) fn spawn_runtime(
     };
     let mut workers = WORKERS.lock().unwrap();
     workers.retain(|worker| !worker.sender.is_closed());
-    // A large tool response ties up its worker during JSON parsing and
-    // collection. Spread subsequent work until the burst subsides.
-    let width = if workers.iter().any(|w| {
-        w.last_large_result
-            .is_some_and(|at| at.elapsed() < IDLE_GC_DELAY)
-    }) {
-        WARM_WORKERS
-    } else {
-        2
-    };
-    let multiplex = shared && workers.iter().filter(|w| w.live > 0 && w.shared).count() >= width;
+    // Separate explicitly yielding work from foreground turns: collecting
+    // a heap full of parked realms can stall unrelated short calls.
+    let multiplex =
+        lane != Lane::Exclusive && workers.iter().filter(|w| w.live > 0).count() >= WARM_WORKERS;
     if let Some(worker) = workers
         .iter_mut()
-        .filter(|w| w.live == 0 || (multiplex && w.shared && w.live < MAX_SHARED_CELLS))
-        .min_by_key(|w| {
-            if multiplex && w.live == 0 {
-                MAX_SHARED_CELLS
-            } else {
-                w.live
-            }
-        })
+        .filter(|w| w.live == 0 || (multiplex && w.lane == lane && w.live < MAX_SHARED_CELLS))
+        .min_by_key(|w| w.live)
     {
         match worker.sender.send(job) {
             Ok(()) => {
@@ -197,7 +191,7 @@ pub(crate) fn spawn_runtime(
                 } else {
                     terminate.queued_at = Some(tokio::time::Instant::now());
                 }
-                worker.shared = shared;
+                worker.lane = lane;
                 worker.live += 1;
                 return Ok((command_tx, control_tx, terminate));
             }
@@ -212,8 +206,7 @@ pub(crate) fn spawn_runtime(
         thread: handle.thread().clone(),
         sender,
         live: 1,
-        last_large_result: None,
-        shared,
+        lane,
     });
     Ok((command_tx, control_tx, terminate))
 }
@@ -273,16 +266,15 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
             None => (HashMap::new(), false, 0),
         };
         drop(cell);
+        let mut heap_growth = 0;
         let mut collect = false;
         if let Some(current) = isolate.as_mut() {
             let stats = current.get_heap_statistics();
-            let recycle = result.is_none()
-                || interrupted
-                || exited
-                || stats
-                    .used_heap_size()
-                    .saturating_add(stats.external_memory())
-                    > RECYCLE_HEAP_BYTES;
+            let reset = result.is_none() || interrupted || exited;
+            let oversized = stats
+                .used_heap_size()
+                .saturating_add(stats.external_memory())
+                > RECYCLE_HEAP_BYTES;
             cells_since_collection += 1;
             // Charge growth over the last collection, not the live buffers
             // of parked cells. Once they drain, reclaim the full footprint.
@@ -290,29 +282,35 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 live_heap = 0;
                 live_external = 0;
             }
-            collect = stats.used_heap_size().saturating_sub(live_heap) >= COLLECT_HEAP_BYTES
-                || external_bytes >= COLLECT_EXTERNAL_BYTES
+            heap_growth = stats.used_heap_size().saturating_sub(live_heap);
+            collect = external_bytes >= COLLECT_EXTERNAL_BYTES
                 || stats.external_memory().saturating_sub(live_external) >= COLLECT_EXTERNAL_BYTES
                 || cells_since_collection >= COLLECT_INTERVAL_CELLS;
-            if recycle {
+            if reset {
                 current.cancel_terminate_execution();
-                if parked.is_empty() {
-                    isolate = None;
-                    cells_since_collection = 0;
-                } else {
-                    collect = true;
-                }
+                collect = true;
+            }
+            // Absolute size is a retirement policy, not pressure: parked
+            // contexts can legitimately keep more than this much alive.
+            if parked.is_empty() && (reset || oversized) {
+                isolate = None;
+                cells_since_collection = 0;
             }
         }
         let (idle, retire) = {
             let mut workers = WORKERS.lock().unwrap();
+            // Bound aggregate garbage while exclusive turns expand the
+            // pool. Don't charge parked cells for their surviving heap.
+            let budget = if workers.len() > WARM_WORKERS {
+                COLLECT_HEAP_BYTES / 2
+            } else {
+                COLLECT_HEAP_BYTES
+            };
+            collect |= heap_growth >= budget;
             let worker = workers
                 .iter_mut()
                 .find(|worker| worker.thread.id() == id)
                 .unwrap();
-            if external_bytes >= COLLECT_EXTERNAL_BYTES {
-                worker.last_large_result = Some(Instant::now());
-            }
             worker.live -= 1;
             let idle = worker.live == 0;
             let retire = idle && workers.iter().filter(|w| w.live == 0).count() > WARM_WORKERS;
@@ -371,9 +369,6 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                         current.low_memory_notification();
                         cells_since_collection = 0;
                     }
-                    if let Some(reclaim) = crate::IDLE_CALLBACK.get() {
-                        reclaim();
-                    }
                 } else {
                     workers.retain(|worker| worker.thread.id() != id);
                     return;
@@ -413,11 +408,6 @@ fn fresh_context(isolate: &mut v8::OwnedIsolate) -> Result<v8::Global<v8::Contex
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     globals::install_globals(scope)?;
-    // The first context has finished reading the V8 startup snapshot.
-    static FIRST: std::sync::Once = std::sync::Once::new();
-    if let Some(reclaim) = crate::IDLE_CALLBACK.get() {
-        FIRST.call_once(reclaim);
-    }
     Ok(v8::Global::new(scope, context))
 }
 
