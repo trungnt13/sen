@@ -24,7 +24,6 @@ exports_files([
     "tikv-jemalloc-sys_dependency_flags.patch",
     "notify_windows_idle.patch",
     "tonic-zstd-level1.patch",
-    "v8_array_fill.patch",
     "v8_array_sort_elements_kind.patch",
     "v8_source_portability.patch",
     "webrtc-sys_hermetic_darwin_sysroot.patch",

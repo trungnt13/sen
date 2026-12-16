@@ -856,7 +856,6 @@ engine_repository(
     patches = [
         "//patches:v8_source_portability.patch",
         "//patches:v8_array_sort_elements_kind.patch",
-        "//patches:v8_array_fill.patch",
         "//third_party/v8:v8_defs.patch",
         "//third_party/v8:v8_windows_snapshot_wine.patch",
     ],
