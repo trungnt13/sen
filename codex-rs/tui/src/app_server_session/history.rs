@@ -551,10 +551,12 @@ impl AppServerSession {
     ) -> Result<()> {
         let thread_id = ThreadId::from_string(&thread.id)
             .wrap_err("invalid thread id in bounded history response")?;
-        // Prompt editing looks up the cut first, then refreshes the surviving items.
+        // Exports are transient, and prompt edits refresh surviving items after the lookup.
         let compress_outputs = !matches!(
             scope,
-            HistoryHydrationScope::TransientRead | HistoryHydrationScope::ThroughTurn(_)
+            HistoryHydrationScope::TransientRead
+                | HistoryHydrationScope::Complete
+                | HistoryHydrationScope::ThroughTurn(_)
         );
         if thread.history_mode == ThreadHistoryMode::Legacy {
             if thread.turns.is_empty() {
