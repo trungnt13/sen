@@ -122,7 +122,7 @@ cache_digest() {
     "${build_env[@]}" tar -C "$sysroot" --sort=name --format=gnu -cf - bin lib
     sha256sum codex-rs/{rust-toolchain.toml,.cargo/config.toml} \
       scripts/{build-release-v3.sh,v3-rustc.sh,local-cargo.py,local-rustc-workspace.sh} \
-      scripts/pgo/{setup.py,agent-linux-musl.json} .github/scripts/install-musl-build-tools.sh
+      scripts/pgo/{setup.py,agent-linux-musl.json,code-mode-v3.order.gz,link-code-mode-v3.py} .github/scripts/install-musl-build-tools.sh
     cat "$v8_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
     "${build_env[@]}" tar -C "$cache" --sort=name --format=gnu -cf - cargo-home target tools pgo
   ) | "${build_env[@]}" openssl dgst -sha256 -r
@@ -169,6 +169,7 @@ mapfile -t pgo_env < "$output/pgo.env"
   "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
   --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
 
+sha256sum "$cache/target/code-mode-v3.order" | tee "$output/code-mode-v3.order.sha256"
 for executable in codex codex-app-server codex-code-mode-host codex-exec-server bwrap; do
   elf=$(LC_ALL=C readelf -hlWd "$release_dir/$executable")
   if [[ "$elf" != *'(Position-Independent Executable file)'* || "$elf" != *GNU_RELRO* ||

@@ -113,7 +113,26 @@ just build-release-v3 "$tag" "$output" "$v8_dir"
 The v3 builder uses explicit LLD RELR packing and checks it on every first-party
 executable before packaging. The four v3 SEN executables use Cargo's
 size optimization level `s`; Bubblewrap and other targets keep their existing
-settings. The v3 builder keeps the linker's default text layout.
+settings. Only the v3 Code Mode host uses a pinned native function order.
+[The linker wrapper](../../../../scripts/pgo/link-code-mode-v3.py) maps
+[the order](../../../../scripts/pgo/code-mode-v3.order.gz) to defined Rust
+names in the single Fat LTO object. It prefers exact names, then accepts
+only unique matches from binutils `c++filt -i -s rust`. It passes the resulting
+list to LLD through the configured musl compiler.
+Check the selected count, unmatched symbols and applied order checksum after
+V8, compiler or feature changes. A new order invalidates the v3 build cache.
+
+The 8,550-name profile used Rust 1.99.1, V8 152.2.0, LLD 14 and the example
+training workload. Its uncompressed SHA-256 is
+`51dddbf0bf2dc5a75f4be3729d8637f98a982682870cb93a945c4bc6ac75476a`.
+To refresh, capture only the stock host link (omit the v3 linker override).
+Use [the layout trainer](../../../../scripts/pgo/code_mode_layout.py)
+with the smoke workload in its example. It verifies the original link before
+profiling under QEMU. Keep the resulting order, not the trace, as the build
+input: scheduling and JIT compilation can vary. Run
+`gzip -9n < out/order > scripts/pgo/code-mode-v3.order.gz`. Compare the
+linked host natively with the stock host before adopting a new order.
+Do not train or run QEMU during packaging.
 
 Keep all six [v3 archives](contract.md#build-and-package) and their individual
 `.provenance` files together in the output directory. Run the release-source
