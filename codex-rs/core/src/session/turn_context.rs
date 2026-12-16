@@ -1206,6 +1206,17 @@ impl Session {
         );
 
         let mut per_turn_config = per_turn_config;
+        if matches!(
+            session_source,
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+        ) {
+            if let Some(percent) = per_turn_config.subagent_post_turn_compact_threshold_percent {
+                per_turn_config.model_post_turn_compact_threshold_percent = percent;
+            }
+            if let Some(percent) = per_turn_config.subagent_async_compact_threshold_percent {
+                per_turn_config.async_compaction_threshold_percent = percent;
+            }
+        }
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);

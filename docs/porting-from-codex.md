@@ -735,6 +735,8 @@ Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct chi
 
 `token_budget` adds a read-only counter and reminders. Keep summary compaction. When official Context Management and native notes tools are active, use catalog notes instructions and allow `new_context` without a summary. Otherwise, request summary compaction. Reuse or await eligible background work. Below the async threshold, compact in the foreground.
 
+Set top-level `subagent_post_turn_compact_threshold_percent` (0–100% of usable context, 0 disables) and `subagent_async_compact_threshold_percent` (1–100% of the full window) independently for spawned subagents. Omit either to inherit its model threshold. Keep root and internal workers unchanged. The async override does not enable background compaction or bypass `async_compaction_root_only`.
+
 ### Subagent context windows, reasoning defaults, service tiers, and picker
 
 - V2 `spawn_agent` requires `fork_turns="none"` or `"all"`. Legacy positive integer strings still request full history. Allow `"all"` only between models on the same SEN-managed provider route. If either model uses a native CLI runtime (Claude Code, Cursor Agent, or Antigravity), or the resolved provider changes, reject before starting a child. Do not copy portable history or silently downgrade. Retry with `fork_turns="none"`, which transfers no history, and put the task, needed context, constraints, and findings in the child's message. A role configured with `fork_turns = "none"` makes an otherwise supported `"all"` request start fresh.

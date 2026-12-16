@@ -10273,6 +10273,13 @@
       ],
       "description": "Directory where Codex stores the SQLite state DB. Defaults to `$CODEX_SQLITE_HOME` when set. Otherwise uses `$CODEX_HOME`."
     },
+    "subagent_async_compact_threshold_percent": {
+      "description": "Override the background compaction threshold for spawned subagents. Omission inherits the model setting. Does not enable async compaction.",
+      "format": "uint8",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "type": "integer"
+    },
     "subagent_default_reasoning": {
       "additionalProperties": {
         "$ref": "#/definitions/ReasoningEffort"
@@ -10297,6 +10304,13 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "subagent_post_turn_compact_threshold_percent": {
+      "description": "Override the post-turn threshold for spawned subagents. Zero disables post-turn compaction; omission inherits the model setting.",
+      "format": "uint8",
+      "maximum": 100.0,
+      "minimum": 0.0,
+      "type": "integer"
     },
     "subagent_service_tiers": {
       "additionalProperties": {
