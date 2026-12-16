@@ -63,7 +63,7 @@ impl TranscriptFixture {
                 CommandExecutionStatus::Completed,
                 /*exit_code*/ Some(0),
                 CommandExecutionSource::Agent,
-                /*output*/ Some(Arc::new(output)),
+                /*output*/ Some(output.into()),
             ),
             Duration::ZERO,
         ));
