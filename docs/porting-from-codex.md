@@ -71,6 +71,20 @@ Before PR readiness, use [sen-live-check](../.agents/skills/sen-live-check/SKILL
 
 After approved integration, reuse checks and the verified CLI and helper pair only if effective source, generated files, dependencies, toolchain, features, flags, and pair provenance match. Keep caches isolated by checkout. Do not copy fingerprints to make builds look fresh. If integration or version changes affect inputs, rebuild and rerun affected checks.
 
+### TUI performance benchmarks
+
+Use [the Linux PTY driver](../scripts/tui_bench.py) with the verified CLI and sibling Code Mode host. Pass the binary's actual source commit, build profile, and target triple; record non-default build flags and toolchain with `--build-details`. For a narrow baseline:
+
+```bash
+python3 scripts/tui_bench.py --bin "$baseline" --source "$base_commit" \
+  --profile release --target "$target" --out-dir "$evidence" \
+  --workloads memory switch_work --sides 0 1 3 --sizes 4095 4096 --runs 3
+```
+
+Add `--candidate-bin` and `--candidate-source` to alternate comparable binaries in the same run. Use the same host, build flags, and driver for both pairs. Repeat on a quiet host; increase runs when differences approach run-to-run variation. For shipping allocator claims, measure the shipping Linux musl build. GNU measurements are diagnostic.
+
+Each case starts a fresh CLI and derived-history database with synthetic rollouts and no provider requests. It does not clear the OS page cache. Latencies end at the expected terminal frame, not at a quiet-period heuristic. RSS, process CPU, and lifetime peak RSS are for the interactive CLI PID, not helper processes. Use the per-case rows and retained PTY logs to interpret summaries; don't combine unlike interactions into one percentile. The memory workload holds Main fixed as sides are added. It measures display history, not tool-result arrays in model history.
+
 ### Shared config compatibility
 
 - Managed settings, MDM, and administrator policy features are out of scope for this personal fork. Do not add or enforce managed-policy gates in SEN-owned code or reviews; any remaining references to managed policy or requirements in fork docs describe retained inherited compatibility behavior rather than requirements for new SEN changes or reviews.
