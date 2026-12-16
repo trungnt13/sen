@@ -61,17 +61,20 @@ fn accepted_realtime_input_projects_from_the_canonical_response_item() -> Result
     item.set_turn_id_if_missing("turn-1");
     let rollout = RolloutItem::ResponseItem(ResponseItemEnvelope {
         item: item.into(),
-        metadata: Some(CodexHarnessMetadata {
-            realtime_handoff: Some(Box::new(RealtimeHandoffMetadata {
-                event_id: "receipt-1".to_string(),
-                realtime_session_id: "call-1".to_string(),
-                observed_at_ms: 42,
-                handoff_id: "handoff-1".to_string(),
-                mode: RealtimeHandoffMode::Start,
-                source_event_ids: vec!["frame-1".to_string()],
-            })),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                realtime_handoff: Some(Box::new(RealtimeHandoffMetadata {
+                    event_id: "receipt-1".to_string(),
+                    realtime_session_id: "call-1".to_string(),
+                    observed_at_ms: 42,
+                    handoff_id: "handoff-1".to_string(),
+                    mode: RealtimeHandoffMode::Start,
+                    source_event_ids: vec!["frame-1".to_string()],
+                })),
+                ..Default::default()
+            }
+            .into(),
+        ),
     });
     let persisted = serde_json::to_value(&rollout)?;
     assert_eq!(persisted["type"], "response_item");
@@ -112,15 +115,18 @@ fn transcript_chunk_projects_from_its_only_model_input() -> Result<()> {
     item.set_turn_id_if_missing("turn-1");
     let rollout = RolloutItem::ResponseItem(ResponseItemEnvelope {
         item: item.into(),
-        metadata: Some(CodexHarnessMetadata {
-            realtime_session_input: Some(Box::new(RealtimeSessionInputMetadata {
-                event_id: "receipt-1".to_string(),
-                realtime_session_id: "call-1".to_string(),
-                observed_at_ms: 42,
-                source_event_ids: vec!["frame-1".to_string()],
-            })),
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                realtime_session_input: Some(Box::new(RealtimeSessionInputMetadata {
+                    event_id: "receipt-1".to_string(),
+                    realtime_session_id: "call-1".to_string(),
+                    observed_at_ms: 42,
+                    source_event_ids: vec!["frame-1".to_string()],
+                })),
+                ..Default::default()
+            }
+            .into(),
+        ),
     });
     let persisted = serde_json::to_value(&rollout)?;
     assert_eq!(persisted["type"], "response_item");
@@ -529,17 +535,20 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
         ordinal: Some(7),
         item: RolloutItem::ResponseItem(ResponseItemEnvelope {
             item: response_item.clone().into(),
-            metadata: Some(CodexHarnessMetadata {
-                history_sequence: Some(9),
-                sampled_through_sequence: Some(7),
-                file_audio_transcripts: [("file-audio".to_owned(), "recorded speech".into())]
-                    .into(),
-                guardian_mcp_handoff: Some(handoff.clone()),
-                client_authored: true,
-                history_truncation_token_limit: Some(20_000),
-                inherited_user_message: true,
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    history_sequence: Some(9),
+                    sampled_through_sequence: Some(7),
+                    file_audio_transcripts: [("file-audio".to_owned(), "recorded speech".into())]
+                        .into(),
+                    guardian_mcp_handoff: Some(handoff.clone()),
+                    client_authored: true,
+                    history_truncation_token_limit: Some(20_000),
+                    inherited_user_message: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         }),
     };
     let serialized = serde_json::to_value(&line)?;
@@ -572,16 +581,20 @@ fn response_item_envelope_stores_metadata_beside_rollout_payload() -> Result<()>
     };
     assert_eq!(
         envelope.metadata,
-        Some(CodexHarnessMetadata {
-            history_sequence: Some(9),
-            sampled_through_sequence: Some(7),
-            file_audio_transcripts: [("file-audio".to_owned(), "recorded speech".into())].into(),
-            guardian_mcp_handoff: Some(handoff),
-            client_authored: true,
-            history_truncation_token_limit: Some(20_000),
-            inherited_user_message: true,
-            ..Default::default()
-        })
+        Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(9),
+                sampled_through_sequence: Some(7),
+                file_audio_transcripts: [("file-audio".to_owned(), "recorded speech".into())]
+                    .into(),
+                guardian_mcp_handoff: Some(handoff),
+                client_authored: true,
+                history_truncation_token_limit: Some(20_000),
+                inherited_user_message: true,
+                ..Default::default()
+            }
+            .into()
+        )
     );
     Ok(())
 }
@@ -599,7 +612,7 @@ fn response_item_envelope_preserves_harness_authored_configuration_provenance() 
     };
     let rollout_item = RolloutItem::ResponseItem(ResponseItemEnvelope {
         item: response_item.clone().into(),
-        metadata: Some(metadata.clone()),
+        metadata: Some(metadata.clone().into()),
     });
 
     let serialized = serde_json::to_value(&rollout_item)?;
@@ -626,7 +639,7 @@ fn response_item_envelope_preserves_harness_authored_configuration_provenance() 
         envelope,
         ResponseItemEnvelope {
             item: response_item.into(),
-            metadata: Some(metadata),
+            metadata: Some(metadata.into()),
         }
     );
     Ok(())
@@ -655,7 +668,10 @@ fn response_item_envelope_ignores_unknown_harness_metadata_fields() -> Result<()
     let RolloutItem::ResponseItem(envelope) = line else {
         panic!("expected response item");
     };
-    assert_eq!(envelope.metadata, Some(CodexHarnessMetadata::default()));
+    assert_eq!(
+        envelope.metadata,
+        Some(CodexHarnessMetadata::default().into())
+    );
 
     let compacted = serde_json::from_value::<CompactedItem>(json!({
         "message": "summary",
@@ -664,7 +680,7 @@ fn response_item_envelope_ignores_unknown_harness_metadata_fields() -> Result<()
     }))?;
     assert_eq!(
         compacted.replacement_history.expect("replacement history")[0].metadata,
-        Some(CodexHarnessMetadata::default())
+        Some(CodexHarnessMetadata::default().into())
     );
     Ok(())
 }
@@ -715,10 +731,13 @@ fn compacted_replacement_history_stores_metadata_in_an_aligned_sidecar() -> Resu
         replacement_history: Some(vec![
             ResponseItemEnvelope {
                 item: developer_message.clone().into(),
-                metadata: Some(CodexHarnessMetadata {
-                    client_authored: true,
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    CodexHarnessMetadata {
+                        client_authored: true,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
             },
             ResponseItemEnvelope::new(compaction_item.clone()),
         ]),
@@ -755,14 +774,17 @@ fn compacted_replacement_history_stores_metadata_in_an_aligned_sidecar() -> Resu
         Some(vec![
             ResponseItemEnvelope {
                 item: developer_message.into(),
-                metadata: Some(CodexHarnessMetadata {
-                    client_authored: true,
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    CodexHarnessMetadata {
+                        client_authored: true,
+                        ..Default::default()
+                    }
+                    .into()
+                ),
             },
             ResponseItemEnvelope {
                 item: compaction_item.into(),
-                metadata: Some(CodexHarnessMetadata::default()),
+                metadata: Some(CodexHarnessMetadata::default().into()),
             },
         ])
     );
@@ -851,10 +873,13 @@ fn compacted_metadata_remains_compatible_with_legacy_response_item_readers() -> 
     let response_item = response_message("developer");
     let envelope = ResponseItemEnvelope {
         item: response_item.clone().into(),
-        metadata: Some(CodexHarnessMetadata {
-            client_authored: true,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                client_authored: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let response_line = serde_json::to_value(RolloutItem::ResponseItem(envelope.clone()))?;
     let LegacyRolloutItem::ResponseItem(legacy_response) =

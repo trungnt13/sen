@@ -50,7 +50,7 @@ pub(crate) fn retry_compaction(
     retries: &mut usize,
     turn_start: u64,
     input: &mut Vec<Arc<ResponseItem>>,
-    metadata: &mut Vec<Option<CodexHarnessMetadata>>,
+    metadata: &mut Vec<Option<Box<CodexHarnessMetadata>>>,
 ) -> bool {
     if !combined_limit(error)
         || *retries >= MAX_AUDIO_RETRIES
@@ -121,7 +121,7 @@ impl Submitted {
             matches!(
                 entry.item.as_ref(),
                 ResponseItem::Compaction { .. } | ResponseItem::ContextCompaction { .. }
-            ) && clear_checkpoint(&entry.item, entry.metadata.as_ref()).is_none()
+            ) && clear_checkpoint(&entry.item, entry.metadata.as_deref()).is_none()
         }) {
             return None;
         }

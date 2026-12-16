@@ -67,12 +67,15 @@ async fn record_inter_agent_communication_sets_turn_id_in_rollout_and_resume() {
         },
         RolloutItem::ResponseItem(ResponseItemEnvelope {
             item: expected_item.clone().into(),
-            metadata: Some(CodexHarnessMetadata {
-                user_input_order: Some(0),
-                history_sequence: Some(1),
-                sampled_through_sequence: Some(0),
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    user_input_order: Some(0),
+                    history_sequence: Some(1),
+                    sampled_through_sequence: Some(0),
+                    ..Default::default()
+                }
+                .into(),
+            ),
         }),
     ];
     assert_eq!(

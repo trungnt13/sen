@@ -97,7 +97,7 @@ fn seed_first_checkpoint_harness_metadata(path: &Path, retained_text: &str) -> R
         .find(|envelope| response_message_contains_text(envelope.item.as_ref(), retained_text))
         .context("retained user message missing from first compacted checkpoint")?;
     for envelope in replacement_history {
-        envelope.metadata = Some(CodexHarnessMetadata::default());
+        envelope.metadata = Some(CodexHarnessMetadata::default().into());
     }
 
     let rewritten = lines

@@ -1,12 +1,12 @@
 //! Syntax highlighting engine for the TUI.
 //!
-//! Uses Syntect’s default grammars and the legacy color themes.
+//! Uses a native lexer for common languages and Syntect as a fallback.
 //! The module owns these process-global singletons:
 //!
 //! | Singleton | Type | Purpose |
 //! |---|---|---|
 //! | `SYNTAX_SET` | `OnceLock<SyntaxSet>` | Grammar database, immutable after init |
-//! | `THEME` | `OnceLock<RwLock<Theme>>` | Active color theme, swappable at runtime |
+//! | `THEME` | `OnceLock<RwLock<ActiveTheme>>` | Active theme and token palette |
 //! | `THEME_REVISION` | `AtomicU64` | Invalidates rendered-content caches after theme swaps |
 //! | `THEME_OVERRIDE` | `OnceLock<Option<String>>` | Persisted user preference (write-once) |
 //! | `CODEX_HOME` | `OnceLock<Option<PathBuf>>` | Root for custom `.tmTheme` discovery |
@@ -48,9 +48,15 @@ use syntect::highlighting::Style as SyntectStyle;
 use syntect::highlighting::Theme;
 use syntect::highlighting::ThemeSet;
 use syntect::parsing::Scope;
+use syntect::parsing::ScopeStack;
 use syntect::parsing::SyntaxReference;
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
+
+#[path = "highlight_lexer.rs"]
+mod lexer;
+use lexer::LexerState;
+use lexer::Palette;
 
 #[path = "highlight_streaming.rs"]
 mod streaming;
@@ -61,7 +67,7 @@ pub(crate) use streaming::StreamingCodeHighlighter;
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 #[cfg(not(test))]
-static THEME: OnceLock<RwLock<Theme>> = OnceLock::new();
+static THEME: OnceLock<RwLock<ActiveTheme>> = OnceLock::new();
 #[cfg(not(test))]
 static THEME_REVISION: AtomicU64 = AtomicU64::new(0);
 static THEME_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
@@ -69,7 +75,7 @@ static CODEX_HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 #[cfg(test)]
 thread_local! {
-    static TEST_THEME: std::cell::OnceCell<std::sync::Arc<RwLock<Theme>>> = const { std::cell::OnceCell::new() };
+    static TEST_THEME: std::cell::OnceCell<std::sync::Arc<RwLock<ActiveTheme>>> = const { std::cell::OnceCell::new() };
     static TEST_THEME_REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -83,11 +89,92 @@ fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
-fn legacy_theme_set() -> &'static ThemeSet {
-    static THEMES: OnceLock<ThemeSet> = OnceLock::new();
-    THEMES.get_or_init(|| {
-        syntect::dumps::from_binary(include_bytes!("../../assets/themes/legacy.themedump"))
-    })
+fn legacy_theme_set() -> ThemeSet {
+    syntect::dumps::from_binary(include_bytes!("../../assets/themes/legacy.themedump"))
+}
+
+/// Syntax colors plus the parser policy of the theme's source.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SyntaxTheme {
+    theme: Theme,
+    language_selectors: bool,
+}
+
+impl SyntaxTheme {
+    fn bundled(theme: Theme) -> Self {
+        Self {
+            theme,
+            language_selectors: false,
+        }
+    }
+
+    fn custom(theme: Theme) -> Self {
+        let language_selectors = theme.scopes.iter().any(|item| {
+            item.scope.selectors.iter().any(|selector| {
+                std::iter::once(&selector.path)
+                    .chain(&selector.excludes)
+                    .flat_map(ScopeStack::as_slice)
+                    .any(|scope| {
+                        let name = scope.build_string();
+                        name.starts_with("source.") || name.starts_with("text.")
+                    })
+            })
+        });
+        Self {
+            theme,
+            language_selectors,
+        }
+    }
+}
+
+impl std::ops::Deref for SyntaxTheme {
+    type Target = Theme;
+
+    fn deref(&self) -> &Theme {
+        &self.theme
+    }
+}
+
+#[cfg(test)]
+impl From<Theme> for SyntaxTheme {
+    fn from(theme: Theme) -> Self {
+        Self::custom(theme)
+    }
+}
+
+enum CodeSyntax {
+    Native(LexerState),
+    Syntect(&'static SyntaxReference),
+}
+
+struct ActiveTheme {
+    theme: SyntaxTheme,
+    palette: OnceLock<Palette>,
+}
+
+impl ActiveTheme {
+    fn new(theme: SyntaxTheme) -> Self {
+        Self {
+            theme,
+            palette: OnceLock::new(),
+        }
+    }
+
+    fn syntax(&self, lang: &str) -> Option<CodeSyntax> {
+        if let Some(lexer) = LexerState::new(lang) {
+            if self.theme.language_selectors
+                && let Some(syntax) = find_syntax(lang)
+            {
+                return Some(CodeSyntax::Syntect(syntax));
+            }
+            return Some(CodeSyntax::Native(lexer));
+        }
+        fallback_syntax(lang).map(CodeSyntax::Syntect)
+    }
+
+    fn palette(&self) -> &Palette {
+        self.palette.get_or_init(|| Palette::new(&self.theme))
+    }
 }
 
 /// Set the user-configured syntax theme override and codex home path.
@@ -175,7 +262,7 @@ pub(crate) fn adaptive_default_theme_name() -> &'static str {
 
 /// Build the theme from current override/default-theme settings.
 /// Extracted from the old `theme()` init closure so it can be reused.
-fn resolve_theme_with_override(name: Option<&str>, codex_home: Option<&Path>) -> Theme {
+fn resolve_theme_with_override(name: Option<&str>, codex_home: Option<&Path>) -> SyntaxTheme {
     // Honor user-configured theme if valid.
     if let Some(name) = name {
         if let Some(theme) = resolve_theme_by_name(name, codex_home) {
@@ -184,12 +271,16 @@ fn resolve_theme_with_override(name: Option<&str>, codex_home: Option<&Path>) ->
         tracing::debug!("Theme \"{name}\" not recognized; using default theme");
     }
 
-    legacy_theme_set().themes[adaptive_default_theme_name()].clone()
+    legacy_theme_set()
+        .themes
+        .remove(adaptive_default_theme_name())
+        .map(SyntaxTheme::bundled)
+        .unwrap_or_default()
 }
 
 /// Build the theme from current override/default-theme settings.
 /// Extracted from the old `theme()` init closure so it can be reused.
-fn build_default_theme() -> Theme {
+fn build_default_theme() -> SyntaxTheme {
     let name = THEME_OVERRIDE.get().and_then(|name| name.as_deref());
     let codex_home = CODEX_HOME
         .get()
@@ -197,27 +288,29 @@ fn build_default_theme() -> Theme {
     resolve_theme_with_override(name, codex_home)
 }
 
-fn theme_lock() -> impl std::ops::Deref<Target = RwLock<Theme>> {
+fn theme_lock() -> impl std::ops::Deref<Target = RwLock<ActiveTheme>> {
     #[cfg(not(test))]
     {
-        THEME.get_or_init(|| RwLock::new(build_default_theme()))
+        THEME.get_or_init(|| RwLock::new(ActiveTheme::new(build_default_theme())))
     }
     #[cfg(test)]
     TEST_THEME.with(|theme| {
         theme
-            .get_or_init(|| std::sync::Arc::new(RwLock::new(build_default_theme())))
+            .get_or_init(|| {
+                std::sync::Arc::new(RwLock::new(ActiveTheme::new(build_default_theme())))
+            })
             .clone()
     })
 }
 
 /// Swap the active syntax theme at runtime and invalidate rendered-content caches.
-pub(crate) fn set_syntax_theme(theme: Theme) {
+pub(crate) fn set_syntax_theme(theme: impl Into<SyntaxTheme>) {
     let active_theme = theme_lock();
     let mut guard = match active_theme.write() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    *guard = theme;
+    *guard = ActiveTheme::new(theme.into());
     #[cfg(not(test))]
     THEME_REVISION.fetch_add(1, Ordering::Release);
     #[cfg(test)]
@@ -235,8 +328,12 @@ pub(crate) fn syntax_theme_revision() -> u64 {
 }
 
 /// Clone the current syntax theme (e.g. to save for cancel-restore).
-pub(crate) fn current_syntax_theme() -> Theme {
-    with_syntax_theme(Theme::clone)
+pub(crate) fn current_syntax_theme() -> SyntaxTheme {
+    theme_lock()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .theme
+        .clone()
 }
 
 /// Borrow the active theme for one synchronous render operation.
@@ -245,7 +342,7 @@ pub(crate) fn with_syntax_theme<T>(f: impl FnOnce(&Theme) -> T) -> T {
     let theme = active_theme
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    f(&theme)
+    f(&theme.theme)
 }
 
 /// An explicit diff background, including the ANSI terminal-default marker.
@@ -353,21 +450,26 @@ pub(crate) fn configured_theme_name() -> String {
     adaptive_default_theme_name().to_string()
 }
 
-/// Resolve a theme name to a `Theme` (bundled or custom). Returns `None`
+/// Resolve a bundled or custom syntax theme. Returns `None`
 /// when the name is unknown and no matching `.tmTheme` file exists.
-pub(crate) fn resolve_theme_by_name(name: &str, codex_home: Option<&Path>) -> Option<Theme> {
-    if let Some(theme) = legacy_theme_set().themes.get(name) {
-        return Some(theme.clone());
-    }
+pub(crate) fn resolve_theme_by_name(name: &str, codex_home: Option<&Path>) -> Option<SyntaxTheme> {
+    legacy_theme_set()
+        .themes
+        .remove(name)
+        .map(SyntaxTheme::bundled)
+        .or_else(|| resolve_nonlegacy_theme(name, codex_home))
+}
+
+fn resolve_nonlegacy_theme(name: &str, codex_home: Option<&Path>) -> Option<SyntaxTheme> {
     // Custom .tmTheme file?
     if let Some(home) = codex_home
         && custom_theme_path(name, home)
             .try_exists()
             .unwrap_or(/*default*/ true)
     {
-        return load_custom_theme(name, home);
+        return load_custom_theme(name, home).map(SyntaxTheme::custom);
     }
-    model_themes::resolve(name)
+    model_themes::resolve(name).map(SyntaxTheme::bundled)
 }
 
 /// A theme available in the picker, either bundled or loaded from a custom
@@ -385,9 +487,9 @@ pub(crate) struct ThemeEntry {
 pub(crate) fn list_available_themes(codex_home: Option<&Path>) -> Vec<ThemeEntry> {
     let mut entries: Vec<ThemeEntry> = legacy_theme_set()
         .themes
-        .keys()
+        .into_keys()
         .map(|name| ThemeEntry {
-            name: name.to_string(),
+            name,
             is_custom: false,
         })
         .collect();
@@ -417,7 +519,7 @@ pub(crate) fn list_available_themes(codex_home: Option<&Path>) -> Vec<ThemeEntry
     // Existing custom files take precedence over the new bundled names.
     for (name, _) in model_themes::THEMES {
         if !entries.iter().any(|entry| entry.name == *name)
-            && resolve_theme_by_name(name, codex_home).is_some()
+            && resolve_nonlegacy_theme(name, codex_home).is_some()
         {
             entries.push(ThemeEntry {
                 name: (*name).to_string(),
@@ -530,7 +632,7 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         "cppm" | "cxxm" | "ixx" => "cpp",
         "golang" => "go",
         "python3" => "python",
-        "shell" => "bash",
+        "shell" | "console" | "shellsession" => "bash",
         _ => lang,
     };
 
@@ -556,6 +658,42 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         return Some(s);
     }
     None
+}
+
+// Keep unknown labels on the plain path without deserializing Syntect's grammar database.
+fn fallback_syntax(lang: &str) -> Option<&'static SyntaxReference> {
+    const KNOWN_LABELS: &str = concat!(
+        "txt|plain text|asp|asa|html (asp)|actionscript|as|applescript|script editor|bat|cmd|",
+        "batch file|build|nant build file|c#|csharp|c-sharp|cs|csx|cp|hh|hxx|h++|inl|ipp|css.erb|",
+        "css.liquid|clojure|clj|d|di|erlang|erl|hrl|emakefile|html (erlang)|yaws|graphviz (dot)|",
+        "dot|gv|groovy|gvy|gradle|htm|shtml|xhtml|inc|tmpl|tpl|haskell|hs|literate haskell|lhs|",
+        "jsp|java server page (jsp)|bsh|javadoc|java properties|properties|sublime-settings|",
+        "sublime-menu|sublime-keymap|sublime-mousemap|sublime-theme|sublime-build|",
+        "sublime-project|sublime-completions|sublime-commands|sublime-macro|sublime-color-scheme|",
+        "htc|regular expressions (javascript)|bibtex|bib|latex log|latex|tex|ltx|sty|cls|lisp|cl|",
+        "clisp|l|mud|el|scm|ss|lsp|fasl|lua|make output|make|makefile|gnumakefile|ocamlmakefile|",
+        "mak|mk|mdown|markdn|multimarkdown|matlab|ocaml|ml|mli|ocamllex|mll|ocamlyacc|mly|camlp4|",
+        "objective-c|objective-c++|m|mm|php source|php3|php4|php5|php7|phps|phpt|phtml|pascal|",
+        "pas|p|dpr|perl|pl|pm|pod|t|pyw|pyi|pyx|pyx.in|pxd|pxd.in|pxi|pxi.in|rpy|cpy|sconstruct|",
+        "sconscript|gyp|gypi|snakefile|wscript|regular expressions (python)|r console|r|s|",
+        "rprofile|rd (r documentation)|rd|html (rails)|rails|rhtml|erb|html.erb|",
+        "javascript (rails)|js.erb|ruby haml|haml|sass|ruby on rails|rxml|builder|sql (rails)|",
+        "erbsql|sql.erb|regular expression|re|restructuredtext|rst|rest|appfile|appraisals|",
+        "berksfile|brewfile|capfile|cgi|cheffile|config.ru|deliverfile|fastfile|fcgi|gemfile|",
+        "gemspec|guardfile|irbrc|jbuilder|podspec|prawn|rabl|rake|rakefile|rantfile|rbx|rjs|",
+        "ruby.rail|scanfile|simplecov|snapfile|thor|thorfile|vagrantfile|cargo build results|ddl|",
+        "dml|scala|sbt|bourne again shell (bash)|fish|.bash_aliases|.bash_completions|",
+        ".bash_functions|.bash_login|.bash_logout|.bash_profile|.bash_variables|.bashrc|.profile|",
+        ".textmate_init|shell-unix-generic|commands-builtin-shell-bash|html (tcl)|adp|tcl|",
+        "textile|xsd|xslt|tld|dtml|rss|opml|sublime-syntax",
+    );
+    if !KNOWN_LABELS
+        .split('|')
+        .any(|label| label.eq_ignore_ascii_case(lang))
+    {
+        return None;
+    }
+    find_syntax(lang)
 }
 
 // -- Guardrail constants ------------------------------------------------------
@@ -589,7 +727,7 @@ pub(crate) fn exceeds_highlight_limits(total_bytes: usize, total_lines: usize) -
 fn highlight_to_line_spans_with_theme(
     code: &str,
     lang: &str,
-    theme: &Theme,
+    theme: &ActiveTheme,
     max_lines: usize,
 ) -> Option<Vec<Vec<Span<'static>>>> {
     // Empty input has nothing to highlight; fall back to the plain text path
@@ -610,16 +748,27 @@ fn highlight_to_line_spans_with_theme(
         return None;
     }
 
-    let syntax = find_syntax(lang)?;
-    let mut h = HighlightLines::new(syntax, theme);
-    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
-
-    for line in LinesWithEndings::from(code).take(max_lines) {
-        let ranges = h.highlight_line(line, syntax_set()).ok()?;
-        lines.push(highlighted_line_spans(ranges));
+    match theme.syntax(lang)? {
+        CodeSyntax::Native(mut lexer) => {
+            let palette = theme.palette();
+            Some(
+                code.lines()
+                    .take(max_lines)
+                    .map(|line| lexer.render_line(line, palette))
+                    .collect(),
+            )
+        }
+        CodeSyntax::Syntect(syntax) => {
+            let mut highlighter = HighlightLines::new(syntax, &theme.theme);
+            LinesWithEndings::from(code)
+                .take(max_lines)
+                .map(|line| {
+                    let ranges = highlighter.highlight_line(line, syntax_set()).ok()?;
+                    Some(highlighted_line_spans(ranges))
+                })
+                .collect()
+        }
     }
-
-    Some(lines)
 }
 
 /// Convert one highlighted line into the spans shared by full and streaming renders.
@@ -694,7 +843,11 @@ pub(crate) fn highlight_code_prefix(
     lang: &str,
     max_lines: usize,
 ) -> Option<Vec<Vec<Span<'static>>>> {
-    with_syntax_theme(|theme| highlight_to_line_spans_with_theme(code, lang, theme, max_lines))
+    let active_theme = theme_lock();
+    let theme = active_theme
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    highlight_to_line_spans_with_theme(code, lang, &theme, max_lines)
 }
 
 #[cfg(test)]
@@ -793,7 +946,7 @@ mod tests {
         let lines = highlight_to_line_spans_with_theme(
             "fn main() { let answer = 42; println!(\"hello\"); }\n",
             "rust",
-            &theme,
+            &ActiveTheme::new(theme),
             MAX_HIGHLIGHT_LINES,
         )
         .expect("expected highlighted spans");
@@ -1074,7 +1227,7 @@ mod tests {
             let lines = highlight_to_line_spans_with_theme(
                 "fn main() { let answer = 42; println!(\"hello\"); }\n",
                 "rust",
-                &theme,
+                &ActiveTheme::new(theme),
                 MAX_HIGHLIGHT_LINES,
             )
             .expect("expected highlighted spans");

@@ -57,12 +57,30 @@ impl ThreadViews {
 }
 
 impl App {
-    pub(super) fn queue_side_capture(&mut self, pair: ThreadId, id: ThreadId) {
+    pub(super) async fn queue_side_capture(&mut self, pair: ThreadId, id: ThreadId) {
+        let generation = match self.threads.thread_event_channels.get(&id) {
+            Some(channel) if channel.pending_events.is_empty() => {
+                let store = channel.store.lock().await;
+                match store.idle_replay_blocker() {
+                    Some(reason) => Err(reason),
+                    None => Ok(store.transcript_generation),
+                }
+            }
+            Some(_) => Err("unhandled_thread_events"),
+            None => Err("missing_store"),
+        };
+        if let Err(reason) = generation {
+            tracing::debug!(target: "codex_tui::app::session_lifecycle", thread_id = %id, reason, "parked transcript capture declined");
+        }
+        let captured_generation = generation.ok();
         let key = self.thread_view_key(id);
         self.chat_widget.park_view(key);
         let owner = self.chat_widget.view_id().clone();
-        self.app_event_tx
-            .send(AppEvent::ParkSideCompanion { pair, owner });
+        self.app_event_tx.send(AppEvent::ParkSideCompanion {
+            pair,
+            owner,
+            captured_generation,
+        });
     }
 
     pub(super) fn retire_widget(&mut self, widget: ChatWidget) {
@@ -85,7 +103,12 @@ impl App {
         }
     }
 
-    pub(super) fn finish_side_capture(&mut self, pair: ThreadId, owner: ThreadViewId) {
+    pub(super) async fn finish_side_capture(
+        &mut self,
+        pair: ThreadId,
+        owner: ThreadViewId,
+        captured_generation: Option<u64>,
+    ) {
         let Some(key) = owner.parked_key() else {
             return;
         };
@@ -106,7 +129,18 @@ impl App {
                 .get(&self.primary_thread_id)
                 .is_some_and(|pane| pane.agents.detail == Some(pair))
         {
-            let pane = SideCompanion::capture(view);
+            let mut pane = SideCompanion::capture(view);
+            if let Some(generation) = captured_generation {
+                let state = pane
+                    .ensure_idle_transcript()
+                    .and_then(|()| view.chat_widget.take_parked_replay_state());
+                match state {
+                    Ok(state) => pane.replay_state = Some((generation, state)),
+                    Err(reason) => {
+                        tracing::debug!(target: "codex_tui::app::session_lifecycle", thread_id = %key.thread_id, reason, "parked transcript capture declined")
+                    }
+                }
+            }
             self.threads.side_companions.insert(key.thread_id, pane);
         } else if let Some(origin) = self
             .threads
@@ -123,5 +157,6 @@ impl App {
         }
         owner.set_parked_key(/*key*/ None);
         self.thread_views.remove(key);
+        self.compact_idle_history(key.thread_id).await;
     }
 }

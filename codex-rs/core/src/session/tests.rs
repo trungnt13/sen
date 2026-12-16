@@ -2460,11 +2460,14 @@ async fn annotated_history_uses_explicit_model_without_a_step(
     item.set_create_time_if_missing(123.into());
     let expected = ResponseItemEnvelope {
         item: item.into(),
-        metadata: retain_metadata.then_some(CodexHarnessMetadata {
-            client_authored: true,
-            history_truncation_token_limit: saved_budget,
-            ..Default::default()
-        }),
+        metadata: retain_metadata.then_some(
+            CodexHarnessMetadata {
+                client_authored: true,
+                history_truncation_token_limit: saved_budget,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let mut expected = vec![
         expected,
@@ -2477,11 +2480,14 @@ async fn annotated_history_uses_explicit_model_without_a_step(
                 internal_chat_message_metadata_passthrough: None,
             }
             .into(),
-            metadata: retain_metadata.then_some(CodexHarnessMetadata {
-                client_authored: true,
-                history_truncation_token_limit: saved_budget,
-                ..Default::default()
-            }),
+            metadata: retain_metadata.then_some(
+                CodexHarnessMetadata {
+                    client_authored: true,
+                    history_truncation_token_limit: saved_budget,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         },
     ];
     Arc::make_mut(&mut expected[1].item).set_turn_id_if_missing("existing-turn");
@@ -2628,7 +2634,7 @@ async fn prepares_resumed_history_before_installing_it() {
             conversation_id: ThreadId::default(),
             history: Arc::new(vec![RolloutItem::ResponseItem(ResponseItemEnvelope {
                 item: resumed_item.into(),
-                metadata: Some(CodexHarnessMetadata::default()),
+                metadata: Some(CodexHarnessMetadata::default().into()),
             })]),
             rollout_path: Some(PathBuf::from("/tmp/resume.jsonl")),
         }))
@@ -2675,11 +2681,14 @@ async fn prepares_resumed_history_before_installing_it() {
     );
     assert_eq!(
         history.annotated_items()[0].metadata,
-        Some(CodexHarnessMetadata {
-            history_sequence: Some(1),
-            sampled_through_sequence: Some(0),
-            ..Default::default()
-        })
+        Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(1),
+                sampled_through_sequence: Some(0),
+                ..Default::default()
+            }
+            .into()
+        )
     );
 }
 
@@ -3753,7 +3762,7 @@ async fn record_initial_history_assigns_and_persists_id_for_forked_response_item
     };
     let response_item = ResponseItemEnvelope {
         item: response_item.into(),
-        metadata: Some(CodexHarnessMetadata::default()),
+        metadata: Some(CodexHarnessMetadata::default().into()),
     };
 
     let review = serde_json::from_value(json!({
@@ -3783,11 +3792,14 @@ async fn record_initial_history_assigns_and_persists_id_for_forked_response_item
     assert_eq!(raw_history_items(&live_history), vec![expected_item]);
     assert_eq!(
         live_history.annotated_items()[0].metadata,
-        Some(CodexHarnessMetadata {
-            history_sequence: Some(1),
-            sampled_through_sequence: Some(0),
-            ..Default::default()
-        })
+        Some(
+            CodexHarnessMetadata {
+                history_sequence: Some(1),
+                sampled_through_sequence: Some(0),
+                ..Default::default()
+            }
+            .into()
+        )
     );
 
     session.flush_rollout().await.expect("rollout should flush");
@@ -3826,7 +3838,7 @@ async fn record_initial_history_assigns_and_persists_id_for_forked_response_item
     );
     assert_eq!(
         persisted_item.metadata,
-        Some(CodexHarnessMetadata::default())
+        Some(CodexHarnessMetadata::default().into())
     );
 }
 

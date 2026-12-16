@@ -49,6 +49,7 @@ use ratatui::widgets::Clear;
 use ratatui::widgets::Widget;
 
 use layout::LayoutCache;
+use layout::PaintedRows;
 use search::Search;
 use select_mode::SelectMode;
 use selection::Selection;
@@ -125,6 +126,7 @@ pub(crate) struct TranscriptView {
     composer_tip: Option<(Rect, HyperlinkLine)>,
     turn_tip_key: Option<EntryKey>,
     cache: LayoutCache,
+    painted_rows: Option<PaintedRows>,
     live: Option<Arc<TextLayout>>,
     live_separated: Option<Arc<TextLayout>>,
     live_key: Option<(u16, ActiveCellTranscriptKey)>,
@@ -178,6 +180,7 @@ impl Default for TranscriptView {
             composer_tip: None,
             turn_tip_key: None,
             cache: LayoutCache::default(),
+            painted_rows: None,
             live: None,
             live_separated: None,
             live_key: None,
@@ -274,6 +277,7 @@ impl TranscriptView {
         self.composer_tip = None;
         self.prompt_header_target = None;
         if self.cache.begin_frame(area.height, self.cell_size) {
+            self.painted_rows = None;
             self.collapsed_tools.invalidate_layouts();
         }
         self.sync_history_tail(cells);
@@ -292,7 +296,6 @@ impl TranscriptView {
         let snapshot = self.snapshot_cells();
         let cells = snapshot.as_deref().unwrap_or(current_cells);
         let suppressed_prompt_header = self.suppressed_prompt_header.take();
-        Clear.render(area, buf);
         let previous_height = self.area.height;
         let resized = self.last_rendered_width != area.width || self.area.bottom() != area.bottom();
         self.last_rendered_width = area.width;
@@ -307,8 +310,12 @@ impl TranscriptView {
         if resized {
             self.reveal_copy_context(cells);
         }
+        if let Some(painted) = &mut self.painted_rows {
+            std::mem::swap(&mut self.visible, &mut painted.spare_rows);
+        }
         self.visible.clear();
         if area.is_empty() {
+            self.painted_rows = None;
             self.tail_visible = false;
             return;
         }
@@ -374,6 +381,7 @@ impl TranscriptView {
             start = render_start(self);
             if let Some((header, key)) = self.prompt_header_line(cells, start.0, area.width) {
                 let header_area = Rect::new(area.x, area.y, area.width, /*height*/ 1);
+                Clear.render(header_area, buf);
                 header.render(header_area, buf);
                 self.prompt_header_target = Some((header_area, key));
             } else {
@@ -387,6 +395,31 @@ impl TranscriptView {
             }
         }
         let area = body;
+        // Reuse only paint from the exact selected layout, not a cell identity or
+        // scroll-position guess. Relayout, mutable cells and image refreshes all
+        // produce a different Arc. Keep overlays and viewport bookkeeping live.
+        if matches!(self.content, RenderContent::Transcript)
+            && self.live.is_none()
+            && !self.has_active_interaction()
+            && self.copy_mode.is_none()
+            && area.intersection(buf.area) == area
+            && !area.is_empty()
+        {
+            if self
+                .painted_rows
+                .as_ref()
+                .is_some_and(|painted| painted.buffer.area != area)
+            {
+                self.painted_rows = None;
+            }
+            self.painted_rows.get_or_insert_with(|| PaintedRows {
+                buffer: Buffer::empty(area),
+                spare_rows: Vec::new(),
+            });
+        } else {
+            self.painted_rows = None;
+            Clear.render(area, buf);
+        }
         let (mut index, mut row) = start;
         let mut y = area.top();
         while y < area.bottom() {
@@ -399,7 +432,11 @@ impl TranscriptView {
                 let activity_ids = self.displayed_activity_ids(cells, index);
                 for row in row..end {
                     let row_area = Rect::new(area.x, y, area.width, /*height*/ 1);
-                    layout.render(row_area, buf, row);
+                    if let Some(painted) = &mut self.painted_rows {
+                        painted.paint(row_area, buf, row, &layout);
+                    } else {
+                        layout.render(row_area, buf, row);
+                    }
                     if self.agent_links.is_some() {
                         layout.underline_agent_links(row_area, buf, row);
                     }
@@ -424,6 +461,18 @@ impl TranscriptView {
                 index = self.skip_hidden_activity(cells, index + 1, /*direction*/ 1);
                 row = 0;
             }
+        }
+        if let Some(painted) = &mut self.painted_rows {
+            painted.spare_rows.clear();
+            // Replaced rows clear themselves; only the unused tail needs an erase.
+            Clear.render(
+                Rect {
+                    y,
+                    height: area.bottom() - y,
+                    ..area
+                },
+                buf,
+            );
         }
         if let Some(pointer) = self
             .selection
@@ -619,25 +668,40 @@ impl TranscriptView {
         collapse_turn_details: bool,
     ) {
         let width = area.width;
-        let unseen_activity = self.unseen_activity;
-        let (summary, expanded) = self.sync_live_tool_summary(cells, collapse_turn_details, active);
-        let lines = |width| {
-            let mut lines = active.map_or_else(Vec::new, |c| c.transcript_hyperlink_lines(width));
-            if !lines.is_empty() && !auxiliary.is_empty() {
-                lines.push("".into());
+        let was_unseen = self.unseen_activity;
+        // An idle companion already has no live presentation to synchronize.
+        if collapse_turn_details
+            || self.turn_details.is_some()
+            || active.is_some()
+            || !auxiliary.is_empty()
+            || self.live.is_some()
+            || self.live_key.is_some()
+            || !self.disclosure.live_ids.is_empty()
+            || self.disclosure.focused.is_some()
+            || self.search.is_active()
+        {
+            let (summary, expanded) =
+                self.sync_live_tool_summary(cells, collapse_turn_details, active);
+            let lines = |width| {
+                let mut lines =
+                    active.map_or_else(Vec::new, |c| c.transcript_hyperlink_lines(width));
+                if !lines.is_empty() && !auxiliary.is_empty() {
+                    lines.push("".into());
+                }
+                lines.extend_from_slice(auxiliary);
+                (!lines.is_empty()).then_some(lines)
+            };
+            self.sync_search_live_tail(width, /*key*/ None, lines);
+            if self.detailed {
+                self.sync_live_tail(width, /*key*/ None, lines);
+            } else {
+                self.sync_tool_tail(width, /*key*/ None, (summary, expanded), active, |_| {
+                    auxiliary.to_vec()
+                });
             }
-            lines.extend_from_slice(auxiliary);
-            (!lines.is_empty()).then_some(lines)
-        };
-        self.sync_search_live_tail(width, /*key*/ None, lines);
-        if self.detailed {
-            self.sync_live_tail(width, /*key*/ None, lines);
-        } else {
-            self.sync_tool_tail(width, /*key*/ None, (summary, expanded), active, |_| {
-                auxiliary.to_vec()
-            });
         }
         let position = self.position;
+        let unseen_activity = was_unseen || self.unseen_activity;
         self.render(area, buffer, cells);
         if self.is_select_mode() && self.position != position {
             self.position = position;

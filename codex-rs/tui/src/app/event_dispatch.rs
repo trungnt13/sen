@@ -168,6 +168,7 @@ impl App {
                     | AppEvent::CompleteBackgroundCommand(_)
                     | AppEvent::CommitRealtimeTranscriptHistory
                     | AppEvent::ParkSideCompanion { .. }
+                    | AppEvent::RestoreParkedTranscript(_)
                     | AppEvent::SideCreated { .. }
                     | AppEvent::SideChatRemovalFinished { .. }
                     | AppEvent::SideChatArchived { .. }
@@ -1090,7 +1091,7 @@ impl App {
                         .ok_or_else(|| color_eyre::eyre::eyre!("the selected thread is no longer available"))?;
                     let (loaded, latest_turn_id) = {
                         let store = channel.store.lock().await;
-                        let loaded = crate::app_backtrack::loaded_prompt_boundaries(&store.turns);
+                        let loaded = crate::app_backtrack::loaded_prompt_boundaries(store.turn_metadata());
                         (loaded, store.latest_turn_id.clone())
                     };
                     let anchor = loaded.iter().find(|(_, item)| item.is_some()).or_else(|| loaded.last());
@@ -1229,7 +1230,27 @@ impl App {
                 }
                 self.begin_thread_switch_history_replay_buffer();
             }
-            AppEvent::ParkSideCompanion { pair, owner } => self.finish_side_capture(pair, owner),
+            AppEvent::ParkSideCompanion { pair, owner, captured_generation } => {
+                self.finish_side_capture(pair, owner, captured_generation).await;
+            }
+            AppEvent::RestoreParkedTranscript(id) => {
+                if self.current_displayed_thread_id() == Some(id)
+                    && let Some(companion) = self.threads.side_companions.remove(&id)
+                {
+                    for pane in self.threads.sidebars.values_mut() {
+                        if let Some(files) = &mut pane.files {
+                            files.scan = None;
+                        }
+                    }
+                    let thread = self.thread_views.current_mut();
+                    thread.transcript_cells = companion.cells;
+                    thread.transcript_view = companion.view;
+                    thread.transcript_view.document_links = companion.active_document_links;
+                    thread.scrollback_has_older_history = app_server.has_older_history(id);
+                    thread.sync_warnings();
+                    thread.retain_native_history();
+                }
+            }
             AppEvent::ResetTranscriptForThreadSwitch => {
                 self.reset_for_thread_switch(tui)?;
                 self.pending_thread_switch_resets -= 1;
@@ -1267,6 +1288,7 @@ impl App {
                     }
                 }
                 if finished_current_replay {
+                    self.compact_idle_history(id).await;
                     tui.frame_requester().schedule_frame();
                 }
                 if finished_current_replay && self.chooser_focus().is_some()
@@ -1335,6 +1357,9 @@ impl App {
                     .is_some_and(|thread_id| app_server.has_older_history(thread_id));
                 if tui.is_owned_screen() {
                     self.transcript_view.history = if self.scrollback_has_older_history { TranscriptHistoryState::Partial } else { TranscriptHistoryState::Complete };
+                }
+                if let Some(id) = self.chat_widget.thread_id() {
+                    self.compact_idle_history(id).await;
                 }
                 self.finish_initial_history_replay_buffer(tui);
             }

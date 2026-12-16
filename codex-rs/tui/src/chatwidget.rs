@@ -381,6 +381,8 @@ mod read_only;
 mod rendering;
 pub(crate) use read_only::ReadOnlyThread;
 mod replay;
+pub(crate) use replay::ParkedReplay;
+pub(crate) use replay::ParkedReplayState;
 mod review;
 mod review_popups;
 use self::review::ReviewState;

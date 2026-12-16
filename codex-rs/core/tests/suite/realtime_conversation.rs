@@ -4479,17 +4479,20 @@ async fn explicit_recovery_dispatches_the_committed_handoff_on_its_receiving_tur
                 )),
                 RolloutItem::ResponseItem(ResponseItemEnvelope {
                     item: Arc::new(input),
-                    metadata: Some(CodexHarnessMetadata {
-                        realtime_handoff: Some(Box::new(RealtimeHandoffMetadata {
-                            event_id: receipt_id.to_string(),
-                            realtime_session_id: "voice".to_string(),
-                            observed_at_ms: 1_000,
-                            handoff_id: "handoff".to_string(),
-                            mode: codex_protocol::realtime::RealtimeHandoffMode::Start,
-                            source_event_ids: Vec::new(),
-                        })),
-                        ..Default::default()
-                    }),
+                    metadata: Some(
+                        CodexHarnessMetadata {
+                            realtime_handoff: Some(Box::new(RealtimeHandoffMetadata {
+                                event_id: receipt_id.to_string(),
+                                realtime_session_id: "voice".to_string(),
+                                observed_at_ms: 1_000,
+                                handoff_id: "handoff".to_string(),
+                                mode: codex_protocol::realtime::RealtimeHandoffMode::Start,
+                                source_event_ids: Vec::new(),
+                            })),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
                 }),
             ],
         })

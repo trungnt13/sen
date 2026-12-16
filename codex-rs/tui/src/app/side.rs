@@ -718,12 +718,14 @@ impl App {
         self.threads.pending_server_profiles.remove(&thread_id);
         self.threads.overview.activity.remove(&thread_id);
         self.threads.sidebars.remove(&Some(thread_id));
-        if let Some(side) = self.threads.side_threads.remove(&thread_id)
+        let side = self.threads.side_threads.remove(&thread_id);
+        let closed_side = side.is_some();
+        if let Some(side) = side
             && let Some(pane) = self.threads.sidebars.get_mut(&Some(side.parent_thread_id))
         {
             pane.remove_chat(thread_id, side.storage);
         }
-        self.threads.side_companions.remove(&thread_id);
+        let dropped_companion = self.threads.side_companions.remove(&thread_id).is_some();
         self.threads.agent_navigation.remove(thread_id);
         if self.active_thread_id() == Some(thread_id) {
             self.clear_active_thread().await;
@@ -732,6 +734,9 @@ impl App {
         }
         self.forget_realtime_replay_thread(thread_id);
         self.sync_active_agent_label();
+        if closed_side || dropped_companion {
+            super::session_lifecycle::maybe_trim_allocator();
+        }
     }
 
     async fn interrupt_side_thread(

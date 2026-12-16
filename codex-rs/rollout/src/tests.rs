@@ -1535,7 +1535,7 @@ async fn read_head_for_summary_omits_harness_metadata() {
         ordinal: None,
         item: RolloutItem::ResponseItem(ResponseItemEnvelope {
             item: response_item.clone().into(),
-            metadata: Some(CodexHarnessMetadata::default()),
+            metadata: Some(CodexHarnessMetadata::default().into()),
         }),
     };
     fs::write(

@@ -624,10 +624,13 @@ impl CoreTurnHost {
                     internal_chat_message_metadata_passthrough: None,
                 }
                 .into(),
-                metadata: Some(CodexHarnessMetadata {
-                    history_truncation_token_limit: Some(output_token_limit),
-                    ..Default::default()
-                }),
+                metadata: Some(
+                    CodexHarnessMetadata {
+                        history_truncation_token_limit: Some(output_token_limit),
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
             }])
             .await
             .map_err(|_| {

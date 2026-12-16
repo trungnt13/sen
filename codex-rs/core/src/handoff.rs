@@ -334,19 +334,22 @@ fn portable_message(
             content: portable.into(),
         }
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            retain_in_children: source
-                .metadata
-                .as_ref()
-                .and_then(|meta| meta.retain_in_children),
-            retain_across_windows: source
-                .metadata
-                .as_ref()
-                .and_then(|meta| meta.retain_across_windows),
-            inherited_user_message: true,
-            portable_handoff: true,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                retain_in_children: source
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.retain_in_children),
+                retain_across_windows: source
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.retain_across_windows),
+                inherited_user_message: true,
+                portable_handoff: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
     }
 }
 

@@ -20,12 +20,86 @@ use codex_app_server_protocol::CommandExecutionStatus;
 use codex_protocol::parse_command::ParsedCommand;
 use itertools::Either;
 
+/// Lossless in-memory storage for large finalized output. Never serialized to the protocol.
+#[derive(Clone, Debug)]
+pub(crate) struct CompressedOutput {
+    bytes: Arc<[u8]>,
+    text_len: usize,
+    line_count: usize,
+}
+
+impl CompressedOutput {
+    pub(crate) fn new(text: &str) -> Option<Self> {
+        let bytes = zstd::bulk::compress(text.as_bytes(), /*level*/ 1).ok()?;
+        (bytes.len() + std::mem::size_of::<Self>() < text.len()).then(|| Self {
+            bytes: bytes.into(),
+            text_len: text.len(),
+            line_count: text.lines().count(),
+        })
+    }
+
+    pub(crate) fn decompress(&self) -> String {
+        let text = zstd::bulk::decompress(&self.bytes, self.text_len)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        text.unwrap_or_else(|| {
+            tracing::error!("could not decode in-memory command output");
+            String::new()
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+enum CompactOutput {
+    Plain(Arc<String>),
+    Compressed(CompressedOutput),
+}
+
+impl From<Arc<String>> for CompactOutput {
+    fn from(text: Arc<String>) -> Self {
+        if text.len() >= 1024
+            && let Some(data) = CompressedOutput::new(&text)
+        {
+            return Self::Compressed(data);
+        }
+        Self::Plain(text)
+    }
+}
+
+/// Iterate an owned decoded string without allocating a line table or copying unread lines.
+struct DecodedLines {
+    text: String,
+    start: usize,
+}
+
+impl Iterator for DecodedLines {
+    type Item = String;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let raw = self.text[self.start..].split_inclusive('\n').next()?;
+        let consumed = raw.len();
+        let line = command_output_line(raw.lines().next()?).into_owned();
+        self.start += consumed;
+        Some(line)
+    }
+}
+
+impl DoubleEndedIterator for DecodedLines {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let raw = self.text[self.start..].split_inclusive('\n').next_back()?;
+        let remaining = self.text.len() - raw.len();
+        let line = command_output_line(raw.lines().next()?).into_owned();
+        self.text.truncate(remaining);
+        Some(line)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CommandOutput {
     pub(crate) exit_code: i32,
     has_reported_exit_code: bool,
     /// The finalized, interleaved stderr and stdout that replaces any streamed preview.
-    aggregated_output: Option<Arc<String>>,
+    aggregated_output: Option<CompactOutput>,
     /// Keep the streaming buffers out of every completed call in long transcripts.
     live_output: Option<Box<LiveCommandOutput>>,
 }
@@ -36,6 +110,18 @@ impl CommandOutput {
         exit_code: Option<i32>,
         source: ExecCommandSource,
         output: Option<Arc<String>>,
+    ) -> Self {
+        Self::from_execution_with_compacted(
+            status, exit_code, source, output, /*compacted*/ None,
+        )
+    }
+
+    pub(crate) fn from_execution_with_compacted(
+        status: CommandExecutionStatus,
+        exit_code: Option<i32>,
+        source: ExecCommandSource,
+        output: Option<Arc<String>>,
+        compacted: Option<CompressedOutput>,
     ) -> Self {
         let reported_exit_code = exit_code;
         let exit_code = if status == CommandExecutionStatus::Completed {
@@ -50,8 +136,13 @@ impl CommandOutput {
                     CommandExecutionStatus::Completed | CommandExecutionStatus::Failed
                 ),
             exit_code,
-            aggregated_output: output
-                .filter(|_| source != ExecCommandSource::UnifiedExecInteraction),
+            aggregated_output: (source != ExecCommandSource::UnifiedExecInteraction)
+                .then(|| {
+                    output
+                        .map(CompactOutput::from)
+                        .or_else(|| compacted.map(CompactOutput::Compressed))
+                })
+                .flatten(),
             live_output: None,
         }
     }
@@ -60,13 +151,26 @@ impl CommandOutput {
         Self {
             exit_code,
             has_reported_exit_code: true,
-            aggregated_output: Some(Arc::new(aggregated_output)),
+            aggregated_output: Some(Arc::new(aggregated_output).into()),
             live_output: None,
         }
     }
 
-    fn completed_text(&self) -> &str {
-        self.aggregated_output.as_deref().map_or("", String::as_str)
+    fn completed_lines(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
+        let text = match &self.aggregated_output {
+            Some(CompactOutput::Compressed(data)) => {
+                return Either::Right(
+                    DecodedLines {
+                        text: data.decompress(),
+                        start: 0,
+                    }
+                    .map(Cow::Owned),
+                );
+            }
+            Some(CompactOutput::Plain(text)) => text.as_str(),
+            None => "",
+        };
+        Either::Left(text.lines().map(command_output_line))
     }
 
     pub(crate) fn reported_nonzero_exit(&self) -> Option<i32> {
@@ -79,7 +183,11 @@ impl CommandOutput {
         match self.live_output.as_ref() {
             Some(output) => (output.total_lines(), output.retained_lines()),
             None => {
-                let total = self.completed_text().lines().count();
+                let total = match &self.aggregated_output {
+                    Some(CompactOutput::Compressed(data)) => data.line_count,
+                    Some(CompactOutput::Plain(text)) => text.lines().count(),
+                    None => 0,
+                };
                 (total, total)
             }
         }
@@ -89,7 +197,7 @@ impl CommandOutput {
     pub(super) fn lines(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
         match self.live_output.as_ref() {
             Some(output) => Either::Left(output.lines()),
-            None => Either::Right(self.completed_text().lines().map(command_output_line)),
+            None => Either::Right(self.completed_lines()),
         }
     }
 
@@ -97,7 +205,7 @@ impl CommandOutput {
     pub(super) fn transcript_lines(&self) -> impl Iterator<Item = Cow<'_, str>> {
         match self.live_output.as_ref() {
             Some(output) => Either::Left(output.transcript_lines()),
-            None => Either::Right(self.completed_text().lines().map(command_output_line)),
+            None => Either::Right(self.completed_lines()),
         }
     }
 }

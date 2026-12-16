@@ -452,11 +452,14 @@ fn restored_input_order_accounts_for_surviving_local_sources() {
                 internal_chat_message_metadata_passthrough: None,
             }
             .into(),
-            metadata: Some(CodexHarnessMetadata {
-                user_input_order,
-                inherited_user_message,
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    user_input_order,
+                    inherited_user_message,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         },
     );
     let checkpoint = RetainedContext {

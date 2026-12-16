@@ -308,7 +308,7 @@ impl<'a> From<&'a RolloutItem> for RolloutItemWire<'a> {
             },
             RolloutItem::ResponseItem(envelope) => Self::ResponseItem {
                 payload: envelope.item.as_ref().into(),
-                metadata: envelope.metadata.as_ref().map(Cow::Borrowed),
+                metadata: envelope.metadata.as_deref().map(Cow::Borrowed),
             },
             RolloutItem::InterAgentCommunication(payload) => Self::InterAgentCommunication {
                 payload: ItemPayload::borrowed(payload, payload.id.as_ref()),
@@ -456,7 +456,7 @@ impl From<RolloutItemWire<'_>> for RolloutItem {
                 }
                 Self::ResponseItem(ResponseItemEnvelope {
                     item: ResponseItem::from(payload).into(),
-                    metadata: metadata.map(Cow::into_owned),
+                    metadata: metadata.map(|metadata| Box::new(metadata.into_owned())),
                 })
             }
             RolloutItemWire::InterAgentCommunication { payload } => {
@@ -543,7 +543,7 @@ impl<'a> From<&'a CompactedItem> for CompactedItemWire<'a> {
                 items
                     .iter()
                     .map(|envelope| match envelope.metadata.as_ref() {
-                        Some(metadata) => Cow::Borrowed(metadata),
+                        Some(metadata) => Cow::Borrowed(metadata.as_ref()),
                         None => Cow::Owned(CodexHarnessMetadata::default()),
                     })
                     .collect()
@@ -597,7 +597,7 @@ impl TryFrom<CompactedItemWire<'_>> for CompactedItem {
                         .zip(metadata)
                         .map(|(item, metadata)| ResponseItemEnvelope {
                             item: ResponseItem::from(item).into(),
-                            metadata: Some(metadata.into_owned()),
+                            metadata: Some(Box::new(metadata.into_owned())),
                         })
                         .collect(),
                 )

@@ -22,7 +22,7 @@ pub(crate) struct WarningDisplayState {
     pub(super) startup_complete: bool,
     /// Initialization config warnings may also arrive as ordinary thread warnings.
     pub(super) startup_config_warnings: HashSet<String>,
-    fallback_model_metadata_slugs: HashSet<String>,
+    pub(super) fallback_model_metadata_slugs: HashSet<String>,
     /// Only hide an unchanged diagnostic: an identity can acquire more details later.
     pub(crate) dismissed: BTreeMap<WarningId, String>,
     /// Identity of the current transcript; queued decisions must not survive its reset.

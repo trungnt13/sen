@@ -757,10 +757,13 @@ mod tests {
 
         let annotated = wrap(ResponseItemEnvelope {
             item: ResponseItem::Other.into(),
-            metadata: Some(CodexHarnessMetadata {
-                client_authored: true,
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    client_authored: true,
+                    ..Default::default()
+                }
+                .into(),
+            ),
         });
         assert!(serde_json::to_value(annotated).is_err());
 

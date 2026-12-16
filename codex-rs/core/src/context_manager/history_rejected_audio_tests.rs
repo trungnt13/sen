@@ -262,14 +262,14 @@ fn projection_removes_only_rejected_audio_and_keeps_metadata_aligned() {
     let raw = vec![first, second.clone(), rejected_only];
     let mut projected = raw.iter().cloned().map(Arc::new).collect();
     let mut metadata = vec![
-        Some(CodexHarnessMetadata {
+        Some(Box::new(CodexHarnessMetadata {
             file_audio_transcripts: [
                 ("file_a".to_string(), "Rejected audio".into()),
                 ("file_b".to_string(), "Retained audio".into()),
             ]
             .into(),
             ..Default::default()
-        }),
+        })),
         None,
         None,
     ];
@@ -282,10 +282,14 @@ fn projection_removes_only_rejected_audio_and_keeps_metadata_aligned() {
     assert_eq!(
         metadata,
         vec![
-            Some(CodexHarnessMetadata {
-                file_audio_transcripts: [("file_b".to_string(), "Retained audio".into())].into(),
-                ..Default::default()
-            }),
+            Some(
+                CodexHarnessMetadata {
+                    file_audio_transcripts: [("file_b".to_string(), "Retained audio".into())]
+                        .into(),
+                    ..Default::default()
+                }
+                .into()
+            ),
             None,
         ]
     );

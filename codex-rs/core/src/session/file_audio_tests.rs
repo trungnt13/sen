@@ -136,7 +136,7 @@ async fn prepared_tool_output(
             serde_json::json!({"type":"function_call_output","call_id":"clip","output":parts}),
         )
         .unwrap(),
-        metadata: Some(metadata),
+        metadata: Some(metadata.into()),
     };
     prepare_new_items(
         std::slice::from_mut(&mut item),
@@ -209,10 +209,13 @@ async fn producer_bounded_audio_keeps_siblings_after_a_transcript_miss() {
             "output": [first, healthy, caption],
         }))
         .unwrap(),
-        metadata: Some(CodexHarnessMetadata {
-            producer_bounded_tool_audio: true,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                producer_bounded_tool_audio: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let provider = AudioTranscriptProvider::new(|file_id| {
         (file_id == "file_healthy_clip").then(|| Arc::from("Healthy recording."))

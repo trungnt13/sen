@@ -37,7 +37,7 @@ impl Serialize for GuardianHistoryCheckpoint {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.0.iter().map(|entry| Entry {
             item: entry.item.as_ref().into(),
-            guardian_metadata: entry.metadata.as_ref().map(Cow::Borrowed),
+            guardian_metadata: entry.metadata.as_deref().map(Cow::Borrowed),
         }))
     }
 }
@@ -49,7 +49,9 @@ impl<'de> Deserialize<'de> for GuardianHistoryCheckpoint {
                 .into_iter()
                 .map(|entry| ResponseItemEnvelope {
                     item: ResponseItem::from(entry.item).into(),
-                    metadata: entry.guardian_metadata.map(Cow::into_owned),
+                    metadata: entry
+                        .guardian_metadata
+                        .map(|metadata| Box::new(metadata.into_owned())),
                 })
                 .collect(),
         ))

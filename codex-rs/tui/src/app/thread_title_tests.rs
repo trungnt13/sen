@@ -562,7 +562,7 @@ async fn check_thread_title_generation(scenario: TitleScenario) -> color_eyre::R
         .store
         .lock()
         .await
-        .turns
+        .turns_mut()
         .push(Turn {
             id: "existing-turn".to_string(),
             client_turn_id: None,

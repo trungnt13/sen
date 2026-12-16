@@ -91,6 +91,8 @@ impl App {
             app_server.cancel_older_history_page(thread_id, cursor);
             return Ok(());
         };
+        // Pagination needs item identities and turn metadata. Only newly fetched commands
+        // are projected; decoded output for existing items remains in their transcript cells.
         let (cwd, mut turns) = {
             let store = store.lock().await;
             (
@@ -99,7 +101,7 @@ impl App {
                     .as_ref()
                     .map(|session| session.cwd.to_path_buf())
                     .unwrap_or_else(|| self.config.cwd.to_path_buf()),
-                store.turns.clone(),
+                store.turn_metadata().to_vec(),
             )
         };
         let items = app_server
@@ -154,7 +156,7 @@ impl App {
         {
             self.close_transcript_overlay(tui);
         }
-        merge_older_turns(&mut store.lock().await.turns, turns);
+        store.lock().await.merge_older_turns(turns);
 
         if parked || tui.is_owned_screen() {
             self.finish_owned_history_page(tui, app_server, thread_id);

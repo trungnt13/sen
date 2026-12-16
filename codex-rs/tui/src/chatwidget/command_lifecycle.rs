@@ -376,6 +376,14 @@ impl ChatWidget {
     /// cell. If this method treated every unknown end as "complete the active cell", the UI could
     /// merge unrelated commands and hide still-running exploring work.
     pub(crate) fn handle_command_execution_completed_now(&mut self, item: ThreadItemPayload) {
+        self.complete_command_with_output(item, /*compacted*/ None);
+    }
+
+    pub(super) fn complete_command_with_output(
+        &mut self,
+        item: ThreadItemPayload,
+        compacted: Option<crate::exec_cell::CompressedOutput>,
+    ) {
         enum ExecEndTarget {
             // Normal case: the active exec cell already tracks this call id.
             ActiveTracked,
@@ -459,7 +467,13 @@ impl ChatWidget {
             None => ExecEndTarget::NewCell,
         };
 
-        let output = CommandOutput::from_execution(status, exit_code, source, aggregated_output);
+        let output = CommandOutput::from_execution_with_compacted(
+            status,
+            exit_code,
+            source,
+            aggregated_output,
+            compacted,
+        );
 
         match end_target {
             ExecEndTarget::ActiveTracked => {

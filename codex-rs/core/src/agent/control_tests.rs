@@ -3821,15 +3821,18 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
         }))
         .unwrap()
         .into(),
-        metadata: Some(codex_history::CodexHarnessMetadata {
-            user_input_order: Some(7),
-            sender_user_messages: Some(Box::new(codex_history::SenderUserMessages {
-                receiver_turn_id: "parent-turn".to_owned(),
-                receiver_message_id: "parent-delivery".to_owned(),
-                text: "Parent-only sender context".to_owned(),
-            })),
-            ..Default::default()
-        }),
+        metadata: Some(
+            codex_history::CodexHarnessMetadata {
+                user_input_order: Some(7),
+                sender_user_messages: Some(Box::new(codex_history::SenderUserMessages {
+                    receiver_turn_id: "parent-turn".to_owned(),
+                    receiver_message_id: "parent-delivery".to_owned(),
+                    text: "Parent-only sender context".to_owned(),
+                })),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     let mut retained_context = codex_history::RetainedContext::default();
     retained_context.record(&answer_event, &thread_context_ids());

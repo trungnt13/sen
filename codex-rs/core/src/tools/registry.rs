@@ -179,11 +179,14 @@ impl AnyToolResult {
         ResponseItemEnvelope {
             item: item.into(),
             metadata: (producer_bounded_tool_audio || history_truncation_token_limit.is_some())
-                .then_some(CodexHarnessMetadata {
-                    producer_bounded_tool_audio,
-                    history_truncation_token_limit,
-                    ..Default::default()
-                }),
+                .then_some(
+                    CodexHarnessMetadata {
+                        producer_bounded_tool_audio,
+                        history_truncation_token_limit,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
         }
     }
 

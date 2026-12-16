@@ -85,10 +85,13 @@ impl Session {
         self.assign_missing_response_item_id(&mut item);
         let mut item = ResponseItemEnvelope {
             item: item.into(),
-            metadata: Some(CodexHarnessMetadata {
-                user_input_order: Some(user_input_order),
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    user_input_order: Some(user_input_order),
+                    ..Default::default()
+                }
+                .into(),
+            ),
         };
         if let Some(live_thread) = self.live_thread() {
             // Capture settings under the same permit as the instruction, including when a

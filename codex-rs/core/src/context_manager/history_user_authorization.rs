@@ -79,17 +79,17 @@ impl ContextManager {
 
     pub(crate) fn restore_retained_context(&mut self, checkpoint: Option<&RetainedContext>) {
         Arc::make_mut(&mut self.retained_context).restore(checkpoint, &self.items);
-        let items = Arc::clone(&self.items);
+        let items = self.shared_annotated_items();
         for envelope in items.iter().filter(|envelope| {
             envelope
                 .metadata
-                .as_ref()
+                .as_deref()
                 .and_then(CodexHarnessMetadata::confirmed_delivery)
                 .is_some()
         }) {
             let _ = self.record_retained_message(
                 envelope.item.as_ref(),
-                envelope.metadata.as_ref(),
+                envelope.metadata.as_deref(),
                 RetainedMessageSource::Checkpoint,
             );
         }
@@ -98,16 +98,15 @@ impl ContextManager {
         {
             // Worker checkpoints intentionally omit copied instructions. A standalone
             // root adopts the surviving prefix without duplicating an adopted checkpoint.
-            let items = Arc::clone(&self.items);
             for envelope in items.iter().filter(|envelope| {
                 envelope
                     .metadata
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(|metadata| metadata.inherited_user_message)
             }) {
                 let _ = self.record_retained_message(
                     envelope.item.as_ref(),
-                    envelope.metadata.as_ref(),
+                    envelope.metadata.as_deref(),
                     RetainedMessageSource::Checkpoint,
                 );
             }
@@ -130,7 +129,7 @@ impl ContextManager {
         let call = self.items.iter().rev().find(|envelope| {
             matches!(envelope.item.as_ref(), ResponseItem::FunctionCall { call_id: id, .. } if id == call_id)
         })?;
-        let source = RetainedInputSource::from(call.metadata.as_ref());
+        let source = RetainedInputSource::from(call.metadata.as_deref());
         if source == RetainedInputSource::Inherited && !self.retain_inherited_user_messages {
             return None;
         }

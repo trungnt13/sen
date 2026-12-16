@@ -266,7 +266,7 @@ async fn cold_side_capture_includes_earlier_callbacks_and_pages_only_from_its_ow
         Duration::ZERO,
     );
     crate::chatwidget::tests::helpers::set_active_cell(&mut app.chat_widget, Box::new(command));
-    app.queue_side_capture(child, parent);
+    app.queue_side_capture(child, parent).await;
     // Match the cold replacement path, which transfers terminal state between editors.
     app.thread_views.detach();
     let replacement = widget(&app, &mut tui);

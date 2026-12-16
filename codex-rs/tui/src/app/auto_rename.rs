@@ -124,7 +124,7 @@ impl App {
             if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
                 let store = channel.store.lock().await;
                 user.ordering_anchor = store
-                    .turns
+                    .turn_metadata()
                     .iter()
                     .flat_map(|turn| turn.items.iter())
                     .chain(store.buffer.iter().filter_map(|event| {
@@ -223,7 +223,7 @@ impl App {
             })
             .or_else(|| {
                 store
-                    .turns
+                    .turn_metadata()
                     .iter()
                     .filter(|turn| turn.id == turn_id)
                     .flat_map(|turn| turn.items.iter())
@@ -259,7 +259,7 @@ impl App {
             AutoRenameContext::UserMessage => user_message.as_ref()?.text.clone(),
             AutoRenameContext::RecentConversation => {
                 let mut conversation = store
-                    .turns
+                    .turn_metadata()
                     .iter()
                     .flat_map(|turn| turn.items.iter().map(|item| (turn.id.as_str(), item)))
                     .chain(store.buffer.iter().filter_map(|event| {

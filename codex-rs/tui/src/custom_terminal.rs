@@ -722,7 +722,7 @@ where
 use ratatui::buffer::Cell;
 
 #[derive(Debug, IsVariant)]
-enum DrawCommand {
+pub(crate) enum DrawCommand {
     Put { x: u16, y: u16, cell: Cell },
     ClearToEnd { x: u16, y: u16 },
 }
@@ -733,17 +733,62 @@ fn is_skip(cell: &Cell) -> bool {
         || (cell.skip && cell.diff_option == CellDiffOption::None)
 }
 
-fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
+pub(crate) fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
     let next_buffer = &b.content;
 
     let mut updates = vec![];
     let mut cell_updates = Vec::new();
-    let mut last_nonblank_columns = vec![0; a.area.height as usize];
+    let mut last_nonblank_columns = vec![None; a.area.height as usize];
+    let visible_on_blank = Modifier::REVERSED
+        .union(Modifier::UNDERLINED)
+        .union(Modifier::SLOW_BLINK)
+        .union(Modifier::RAPID_BLINK)
+        .union(Modifier::CROSSED_OUT);
+    let has_visible_style =
+        |cell: &Cell| cell.bg != Color::Reset || cell.modifier.intersects(visible_on_blank);
+
     for y in 0..a.area.height {
         let row_start = y as usize * a.area.width as usize;
         let row_end = row_start + a.area.width as usize;
         let previous_row = &a.content[row_start..row_end];
         let row = &next_buffer[row_start..row_end];
+
+        // An equal single-column row cannot erase a tail or require our width repairs.
+        // Leave unusual glyph widths to the same path as changed rows: even equal
+        // continuation cells can overlap the clear boundary.
+        if row.iter().zip(previous_row).all(|(cell, previous)| {
+            cell.diff_option == CellDiffOption::None
+                && matches!(cell.symbol().as_bytes(), [b' '..=b'~'])
+                && cell == previous
+        }) {
+            continue;
+        }
+
+        // Ratatui's ForcedWidth path skips trailing-cell invalidation when a styled wide cell shrinks.
+        for (column, (current, previous)) in row.iter().zip(previous_row).enumerate() {
+            let CellDiffOption::ForcedWidth(current_width) = current.diff_option else {
+                continue;
+            };
+            let current_width = usize::from(current_width.get());
+            let previous_width = usize::from(previous.cell_width());
+            if previous_width <= current_width || !has_visible_style(previous) {
+                continue;
+            }
+            let start = row_start + column + current_width;
+            let end = (row_start + column + previous_width).min(next_buffer.len());
+            for (offset, cell) in next_buffer
+                .get(start..end)
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+            {
+                let index = start + offset;
+                if !is_skip(cell) {
+                    let (x, y) = a.pos_of(index);
+                    cell_updates.push((x, y, cell));
+                }
+            }
+        }
 
         // Only erase a tail of blanks with the default background. Apple Terminal can
         // lose a background applied by an erase when a later frame clears part of
@@ -803,16 +848,8 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
             }
         }
 
-        last_nonblank_columns[y as usize] = last_nonblank_column as u16;
+        last_nonblank_columns[y as usize] = Some(last_nonblank_column as u16);
     }
-
-    let visible_on_blank = Modifier::REVERSED
-        .union(Modifier::UNDERLINED)
-        .union(Modifier::SLOW_BLINK)
-        .union(Modifier::RAPID_BLINK)
-        .union(Modifier::CROSSED_OUT);
-    let has_visible_style =
-        |cell: &Cell| cell.bg != Color::Reset || cell.modifier.intersects(visible_on_blank);
 
     // Preserve Ratatui's native Skip, AlwaysUpdate, and multi-width diff semantics.
     for (x, y, cell) in a.diff_iter(b) {
@@ -839,29 +876,6 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
             col = col.saturating_add(exposed.cell_width().max(1));
         }
     }
-    // Ratatui's ForcedWidth path skips trailing-cell invalidation when a styled wide cell shrinks.
-    for (i, (current, previous)) in next_buffer.iter().zip(a.content.iter()).enumerate() {
-        let CellDiffOption::ForcedWidth(current_width) = current.diff_option else {
-            continue;
-        };
-        let current_width = usize::from(current_width.get());
-        let previous_width = usize::from(previous.cell_width());
-        if previous_width <= current_width || !has_visible_style(previous) {
-            continue;
-        }
-
-        for (index, cell) in next_buffer
-            .iter()
-            .enumerate()
-            .skip(i + current_width)
-            .take(previous_width - current_width)
-        {
-            if !is_skip(cell) {
-                let (x, y) = a.pos_of(index);
-                cell_updates.push((x, y, cell));
-            }
-        }
-    }
     cell_updates.sort_unstable_by_key(|(x, y, _)| (*y, *x));
     cell_updates.dedup_by_key(|(x, y, _)| (*y, *x));
 
@@ -876,7 +890,17 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
 
     for (x, y, cell) in cell_updates {
         let row = usize::from(y - a.area.y);
-        if x - a.area.x <= last_nonblank_columns[row] {
+        let last_nonblank_column = last_nonblank_columns[row].get_or_insert_with(|| {
+            // A wide cell's trailing repair can reach into an otherwise unchanged row.
+            let width = usize::from(a.area.width);
+            next_buffer[row * width..][..width]
+                .iter()
+                .rposition(|cell| {
+                    cell.symbol() != " " || cell.bg != Color::Reset || !cell.modifier.is_empty()
+                })
+                .unwrap_or_default() as u16
+        });
+        if x - a.area.x <= *last_nonblank_column {
             updates.push(DrawCommand::Put {
                 x,
                 y,

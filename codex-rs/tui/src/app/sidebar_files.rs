@@ -327,8 +327,8 @@ impl App {
                     newest_item_entries(cwd.as_ref(), &item.item.payload, &mut entries);
                 }
             }
-            let hidden = super::history_pagination::hidden_review_item_ids(&store.turns);
-            for turn in store.turns.iter().rev() {
+            let hidden = super::history_pagination::hidden_review_item_ids(store.turn_metadata());
+            for turn in store.turn_metadata().iter().rev() {
                 let has_handoff = turn.item_payloads().any(is_voice_handoff);
                 let mut turn_entries = Vec::new();
                 let mut voice = store.is_realtime_delegated_turn(&turn.id) && !has_handoff;

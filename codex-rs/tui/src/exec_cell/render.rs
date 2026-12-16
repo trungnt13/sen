@@ -147,7 +147,8 @@ pub(crate) fn output_lines(
     let mut out: Vec<Line<'static>> = Vec::new();
 
     let head_end = total.min(line_limit).min(retained);
-    for (i, raw) in output.lines().take(head_end).enumerate() {
+    let mut lines = (head_end > 0).then(|| output.lines()).into_iter().flatten();
+    for (i, raw) in lines.by_ref().take(head_end).enumerate() {
         let mut line = dimmed_output_line(raw.as_ref());
         let prefix = if !include_prefix {
             ""
@@ -170,13 +171,15 @@ pub(crate) fn output_lines(
         out.push(ExecCell::output_ellipsis_line(omitted));
     }
 
-    let tail = output.lines().rev().take(tail_len).collect_vec();
-    for raw in tail.into_iter().rev() {
-        let mut line = dimmed_output_line(raw.as_ref());
-        if include_prefix {
-            line.spans.insert(/*index*/ 0, "    ".dim());
+    if tail_len > 0 {
+        let tail = lines.rev().take(tail_len).collect_vec();
+        for raw in tail.into_iter().rev() {
+            let mut line = dimmed_output_line(raw.as_ref());
+            if include_prefix {
+                line.spans.insert(/*index*/ 0, "    ".dim());
+            }
+            out.push(line);
         }
-        out.push(line);
     }
 
     OutputLines {

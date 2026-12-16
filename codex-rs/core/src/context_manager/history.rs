@@ -16,6 +16,10 @@ pub(crate) mod rejected_audio;
 #[path = "history_user_authorization.rs"]
 mod user_authorization;
 
+#[path = "history_backing.rs"]
+mod history_backing;
+use history_backing::HistoryBacking;
+
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
 use crate::context::ModelSwitchInstructions;
@@ -79,6 +83,7 @@ use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_bytes_for_tokens;
 use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::approx_tokens_from_byte_count_i64;
+use codex_utils_output_truncation::function_output_payload_needs_truncation;
 use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
 use codex_utils_string::serialized_json_bytes;
@@ -112,7 +117,7 @@ pub(crate) struct ContextManager {
     pub(crate) restored_through_sequence: u64,
     /// The oldest items are at the beginning of the vector. Snapshots share the vector until a
     /// caller needs to mutate it, avoiding deep copies for read-only history consumers.
-    items: Arc<Vec<ResponseItemEnvelope>>,
+    items: HistoryBacking,
     /// Compatibility history for legacy review and missing root instructions.
     review_history: Option<TranscriptHistory>,
     /// Captured before recording; replay and legacy backups keep the same storage policy.
@@ -196,7 +201,7 @@ impl std::fmt::Debug for ContextManager {
 }
 
 struct SharedConversationHistory {
-    items: Arc<Vec<ResponseItemEnvelope>>,
+    items: HistoryBacking,
     review_history: Option<TranscriptHistory>,
     retained_context: Arc<RetainedContext>,
     rejected_audio_file_ids: Arc<BTreeSet<String>>,
@@ -244,7 +249,7 @@ impl ConversationHistorySnapshot for SharedConversationHistory {
                     history
                         .reviewable_items()
                         .filter(|item| self.allows_additional_context(item))
-                        .map(|item| (item.item.as_ref(), None, item.metadata.as_ref())),
+                        .map(|item| (item.item.as_ref(), None, item.metadata.as_deref())),
                 );
             }
             return Box::new(
@@ -357,7 +362,7 @@ impl SharedConversationHistory {
         self.guardian_include_additional_context
             || !item
                 .metadata
-                .as_ref()
+                .as_deref()
                 .is_some_and(|metadata| metadata.additional_context_tool_output)
     }
 
@@ -372,9 +377,9 @@ impl SharedConversationHistory {
                     envelope.item.as_ref(),
                     envelope
                         .metadata
-                        .as_ref()
+                        .as_deref()
                         .and_then(|metadata| metadata.retained_source.as_ref()),
-                    envelope.metadata.as_ref(),
+                    envelope.metadata.as_deref(),
                 )
             })
     }
@@ -400,7 +405,7 @@ impl ContextManager {
             context_ids,
             sampling: Default::default(),
             restored_through_sequence: 0,
-            items: Arc::new(Vec::new()),
+            items: HistoryBacking::live(Vec::new()),
             review_history: None,
             review_budgeting: ContextBudgeting::Fixed,
             retained_context: Arc::new(RetainedContext::new(retention)),
@@ -424,7 +429,7 @@ impl ContextManager {
 
     pub(crate) fn conversation_history_snapshot(&self) -> Arc<dyn ConversationHistorySnapshot> {
         Arc::new(SharedConversationHistory {
-            items: Arc::clone(&self.items),
+            items: self.items.clone(),
             review_history: self.review_history.clone(),
             retained_context: Arc::clone(&self.retained_context),
             rejected_audio_file_ids: Arc::clone(&self.rejected_audio_file_ids),
@@ -765,7 +770,7 @@ impl ContextManager {
             self.record_item_with_metadata(
                 &envelope.item,
                 Arc::clone(&envelope.item),
-                envelope.metadata.as_ref(),
+                envelope.metadata.as_deref(),
                 policy,
             );
         }
@@ -783,7 +788,7 @@ impl ContextManager {
         policy: TruncationPolicy,
     ) {
         let item = &envelope.item;
-        let metadata = envelope.metadata.as_ref();
+        let metadata = envelope.metadata.as_deref();
         if !is_api_message(item, metadata) {
             return;
         }
@@ -829,31 +834,33 @@ impl ContextManager {
         }
         let mut processed = ResponseItemEnvelope {
             item: shared_item,
-            metadata: metadata.cloned(),
+            metadata: metadata.cloned().map(Box::new),
         };
         self.sampling.record(&mut processed);
-        if matches!(
-            processed.item.as_ref(),
-            ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
-        ) && !metadata.is_some_and(|metadata| metadata.tool_audio_budget_applied)
+        if let ResponseItem::FunctionCallOutput { output, .. }
+        | ResponseItem::CustomToolCallOutput { output, .. } = processed.item.as_ref()
+            && !metadata.is_some_and(|metadata| metadata.tool_audio_budget_applied)
         {
-            let (ResponseItem::FunctionCallOutput { output, .. }
-            | ResponseItem::CustomToolCallOutput { output, .. }) =
-                Arc::make_mut(&mut processed.item)
-            else {
-                unreachable!("tool output checked before copy-on-write");
-            };
             // The override already includes the tool's serialization allowance.
             let policy = metadata
                 .and_then(|metadata| metadata.history_truncation_token_limit)
                 .map(TruncationPolicy::Tokens)
                 .unwrap_or_else(|| with_serialization_allowance(policy));
-            truncate_function_output_payload(output, policy, estimate_tool_audio_tokens);
+            if function_output_payload_needs_truncation(output, policy, estimate_tool_audio_tokens)
+            {
+                let (ResponseItem::FunctionCallOutput { output, .. }
+                | ResponseItem::CustomToolCallOutput { output, .. }) =
+                    Arc::make_mut(&mut processed.item)
+                else {
+                    unreachable!("tool output checked before copy-on-write");
+                };
+                truncate_function_output_payload(output, policy, estimate_tool_audio_tokens);
+            }
         }
         if is_model_generated_item(&processed.item) {
             self.last_model_output_item_count = Some(self.items.len() + 1);
         }
-        Arc::make_mut(&mut self.items).push(processed);
+        self.items.make_mut().push(processed);
     }
 
     /// Returns the history prepared for sending to the model. This applies a proper
@@ -879,22 +886,23 @@ impl ContextManager {
         image_store: &dyn AttachmentStore,
     ) -> Vec<ResponseItemEnvelope> {
         // Replacements can bypass recording's admission check; never trust their raw updates.
-        Arc::make_mut(&mut self.items).retain(|envelope| {
+        self.items.make_mut().retain(|envelope| {
             !matches!(
                 envelope.item.as_ref(),
                 ResponseItem::ConfigurationUpdate { .. }
-            ) || is_api_message(envelope.item.as_ref(), envelope.metadata.as_ref())
+            ) || is_api_message(envelope.item.as_ref(), envelope.metadata.as_deref())
         });
         self.normalize_history(input_modalities);
         replace_unresolvable_media_files(
-            Arc::make_mut(&mut self.items)
+            self.items
+                .make_mut()
                 .iter_mut()
                 .map(|envelope| &mut envelope.item),
             image_store,
         )
         .await;
         self.project_file_audio_for_prompt();
-        let mut items = Arc::unwrap_or_clone(self.items);
+        let mut items = Arc::unwrap_or_clone(self.items.into_arc());
         // After normalization removes items, keep the last complete envelope in each update run.
         items.reverse();
         items.dedup_by(|earlier, later| {
@@ -916,10 +924,7 @@ impl ContextManager {
         if self.rejected_audio_file_ids.is_empty() {
             return;
         }
-        rejected_audio::project_file_audio(
-            Arc::make_mut(&mut self.items),
-            &self.rejected_audio_file_ids,
-        );
+        rejected_audio::project_file_audio(self.items.make_mut(), &self.rejected_audio_file_ids);
     }
 
     /// Iterates over raw response items without exposing their history envelopes.
@@ -930,8 +935,11 @@ impl ContextManager {
     }
 
     pub(crate) fn has_tool_declarations(&self) -> bool {
-        self.raw_items()
-            .any(|item| matches!(item, ResponseItem::AdditionalTools { .. }))
+        self.items.has_tool_declarations()
+    }
+
+    pub(crate) fn compact_idle_history(&mut self) {
+        self.items.compact();
     }
 
     /// Returns annotated history items without cloning their response payloads.
@@ -961,7 +969,7 @@ impl ContextManager {
     }
 
     pub(crate) fn shared_annotated_items(&self) -> Arc<Vec<ResponseItemEnvelope>> {
-        Arc::clone(&self.items)
+        Arc::clone(self.items.as_arc())
     }
 
     /// Restores durable rejection facts from a checkpoint and subsequent failed turns.
@@ -976,14 +984,14 @@ impl ContextManager {
 
     /// Keeps shared response items while releasing the snapshot's unrelated metadata.
     pub(crate) fn into_shared_annotated_items(self) -> Arc<Vec<ResponseItemEnvelope>> {
-        self.items
+        self.items.into_arc()
     }
 
     /// Appends and late duration lookups can change an audio plan without
     /// advancing the rewrite generation. Both buffers are copy-on-write.
     pub(crate) fn same_audio_input(&self, snapshot: &Self) -> bool {
         self.history_version == snapshot.history_version
-            && Arc::ptr_eq(&self.items, &snapshot.items)
+            && self.items.same_items(&snapshot.items)
             && Arc::ptr_eq(&self.file_audio_durations, &snapshot.file_audio_durations)
     }
 
@@ -1043,7 +1051,7 @@ impl ContextManager {
         if !self.items.is_empty() {
             // Remove the oldest item (front of the list). Items are ordered from
             // oldest → newest, so index 0 is the first entry recorded.
-            let items = Arc::make_mut(&mut self.items);
+            let items = self.items.make_mut();
             let removed = items.remove(0);
             // If the removed item participates in a call/output pair, also remove
             // its corresponding counterpart to keep the invariants intact without
@@ -1073,7 +1081,7 @@ impl ContextManager {
                     .filter(|entry| !is_guardian_context_message(&entry.item)),
             );
         }
-        self.items = Arc::new(items);
+        self.items = HistoryBacking::live(items);
         self.reset_last_usage_boundary();
         self.history_version = self.history_version.saturating_add(1);
         self.reset_version = self.history_version;
@@ -1100,7 +1108,7 @@ impl ContextManager {
         {
             self.review_history = None;
         }
-        self.items = Arc::new(items);
+        self.items = HistoryBacking::live(items);
         self.reset_last_usage_boundary();
         self.history_version = self.history_version.saturating_add(1);
         if promoted {
@@ -1131,7 +1139,7 @@ impl ContextManager {
             return;
         }
 
-        let snapshot = self.items.clone();
+        let snapshot = self.shared_annotated_items();
         let user_positions = user_message_positions(&snapshot);
         let Some(&first_instruction_turn_idx) = user_positions.first() else {
             let retained_context = Arc::clone(&self.retained_context);
@@ -1150,7 +1158,7 @@ impl ContextManager {
         let first_removed_message_id = snapshot[cut_idx]
             .id()
             .map(codex_protocol::ResponseItemId::as_str);
-        let source = RetainedInputSource::from(snapshot[cut_idx].metadata.as_ref());
+        let source = RetainedInputSource::from(snapshot[cut_idx].metadata.as_deref());
         let mut review_history = self.review_history.take();
         if let Some(history) = &mut review_history {
             history.truncate_before(&snapshot[cut_idx]);
@@ -1167,7 +1175,7 @@ impl ContextManager {
                 !source.acceptance_order().is_some_and(|boundary| {
                     (matches!(envelope.item.as_ref(), ResponseItem::Message { role, .. } if role == "assistant")
                         || matches!(envelope.item.as_ref(), ResponseItem::FunctionCall { .. }))
-                        && RetainedInputSource::from(envelope.metadata.as_ref())
+                        && RetainedInputSource::from(envelope.metadata.as_deref())
                             .acceptance_order().is_some_and(|order| order >= boundary)
                 })
             })
@@ -1344,7 +1352,7 @@ impl ContextManager {
     /// 2. every output has a corresponding call entry or names an external tool event
     /// 3. unsupported image and audio content is stripped from messages and tool outputs
     pub(crate) fn normalize_history(&mut self, input_modalities: &[InputModality]) {
-        let items = Arc::make_mut(&mut self.items);
+        let items = self.items.make_mut();
 
         normalize::repair_tool_pairs(items, self.restored_through_sequence);
         normalize::strip_legacy_multi_agent_mode(items);
@@ -1780,7 +1788,7 @@ pub(crate) fn is_user_turn_boundary(item: &ResponseItem) -> bool {
 pub(crate) fn is_instruction_turn_boundary(envelope: &ResponseItemEnvelope) -> bool {
     !envelope
         .metadata
-        .as_ref()
+        .as_deref()
         .is_some_and(|metadata| metadata.realtime_session_end_input)
         && is_user_turn_boundary(&envelope.item)
 }

@@ -5,8 +5,194 @@
 //! state: keep its trailing reasoning provisional until live events identify the next item.
 
 use super::*;
+use crate::exec_cell::CompactCommandOutputs;
+
+/// A completed snapshot command without a live-process or queued-input side effect.
+fn replay_completed_command_directly(item: &ThreadItemPayload) -> bool {
+    matches!(
+        item,
+        ThreadItemPayload::CommandExecution {
+            source: ExecCommandSource::Agent | ExecCommandSource::UnifiedExecStartup,
+            status: codex_app_server_protocol::CommandExecutionStatus::Completed
+                | codex_app_server_protocol::CommandExecutionStatus::Failed,
+            ..
+        }
+    )
+}
+
+/// Widget state that accompanies an unchanged, fully settled transcript. The
+/// active cell, pending review and stream owners must never cross this boundary.
+pub(crate) struct ParkedReplayState {
+    pub(crate) show_raw_agent_reasoning: bool,
+    transcript: Box<super::transcript::TranscriptState>,
+    token_info: Option<TokenUsageInfo>,
+    last_turn_id: Option<String>,
+    has_turn_history: bool,
+    startup_complete: bool,
+    model_metadata_warnings: HashSet<String>,
+    mcp_startup_last_diagnostics: HashMap<(String, Option<String>), McpStartupStatus>,
+}
+
+/// Validated handoff from a parked companion to the new editor.
+pub(crate) struct ParkedReplay {
+    state: ParkedReplayState,
+    rendered_completion_turn_ids: std::collections::HashMap<String, bool>,
+    generated_images: crate::history_cell::PendingGeneratedImages,
+    last_completed_agent_message: Option<(String, String)>,
+    prompts: Vec<HistoryEntry>,
+}
+
+impl ParkedReplay {
+    pub(crate) fn new(
+        state: ParkedReplayState,
+        display: &mut crate::app_event::CapturedSideDisplay,
+        prompts: Vec<HistoryEntry>,
+    ) -> Self {
+        Self {
+            state,
+            rendered_completion_turn_ids: std::mem::take(&mut display.rendered_completion_turn_ids),
+            generated_images: std::mem::take(&mut display.generated_images),
+            last_completed_agent_message: display.last_completed_agent_message.take(),
+            prompts,
+        }
+    }
+}
 
 impl ChatWidget {
+    pub(crate) fn take_parked_replay_state(&mut self) -> Result<ParkedReplayState, &'static str> {
+        // Copy sources already live in the transcript. Do not retain oversized
+        // duplicate replies solely to save a future cold replay.
+        const MAX_PARKED_COPY_BYTES: usize = 64 * 1024;
+        let copy_bytes = self
+            .transcript
+            .last_agent_source
+            .as_ref()
+            .map_or(0, String::len)
+            + self
+                .transcript
+                .last_agent_markdown
+                .as_ref()
+                .map_or(0, String::len);
+        if copy_bytes > MAX_PARKED_COPY_BYTES
+            || self.is_read_only_view()
+            || self.is_user_turn_pending_or_running()
+            || self.review.is_review_mode
+            || self.current_goal_status.is_some()
+            || self.mcp_startup_status.is_some()
+            || self.has_active_modal()
+            || self.realtime_conversation_is_running()
+            || self.stream_controller.is_some()
+            || self.plan_stream_controller.is_some()
+            || self.transcript.active_cell.is_some()
+            || self.transcript.replayed_cloud_text.is_some()
+            || !self.transcript.pending_command_rows.is_empty()
+            || !self.transcript.native_calls.is_empty()
+            || !self.transcript.dynamic_calls.is_empty()
+            || self.has_misalignment_policy_violation()
+        {
+            return Err("unsettled_widget");
+        }
+        Ok(ParkedReplayState {
+            show_raw_agent_reasoning: self.config.show_raw_agent_reasoning,
+            transcript: Box::new(std::mem::take(&mut self.transcript)),
+            token_info: self.token_info.take(),
+            last_turn_id: self.turn_lifecycle.last_turn_id.take(),
+            has_turn_history: self.turn_lifecycle.has_turn_history,
+            startup_complete: self.warning_display_state.startup_complete,
+            model_metadata_warnings: std::mem::take(
+                &mut self.warning_display_state.fallback_model_metadata_slugs,
+            ),
+            mcp_startup_last_diagnostics: std::mem::take(&mut self.mcp_startup_last_diagnostics),
+        })
+    }
+
+    pub(crate) fn restore_parked_replay_state(&mut self, replay: ParkedReplay) {
+        let ParkedReplay {
+            state,
+            rendered_completion_turn_ids,
+            generated_images,
+            last_completed_agent_message,
+            prompts,
+        } = replay;
+        self.transcript = *state.transcript;
+        self.transcript.last_completed_agent_message = last_completed_agent_message;
+        self.turn_lifecycle.rendered_completion_turn_ids = rendered_completion_turn_ids;
+        self.turn_lifecycle.generated_images = generated_images;
+        self.turn_lifecycle.last_turn_id = state.last_turn_id;
+        self.turn_lifecycle.has_turn_history = state.has_turn_history;
+        self.warning_display_state.startup_complete = state.startup_complete;
+        self.warning_display_state.fallback_model_metadata_slugs = state.model_metadata_warnings;
+        self.mcp_startup_last_diagnostics = state.mcp_startup_last_diagnostics;
+        if let Some(info) = state.token_info {
+            self.set_token_info(Some(info));
+        }
+        self.bottom_pane.dismiss_composer_sparkle();
+        for prompt in prompts {
+            self.bottom_pane
+                .record_replayed_user_message_history(prompt);
+        }
+    }
+
+    /// Only skip projection for settled items whose replay has no other widget side effects.
+    pub(crate) fn parked_replay_prompts(turns: &[Turn]) -> Result<Vec<HistoryEntry>, &'static str> {
+        let mut prompts = Vec::new();
+        for turn in turns {
+            // The cold path skips terminal turns outside the loaded item window.
+            if matches!(turn.status, TurnStatus::Completed | TurnStatus::Interrupted)
+                && turn.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded
+                && turn.items.is_empty()
+            {
+                continue;
+            }
+            if turn.status != TurnStatus::Completed || turn.error.is_some() {
+                return Err("unsettled_history_turn");
+            }
+            for item in turn.item_payloads() {
+                match item {
+                    ThreadItemPayload::UserMessage { content, .. }
+                        if realtime::realtime_delegation_input(content).is_none()
+                            && crate::async_question_reply::parse_input(content).is_none() =>
+                    {
+                        let display = Self::user_message_display_from_inputs(content);
+                        prompts.push(HistoryEntry {
+                            mention_bindings: mention_bindings_from_user_inputs(
+                                content,
+                                &display.message,
+                            ),
+                            text: display.message,
+                            text_elements: display.text_elements,
+                            local_image_paths: display.local_images,
+                            remote_image_urls: display.remote_image_urls,
+                            pending_pastes: Vec::new(),
+                        });
+                    }
+                    ThreadItemPayload::AgentMessage {
+                        questions: None, ..
+                    }
+                    | ThreadItemPayload::Reasoning { .. }
+                    | ThreadItemPayload::FileChange {
+                        status: codex_app_server_protocol::PatchApplyStatus::Completed,
+                        ..
+                    }
+                    // Agent and startup completions only emit history. A settled interaction
+                    // has no replayed process start; live background processes are re-queried
+                    // after either replay path. UserShell can advance the queued input.
+                    | ThreadItemPayload::CommandExecution {
+                        source: ExecCommandSource::Agent
+                            | ExecCommandSource::UnifiedExecStartup
+                            | ExecCommandSource::UnifiedExecInteraction,
+                        status: codex_app_server_protocol::CommandExecutionStatus::Completed,
+                        ..
+                    } => {}
+                    ThreadItemPayload::CommandExecution { .. } => return Err("unsupported_command_history"),
+                    ThreadItemPayload::UserMessage { .. } => return Err("special_user_history"),
+                    _ => return Err("unsupported_history_item"),
+                }
+            }
+        }
+        Ok(prompts)
+    }
+
     pub(crate) fn has_rendered_cloud_text(&self, turn_id: &str, item_id: &str) -> bool {
         self.transcript.has_replayed_cloud_text(turn_id, item_id)
     }
@@ -184,9 +370,24 @@ impl ChatWidget {
         replay_kind: ReplayKind,
         target: &crate::AppServerTarget,
     ) {
+        self.replay_backend_turns_with_outputs(
+            turns,
+            replay_kind,
+            target,
+            &CompactCommandOutputs::new(),
+        );
+    }
+
+    pub(crate) fn replay_backend_turns_with_outputs(
+        &mut self,
+        turns: Vec<Turn>,
+        replay_kind: ReplayKind,
+        target: &crate::AppServerTarget,
+        outputs: &CompactCommandOutputs,
+    ) {
         self.transcript.replayed_cloud_text =
             matches!(target, crate::AppServerTarget::Cloud).then(std::collections::HashMap::new);
-        self.replay_thread_turns(turns, replay_kind);
+        self.replay_turns_with_outputs(turns, replay_kind, outputs);
     }
 
     /// Replay a subset of initial events into the UI to seed the transcript when
@@ -195,6 +396,15 @@ impl ChatWidget {
     /// avoid triggering side effects. Event ids are passed as `None` to
     /// distinguish replayed events from live ones.
     pub(crate) fn replay_thread_turns(&mut self, turns: Vec<Turn>, replay_kind: ReplayKind) {
+        self.replay_turns_with_outputs(turns, replay_kind, &CompactCommandOutputs::new());
+    }
+
+    fn replay_turns_with_outputs(
+        &mut self,
+        turns: Vec<Turn>,
+        replay_kind: ReplayKind,
+        outputs: &CompactCommandOutputs,
+    ) {
         self.turn_lifecycle.has_turn_history |= !turns.is_empty();
         if !turns.is_empty() || matches!(replay_kind, ReplayKind::ThreadSnapshot) {
             self.bottom_pane.dismiss_composer_sparkle();
@@ -258,8 +468,9 @@ impl ChatWidget {
                 )));
             }
             let mut replaying_delegation = false;
+            let command_outputs = outputs.get(&turn_id);
             for entry in items {
-                let item = entry.payload;
+                let mut item = entry.payload;
                 if matches!(&item, ThreadItemPayload::UserMessage { content, .. }
                     if realtime::realtime_delegation_input(content).is_some())
                 {
@@ -341,6 +552,22 @@ impl ChatWidget {
                     // Item and turn pages can reflect different points in time.
                     self.transcript.recording_finished_cloud_text = entry.completed_at_ms.is_some()
                         || (entry.started_at_ms.is_none() && status != TurnStatus::InProgress);
+                    if let Some(data) = command_outputs.and_then(|outputs| outputs.get(item.id())) {
+                        if replay_completed_command_directly(&item) {
+                            // The same completed command handler can share the compressed bytes
+                            // with the event store. Expanded history decodes it only as needed.
+                            self.complete_command_with_output(item, Some(data.clone()));
+                            self.transcript.recording_finished_cloud_text = false;
+                            continue;
+                        }
+                        if let ThreadItemPayload::CommandExecution {
+                            aggregated_output, ..
+                        } = &mut item
+                            && aggregated_output.is_none()
+                        {
+                            *aggregated_output = Some(std::sync::Arc::new(data.decompress()));
+                        }
+                    }
                     self.replay_thread_item(item, turn_id.clone(), replay_kind);
                     self.transcript.recording_finished_cloud_text = false;
                 }
@@ -537,13 +764,11 @@ impl ChatWidget {
                 status: codex_app_server_protocol::CommandExecutionStatus::InProgress,
                 ..
             } => self.on_command_execution_started(item, render_source),
-            item @ ThreadItemPayload::CommandExecution {
-                source: ExecCommandSource::Agent | ExecCommandSource::UnifiedExecStartup,
-                status:
-                    codex_app_server_protocol::CommandExecutionStatus::Completed
-                    | codex_app_server_protocol::CommandExecutionStatus::Failed,
-                ..
-            } if from_replay => self.handle_command_execution_completed_now(item),
+            item @ ThreadItemPayload::CommandExecution { .. }
+                if from_replay && replay_completed_command_directly(&item) =>
+            {
+                self.handle_command_execution_completed_now(item)
+            }
             item @ ThreadItemPayload::CommandExecution { .. } => {
                 self.on_command_execution_completed(item)
             }

@@ -4357,6 +4357,7 @@ dependencies = [
  "derive_more",
  "diffy",
  "dirs",
+ "divan",
  "dunce",
  "futures",
  "http",
@@ -4416,6 +4417,7 @@ dependencies = [
  "winsplit",
  "wiremock",
  "zbus",
+ "zstd",
 ]
 
 [[package]]

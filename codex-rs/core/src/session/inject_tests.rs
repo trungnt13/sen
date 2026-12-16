@@ -21,10 +21,13 @@ async fn harness_authored_configuration_updates_preserve_metadata_and_resume() {
             },
         }
         .into(),
-        metadata: Some(CodexHarnessMetadata {
-            harness_authored_configuration: true,
-            ..Default::default()
-        }),
+        metadata: Some(
+            CodexHarnessMetadata {
+                harness_authored_configuration: true,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     session
         .record_annotated_conversation_items(

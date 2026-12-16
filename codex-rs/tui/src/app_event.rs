@@ -916,7 +916,11 @@ pub(crate) enum AppEvent {
     ParkSideCompanion {
         pair: ThreadId,
         owner: crate::backend_id::ThreadViewId,
+        captured_generation: Option<u64>,
     },
+
+    /// Install unchanged parked cells after the destination reset and before new notices.
+    RestoreParkedTranscript(ThreadId),
 
     /// Release input and drawing after the destination snapshot's queued history edits.
     SideReplayFinished(ThreadId),

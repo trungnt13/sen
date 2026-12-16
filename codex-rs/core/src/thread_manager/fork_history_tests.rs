@@ -68,11 +68,14 @@ async fn interrupted_snapshot_closes_only_child_pending_calls(kind: &str) {
             item: serde_json::from_value::<codex_protocol::models::ResponseItem>(call)
                 .expect("pending call")
                 .into(),
-            metadata: Some(CodexHarnessMetadata {
-                client_authored: true,
-                user_input_order: Some(7),
-                ..Default::default()
-            }),
+            metadata: Some(
+                CodexHarnessMetadata {
+                    client_authored: true,
+                    user_input_order: Some(7),
+                    ..Default::default()
+                }
+                .into(),
+            ),
         }),
     ]);
     let original = serde_json::to_value(source.as_ref()).expect("source history");

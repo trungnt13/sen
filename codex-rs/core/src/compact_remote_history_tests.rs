@@ -16,7 +16,7 @@ fn rewritten_output_preserves_harness_metadata() {
             internal_chat_message_metadata_passthrough: None,
         }
         .into(),
-        metadata: Some(CodexHarnessMetadata::default()),
+        metadata: Some(CodexHarnessMetadata::default().into()),
     };
 
     let rewritten = rewritten_output_for_context_window(&envelope)

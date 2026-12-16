@@ -97,12 +97,13 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     finalized_facts: Option<&FinalizedTurnItemFacts>,
 ) {
     let turn_context = &step_context.turn;
-    let metadata = step_context
-        .sampled_through_sequence
-        .map(|sequence| CodexHarnessMetadata {
+    let metadata = step_context.sampled_through_sequence.map(|sequence| {
+        CodexHarnessMetadata {
             sampled_through_sequence: Some(sequence),
             ..Default::default()
-        });
+        }
+        .into()
+    });
     sess.record_annotated_conversation_items(
         turn_context,
         &step_context.settings.model_info,

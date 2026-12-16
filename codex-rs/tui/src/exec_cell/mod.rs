@@ -5,8 +5,13 @@ mod output_line;
 mod render;
 mod transcript;
 
+/// Finalized history output indexed by stable turn and item IDs.
+pub(crate) type CompactCommandOutputs =
+    std::collections::HashMap<String, std::collections::HashMap<String, CompressedOutput>>;
+
 pub(crate) use live_output::PendingLine;
 pub(crate) use model::CommandOutput;
+pub(crate) use model::CompressedOutput;
 #[cfg(test)]
 pub(crate) use model::ExecCall;
 pub(crate) use model::ExecCell;
