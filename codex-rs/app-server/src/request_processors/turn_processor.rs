@@ -1276,7 +1276,7 @@ impl TurnRequestProcessor {
         request_id: &ConnectionRequestId,
         params: ThreadInjectItemsParams,
     ) -> Result<ThreadInjectItemsResponse, JSONRPCErrorError> {
-        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
         let items = params
             .items
             .into_iter()
@@ -1331,15 +1331,6 @@ impl TurnRequestProcessor {
                 }
             });
             super::desktop_side::replace_boundary(&mut items[0].item, native);
-            let thread_state = self.thread_state_manager.thread_state(thread_id).await;
-            if let Some(prompt) = thread_state
-                .lock()
-                .await
-                .pending_desktop_side_prompt
-                .clone()
-            {
-                items.insert(/*index*/ 0, prompt.into());
-            }
         }
         let bootstrap = match config_snapshot
             .thread_source
@@ -1376,14 +1367,6 @@ impl TurnRequestProcessor {
             CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
             _ => internal_error(format!("failed to inject response items: {err}")),
         })?;
-        if side_boundary {
-            self.thread_state_manager
-                .thread_state(thread_id)
-                .await
-                .lock()
-                .await
-                .pending_desktop_side_prompt = None;
-        }
         Ok(ThreadInjectItemsResponse {})
     }
 

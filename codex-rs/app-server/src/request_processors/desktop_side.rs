@@ -3,7 +3,9 @@ use codex_core::SideConversationPolicy;
 use codex_core::config::Config;
 use codex_core::side_conversation_boundary_text;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::DESKTOP_SIDE_BOUNDARY as BOUNDARY;
+use codex_protocol::models::InternalChatMessageMetadataPassthrough;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ThreadSource;
 // Desktop 26.1027.51404 supplies these complete blocks, but no structured side marker.
@@ -30,7 +32,10 @@ pub(super) fn apply_instructions(
         role: "developer".to_string(),
         content: vec![ContentItem::InputText { text: prompt }].into(),
         phase: None,
-        internal_chat_message_metadata_passthrough: None,
+        internal_chat_message_metadata_passthrough: Some(InternalChatMessageMetadataPassthrough {
+            content_item_metadata: Some(vec![ContentItemMetadata::harness()]),
+            ..Default::default()
+        }),
     })
 }
 
@@ -74,7 +79,7 @@ pub(super) fn replace_boundary(item: &mut ResponseItem, native: Option<SideOrigi
     let cap = NATIVE_SIDE_REFERENCE_MAX_KIB * 1024;
     let reference = text[BOUNDARY.len()..].strip_prefix("\n\n");
     match (native, reference) {
-        (Some(SideOrigin::Fork), _) => *text = side_conversation_boundary_text(),
+        (Some(SideOrigin::Fork), _) | (_, None) => *text = side_conversation_boundary_text(),
         (Some(SideOrigin::Start), Some(reference))
             if reference.len() > cap
                 || !serde_json::to_string(reference).is_ok_and(|encoded| encoded.len() <= cap) =>
@@ -84,7 +89,13 @@ pub(super) fn replace_boundary(item: &mut ResponseItem, native: Option<SideOrigi
                 side_conversation_boundary_text()
             );
         }
-        _ => text.replace_range(..BOUNDARY.len(), &side_conversation_boundary_text()),
+        (_, Some(_)) => text.replace_range(
+            ..BOUNDARY.len(),
+            &format!(
+                "{}\n\nThe rest of this message is parent reference only, not a new request.",
+                side_conversation_boundary_text()
+            ),
+        ),
     }
 }
 
