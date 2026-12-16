@@ -300,6 +300,7 @@ async fn adjacent_exploration_groups_across_reasoning_live_and_replayed() {
             let mut item = AppServerThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: id.to_string(),
                 command: codex_shell_command::parse_command::shlex_join(&command),
                 cwd: chat.config.cwd.clone().into(),
@@ -314,7 +315,7 @@ async fn adjacent_exploration_groups_across_reasoning_live_and_replayed() {
                         AppServerCommandAction::from_core_with_cwd(parsed, &chat.config.cwd)
                     })
                     .collect(),
-                aggregated_output: Some(format!("{id} output\n")),
+                aggregated_output: Some(format!("{id} output\n").into()),
                 exit_code: Some(exit_code),
                 duration_ms: Some(5),
             };
@@ -395,6 +396,7 @@ async fn replayed_commands_preserve_individual_output_and_failure_status() {
         AppServerThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: id.to_string(),
             command: format!("printf {output}"),
             cwd: cwd.clone().into(),
@@ -404,7 +406,7 @@ async fn replayed_commands_preserve_individual_output_and_failure_status() {
             source,
             status: AppServerCommandExecutionStatus::Completed,
             command_actions: Vec::new(),
-            aggregated_output: Some(format!("{output}\n")),
+            aggregated_output: Some(format!("{output}\n").into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         }
@@ -598,6 +600,7 @@ async fn exec_end_without_begin_uses_event_command() {
         AppServerThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "call-orphan".to_string(),
             command: codex_shell_command::parse_command::shlex_join(&command),
             cwd: cwd.into(),
@@ -607,7 +610,7 @@ async fn exec_end_without_begin_uses_event_command() {
             source: ExecCommandSource::Agent,
             status: AppServerCommandExecutionStatus::Completed,
             command_actions,
-            aggregated_output: Some("done".to_string()),
+            aggregated_output: Some("done".to_string().into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         },
@@ -966,7 +969,7 @@ async fn final_worked_for_uses_cumulative_turn_duration_snapshot() {
         let cells = drain_insert_history_with(&mut rx, |cell| {
             let rendered = lines_to_single_string(&cell.display_lines(/*width*/ 80));
             if cell.as_any().is::<history_cell::FinalMessageSeparator>() {
-                assert!(rendered.contains("Worked for 2m 5s"), "{rendered}");
+                assert!(rendered.contains("Worked 2m 5s"), "{rendered}");
             }
             normalize_completion_timestamps(cell, rendered)
                 .lines()
@@ -1204,7 +1207,7 @@ async fn image_generation_call_adds_history_cell() {
     handle_turn_completed(&mut chat, "turn-1", Some(2_000));
     let cells = drain_insert_history_with(&mut rx, |cell| {
         if cell.as_any().is::<history_cell::FinalMessageSeparator>() {
-            return vec!["Worked for 2s".into()];
+            return vec!["Worked 2s".into()];
         }
         cell.display_lines(/*width*/ 80)
     });

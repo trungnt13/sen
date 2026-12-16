@@ -20,7 +20,11 @@ use codex_app_server_protocol::GetAccountResponse;
 use codex_app_server_protocol::ImageReference;
 use codex_app_server_protocol::ModelListParams;
 use codex_app_server_protocol::ModelListResponse;
+use codex_app_server_protocol::ProjectListParams;
+use codex_app_server_protocol::ProjectListResponse;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::SandboxMode;
+use codex_app_server_protocol::SandboxPolicy;
 use codex_app_server_protocol::SortDirection;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadArchiveParams;
@@ -58,12 +62,15 @@ use codex_features::Feature;
 use codex_features::Features;
 use codex_protocol::ThreadId;
 use codex_protocol::models::FunctionCallOutputBody;
+use codex_utils_absolute_path::canonicalize_existing_preserving_symlinks;
+use itertools::Itertools;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
@@ -111,6 +118,7 @@ struct CreateArguments {
     prompt: String,
     title: Option<String>,
     model: Option<String>,
+    cwd: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -213,10 +221,11 @@ pub(crate) fn tool_specs() -> Vec<DynamicToolSpec> {
         ),
         (
             "create_thread",
-            "Create and start a separate Codex task only when the user explicitly asks for a new task. The task inherits the current working directory; omit model to inherit the current model.",
+            "Create and start a separate Codex task only when the user explicitly asks for a new task. Omit cwd and model to inherit the current working directory and model.",
             json!({
                 "prompt": prompt,
                 "title": {"type": "string", "minLength": 1},
+                "cwd": {"type": "string", "minLength": 1, "description": "Existing directory, absolute or relative to the calling task. A different directory uses its own project and permission settings."},
                 "model": {"type": "string", "minLength": 1}
             }),
             vec!["prompt"],
@@ -539,19 +548,28 @@ async fn execute_inner(
                     "ephemeral tasks cannot create inspectable background tasks".to_string()
                 );
             }
+            let mut cwd = source_thread.cwd.as_path().to_owned();
+            if let Some(path) = arguments.cwd {
+                if path.trim().is_empty() {
+                    return Err("cwd must not be empty".into());
+                }
+                cwd = canonicalize_existing_preserving_symlinks(&cwd.join(path))
+                    .map_err(|error| format!("Cannot resolve cwd: {error}"))?;
+                if !cwd.is_dir() {
+                    return Err("cwd must be a directory".into());
+                }
+            }
             thread_start_params.model_provider = Some(source_thread.model_provider.clone());
-            thread_start_params.cwd = Some(source_thread.cwd.as_str().to_owned());
-            thread_start_params.project_id = source_thread.project_id.clone();
+            thread_start_params.cwd =
+                Some(cwd.to_str().ok_or("cwd must be valid UTF-8")?.to_owned());
             thread_start_params.ephemeral = Some(source_thread.ephemeral);
             if features.enabled(Feature::CliDaybreak)
                 && thread_start_params.daybreak_enabled.is_none()
             {
-                let defaults = crate::config_update::read_effective_config_if_supported(
-                    handle.clone(),
-                    source_thread.cwd.as_path(),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
+                let defaults =
+                    crate::config_update::read_effective_config_if_supported(handle.clone(), &cwd)
+                        .await
+                        .map_err(|error| error.to_string())?;
                 thread_start_params.daybreak_enabled = defaults.and_then(|defaults| {
                     defaults
                         .config
@@ -577,10 +595,25 @@ async fn execute_inner(
                 },
             )
             .await?;
-            let turn_start_params = crate::app_server_session::inherit_thread_start_settings(
-                &mut thread_start_params,
-                source,
-            )?;
+            let turn_start_params = if cwd == source_thread.cwd.as_path() {
+                thread_start_params.project_id = source_thread.project_id;
+                crate::app_server_session::inherit_thread_start_settings(
+                    &mut thread_start_params,
+                    source,
+                )?
+            } else {
+                // Leave workspace roots, approvals and first-turn permissions to the destination.
+                thread_start_params.project_id = project_for_cwd(&handle, &cwd).await?;
+                thread_start_params.config = mcp_config;
+                thread_start_params.runtime_workspace_roots = None;
+                thread_start_params.approval_policy = None;
+                thread_start_params.approvals_reviewer = None;
+                thread_start_params.permissions = None;
+                thread_start_params.sandbox = destination_sandbox(cwd, source.sandbox).await?;
+                thread_start_params.model = Some(source.model);
+                thread_start_params.service_tier = Some(source.service_tier);
+                TurnStartParams::default()
+            };
             if let Some(model) = arguments.model {
                 thread_start_params.model = Some(model);
             }
@@ -1153,6 +1186,73 @@ async fn execute_inner(
         }
         tool => Err(format!("Unsupported TUI dynamic tool: {tool}")),
     }
+}
+
+async fn destination_sandbox(
+    cwd: std::path::PathBuf,
+    source: SandboxPolicy,
+) -> Result<Option<SandboxMode>, String> {
+    let config = crate::legacy_core::config::ConfigBuilder::default()
+        .fallback_cwd(Some(cwd))
+        .build()
+        .await
+        .map_err(|e| e.to_string())?;
+    if config.mcp_servers.get().contains_key(NAMESPACE) {
+        return Err("A configured MCP server already owns the TUI tools namespace".into());
+    }
+    if matches!(source, SandboxPolicy::ExternalSandbox { .. }) {
+        return Err("Cannot change cwd under an external sandbox".into());
+    }
+    // A writable start can save trust. Leave undecided repos and read-only callers read-only.
+    if matches!(source, SandboxPolicy::ReadOnly { .. })
+        || (config.active_project.trust_level.is_none()
+            && !config.config_layer_stack.is_projectless())
+    {
+        let profile = config.permissions.active_permission_profile();
+        if profile.is_some_and(|p| !p.id.starts_with(':')) {
+            return Err("Cannot replace a named permission profile with read-only mode".into());
+        }
+        return Ok(Some(SandboxMode::ReadOnly));
+    }
+    Ok(None)
+}
+
+async fn project_for_cwd(
+    handle: &AppServerRequestHandle,
+    cwd: &Path,
+) -> Result<Option<String>, String> {
+    let cwd = dunce::canonicalize(cwd).map_err(|e| e.to_string())?;
+    let mut cursor = None;
+    let mut roots = HashMap::<_, HashSet<_>>::new();
+    loop {
+        let request = ClientRequest::ProjectList {
+            request_id: RequestId::String(Uuid::new_v4().to_string()),
+            params: ProjectListParams {
+                cursor,
+                limit: None,
+                sort_key: None,
+                sort_direction: None,
+            },
+        };
+        let page: ProjectListResponse = match handle.request_typed(request).await {
+            Err(e) if crate::app_server_session::is_method_not_found(&e) => return Ok(None),
+            result => result.map_err(|e| e.to_string())?,
+        };
+        for project in page.data {
+            for root in project.roots {
+                if let Ok(path) = dunce::canonicalize(root.path)
+                    && cwd.starts_with(&path)
+                {
+                    roots.entry(path).or_default().insert(project.id.clone());
+                }
+            }
+        }
+        let Some(next) = page.next_cursor else { break };
+        cursor = Some(next);
+    }
+    // A shared root has no unique owner. Do not select a broader parent instead.
+    let owners = cwd.ancestors().find_map(|p| roots.remove(p));
+    Ok(owners.into_iter().flatten().exactly_one().ok())
 }
 
 fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {

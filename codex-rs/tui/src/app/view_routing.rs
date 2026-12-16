@@ -6,6 +6,35 @@ use super::view_history::HistoryOutput;
 use super::*;
 
 impl App {
+    /// During a fullscreen switch the destination cannot draw or accept input until replay
+    /// finishes. Apply adjacent inserts in order without polling the whole app for each cell.
+    pub(super) fn route_queued_event(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &AppServerSession,
+        event: AppEvent,
+        queue: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+    ) -> Option<AppEvent> {
+        // Yield regularly even on very large transcripts. Never read past a control event.
+        let queued = std::iter::once(event).chain(std::iter::from_fn(|| queue.try_recv().ok()));
+        for event in queued.take(/*n*/ 128) {
+            let event = self.accept_backend_completion(event)?;
+            let event = self.route_thread_view_event(server, event)?;
+            if self.pending_thread_switch_resets == 0 || !tui.is_owned_screen() {
+                return Some(event);
+            }
+            let AppEvent::InsertHistoryCell(mut cell) = event else {
+                return Some(event);
+            };
+            if cell.as_any().is::<history_cell::SessionInfoCell>() {
+                return Some(AppEvent::InsertHistoryCell(cell));
+            }
+            self.prepare_collab_history(server, cell.as_mut());
+            self.insert_history_cell(tui, cell);
+        }
+        None
+    }
+
     pub(super) fn deliver_view_event(&mut self, thread_id: ThreadId, event: ThreadBufferedEvent) {
         if self.active_thread_id() == Some(thread_id) {
             self.ensure_thread_channel(thread_id)
@@ -98,6 +127,13 @@ impl ThreadView {
             AppEvent::InsertHistoryCell(cell) => self.insert_history_cell(&mut output, cell),
             AppEvent::CompleteBackgroundCommand(cell) => {
                 self.complete_background_command(&mut output, cell);
+            }
+            AppEvent::McpServerNamesLoaded { request_id, names } => {
+                self.chat_widget.on_mcp_server_names(request_id, names);
+            }
+            AppEvent::FetchMcpServerNames { request_id, .. } => {
+                self.chat_widget
+                    .on_mcp_server_names(request_id, /*names*/ None);
             }
             AppEvent::ConsolidateAgentMessage { .. }
             | AppEvent::ConsolidateProposedPlan(_)

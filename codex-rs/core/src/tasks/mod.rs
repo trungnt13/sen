@@ -339,6 +339,20 @@ impl Session {
         task: T,
         reservation: Option<Arc<Mutex<crate::state::TurnState>>>,
     ) -> TurnInputSubmission {
+        let superseded = |active: Option<&ActiveTurn>| {
+            reservation.as_ref().is_some_and(|state| {
+                active
+                    .is_none_or(|turn| turn.task.is_some() || !Arc::ptr_eq(&turn.turn_state, state))
+            })
+        };
+        // Context construction can outlive the wake. Don't apply its plugin selection
+        // to a replacement turn. Setup can also yield, so check again at registration.
+        if reservation.is_some() && superseded(self.active_turn.lock().await.as_ref()) {
+            return TurnInputSubmission::NotSubmitted {
+                reason: NotSubmittedReason::Superseded,
+            };
+        }
+        self.end_cloud_plugin_prewarm_idle();
         self.activate_plugin_selection(&turn_context).await;
         // Inherited or recovered roots are applied before task start. Otherwise this
         // task owns its turn, including background work. Later mail cannot change it.
@@ -970,6 +984,17 @@ impl Session {
             PersistContext::Standard,
         )
         .await;
+        let recheck_deferred_mail = if !pending_input.is_empty()
+            && can_continue
+            && !sampling_interrupted
+            && let Ok(recorded) = &record_result
+            && let Some(sequence) = *recorded
+        {
+            self.mark_deferred_mail_for_wake(&turn_context, sequence)
+                .await
+        } else {
+            false
+        };
         self.reject_realtime_handoffs_for_turn(&turn_context.sub_id)
             .await;
         if let Some(task) = unadmitted_task {
@@ -1237,7 +1262,7 @@ impl Session {
         if let Some(reservation) = successor {
             self.start_reserved_pending_work(uuid::Uuid::new_v4().to_string(), reservation)
                 .await;
-        } else if cleared_active_turn {
+        } else if cleared_active_turn || recheck_deferred_mail {
             self.maybe_start_turn_for_pending_work().await;
         }
         None

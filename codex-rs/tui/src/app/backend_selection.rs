@@ -684,6 +684,43 @@ impl App {
         target: SessionTarget,
     ) -> futures::future::LocalBoxFuture<'a, Result<AppRunControl>> {
         Box::pin(async move {
+            // Resume-picker selections need not come from the dock. A queued
+            // dock selection can close only the dock that requested it.
+            let owner = target.backend_id;
+            let selection = self
+                .agents_overview
+                .view()
+                .opening_task
+                .filter(|task| task.thread_id == target.thread_id)
+                .map(|task| super::agents_overview::DockedSelection {
+                    thread_id: task.thread_id,
+                    close_dock_id: task.close_dock_id,
+                });
+            let result = self
+                .resume_backend_session_inner(tui, backends, target)
+                .await;
+            if let Some(selection) = selection
+                && matches!(result, Ok(AppRunControl::Continue))
+                && backends.displayed_owner() == owner
+            {
+                self.finish_docked_selection(
+                    tui,
+                    backends.session_at(backends.displayed),
+                    selection,
+                )
+                .await;
+            }
+            result
+        })
+    }
+
+    fn resume_backend_session_inner<'a>(
+        &'a mut self,
+        tui: &'a mut tui::Tui,
+        backends: &'a mut BackendSessions,
+        target: SessionTarget,
+    ) -> futures::future::LocalBoxFuture<'a, Result<AppRunControl>> {
+        Box::pin(async move {
             let displayed_session = backends.displayed;
             // Release the serial worker before navigation, retaining matches for a failed open.
             if let Ok(mut state) = self.agents_overview.view_state.lock()

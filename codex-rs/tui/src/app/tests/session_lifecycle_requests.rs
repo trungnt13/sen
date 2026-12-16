@@ -2865,9 +2865,6 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
     turn_start_behavior: TurnStartBehavior,
     loader_overrides: LoaderOverrides,
 ) -> Result<RecordingAppServer> {
-    let state_db =
-        crate::init_state_db_for_app_server_target(config, &crate::AppServerTarget::Embedded)
-            .await?;
     let mut embedded = crate::start_embedded_app_server(
         codex_arg0::Arg0DispatchPaths::default(),
         config.clone(),
@@ -2876,10 +2873,9 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
         /*strict_config*/ false,
         codex_config::CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
-        /*log_db*/ None,
-        state_db,
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         Default::default(),
+        &mut codex_app_server_client::EmbeddedStorage::default(),
     )
     .await?;
     let codex_home = config.codex_home.display().to_string();
@@ -3257,7 +3253,7 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 value["thread"]["historyMode"] = serde_json::json!("paginated");
                             }
                             if background {
-                                let terminal = r#"{"data":[{"itemId":"x","processId":"x","command":"x","cwd":"/"}],"nextCursor":null}"#;
+                                let terminal = r#"{"data":[{"itemId":"x","processId":"42","command":"sleep 60","cwd":"/"}],"nextCursor":null}"#;
                                 result = Ok(serde_json::from_str(terminal)?);
                             }
                             match result {
@@ -3562,7 +3558,6 @@ async fn approve_for_me_updates_only_the_initially_resumed_thread() -> Result<()
             &crate::AppServerTarget::Embedded,
             Vec::new(),
             loader,
-            /*state_db*/ None,
             Arc::new(EnvironmentManager::default_for_tests()),
         ))
         .await?;
@@ -4028,9 +4023,9 @@ async fn external_transport_registers_dynamic_tools_and_finds_task_mentions() ->
             vec![codex_context_fragments::side_conversation_boundary()],
         )
         .await?;
-    crate::init_state_db_for_app_server_target(&app.config, &crate::AppServerTarget::Embedded)
-        .await?
-        .expect("state database")
+    codex_rollout::state_db::try_init(&app.config)
+        .await
+        .map_err(|err| color_eyre::eyre::eyre!("{err:#}"))?
         .set_thread_preview_if_empty(target_id, "Review database migration")
         .await
         .expect("seed searchable thread preview");
@@ -4162,9 +4157,10 @@ async fn archive_opens_command_center_before_the_server_replies() -> Result<()> 
             tool_key.clone(),
             dynamic_tool_tasks::DynamicToolTask {
                 source: thread_id.to_string(),
+                deferred: None,
                 generation: uuid::Uuid::new_v4(),
                 reply: server.request_handle().server_request_reply_handle(tool_id),
-                task: Some(tokio::spawn(std::future::pending())),
+                task: Some(AbortOnDropHandle::new(tokio::spawn(std::future::pending()))),
             },
         );
         let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -5497,11 +5493,12 @@ async fn check_dynamic_tool_requests(
         (app_server.backend_id(), AppServerRequestId::Integer(105)),
         dynamic_tool_tasks::DynamicToolTask {
             source: thread_id,
+            deferred: None,
             generation: uuid::Uuid::new_v4(),
             reply: app_server
                 .request_handle()
                 .server_request_reply_handle(AppServerRequestId::Integer(105)),
-            task: Some(tokio::spawn(std::future::pending::<()>())),
+            task: Some(AbortOnDropHandle::new(tokio::spawn(std::future::pending()))),
         },
     );
     assert_matches!(
@@ -7132,7 +7129,8 @@ terminal_visualization_instructions = true
         .1
         .cwd
         .clone();
-    app.primary_thread_id = Some(ThreadId::new());
+    // The displayed source view can change while Git is allocating the checkout.
+    app.bind_thread_view(Some(ThreadId::new()));
     crate::boxed_future!(app.handle_event(
         &mut tui,
         &mut server,
@@ -7144,9 +7142,10 @@ terminal_visualization_instructions = true
         .take()
         .expect("deferred checkout completion");
     app.finish_managed_worktree(*created).await;
-    app.primary_thread_id = Some(original);
+    app.bind_thread_view(Some(original));
     assert_eq!(app.chat_widget.thread_id(), Some(original));
     assert!(!app.pending_managed_worktree_creation);
+    assert!(app.pending_managed_worktree_transition.is_none());
     let stale_error = std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
             AppEvent::InsertHistoryCell(cell) => {
@@ -7156,6 +7155,7 @@ terminal_visualization_instructions = true
         })
         .find(|message| message.contains("A checkout was retained at"))
         .expect("stale creation recovery message");
+    assert!(stale_error.contains("the source session changed or is unavailable"));
     assert!(stale_error.contains(&stale_checkout.display().to_string()));
     assert!(stale_error.contains("git worktree remove <checkout-path>"));
     assert_eq!(
@@ -7531,6 +7531,7 @@ async fn change_directory_scenario() -> Result<()> {
     }
     app.config.cwd = current.clone().abs();
     app.configure_test_session_quiet(test_thread_session(ThreadId::new(), current.clone()));
+    let unloaded = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "Saved agent")?;
     let (no_list, nick, role, runtime, background) = (None, None, None, None, Some("background"));
     let (mut server, requests, proxy) =
         start_recording_app_server(&app.config, no_list, background).await?;
@@ -7607,8 +7608,8 @@ async fn change_directory_scenario() -> Result<()> {
         ("../trusted", "running", "another agent is running"),
         ("../trusted", "active", "another agent is running"),
         ("../trusted", "mcp", "inventory is still loading"),
-        ("../unknown", "main", "background terminals"),
-        ("../unknown", "child", "background terminals"),
+        ("../unknown", "main", "background terminal"),
+        ("../unknown", "child", "background terminal"),
         ("../trusted", "approval", "approval policy override"),
         ("../trusted", "profile", "permission profile override"),
         ("../trusted", "reviewer", "reviewer"),
@@ -7695,6 +7696,11 @@ async fn change_directory_scenario() -> Result<()> {
         let output = history().join("");
         if kind == "mcp" {
             assert_snapshot!(output, @"■ MCP inventory is still loading.");
+        } else if matches!(kind, "main" | "child") {
+            let blocker = if kind == "main" { original } else { child };
+            insta::allow_duplicates! {
+                assert_snapshot!(output.replace(&blocker.to_string(), "<thread>"), @"■ A background terminal (session 42) in thread <thread> prevents changing the working directory.");
+            }
         } else if kind == "restored" {
             assert_snapshot!(output, @"■ Permission profile cannot be preserved by /cd.");
         }
@@ -7764,6 +7770,10 @@ async fn change_directory_scenario() -> Result<()> {
     let archived = recorded_params(&requests, "thread/archive");
     assert_eq!(removed[0]["threadId"], original.to_string());
     assert_eq!(archived[0]["threadId"], removed[1]["threadId"]);
+    // An agent can still be in the picker after its runtime has unloaded.
+    app.threads.agent_navigation.upsert(
+        unloaded, /*agent_nickname*/ None, /*agent_role*/ None, /*is_closed*/ false,
+    );
     requests.lock().expect("request recorder lock").clear();
     app.handle_event(&mut tui, &mut server, change(original, "../trusted"))
         .await?;
@@ -7842,9 +7852,10 @@ async fn change_directory_scenario() -> Result<()> {
     }
     assert!(rec(req, "thread/metadata/update")[0]["threadId"] == params["threadId"]);
     let removed = recorded_params(&requests, "thread/unsubscribe");
-    assert_eq!(removed.len(), 2);
+    let expected = [original, child, unloaded];
+    assert_eq!(removed.len(), expected.len());
     let found = |id: ThreadId| removed.iter().any(|p| p["threadId"] == id.to_string());
-    assert!([original, child].into_iter().all(found));
+    assert!(expected.into_iter().all(found));
     let retained = server.thread_read(original, /*include_turns*/ false);
     assert_eq!(retained.await?.cwd, current.abs().canonicalize()?.into());
     assert_eq!(app.chat_widget.config_ref().cwd, trusted.clone().abs());

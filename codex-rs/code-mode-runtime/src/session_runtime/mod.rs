@@ -36,17 +36,27 @@ use crate::cell_actor::CellState;
 use crate::cell_actor::CellToolCall;
 use crate::cell_actor::CompletionCommit;
 
+pub(crate) type StoredValues = HashMap<String, Arc<StoredValue>>;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum StoredValue {
+    Decoded(JsonValue),
+    Encoded { json: Arc<str>, ascii: bool },
+}
+
 type RuntimeEventFuture = Pin<Box<dyn Future<Output = Result<CellEvent, Error>> + Send + 'static>>;
 
 /// Owns all cells and shared state for one transport-neutral code-mode session.
 pub(crate) struct SessionRuntime {
+    // Opaque identity for scheduling. The pool must not retain session data.
+    scheduling_key: Arc<()>,
     inner: Arc<Inner>,
 }
 
 struct Inner {
     // Cells snapshot the keys while sharing immutable payloads, so later commits cannot
     // change an existing cell's view and unused values do not need to be copied.
-    stored_values: Mutex<HashMap<String, Arc<JsonValue>>>,
+    stored_values: Mutex<StoredValues>,
     cells: Mutex<HashMap<CellId, CellHandle>>,
     cell_tasks: TaskTracker,
     shutdown_token: CancellationToken,
@@ -64,6 +74,7 @@ impl SessionRuntime {
         task_failure_handler: Option<TaskFailureHandler>,
     ) -> Self {
         Self {
+            scheduling_key: Arc::default(),
             inner: Arc::new(Inner {
                 stored_values: Mutex::new(HashMap::new()),
                 cells: Mutex::new(HashMap::new()),
@@ -184,6 +195,7 @@ impl SessionRuntime {
         }
         let cell_state = Arc::new(CellState::new(self.inner.shutdown_token.child_token()));
         let (handle, initial_event, task) = CellActor::prepare(
+            Arc::clone(&self.scheduling_key),
             request,
             stored_values,
             host,
@@ -286,7 +298,7 @@ impl<D: SessionRuntimeDelegate> CellHost for RuntimeCellHost<D> {
 
     async fn commit_completion(
         &self,
-        stored_value_writes: HashMap<String, Arc<JsonValue>>,
+        stored_value_writes: StoredValues,
         event: impl FnOnce() -> CellEvent + Send,
         cell_state: Arc<CellState>,
     ) -> CompletionCommit {

@@ -1,7 +1,6 @@
 use crate::original_image_detail::sanitize_original_image_detail;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
-use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
 use crate::tools::executed_tool_calls::PendingResultBody;
 use crate::turn_diff_tracker::TurnDiffTracker;
@@ -9,11 +8,14 @@ use crate::unified_exec::output::CapturedStream;
 use crate::unified_exec::resolve_max_tokens;
 use codex_code_mode::CodeModeToolResult;
 use codex_extension_api::ToolCallOutcome;
+use codex_features::Feature;
+use codex_features::Features;
 use codex_protocol::ResponseItemId;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
+use codex_protocol::models::McpOutputMode;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultMetadata;
@@ -23,6 +25,8 @@ use codex_tools::LoadableToolSpec;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens;
 use codex_utils_output_truncation::TruncationPolicy;
+use codex_utils_output_truncation::approx_token_count;
+use codex_utils_output_truncation::mixed_output_at_token_boundaries;
 use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
 use serde::Serialize;
@@ -86,8 +90,6 @@ impl ToolEnvironments {
 #[derive(Clone)]
 pub struct ToolInvocation {
     pub session: Arc<Session>,
-    // TODO(sayan): Remove this compatibility field once handlers use `step_context.turn`.
-    pub turn: Arc<TurnContext>,
     pub(crate) step_context: Arc<StepContext>,
     pub cancellation_token: CancellationToken,
     pub tracker: SharedTurnDiffTracker,
@@ -146,9 +148,18 @@ impl ToolInvocation {
     }
 }
 
+pub(crate) fn mcp_output_mode(features: &Features) -> McpOutputMode {
+    if features.enabled(Feature::McpDirectCallMixedOutput) {
+        McpOutputMode::PreserveBoth
+    } else {
+        McpOutputMode::PreferStructured
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct McpToolOutput {
     pub result: CallToolResult,
+    pub(crate) output_mode: McpOutputMode,
     // This flag controls analytics capture only, not the original result.
     pub(crate) result_metadata_capture_allowed: bool,
     pub(crate) result_capture: Option<Arc<PendingResultBody>>,
@@ -164,7 +175,12 @@ impl ToolOutput for McpToolOutput {
 
     fn log_output(&self) -> String {
         // Logging has its own budget; do not first apply the model-context budget.
-        let output = self.result.log_output();
+        let output = self
+            .result
+            .as_function_call_output_payload(self.output_mode)
+            .body
+            .to_text()
+            .unwrap_or_default();
         let wall_time_seconds = self.wall_time.as_secs_f64();
         let header = format!("Wall time: {wall_time_seconds:.4} seconds\nOutput:");
         if output.is_empty() {
@@ -207,6 +223,7 @@ impl ToolOutput for McpToolOutput {
             .filter(|_| self.result.success())
             .and_then(|capture| capture.accept());
         self.result
+            .without_auth_challenge()
             .meta
             .as_ref()
             .map(ToolResultMetadata::new)
@@ -217,7 +234,9 @@ impl ToolOutput for McpToolOutput {
 
 impl McpToolOutput {
     fn response_payload(&self) -> FunctionCallOutputPayload {
-        let mut payload = self.result.as_function_call_output_payload();
+        let mut payload = self
+            .result
+            .as_function_call_output_payload(self.output_mode);
         if let Some(items) = payload.content_items_mut() {
             sanitize_original_image_detail(self.original_image_detail_supported, items);
         }
@@ -292,6 +311,7 @@ impl ToolOutput for ToolSearchOutput {
 pub struct FunctionToolOutput {
     pub body: Vec<FunctionCallOutputContentItem>,
     pub success: Option<bool>,
+    history_limit: Option<std::num::NonZeroUsize>,
 }
 
 impl FunctionToolOutput {
@@ -299,6 +319,7 @@ impl FunctionToolOutput {
         Self {
             body: vec![FunctionCallOutputContentItem::InputText { text }],
             success,
+            history_limit: None,
         }
     }
 
@@ -309,11 +330,32 @@ impl FunctionToolOutput {
         Self {
             body: content,
             success,
+            history_limit: None,
         }
+    }
+
+    // Apply history's limit to the result before appending the separately bounded
+    // reminder. Leave room for generated omission notices and final timing text.
+    pub(crate) fn append_wait_reminder(&mut self, text: String, policy: TruncationPolicy) {
+        let limit = with_serialization_allowance(policy).token_budget();
+        self.body = mixed_output_at_token_boundaries(
+            std::mem::take(&mut self.body),
+            limit,
+            codex_utils_audio::estimate_tool_audio_tokens_without_cache,
+            &mut [],
+        );
+        self.history_limit =
+            std::num::NonZeroUsize::new(limit.saturating_add(approx_token_count(&text) + 64));
+        self.body
+            .push(FunctionCallOutputContentItem::InputText { text });
     }
 }
 
 impl ToolOutput for FunctionToolOutput {
+    fn fallback_token_limit_override(&self) -> Option<usize> {
+        self.history_limit.map(std::num::NonZeroUsize::get)
+    }
+
     fn log_output(&self) -> String {
         function_call_output_content_items_to_text(&self.body).unwrap_or_default()
     }
@@ -436,6 +478,10 @@ pub struct ExecCommandToolOutput {
 }
 
 impl ToolOutput for ExecCommandToolOutput {
+    fn observed_failure(&self) -> bool {
+        self.exit_code.is_some_and(|code| code != 0)
+    }
+
     fn log_output(&self) -> String {
         // The telemetry budget must not inherit the model's output-token limit.
         let output = self
@@ -497,6 +543,13 @@ impl ToolOutput for ExecCommandToolOutput {
 }
 
 impl ExecCommandToolOutput {
+    pub(crate) fn is_quiet_wait(&self) -> bool {
+        self.process_id.is_some()
+            && self.exit_code.is_none()
+            && self.raw_output.text.is_empty()
+            && self.raw_output.omitted_bytes == 0
+    }
+
     fn model_output_policy(&self) -> TruncationPolicy {
         let requested_policy = TruncationPolicy::Tokens(resolve_max_tokens(self.max_output_tokens));
         if requested_policy.byte_budget() < self.truncation_policy.byte_budget() {

@@ -14,6 +14,7 @@ use codex_config::types::Tui;
 pub(crate) enum ConfigToggle {
     Animations,
     AutomaticRecaps,
+    AutoCloseCommandCenter,
     ComposerStars,
     CopyOnSelectClearSelection,
     Notifications,
@@ -108,6 +109,7 @@ impl ConfigToggle {
             }
             Self::Animations => ("animations", enabled),
             Self::AutomaticRecaps => ("auto_recap", enabled),
+            Self::AutoCloseCommandCenter => ("close_command_center_on_chat_switch", enabled),
             Self::CopyOnSelectClearSelection => ("copy_on_select_clear_selection", enabled),
             Self::PasteDetection => ("disable_paste_burst", !enabled),
             Self::StartInVimMode => ("vim_mode_default", enabled),
@@ -124,6 +126,7 @@ impl ConfigToggle {
         match self {
             Self::Animations => tui.animations,
             Self::AutomaticRecaps => tui.auto_recap,
+            Self::AutoCloseCommandCenter => tui.close_command_center_on_chat_switch,
             Self::ComposerStars => tui.effects.starfield,
             Self::CopyOnSelectClearSelection => tui.copy_on_select_clear_selection,
             Self::Notifications => !matches!(
@@ -142,6 +145,10 @@ impl ConfigToggle {
         match self {
             Self::Animations => target.animations = source.animations,
             Self::AutomaticRecaps => target.auto_recap = source.auto_recap,
+            Self::AutoCloseCommandCenter => {
+                target.close_command_center_on_chat_switch =
+                    source.close_command_center_on_chat_switch;
+            }
             Self::ComposerStars => target.effects.starfield = source.effects.starfield,
             Self::CopyOnSelectClearSelection => {
                 target.copy_on_select_clear_selection = source.copy_on_select_clear_selection;

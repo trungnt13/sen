@@ -273,5 +273,27 @@ impl App {
         for agent_id in running_agents {
             state.record_active_agent(agent_id);
         }
+        self.sync_active_agents();
+    }
+
+    pub(super) fn sync_active_agents(&mut self) {
+        let items = &self.chat_widget.local_settings.tui.status_line;
+        if !items.iter().flatten().any(|id| id == "active-agents") {
+            return;
+        }
+        let running = &self.threads.turn_agent_counts.running;
+        let (mut active, mut total, mut sides) = (0, 0, 0);
+        for (id, entry) in &self.threads.agent_navigation.threads {
+            let busy = running.get(id).map_or(entry.is_running, |(busy, _)| *busy);
+            if let Some(side) = self.threads.side_threads.get(id) {
+                sides += usize::from(busy && Some(side.parent_thread_id) == self.primary_thread_id);
+            } else if Some(*id) != self.primary_thread_id
+                && (entry.agent_path.is_some() || self.is_sidebar_agent(*id))
+            {
+                total += 1;
+                active += usize::from(busy);
+            }
+        }
+        self.chat_widget.set_active_agents((active, total, sides));
     }
 }

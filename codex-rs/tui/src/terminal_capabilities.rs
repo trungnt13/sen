@@ -2,6 +2,8 @@
 //! Keep identity heuristics and probe interpretation private. Callers request capabilities
 //! independently so rendering never starts an input probe or freezes live session settings.
 
+#[cfg(windows)]
+mod ambiguous_width;
 pub(crate) mod image_protocol;
 pub(crate) mod images;
 pub(crate) mod keyboard_modes;
@@ -24,6 +26,7 @@ use codex_terminal_detection::terminal_info;
 use std::io::IsTerminal;
 
 pub use codex_terminal_detection::StdoutColorLevel;
+pub(crate) use codex_terminal_detection::is_ssh_session;
 pub use codex_terminal_detection::stdout_color_level;
 pub(crate) use codex_terminal_detection::terminal_color_level;
 pub(crate) use codex_terminal_detection::user_agent;
@@ -44,8 +47,48 @@ pub(crate) fn is_wsl_session() -> bool {
     false
 }
 
-pub(crate) fn is_ssh_session() -> bool {
-    std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some()
+/// A forwarded terminal can be controlling a different desktop from the one running Codex.
+pub(crate) fn can_use_local_desktop() -> bool {
+    #[cfg(target_os = "linux")]
+    if is_wsl_session()
+        || ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none_or(|v| v.is_empty()))
+    {
+        return false;
+    }
+    cfg!(any(target_os = "macos", target_os = "linux"))
+        && std::io::stdin().is_terminal()
+        && direct_stdout()
+        && local_desktop_session()
+}
+
+fn local_desktop_session() -> bool {
+    let terminal = terminal_info();
+    // Use this pane's launch environment. A local Rex server may also have
+    // unrelated remote connections, and clients can attach after startup.
+    let remote_rex = std::env::var("REX_SERVER").is_ok_and(|server| {
+        server.contains(':') && !server.starts_with("unix://") && !server.starts_with('/')
+    });
+    !matches!(terminal.name, TerminalName::Unknown | TerminalName::Dumb)
+        && !remote_rex
+        && !terminal.is_vscode_dev_container()
+        && !attachable_session()
+        && !is_tmux_session()
+        && !zellij_session()
+        && ["SSH_CLIENT", "MOSH_IP"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none())
+        && is_direct_local_terminal(
+            &terminal,
+            std::env::var("TERM").ok().as_deref(),
+            is_ssh_session(),
+        )
+}
+
+fn attachable_session() -> bool {
+    std::env::var("HERDR_ENV").is_ok_and(|value| value == "1")
+        || std::env::var_os("HC_TERMINAL_ID").is_some_and(|value| !value.is_empty())
 }
 
 fn is_tmux_session() -> bool {
@@ -101,6 +144,10 @@ fn is_direct_terminal(terminal: &TerminalInfo, term: Option<&str>) -> bool {
         })
 }
 
+fn is_direct_local_terminal(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> bool {
+    !ssh && is_direct_terminal(terminal, term)
+}
+
 fn direct_terminal_name() -> Option<TerminalName> {
     let terminal = terminal_info();
     (direct_stdout() && is_direct_terminal(&terminal, std::env::var("TERM").ok().as_deref()))
@@ -108,22 +155,64 @@ fn direct_terminal_name() -> Option<TerminalName> {
 }
 
 #[cfg(unix)]
-pub(crate) fn supports_live_palette() -> bool {
-    direct_stdout()
-        && live_palette_supported(
-            &terminal_info(),
-            std::env::var("TERM").ok().as_deref(),
-            is_ssh_session(),
-        )
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LivePalette {
+    Notifications,
+    FocusOnly,
 }
 
 #[cfg(unix)]
-fn live_palette_supported(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> bool {
-    !ssh && is_direct_terminal(terminal, term)
-        && matches!(
-            terminal.name,
-            TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex
-        )
+pub(crate) fn live_palette() -> Option<LivePalette> {
+    if !direct_stdout() {
+        return None;
+    }
+    live_palette_for(
+        &terminal_info(),
+        std::env::var("TERM").ok().as_deref(),
+        is_ssh_session(),
+    )
+}
+
+#[cfg(unix)]
+fn live_palette_for(terminal: &TerminalInfo, term: Option<&str>, ssh: bool) -> Option<LivePalette> {
+    if !is_direct_local_terminal(terminal, term, ssh) {
+        return None;
+    }
+    match terminal.name {
+        TerminalName::Kitty | TerminalName::Ghostty | TerminalName::Rex | TerminalName::Iterm2 => {
+            Some(LivePalette::Notifications)
+        }
+        _ if is_herdr_pane(terminal) => Some(LivePalette::Notifications),
+        // Orca reports focus and OSC 10/11 colors, but mode 2031 is unrecognized.
+        TerminalName::Orca => Some(LivePalette::FocusOnly),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn is_herdr_pane(terminal: &TerminalInfo) -> bool {
+    terminal.term_program.as_deref() == Some("herdr")
+}
+
+/// Measure the console only for a local terminal that shares its width policy with ConPTY.
+pub(crate) fn ambiguous_width() -> crate::width::AmbiguousWidth {
+    #[cfg(windows)]
+    if !is_ssh_session() {
+        return measured_ambiguous_width(direct_terminal_name(), ambiguous_width::cursor_advance);
+    }
+    crate::width::AmbiguousWidth::Narrow
+}
+
+#[cfg(any(windows, test))]
+fn measured_ambiguous_width(
+    terminal: Option<TerminalName>,
+    measure: impl FnOnce() -> Option<i16>,
+) -> crate::width::AmbiguousWidth {
+    if terminal == Some(TerminalName::WindowsTerminal) && measure() == Some(3) {
+        crate::width::AmbiguousWidth::Wide
+    } else {
+        crate::width::AmbiguousWidth::Narrow
+    }
 }
 
 /// A terminal's explicit bidi mode overrides assumptions about its renderer.
@@ -149,7 +238,7 @@ pub(crate) fn should_probe_inline_screen() -> bool {
 #[cfg(unix)]
 pub(crate) fn should_probe_kitty_graphics() -> bool {
     let info = terminal_info();
-    info.multiplexer.is_none() && info.term_program.as_deref() == Some("herdr")
+    info.multiplexer.is_none() && is_herdr_pane(&info)
 }
 
 pub(crate) fn needs_session_polling(info: &TerminalInfo) -> bool {
@@ -223,10 +312,7 @@ impl ClipboardCapabilities {
                 }
             } else if tmux {
                 ClipboardCopyMode::ClientBuffer
-            } else if ssh
-                || std::env::var("HERDR_ENV").is_ok_and(|value| value == "1")
-                || std::env::var_os("HC_TERMINAL_ID").is_some_and(|value| !value.is_empty())
-            {
+            } else if ssh || attachable_session() {
                 // An hc viewer can attach after local startup, so forward copies from the start.
                 ClipboardCopyMode::Osc52
             } else {

@@ -87,11 +87,12 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
         Box::pin(async move {
             let ToolInvocation {
                 session,
-                turn,
+                step_context,
                 call_id,
                 payload,
                 ..
             } = invocation;
+            let turn = step_context.turn.clone();
             let ToolPayload::Function { arguments } = payload else {
                 return Err(FunctionCallError::RespondToModel(format!(
                     "{TOOL_NAME} handler received unsupported payload"
@@ -158,6 +159,7 @@ impl ToolExecutor<ToolInvocation> for SleepHandler {
             let message = if interrupted {
                 "Sleep interrupted by new input."
             } else {
+                turn.record_system1_quiet_wait(&invocation.source);
                 "Sleep completed."
             };
             let wall_time_seconds = started.elapsed().as_secs_f64();

@@ -681,6 +681,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
     let command_item = CoreTurnItem::CommandExecution(CoreCommandExecutionItem {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: "exec-1".to_string(),
         plugin_id: Some("sample@openai-curated".to_string()),
         script_path: Some("scripts/run.py".to_string()),
@@ -750,6 +751,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
         [&ThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "exec-1".to_string(),
             plugin_id: Some("sample@openai-curated".to_string()),
             script_path: Some("scripts/run.py".to_string()),
@@ -776,6 +778,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
         [&ThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "exec-1".to_string(),
             plugin_id: Some("sample@openai-curated".to_string()),
             script_path: Some("scripts/run.py".to_string()),
@@ -789,7 +792,7 @@ fn preserves_command_plugin_id_and_redacts_secrets_across_legacy_upsert() {
                 command: "git -c 'http.extraHeader=Authorization: Bearer [REDACTED_SECRET]' push"
                     .to_string(),
             }],
-            aggregated_output: Some("hello world\n".to_string()),
+            aggregated_output: Some("hello world\n".to_string().into()),
             exit_code: Some(0),
             duration_ms: Some(12),
         }]
@@ -1371,6 +1374,7 @@ fn reconstructs_tool_items_from_persisted_completion_events() {
         ThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "exec-1".into(),
             plugin_id: None,
             script_path: None,
@@ -1382,7 +1386,7 @@ fn reconstructs_tool_items_from_persisted_completion_events() {
             command_actions: vec![CommandAction::Unknown {
                 command: "echo hello world".into(),
             }],
-            aggregated_output: Some("hello world\n".into()),
+            aggregated_output: Some("hello world\n".to_owned().into()),
             exit_code: Some(0),
             duration_ms: Some(12),
         }
@@ -1609,6 +1613,7 @@ fn reconstructs_declined_exec_and_patch_items() {
         ThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "exec-declined".into(),
             plugin_id: None,
             script_path: None,
@@ -1620,7 +1625,7 @@ fn reconstructs_declined_exec_and_patch_items() {
             command_actions: vec![CommandAction::Unknown {
                 command: "ls".into(),
             }],
-            aggregated_output: Some("exec command rejected by user".into()),
+            aggregated_output: Some("exec command rejected by user".to_owned().into()),
             exit_code: Some(-1),
             duration_ms: Some(0),
         }
@@ -1711,6 +1716,7 @@ fn reconstructs_declined_guardian_command_item() {
         ThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "guardian-exec".into(),
             plugin_id: Some("sample@openai-curated".into()),
             script_path: Some("scripts/run.py".into()),
@@ -1772,6 +1778,7 @@ fn reconstructs_in_progress_guardian_execve_item() {
         ThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "guardian-execve".into(),
             plugin_id: Some("sample@openai-curated".into()),
             script_path: Some("scripts/run.py".into()),
@@ -1904,6 +1911,7 @@ fn assigns_late_exec_completion_to_original_turn() {
         ThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id: None,
             id: "exec-late".into(),
             plugin_id: None,
             script_path: None,
@@ -1915,7 +1923,7 @@ fn assigns_late_exec_completion_to_original_turn() {
             command_actions: vec![CommandAction::Unknown {
                 command: "echo done".into(),
             }],
-            aggregated_output: Some("done\n".into()),
+            aggregated_output: Some("done\n".to_owned().into()),
             exit_code: Some(0),
             duration_ms: Some(5),
         }

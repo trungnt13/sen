@@ -986,6 +986,7 @@ async fn write_value_supports_nested_app_paths() -> Result<()> {
     let read = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -1043,6 +1044,7 @@ async fn write_value_supports_custom_mcp_server_default_tool_approval_mode() -> 
     let read = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -1081,6 +1083,7 @@ async fn read_includes_origins_and_layers() {
     let response = service
         .read(ConfigReadParams {
             include_layers: true,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -1211,6 +1214,7 @@ async fn write_value_reports_override() {
     let read_after = service
         .read(ConfigReadParams {
             include_layers: true,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -2110,6 +2114,7 @@ enabled = false
         let response = service
             .read(ConfigReadParams {
                 include_layers: false,
+                exclude_origins: None,
                 cwd: None,
             })
             .await
@@ -2165,6 +2170,7 @@ tracestate = { managed = { tenant = "enterprise" }, empty = {} }"#,
     let response = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -2239,6 +2245,7 @@ tool_result = { max_bytes = 4096 }"#,
     let response = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -2268,6 +2275,7 @@ environment = "user""#,
     let response = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -2292,6 +2300,7 @@ async fn read_materializes_default_allow_login_shell() {
     let response = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -2364,6 +2373,7 @@ async fn read_reports_managed_overrides_user_and_session_flags() {
     let response = service
         .read(ConfigReadParams {
             include_layers: true,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -2572,6 +2582,7 @@ span_attributes = { "service.name" = "managed-service" }"#,
     let read = service
         .read(ConfigReadParams {
             include_layers: true,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -2644,6 +2655,7 @@ async fn managed_feature_boolean_owns_toggle_origin_and_overrides(key_path: &str
     let read = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -3113,6 +3125,7 @@ custom = true
         service
             .read(ConfigReadParams {
                 include_layers: false,
+                exclude_origins: None,
                 cwd: None,
             })
             .await?;
@@ -3155,6 +3168,7 @@ async fn clear_shell_environment_filter_ignores_ascii_case() -> Result<()> {
     service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;
@@ -3228,6 +3242,7 @@ set = { KEEP = "1", OTHER = "2", GH_HOST = "github.stale.example" } # keep this 
     service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;
@@ -3283,6 +3298,7 @@ set = { KEEP = "1", OTHER = "2" } # keep this inline table
     service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await?;
@@ -3414,6 +3430,7 @@ exclude = ["AWS_*"]
         service
             .read(ConfigReadParams {
                 include_layers: false,
+                exclude_origins: None,
                 cwd: None,
             })
             .await?;
@@ -3544,6 +3561,7 @@ async fn cloud_desktop_storage_requirements_control_reads_and_writes() {
     let response = service
         .read(ConfigReadParams {
             include_layers: false,
+            exclude_origins: None,
             cwd: None,
         })
         .await
@@ -3733,11 +3751,17 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
                     "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
                     "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}}},
                 {"id": "openai", "name": "OpenAI", "canEdit": false, "baseUrl":null, "settings":{"type":"openai"}},
+                {"id": "openai-api", "name": "OpenAI API", "canEdit": false,
+                    "baseUrl": "https://api.openai.com/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"OPENAI_API_KEY"}}},
                 {
                     "id": "team", "name": name,
                     "canEdit": can_edit, "baseUrl": "https://system.example.test/v1",
                     "settings": {"type": "customGateway", "auth": {"mode": auth_mode, "envKey": "SYSTEM_KEY"}},
-                }
+                },
+                {"id": "together", "name": "Together AI", "canEdit": false,
+                    "baseUrl": "https://api.together.ai/v1",
+                    "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"TOGETHER_API_KEY"}}},
             ])
         );
     }

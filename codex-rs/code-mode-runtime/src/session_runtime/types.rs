@@ -3,8 +3,8 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::runtime::ToolInput;
 use codex_code_mode_protocol::CodeModeToolResult;
-use serde_json::Value as JsonValue;
 use tokio_util::sync::CancellationToken;
 
 use crate::output::OutputCollector;
@@ -115,7 +115,7 @@ pub(crate) struct NestedToolCall {
     pub(crate) runtime_tool_call_id: String,
     pub(crate) tool_name: ToolName,
     pub(crate) tool_kind: ToolKind,
-    pub(crate) input: Option<JsonValue>,
+    pub(crate) input: ToolInput,
 }
 
 /// Host callbacks used by cells owned by a [`super::SessionRuntime`].

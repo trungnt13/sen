@@ -27,6 +27,7 @@ pub(super) struct SideCompanion {
     pub(super) display: CapturedSideDisplay,
     pub(super) cells: Vec<Arc<dyn HistoryCell>>,
     pub(super) view: TranscriptView,
+    pub(super) has_preview_workspace: bool,
     pub(super) answer: Option<SideAnswer>,
     pub(super) parked_tail: usize,
 }
@@ -66,6 +67,8 @@ impl SideCompanion {
     pub(super) fn capture(view: &mut ThreadView) -> Self {
         let width = view.transcript_view.remaining_area().width.max(1);
         let commit_activity = view.chat_widget.has_completed_tool_activity();
+        // The passive footer is a snapshot. Only the focused pane can keep these counts current.
+        view.chat_widget.set_active_agents(Default::default());
         let (stream, mut display) = view.chat_widget.take_side_display(width);
         // This is the last callback for the retiring view. Commit its finished
         // tool group here so it precedes any trailing stream in the transcript.
@@ -99,6 +102,7 @@ impl SideCompanion {
             parked_tail: view.transcript_cells.len(),
             cells: std::mem::take(&mut view.transcript_cells),
             view: std::mem::take(&mut view.transcript_view),
+            has_preview_workspace: view.chat_widget.has_preview_workspace(),
             answer,
         }
     }
@@ -119,6 +123,7 @@ impl SideCompanion {
             },
             cells: Vec::new(),
             view: TranscriptView::default(),
+            has_preview_workspace: false,
             answer: None,
             parked_tail: 0,
         }

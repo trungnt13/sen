@@ -34,6 +34,19 @@ impl SavedProgramResolution {
     }
 }
 
+/// The sending turn's account-bound selection, used only if the child's catalog is missing.
+pub(crate) struct InheritedProgram(CyberAccessProgram);
+
+impl InheritedProgram {
+    pub(crate) fn from_turn(turn: &TurnContext) -> Option<Self> {
+        // Only reuse a selection made from the very intent passed to the child.
+        // An explicit override has independent, turn-scoped semantics.
+        turn.extension_data.get::<SavedIntent>()?;
+        turn.extension_data.get::<SavedProgramResolution>()?;
+        turn.cyber_access_program.map(Self)
+    }
+}
+
 /// A helper resolves automatic choices from saved intent on its own turn.
 pub(crate) fn explicit_program_for_spawn(turn: &TurnContext) -> Option<CyberAccessProgram> {
     if turn
@@ -68,6 +81,7 @@ impl HelperTurnAdmission {
     }
 
     pub(crate) async fn capture_intent(&self, session: &Session, turn: &mut TurnContext) {
+        let mut fallback = None;
         if !turn
             .config
             .features
@@ -88,6 +102,13 @@ impl HelperTurnAdmission {
                 else {
                     return;
                 };
+                if turn.model_info().available_access_programs.is_none() {
+                    fallback = session
+                        .services
+                        .thread_extension_data
+                        .get::<InheritedProgram>()
+                        .map(|program| program.0);
+                }
                 (inherited.choice.clone(), inherited.owner.clone())
             }
             Err(_) if turn.cyber_access_program.is_some() => return,
@@ -103,7 +124,7 @@ impl HelperTurnAdmission {
                 })
             };
             let bound_owner = resolution.map(|program| {
-                turn.cyber_access_program = program;
+                turn.cyber_access_program = program.or(fallback);
                 owner.clone()
             });
             turn.extension_data
@@ -123,13 +144,20 @@ pub(crate) fn select_program(
     choice: SavedDaybreakChoice,
     context: SavedProgramContext,
 ) -> Result<Option<CyberAccessProgram>, String> {
-    let Some(programs) = model.available_access_programs.as_ref() else {
-        return Ok(None);
+    let Some(programs) = model
+        .available_access_programs
+        .as_ref()
+        .filter(|programs| !programs.cyber.is_empty())
+    else {
+        return Ok((choice == SavedDaybreakChoice::Off).then_some(CyberAccessProgram::Standard));
     };
     let selected = programs.select_saved(choice);
+    if choice == SavedDaybreakChoice::On && matches!(context, SavedProgramContext::Helper) {
+        return Ok(selected.or_else(|| programs.standard()));
+    }
     if selected.is_none() {
         match choice {
-            SavedDaybreakChoice::On if !programs.cyber.is_empty() => {
+            SavedDaybreakChoice::On => {
                 let recovery = match context {
                     SavedProgramContext::Helper => {
                         "Turn Daybreak off or choose a compatible model."
@@ -149,7 +177,7 @@ pub(crate) fn select_program(
                     model.slug
                 ));
             }
-            SavedDaybreakChoice::On | SavedDaybreakChoice::Unset => {}
+            SavedDaybreakChoice::Unset => {}
         }
     }
     Ok(selected)
@@ -169,18 +197,19 @@ mod tests {
         model.available_access_programs = None;
         let select =
             |model: &ModelInfo, choice| select_program(model, choice, SavedProgramContext::Helper);
-        assert_eq!(select(&model, SavedDaybreakChoice::Off), Ok(None));
-        for cyber in [vec![], vec![CyberAccessProgram::DaybreakRed]] {
-            model.available_access_programs = Some(ModelAccessPrograms {
-                cyber,
-                daybreak_availability: Default::default(),
-            });
-            assert_eq!(select(&model, SavedDaybreakChoice::Unset), Ok(None));
-            assert!(
-                select(&model, SavedDaybreakChoice::Off)
-                    .unwrap_err()
-                    .contains("does not advertise Standard")
-            );
-        }
+        assert_eq!(
+            select(&model, SavedDaybreakChoice::Off),
+            Ok(Some(CyberAccessProgram::Standard))
+        );
+        model.available_access_programs = Some(ModelAccessPrograms {
+            cyber: vec![CyberAccessProgram::DaybreakRed],
+            daybreak_availability: Default::default(),
+        });
+        assert_eq!(select(&model, SavedDaybreakChoice::Unset), Ok(None));
+        assert!(
+            select(&model, SavedDaybreakChoice::Off)
+                .unwrap_err()
+                .contains("does not advertise Standard")
+        );
     }
 }

@@ -32,6 +32,7 @@ pub(super) enum DecisionTarget {
         generation: u64,
     },
     System1 {
+        started: Instant,
         session: Weak<Session>,
         turn: Weak<TurnContext>,
         expected: Arc<ResolvedStepSettings>,
@@ -165,7 +166,7 @@ pub(super) async fn run_decision(
         }
     };
     let error = error.filter(|_| !cancellation.is_cancelled() && !guard.freshness.is_cancelled());
-    if matches!(target, DecisionTarget::System1 { .. })
+    if let DecisionTarget::System1 { started, .. } = target
         && !matches!(
             api,
             DecisionApiOutcome::InvalidImage | DecisionApiOutcome::ImagePreparationFailed

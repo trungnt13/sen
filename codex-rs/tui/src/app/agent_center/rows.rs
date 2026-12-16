@@ -1,5 +1,5 @@
-//! Grouped live tasks with shared identity colors and stable title, status and age columns.
-//! Narrow lists put status and branch on a second row.
+//! Grouped live tasks with shared identity colors and stable title, model, status and age columns.
+//! Narrow lists put status, model and branch on a second row.
 //! The final cell stays blank inside the full-width selection highlight.
 
 use super::navigation::STATUS_COLUMNS_MIN_WIDTH;
@@ -9,15 +9,64 @@ use super::render::line;
 use super::render::row;
 use super::*;
 use crate::bottom_pane::selection_style;
+use crate::line_truncation::middle_label;
 use crate::resume_picker::format_relative_time;
 use crate::status::format_directory_display;
+use crate::status_line_labels::compact_model_name;
+use codex_model_provider_info::GEMINI_PROVIDER_ID;
+use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
+use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_protocol::openai_models::NativeRuntime;
 use std::ops::Range;
 
-fn columns(area: Rect, widths: Option<(u16, u16)>) -> (Rect, Rect, Rect) {
+// Only native model IDs select a runtime. HTTP models can be rebound to a different
+// provider, even if a provider name appears in the model path.
+fn provider_and_model(thread: &Thread) -> Option<(&str, &str)> {
+    let model = thread.model.as_deref()?.trim();
+    if let Some((runtime, model)) = NativeRuntime::for_model(model) {
+        let provider = match runtime {
+            NativeRuntime::Agy => "agy",
+            NativeRuntime::ClaudeCode => "cla",
+            NativeRuntime::CursorAgent => "cur",
+        };
+        return Some((provider, model));
+    }
+    let provider = match thread.model_provider.as_str() {
+        OPENAI_PROVIDER_ID => "oai",
+        "openai-api" => "api",
+        "fireworks" => "fw",
+        "together" => "tog",
+        GEMINI_PROVIDER_ID => "gem",
+        OLLAMA_OSS_PROVIDER_ID => "oll",
+        LMSTUDIO_OSS_PROVIDER_ID => "lms",
+        "" => "?",
+        id => id,
+    };
+    Some((provider, model.rsplit('/').next()?))
+}
+
+const MAX_PROVIDER_WIDTH: usize = 9;
+
+fn model_label(thread: &Thread) -> Option<String> {
+    let (provider, model) = provider_and_model(thread)?;
+    let provider = middle_label(provider, MAX_PROVIDER_WIDTH);
+    let model = match model {
+        "gemini-4-hydrogen" => "hyd4".to_owned(),
+        "deepseek-v4p1-flash-1017" | "DeepSeek-V4.1-Flash-1017" => "ds41f".to_owned(),
+        "GLM-5.3-Flash" => "glm53f".to_owned(),
+        "gpt-daybreak-blue-latest" => "blue".to_owned(),
+        "gpt-daybreak-red-latest" => "red".to_owned(),
+        _ => compact_model_name(model.strip_prefix("claude-").unwrap_or(model)),
+    };
+    (!model.is_empty()).then(|| format!("{provider}/{model}"))
+}
+
+fn columns(area: Rect, widths: Option<(u16, u16, u16)>) -> (Rect, Rect, Rect, Rect) {
     let gutter = area.width.min(/*other*/ 4);
-    let (status_width, updated_width, gap) = match widths {
-        Some((status, updated)) => (status, updated, 2),
-        None => (0, 0, 0),
+    let (model_width, status_width, updated_width, gap) = match widths {
+        Some((model, status, updated)) => (model, status, updated, 2),
+        None => (0, 0, 0, 0),
     };
     let updated = Rect::new(
         area.right() - updated_width,
@@ -31,9 +80,15 @@ fn columns(area: Rect, widths: Option<(u16, u16)>) -> (Rect, Rect, Rect) {
         status_width,
         area.height,
     );
+    let model = Rect::new(
+        status.x - gap - model_width,
+        area.y,
+        model_width,
+        area.height,
+    );
     let title_x = area.x + gutter;
-    let title = Rect::new(title_x, area.y, status.x - gap - title_x, area.height);
-    (title, status, updated)
+    let title = Rect::new(title_x, area.y, model.x - gap - title_x, area.height);
+    (title, model, status, updated)
 }
 
 pub(super) struct TaskListLayout {
@@ -194,6 +249,7 @@ impl AgentsOverviewView {
         const STARTING_STATUS: &str = "Starting…";
         let wide = state.list_width >= STATUS_COLUMNS_MIN_WIDTH;
         let widths = wide.then(|| {
+            let mut provider_width = 3;
             let mut status_width = if starting_row.is_some() {
                 STARTING_STATUS.width()
             } else {
@@ -201,18 +257,29 @@ impl AgentsOverviewView {
             };
             let mut updated_width = sort.label().width();
             for task in indices.iter().filter_map(|&index| self.rows.get(index)) {
+                if let Some((provider, _)) = provider_and_model(&task.thread) {
+                    provider_width = provider_width.max(provider.width());
+                }
                 status_width = status_width.max(status_for(task).0.width());
                 updated_width = updated_width.max(task_age(task).width());
             }
-            (status_width.min(11) as u16, updated_width.min(9) as u16)
+            // Reserve the separator and six cells for the compact model.
+            let model_width = provider_width.min(MAX_PROVIDER_WIDTH) + 7;
+            (
+                model_width as u16,
+                status_width.min(11) as u16,
+                updated_width.min(9) as u16,
+            )
         });
         let is_selected = |index| starting_row.is_none() && self.selected == index;
         if let Some(task) = starting_row {
             self.insert_starting_task(task, &state, &mut entries, &mut page);
         }
         if padding > 0 && self.dock_focused.is_none() {
-            let (title, status, updated) = columns(row(area, /*offset*/ 0, /*height*/ 1), widths);
+            let (title, model, status, updated) =
+                columns(row(area, /*offset*/ 0, /*height*/ 1), widths);
             line(heading.dim(), title, buf);
+            line("Model".dim(), model, buf);
             line("Status".dim(), status, buf);
             Line::from(sort.label().dim())
                 .right_aligned()
@@ -244,7 +311,7 @@ impl AgentsOverviewView {
                         continue;
                     };
                     buf.set_style(background, selected_style);
-                    let (mut title, status, _) = columns(rect, widths);
+                    let (title, _, status, _) = columns(rect, widths);
                     let status = if matches!(entry, TaskListRow::Starting) {
                         line(
                             vec![
@@ -254,9 +321,6 @@ impl AgentsOverviewView {
                             rect,
                             buf,
                         );
-                        if wide {
-                            title.width -= 2;
-                        }
                         line(task_title(&task.name).to_owned(), title, buf);
                         status
                     } else {
@@ -293,10 +357,14 @@ impl AgentsOverviewView {
                         .git_info
                         .as_ref()
                         .and_then(|git| git.branch.as_deref());
-                    let detail = match branch {
-                        Some(branch) => format!("    {status} · {branch}"),
-                        None => format!("    {status}"),
-                    };
+                    let mut detail = format!("    {status}");
+                    for label in [model_label(&task.thread).as_deref(), branch]
+                        .into_iter()
+                        .flatten()
+                    {
+                        detail.push_str(" · ");
+                        detail.push_str(label);
+                    }
                     line(Line::from(detail).style(style), rect, buf);
                     if let Some(opening) = opening
                         && rect.width > 4
@@ -439,14 +507,12 @@ impl AgentsOverviewView {
                 ),
                 buf,
             );
-            let (mut title, status_area, updated) = columns(rect, widths);
+            let (mut title, model, status_area, updated) = columns(rect, widths);
             if let Some(opening) = opening
                 && !status_area.is_empty()
             {
-                // Leave the status text aligned and preserve the gap after a long title.
                 status_visible = true;
-                self.render_task_spinner(opening.started_at, title.right(), rect.y, style, buf);
-                title.width -= 2;
+                self.render_task_spinner(opening.started_at, status_area.x - 2, rect.y, style, buf);
             }
             if task.has_voice && title.width >= 8 {
                 let badge = Rect::new(
@@ -484,8 +550,11 @@ impl AgentsOverviewView {
             line(task_title, title, buf);
             line(Line::from(status).style(style), status_area, buf);
             if !updated.is_empty() {
+                let metadata_style = if selected { style } else { style.dim() };
+                let label = model_label(&task.thread).unwrap_or_else(|| "—".to_owned());
+                line(Line::from(label).style(metadata_style), model, buf);
                 Line::from(task_age(task))
-                    .style(if selected { style } else { style.dim() })
+                    .style(metadata_style)
                     .right_aligned()
                     .render(updated, buf);
             }

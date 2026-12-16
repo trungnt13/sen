@@ -6,6 +6,12 @@
       "description": "A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).\n\nIMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.",
       "type": "string"
     },
+    "AdaptiveCadence": {
+      "enum": [
+        "adaptive"
+      ],
+      "type": "string"
+    },
     "AgentRoleForkTurns": {
       "enum": [
         "none"
@@ -86,7 +92,7 @@
           "type": "integer"
         },
         "max_depth": {
-          "description": "Maximum nesting depth for V1 agent threads. Ignored by V2.",
+          "description": "Maximum agent nesting depth. The root is depth 0. Defaults to 1 (direct children only).",
           "format": "int32",
           "type": "integer"
         }
@@ -1363,6 +1369,9 @@
               "type": "boolean"
             },
             "mcp_connection_sharing": {
+              "type": "boolean"
+            },
+            "mcp_direct_call_mixed_output": {
               "type": "boolean"
             },
             "mcp_lazy_stdio_startup": {
@@ -5717,11 +5726,13 @@
       "additionalProperties": false,
       "properties": {
         "decision_every_n_steps": {
-          "default": 1,
-          "description": "Wait N model steps after each accepted decision in selected turns. The first eligible step is due; failures do not restart the spacing. Each new turn starts without a previous accepted decision.",
-          "format": "uint64",
-          "minimum": 1.0,
-          "type": "integer"
+          "allOf": [
+            {
+              "$ref": "#/definitions/System1StepCadence"
+            }
+          ],
+          "default": "adaptive",
+          "description": "Wait N model steps after each accepted decision in selected turns. The first eligible step is due; failures do not restart the spacing. Each new turn starts without a previous accepted decision."
         },
         "decision_every_n_turns": {
           "default": 1,
@@ -5742,7 +5753,7 @@
           "type": "boolean"
         },
         "high_effort_description": {
-          "default": "Substantive work within the model’s normal range, including implementation or interpretation that requires care.",
+          "default": "Substantive work within the model's normal capabilities. Investigate problems, interpret evidence, develop solutions, and exercise professional judgment using established knowledge and methods.",
           "type": "string"
         },
         "low_effort_description": {
@@ -5765,11 +5776,11 @@
           "default": "max"
         },
         "max_effort_description": {
-          "default": "Exceptionally difficult problems requiring the maximum supported reasoning budget.",
+          "default": "Exceptional intellectual demand requiring rare expertise, original insight, reasoning beyond established approaches, or resolving deeply ambiguous and consequential trade-offs. Use when pursuing unprecedented outcomes, challenging fundamental assumptions, or making decisions whose errors could invalidate substantial subsequent work, and deeper reasoning could materially improve the outcome. Do not select solely because the task is large, technical, or important.",
           "type": "string"
         },
         "medium_effort_description": {
-          "default": "Settled work that still needs care: make a scoped edit or verify a result.",
+          "default": "Settled work that still requires care. The intended outcome, approach, and verification criteria are clear.",
           "type": "string"
         },
         "min_effort": {
@@ -5779,6 +5790,14 @@
             }
           ],
           "default": "low"
+        },
+        "models": {
+          "additionalProperties": {
+            "$ref": "#/definitions/System1ModelPolicy"
+          },
+          "default": {},
+          "description": "Overrides for canonical executing model IDs or families with one wildcard.",
+          "type": "object"
         },
         "profile": {
           "default": null,
@@ -5806,7 +5825,22 @@
           "type": "array"
         },
         "xhigh_effort_description": {
-          "default": "Distinguishing plausible causes, reconciling interacting constraints, or catching subtle, consequential errors.",
+          "default": "Difficult judgment requiring deeper reasoning to distinguish plausible explanations, reconcile interacting constraints, uncover subtle errors, or resolve consequential uncertainty that ordinary analysis may miss.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "System1ModelPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "max_effort": {
+          "$ref": "#/definitions/ReasoningEffort"
+        },
+        "min_effort": {
+          "$ref": "#/definitions/ReasoningEffort"
+        },
+        "rubric_instructions": {
           "type": "string"
         }
       },
@@ -5841,6 +5875,18 @@
         "protocol"
       ],
       "type": "object"
+    },
+    "System1StepCadence": {
+      "anyOf": [
+        {
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/definitions/AdaptiveCadence"
+        }
+      ]
     },
     "System1Trigger": {
       "enum": [
@@ -6108,6 +6154,11 @@
           "description": "Attach a fresh transcript selection when clicking the fullscreen composer. Defaults to `false`; native scrollback does not support this gesture.",
           "type": "boolean"
         },
+        "close_command_center_on_chat_switch": {
+          "default": false,
+          "description": "Close the Command Center sidebar after you switch chats in `/agents`. Defaults to `false`.",
+          "type": "boolean"
+        },
         "collapse_tool_calls": {
           "default": false,
           "description": "Group consecutive tool calls into compact fullscreen transcript summaries. Defaults to `false` to preserve existing tool previews.",
@@ -6271,6 +6322,7 @@
               "focus_pane_right": null,
               "focus_sidebar_content": null,
               "focus_sidebar_tabs": null,
+              "hide_all_sidebars": null,
               "hide_pane": null,
               "leader": null,
               "maximize_pane_width": null,
@@ -7254,6 +7306,14 @@
           ],
           "description": "Open the sidebar tab chooser."
         },
+        "hide_all_sidebars": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Hide Command Center and the sidebar with a key chord (default `leader o`)."
+        },
         "hide_pane": {
           "allOf": [
             {
@@ -7553,6 +7613,7 @@
             "focus_pane_right": null,
             "focus_sidebar_content": null,
             "focus_sidebar_tabs": null,
+            "hide_all_sidebars": null,
             "hide_pane": null,
             "leader": null,
             "maximize_pane_width": null,
@@ -9339,6 +9400,9 @@
         "mcp_connection_sharing": {
           "type": "boolean"
         },
+        "mcp_direct_call_mixed_output": {
+          "type": "boolean"
+        },
         "mcp_lazy_stdio_startup": {
           "type": "boolean"
         },
@@ -10215,6 +10279,13 @@
       ],
       "description": "Directory where Codex stores the SQLite state DB. Defaults to `$CODEX_SQLITE_HOME` when set. Otherwise uses `$CODEX_HOME`."
     },
+    "subagent_async_compact_threshold_percent": {
+      "description": "Override the background compaction threshold for spawned subagents. Omission inherits the model setting. Does not enable async compaction.",
+      "format": "uint8",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "type": "integer"
+    },
     "subagent_default_reasoning": {
       "additionalProperties": {
         "$ref": "#/definitions/ReasoningEffort"
@@ -10239,6 +10310,13 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "subagent_post_turn_compact_threshold_percent": {
+      "description": "Override the post-turn threshold for spawned subagents. Zero disables post-turn compaction; omission inherits the model setting.",
+      "format": "uint8",
+      "maximum": 100.0,
+      "minimum": 0.0,
+      "type": "integer"
     },
     "subagent_service_tiers": {
       "additionalProperties": {

@@ -8,7 +8,7 @@ use super::value::value_to_error_text;
 
 pub(super) struct ScheduledTimeout {
     callback: v8::Global<v8::Function>,
-    // Clearing the timeout or dropping the isolate also cancels its sleep.
+    // Clearing the timeout or dropping its cell also cancels its sleep.
     _task: AbortOnDropHandle<()>,
 }
 

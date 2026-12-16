@@ -109,7 +109,9 @@ impl AppsRequestProcessor {
                     let runtime = McpRuntime::new(McpRuntimeInput {
                         network_policy_metadata: None,
                         runtime_auth: mcp_manager.runtime_auth_for_config(&config),
-                        startup_policy: McpStartupPolicy::Eager,
+                        // A background reconnect could publish a new snapshot after this
+                        // request has already observed a failed refresh.
+                        startup_policy: McpStartupPolicy::EagerWithoutAppsReconnect,
                         config: Arc::clone(&mcp_config),
                         plugins_available: false,
                         ready_selected_capability_roots: Vec::new(),
@@ -221,6 +223,78 @@ impl AppsRequestProcessor {
             );
         }
         result
+    }
+}
+
+impl AppsRequestProcessor {
+    pub(crate) fn preload_apps(&self, config: Arc<Config>, extensions: ClientMcpExtensions) {
+        if config.model_provider_id != codex_model_provider_info::OPENAI_PROVIDER_ID
+            || !codex_model_provider::provider_uses_first_party_auth_path(&config.model_provider)
+            || config
+                .model_provider
+                .base_url
+                .as_deref()
+                .is_some_and(|url| {
+                    url.trim_end_matches('/') != codex_model_provider::CHATGPT_CODEX_BASE_URL
+                })
+            || config
+                .model
+                .as_deref()
+                .is_some_and(codex_protocol::openai_models::is_native_runtime_model)
+            || config.chatgpt_base_url.trim_end_matches('/')
+                != codex_model_provider::DEFAULT_CHATGPT_BASE_URL.trim_end_matches('/')
+            || config.use_search_mcp == Some(true)
+            || config.features.enabled(Feature::RuntimeAgentInstances)
+        {
+            return;
+        }
+        let manager = Arc::clone(&self.thread_manager);
+        let shutdown = self.shutdown_token.clone();
+        tokio::spawn(async move {
+            let mcp = manager.mcp_manager();
+            let auth_manager = mcp.auth_manager();
+            let mut auth_changes = auth_manager.auth_change_state_receiver();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let preload = async {
+                let Some(auth) = auth_manager.auth_cached() else {
+                    return;
+                };
+                if auth_manager.needs_proactive_refresh()
+                    || !matches!(auth_manager.is_chatgpt_refresh_unsettled(&auth), Ok(false))
+                    || auth_manager.refresh_failure_for_auth(&auth).is_some()
+                    || !auth.is_chatgpt_auth()
+                    || auth.get_account_id().is_none()
+                    || !config
+                        .features
+                        .apps_enabled_for_auth(auth.uses_codex_backend())
+                {
+                    return;
+                }
+
+                if !mcp.codex_apps_tools_cache().shares_account_snapshot()
+                    || !matches!(
+                        tokio::fs::try_exists(codex_connectors::connector_runtime_cache_path(
+                            &config.codex_home,
+                            Some(&auth)
+                        ))
+                        .await,
+                        Ok(false)
+                    )
+                {
+                    return;
+                }
+                let context =
+                    McpRuntimeContext::new(manager.environment_manager(), config.cwd.to_path_buf());
+                mcp.prepare_apps(&config, &auth, context, extensions, deadline)
+                    .await;
+            };
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => {},
+                _ = auth_changes.changed() => {},
+                _ = tokio::time::timeout_at(deadline, preload) => {},
+            }
+        });
     }
 }
 

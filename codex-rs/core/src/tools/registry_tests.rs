@@ -477,6 +477,7 @@ fn mcp_audio_producer_limit_is_transient_until_history_admission(file_backed_too
                 is_error: None,
                 meta: None,
             },
+            output_mode: Default::default(),
             result_metadata_capture_allowed: false,
             result_capture: Default::default(),
             wall_time: Duration::ZERO,
@@ -664,7 +665,6 @@ fn test_invocation(
     ToolInvocation {
         session,
         step_context,
-        turn,
         cancellation_token: tokio_util::sync::CancellationToken::new(),
         tracker: Arc::new(tokio::sync::Mutex::new(
             crate::turn_diff_tracker::TurnDiffTracker::new(),

@@ -24,7 +24,7 @@ const SETUP_ARG: &str = "--setup-transparent-tcp";
 /// Replace the forked supervisor image before creating user-namespace ID maps.
 /// Exec drops the inherited attribution token from memory and restores normal
 /// dumpability so an unprivileged caller can write its own UID/GID mappings.
-pub(super) fn exec_setup(bwrap: &Path, args: &[String]) -> ! {
+pub(super) fn exec_setup(bwrap: &Path, args: &[OsString]) -> ! {
     let err = Command::new("/proc/self/exe")
         .arg0(CODEX_LINUX_SANDBOX_ARG0)
         .arg(SETUP_ARG)
@@ -97,7 +97,7 @@ pub(super) fn mount_resolver(
             "--perms".into(),
             "0444".into(),
             "--ro-bind-data".into(),
-            resolv.as_raw_fd().to_string(),
+            resolv.as_raw_fd().to_string().into(),
             target
                 .to_str()
                 .ok_or_else(|| io::Error::other("non-UTF-8 resolver path"))?

@@ -2,6 +2,7 @@
 """Prepare the pinned PGO profile for a Cargo build."""
 
 import argparse
+import filecmp
 import gzip
 import hashlib
 import json
@@ -25,6 +26,7 @@ def main():
         "--env-file", type=Path, help="Append Cargo settings as NAME=VALUE lines"
     )
     parser.add_argument("--lto", choices=("thin", "fat"), default="thin")
+    parser.add_argument("--cargo-jobs", type=int, choices=(1, 4), default=1)
     args = parser.parse_args()
     codegen_units = 1 if args.lto == "fat" else 4
     manifest_path = Path(__file__).resolve().with_name("agent-linux-musl.json")
@@ -58,7 +60,14 @@ def main():
             != manifest["profile_sha256"]
         ):
             raise RuntimeError("PGO profile checksum/size mismatch")
-        shutil.move(staged, profile)
+        # rustc tracks this file in every PGO crate's dep-info. Replacing
+        # identical bytes would invalidate the entire target dependency cache.
+        if (
+            not profile.is_file()
+            or profile.is_symlink()
+            or not filecmp.cmp(staged, profile, shallow=False)
+        ):
+            shutil.move(staged, profile)
     version = subprocess.check_output(["rustc", "-Vv"], text=True)
     host = next(
         line.split(": ", 1)[1]
@@ -86,7 +95,7 @@ def main():
         "consumer_settings": {
             "lto": args.lto,
             "codegen_units": codegen_units,
-            "cargo_jobs": 1,
+            "cargo_jobs": args.cargo_jobs,
         },
         "indexed_format_validation": validation.stdout,
         "indexed_format_exit_code": validation.returncode,
@@ -121,7 +130,7 @@ def main():
             output.write(
                 f"CARGO_PROFILE_RELEASE_LTO={args.lto}\n"
                 f"CARGO_PROFILE_RELEASE_CODEGEN_UNITS={codegen_units}\n"
-                "CARGO_BUILD_JOBS=1\n"
+                f"CARGO_BUILD_JOBS={args.cargo_jobs}\n"
                 "ASM_BUILD_VARIANT=pgo\n"
             )
     return 0

@@ -12,7 +12,6 @@ use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolExecutor;
 use codex_tools::ToolExposure;
 use codex_tools::ToolName;
-use codex_tools::ToolSearchInfo;
 use codex_tools::ToolSpec;
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -155,10 +154,6 @@ impl ToolExecutor<ToolInvocation> for MultiAgentV2ToolOverrides {
 
     fn supports_parallel_tool_calls(&self) -> bool {
         self.handler.supports_parallel_tool_calls()
-    }
-
-    fn search_info(&self) -> Option<ToolSearchInfo> {
-        self.handler.search_info()
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {

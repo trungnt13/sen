@@ -28,6 +28,7 @@ pub(super) async fn run_startup_for_test(
     app_server_target: AppServerTarget,
 ) -> Result<AppExitInfo> {
     let local_settings = crate::test_support::client_settings(&config);
+    let mut daemon_update_task = None;
     crate::boxed_future!(App::run(
         tui,
         initial_backends,
@@ -55,13 +56,13 @@ pub(super) async fn run_startup_for_test(
         /*is_first_run*/ false,
         /*should_prompt_windows_sandbox_nux_at_startup*/ false,
         app_server_target,
-        /*state_db*/ None,
         Arc::new(EnvironmentManager::default_for_tests()),
         Duration::ZERO,
         bootstrap,
         /*startup_hooks_browser*/ None,
         /*daemon_startup_warning*/ None,
         /*managed_daemon*/ false,
+        &mut daemon_update_task,
         crate::startup_draft::tests::quiet_startup_test_pump(),
         /*managed_worktree*/ None,
         /*daemon_cli_executable*/ None,
@@ -680,7 +681,7 @@ requires_openai_auth = false
                 .filter(|params| !params["cwd"].is_null())
                 .collect::<Vec<_>>(),
             vec![
-                serde_json::json!({"cwd": server_config.cwd.display().to_string(), "includeLayers": true})
+                serde_json::json!({"cwd": server_config.cwd.display().to_string(), "includeLayers": true, "excludeOrigins": null})
             ],
         );
         if matches!(choice, "saved" | "embedded_saved") {

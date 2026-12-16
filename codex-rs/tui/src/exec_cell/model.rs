@@ -8,6 +8,7 @@
 //! compact display, while the expanded transcript retains its position between commands.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -24,9 +25,9 @@ pub(crate) struct CommandOutput {
     pub(crate) exit_code: i32,
     has_reported_exit_code: bool,
     /// The finalized, interleaved stderr and stdout that replaces any streamed preview.
-    aggregated_output: String,
-    /// The live preview while command-output deltas are still arriving.
-    live_output: Option<LiveCommandOutput>,
+    aggregated_output: Option<Arc<String>>,
+    /// Keep the streaming buffers out of every completed call in long transcripts.
+    live_output: Option<Box<LiveCommandOutput>>,
 }
 
 impl CommandOutput {
@@ -34,7 +35,7 @@ impl CommandOutput {
         status: CommandExecutionStatus,
         exit_code: Option<i32>,
         source: ExecCommandSource,
-        output: Option<String>,
+        output: Option<Arc<String>>,
     ) -> Self {
         let reported_exit_code = exit_code;
         let exit_code = if status == CommandExecutionStatus::Completed {
@@ -42,18 +43,16 @@ impl CommandOutput {
         } else {
             exit_code.filter(|code| *code != 0).unwrap_or(1)
         };
-        let output = if source == ExecCommandSource::UnifiedExecInteraction {
-            String::new()
-        } else {
-            output.unwrap_or_default()
-        };
         Self {
             has_reported_exit_code: reported_exit_code == Some(exit_code)
                 && matches!(
                     status,
                     CommandExecutionStatus::Completed | CommandExecutionStatus::Failed
                 ),
-            ..Self::new(exit_code, output)
+            exit_code,
+            aggregated_output: output
+                .filter(|_| source != ExecCommandSource::UnifiedExecInteraction),
+            live_output: None,
         }
     }
 
@@ -61,9 +60,13 @@ impl CommandOutput {
         Self {
             exit_code,
             has_reported_exit_code: true,
-            aggregated_output,
+            aggregated_output: Some(Arc::new(aggregated_output)),
             live_output: None,
         }
+    }
+
+    fn completed_text(&self) -> &str {
+        self.aggregated_output.as_deref().map_or("", String::as_str)
     }
 
     pub(crate) fn reported_nonzero_exit(&self) -> Option<i32> {
@@ -76,7 +79,7 @@ impl CommandOutput {
         match self.live_output.as_ref() {
             Some(output) => (output.total_lines(), output.retained_lines()),
             None => {
-                let total = self.aggregated_output.lines().count();
+                let total = self.completed_text().lines().count();
                 (total, total)
             }
         }
@@ -86,7 +89,7 @@ impl CommandOutput {
     pub(super) fn lines(&self) -> impl DoubleEndedIterator<Item = Cow<'_, str>> {
         match self.live_output.as_ref() {
             Some(output) => Either::Left(output.lines()),
-            None => Either::Right(self.aggregated_output.lines().map(command_output_line)),
+            None => Either::Right(self.completed_text().lines().map(command_output_line)),
         }
     }
 
@@ -94,7 +97,7 @@ impl CommandOutput {
     pub(super) fn transcript_lines(&self) -> impl Iterator<Item = Cow<'_, str>> {
         match self.live_output.as_ref() {
             Some(output) => Either::Left(output.transcript_lines()),
-            None => Either::Right(self.aggregated_output.lines().map(command_output_line)),
+            None => Either::Right(self.completed_text().lines().map(command_output_line)),
         }
     }
 }
@@ -260,10 +263,7 @@ impl ExecCell {
             return false;
         };
         let output = call.output.get_or_insert_with(CommandOutput::default);
-        output
-            .live_output
-            .get_or_insert_with(LiveCommandOutput::default)
-            .push_str(chunk);
+        output.live_output.get_or_insert_default().push_str(chunk);
         true
     }
 

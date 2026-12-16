@@ -896,6 +896,7 @@ fn session_configured_from_thread_response_preserves_parent_thread_id() {
 
 fn sample_thread_start_response() -> ThreadStartResponse {
     ThreadStartResponse {
+        isolated_dynamic_tools: false,
         system1_enabled: false,
         system1_revision: 0,
         system1_error: None,

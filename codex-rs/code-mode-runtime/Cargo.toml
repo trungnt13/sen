@@ -18,6 +18,7 @@ codex-code-mode-protocol = { workspace = true }
 codex-plugin-host = { workspace = true }
 codex-protocol = { workspace = true }
 codex-utils-audio = { workspace = true }
+codex-utils-json-equality = { workspace = true }
 codex-utils-output-truncation = { workspace = true }
 codex-utils-string = { workspace = true }
 deno_core_icudata = { workspace = true }
@@ -29,6 +30,8 @@ serde_with = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["codec", "compat", "rt"] }
 tracing = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-javascript = { workspace = true }
 v8 = { workspace = true, features = ["v8_enable_sandbox"] }
 
 [dev-dependencies]

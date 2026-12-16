@@ -9,6 +9,7 @@ pub(super) struct TurnGroups {
     first: Option<EntryKey>,
     last: Option<EntryKey>,
     members: Vec<Option<usize>>,
+    prompt_boundaries: Vec<usize>,
     pending: Option<(String, usize)>,
     groups: Vec<TurnGroup>,
     by_turn: HashMap<String, usize>,
@@ -37,6 +38,9 @@ impl TurnGroups {
         self.members.resize(cells.len(), /*value*/ None);
         for index in start..cells.len() {
             let cell = &cells[index];
+            if prompt_header::is_boundary(cell.as_ref(), /*detailed*/ false) {
+                self.prompt_boundaries.push(index);
+            }
             match cell.as_any().downcast_ref::<TurnActivityBoundary>() {
                 Some(TurnActivityBoundary::Begin(id)) => {
                     if self.pending.as_ref().is_none_or(|(pending, begin)| {
@@ -155,12 +159,28 @@ impl TurnGroups {
 }
 
 impl TranscriptView {
+    pub(super) fn groups_turns(&self) -> bool {
+        self.turn_details.is_none() && !self.detailed && self.mode == HistoryRenderMode::Rich
+    }
+
+    pub(super) fn prompt_boundary(
+        &self,
+        cells: &[Arc<dyn HistoryCell>],
+        first: usize,
+    ) -> Option<usize> {
+        let mut turns = self.turn_groups.borrow_mut();
+        turns.sync(cells);
+        let boundaries = &turns.prompt_boundaries;
+        let next = boundaries.partition_point(|&index| index <= first);
+        boundaries[..next].last().copied()
+    }
+
     pub(super) fn turn_group_ids(
         &self,
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Vec<String>> {
-        if self.turn_details.is_some() || self.detailed || self.mode != HistoryRenderMode::Rich {
+        if !self.groups_turns() {
             return None;
         }
         let mut turns = self.turn_groups.borrow_mut();
@@ -180,7 +200,7 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
     ) -> Option<Arc<TextLayout>> {
-        if self.turn_details.is_some() || self.detailed || self.mode != HistoryRenderMode::Rich {
+        if !self.groups_turns() {
             return None;
         }
         let mut turns = self.turn_groups.borrow_mut();
@@ -220,19 +240,16 @@ impl TranscriptView {
         }))
     }
 
-    pub(super) fn skip_collapsed_turn(
+    pub(super) fn skip_hidden_activity(
         &self,
         cells: &[Arc<dyn HistoryCell>],
         index: usize,
         direction: isize,
     ) -> usize {
-        if self.detailed
-            || self.mode != HistoryRenderMode::Rich
-            || self.snapshot().is_some()
-            || self.search.has_active_query()
-        {
+        if !self.groups_turns() || self.snapshot().is_some() || self.search.has_active_query() {
             return index;
         }
+        let index = self.collapsed_tools.skip_followers(cells, index, direction);
         let mut turns = self.turn_groups.borrow_mut();
         turns.sync(cells);
         let next = turns

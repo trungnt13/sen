@@ -18,18 +18,9 @@ fn request_with_maximum(
     maximum_message_bytes: usize,
 ) -> grpc::CompleteToolCallRequest {
     let reply = result.and_then(|result| {
-        let (value, format) = match result {
-            CodeModeToolResult::Json(value) => (value, grpc::ToolResultFormat::JsonOrUnspecified),
-            CodeModeToolResult::McpCallToolResult(value) => {
-                (value, grpc::ToolResultFormat::McpCallToolResult)
-            }
-        };
-        let output_json = serde_json::to_vec(&value)
-            .map_err(|error| format!("failed to encode code-mode tool result: {error}"))?;
-        Ok(grpc::ToolCallSucceeded {
-            output_json,
-            result_format: format as i32,
-        })
+        result
+            .into_wire()
+            .map_err(|error| format!("failed to encode code-mode tool result: {error}"))
     });
     let outcome = match reply {
         Ok(reply) => grpc::complete_tool_call_request::Outcome::Succeeded(reply),

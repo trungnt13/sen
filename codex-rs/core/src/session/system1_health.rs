@@ -203,9 +203,10 @@ impl Session {
             || super::allowed_efforts(
                 &configuration.original_config_do_not_use.system1,
                 &settings.model_info,
+                &turn.session_source,
             )
-            .len()
-                < 2
+            .nth(1)
+            .is_none()
             || settings
                 .effective_reasoning_effort()
                 .is_some_and(|effort| !super::ORDINARY_EFFORTS.contains(&effort))

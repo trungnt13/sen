@@ -1022,6 +1022,7 @@ pub(super) fn begin_exec_with_source(
     let item = AppServerThreadItemPayload::CommandExecution {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: call_id.to_string(),
         command: codex_shell_command::parse_command::shlex_join(&command),
         cwd: chat.config.cwd.clone().into(),
@@ -1049,6 +1050,7 @@ pub(super) fn begin_unified_exec_startup(
     let item = AppServerThreadItemPayload::CommandExecution {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: call_id.to_string(),
         command: codex_shell_command::parse_command::shlex_join(&command),
         cwd: chat.config.cwd.clone().into(),
@@ -1280,6 +1282,7 @@ pub(super) fn end_exec(
         process_id,
         plugin_id,
         script_path,
+        executor_environment_id,
         source,
         command_actions,
         ..
@@ -1292,6 +1295,7 @@ pub(super) fn end_exec(
         AppServerThreadItemPayload::CommandExecution {
             model_context: None,
             sandbox_type: None,
+            executor_environment_id,
             id,
             command,
             cwd,
@@ -1305,7 +1309,7 @@ pub(super) fn end_exec(
                 AppServerCommandExecutionStatus::Failed
             },
             command_actions,
-            aggregated_output: (!aggregated.is_empty()).then_some(aggregated),
+            aggregated_output: (!aggregated.is_empty()).then(|| aggregated.into()),
             exit_code: Some(exit_code),
             duration_ms: Some(5),
         },
@@ -1890,7 +1894,7 @@ pub(crate) fn normalize_completion_timestamps(
     }
     static COMPLETION_FOOTER: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(
         || {
-            regex_lite::Regex::new(r"(?m)^(?P<indent>[ \t]*)(?P<continuation>• )?(?P<duration>Worked for (?:<1s|(?:[0-9]+h )?(?:[0-9]+m )?[0-9]+s) • )?(?:[A-Z][a-z]{2} [0-9]{1,2}(?:, [0-9]{4})? at )?[0-9]{1,2}:[0-9]{2}(?: (?:AM|PM))?(?P<stats> •(?: [^\n]*?)?)?(?P<padding>[ \t]*)$")
+            regex_lite::Regex::new(r"(?m)^(?P<indent>[ \t]*)(?P<continuation>• )?(?P<duration>Worked (?:<1s|(?:[0-9]+h )?(?:[0-9]+m )?[0-9]+s) • )?(?:[A-Z][a-z]{2} [0-9]{1,2}(?:, [0-9]{4})? at )?[0-9]{2}:[0-9]{2}(?P<stats> •(?: [^\n]*?)?)?(?P<padding>[ \t]*)$")
                 .expect("valid completion footer pattern")
         },
     );
@@ -1899,7 +1903,7 @@ pub(crate) fn normalize_completion_timestamps(
             let indent = &captures["indent"];
             let padding = &captures["padding"];
             let duration = if captures.name("duration").is_some() {
-                "Worked for [duration] • "
+                "Worked [duration] • "
             } else {
                 ""
             };

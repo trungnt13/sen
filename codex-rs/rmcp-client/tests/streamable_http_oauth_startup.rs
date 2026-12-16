@@ -1149,6 +1149,7 @@ async fn oauth_startup_child() -> anyhow::Result<()> {
         StreamableHttpRedirectMode::Legacy,
         refresh_mode,
         /*request_hook*/ None,
+        std::sync::Weak::new(),
     )
     .await;
 

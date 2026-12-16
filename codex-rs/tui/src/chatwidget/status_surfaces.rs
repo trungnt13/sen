@@ -89,6 +89,13 @@ pub(super) struct CachedProjectRootName {
 }
 
 impl ChatWidget {
+    pub(crate) fn set_active_agents(&mut self, value: (usize, usize, usize)) {
+        if self.active_agents != value {
+            self.active_agents = value;
+            self.refresh_status_line_from_selections(&self.status_surface_selections());
+        }
+    }
+
     pub(crate) fn cache_output_tps(&mut self, thread_id: ThreadId, tps: f64) {
         if self.thread_id == Some(thread_id) && tps.is_finite() && tps >= 0.0 {
             // Use the existing token-usage refresh; caching must not request a frame.
@@ -502,6 +509,18 @@ impl ChatWidget {
     /// Working directory reported by the server, falling back to config during startup.
     pub(crate) fn session_cwd(&self) -> &PathUri {
         &self.current_cwd
+    }
+
+    /// Match the server-local workspace required by `preview_workspace`. The connection
+    /// to the app server may itself be remote, so use the thread's environment metadata.
+    pub(crate) fn has_preview_workspace(&self) -> bool {
+        self.default_environment_cwd.as_ref().is_some_and(|cwd| {
+            cwd.is_server_local
+                && cwd.path.to_inferred_path_uri().is_some_and(|path| {
+                    path.infer_path_convention()
+                        == Some(codex_utils_path_uri::PathConvention::Posix)
+                })
+        })
     }
 
     pub(crate) fn session_workspace_roots(&self) -> &[PathUri] {
@@ -923,6 +942,12 @@ impl ChatWidget {
                 )
             }),
             StatusLineItem::OutputTps => self.output_tps.clone(),
+            StatusLineItem::ActiveAgents => match self.active_agents {
+                (0, _, 0) => None,
+                (0, _, sides) => Some(format!("◫{sides}")),
+                (n, total, 0) => Some(format!("↳{n}:{total}")),
+                (n, total, sides) => Some(format!("↳{n}:{total}·◫{sides}")),
+            },
             StatusLineItem::ThreadCredits => self
                 .status_line_thread_credits_micros()
                 .map(|credits| format!("{} credits", format_credit_micros(credits))),
@@ -975,6 +1000,7 @@ impl ChatWidget {
             StatusSurfacePreviewItem::ProjectName => return self.terminal_title_project_name(),
             StatusSurfacePreviewItem::ProjectRoot => StatusLineItem::ProjectRoot,
             StatusSurfacePreviewItem::Status => return Some(self.run_state_status_text()),
+            StatusSurfacePreviewItem::ActiveAgents => StatusLineItem::ActiveAgents,
             StatusSurfacePreviewItem::TaskProgress => return self.terminal_title_task_progress(),
             StatusSurfacePreviewItem::CurrentDir => StatusLineItem::CurrentDir,
             StatusSurfacePreviewItem::Hostname => StatusLineItem::Hostname,

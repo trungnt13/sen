@@ -274,6 +274,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tempfile::tempdir;
 use tokio::time;
+use tokio_util::task::AbortOnDropHandle;
 
 macro_rules! assert_app_snapshot {
     ($name:expr, $value:expr $(,)?) => {
@@ -3937,18 +3938,16 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
     let archive = KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL);
     boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(archive))).await?;
     let frame = side_frame(&mut app, &mut tui, size)?;
-    let prompt = frame
-        .lines()
-        .filter_map(|line| line.split_once('│'))
-        .map(|(_, pane)| pane.trim())
-        .find(|line| line.contains("remove it"))
-        .unwrap_or_else(|| panic!("expected the archive confirmation in {frame}"));
-    insta::assert_snapshot!(prompt, @"This will remove it from Side chats. Archive “New name”?");
-    let enter = TuiEvent::Key(KeyCode::Enter.into());
-    boxed_future!(app.handle_tui_event(&mut tui, &mut server, enter.clone())).await?;
-    let mut release = KeyEvent::from(KeyCode::Enter);
-    release.kind = KeyEventKind::Release;
-    boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(release))).await?;
+    assert!(frame.contains("No, don't archive"), "{frame}");
+    assert!(
+        frame.contains("This will remove it from Side chats."),
+        "{frame}"
+    );
+    for key in [KeyCode::F(5), KeyCode::Char('g')] {
+        boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(key.into())))
+            .await?;
+    }
+    assert!(!app.chat_widget.has_active_modal());
     assert_eq!(app.current_displayed_thread_id(), Some(child));
     let rollout = server
         .thread_read(child, /*include_turns*/ false)
@@ -3961,7 +3960,9 @@ async fn reopen_saved_side_chat(during: DuringOpen) -> Result<()> {
         .join("archived_sessions")
         .join(rollout.file_name().unwrap());
     std::fs::create_dir_all(&destination)?;
+    let enter = TuiEvent::Key(KeyCode::Enter.into());
     for blocked in [true, false] {
+        side_frame(&mut app, &mut tui, size)?;
         app.chat_widget.insert_str("/archive");
         boxed_future!(app.handle_tui_event(&mut tui, &mut server, enter.clone())).await?;
         drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -4529,6 +4530,18 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         refused.contains(parent_row) && refused.contains(child_row) && refused.contains('│'),
         "{refused}"
     );
+    // A refused switch keeps the side editor. Only a reported repeat belongs to the chord.
+    let only = KeyEvent::from(KeyCode::Char('o'));
+    let held =
+        KeyEvent::new_with_kind(KeyCode::Char('o'), KeyModifiers::NONE, KeyEventKind::Repeat);
+    keys!(leader, only, held, only);
+    app.chat_widget.flush_pending_composer_input();
+    assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
+    assert_eq!(
+        app.chat_widget.composer_text_with_pending(),
+        "child draft!o"
+    );
+    keys!(KeyCode::Backspace.into());
     app.threads.pending_server_profiles.remove(&side_thread_id);
 
     let channel = Arc::clone(&app.threads.thread_event_channels[&side_thread_id].store);
@@ -4555,7 +4568,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             app.threads
                 .pending_server_profiles
                 .insert(side_thread_id, read_only.clone());
-            for completion in [main, KeyCode::Left.into()] {
+            for completion in [main, KeyCode::Left.into(), KeyCode::Char('o').into()] {
                 keys!(prefix, completion);
                 assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
             }
@@ -4958,6 +4971,17 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         assert_eq!(divider_at(&tui, 0), column);
     }
     let zoom = KeyEvent::from(KeyCode::Char('z'));
+    // Conversation only also works from a zoomed side chat with a custom leader.
+    let draft = app.chat_widget.composer_text_with_pending();
+    keys!(prefix, zoom, prefix, KeyCode::Char('o').into());
+    assert_eq!(app.current_displayed_thread_id(), Some(parent_thread_id));
+    assert!(app.sidebar_is_hidden());
+    keys!(prefix, side);
+    assert_eq!(app.current_displayed_thread_id(), Some(side_thread_id));
+    assert_eq!(app.chat_widget.composer_text_with_pending(), draft);
+    side_frame(&mut app, &mut tui, wide)?;
+    assert_eq!(divider_at(&tui, 0), 197);
+
     keys!(prefix, zoom);
     assert!(app.conversation_frame.side_pane().is_none());
     let zoomed = side_frame(&mut app, &mut tui, wide)?;
@@ -5125,7 +5149,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
                 if let Some((_, timer)) = line.split_once("Working (") {
                     let (_, suffix) = timer.split_once('s')?;
                     Some(format!("Working ([elapsed]{suffix}"))
-                } else if line.starts_with("Worked for ") {
+                } else if line.starts_with("Worked ") {
                     line.split_once(" • ")
                         .map(|(elapsed, _)| elapsed.to_owned())
                 } else {
@@ -5140,7 +5164,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     Working ([elapsed])
     ---
     • Already visible while unfocused.
-    Worked for <1s
+    Worked <1s
     ");
 
     keys!(prefix, main);
@@ -5152,7 +5176,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             1,
             "{frame}"
         );
-        assert_eq!(text.matches("Worked for").count(), 1, "{frame}");
+        assert_eq!(text.matches("Worked ").count(), 1, "{frame}");
     }
 
     // A command already running at handoff belongs before replies received while parked.
@@ -5167,6 +5191,7 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         command_actions: Vec::new(),
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         process_id: None,
         plugin_id: None,
         script_path: None,
@@ -5730,6 +5755,16 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
 
 #[tokio::test]
 async fn side_close_key_cannot_accept_a_replacing_approval() -> Result<()> {
+    for action in [
+        sidebar_close::Action::CloseTab,
+        sidebar_close::Action::Archive,
+    ] {
+        boxed_future!(check_replacing_approval(action)).await?;
+    }
+    Ok(())
+}
+
+async fn check_replacing_approval(action: sidebar_close::Action) -> Result<()> {
     let mut app = make_test_app().await;
     enable_side_retention(&mut app)?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -5746,18 +5781,19 @@ async fn side_close_key_cannot_accept_a_replacing_approval() -> Result<()> {
         sidebar::SidebarContent::Chat(side_thread_id),
         sidebar::PaneFocus::Sidebar,
     );
-    sidebar_close::request(
-        &mut app,
-        &mut tui,
-        &mut app_server,
-        side_thread_id,
-        sidebar_close::Action::CloseTab,
-    )
-    .await?;
+    match action {
+        sidebar_close::Action::CloseTab => {
+            sidebar_close::request(&mut app, &mut tui, &mut app_server, side_thread_id).await?;
+            assert!(app.sidebar().unwrap().close.is_some());
+        }
+        sidebar_close::Action::Archive => {
+            sidebar_close::confirm_archive(&mut app, side_thread_id).await;
+            assert!(app.chat_widget.has_active_modal());
+        }
+    }
     let even = Size::new(/*width*/ 180, /*height*/ 24);
     let enter = KeyEvent::from(KeyCode::Enter);
     side_frame(&mut app, &mut tui, even)?;
-    assert!(app.sidebar().unwrap().close.is_some());
     let request = exec_approval_request(side_thread_id, "turn", "call", /*approval_id*/ None);
     let Some(ThreadInteractiveRequest::Approval(approval)) = app
         .interactive_request_for_thread_request(side_thread_id, &request)
@@ -5777,6 +5813,10 @@ async fn side_close_key_cannot_accept_a_replacing_approval() -> Result<()> {
     let repeat = KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
     boxed_future!(app.handle_tui_event(&mut tui, &mut app_server, TuiEvent::Key(repeat))).await?;
     assert!(app.chat_widget.has_active_modal());
+
+    let esc = TuiEvent::Key(KeyCode::Esc.into());
+    boxed_future!(app.handle_tui_event(&mut tui, &mut app_server, esc)).await?;
+    assert!(!app.chat_widget.has_active_modal());
 
     app_server.shutdown().await?;
     Ok(())
@@ -8598,6 +8638,7 @@ async fn closed_side_cleanup_removes_local_state_and_ignores_late_events() -> Re
         (foreign_id, request_id.clone()),
         dynamic_tool_tasks::DynamicToolTask {
             source: side_thread_id.to_string(),
+            deferred: None,
             generation: uuid::Uuid::new_v4(),
             reply: app_server
                 .request_handle()
@@ -8609,11 +8650,12 @@ async fn closed_side_cleanup_removes_local_state_and_ignores_late_events() -> Re
         (app_server.backend_id(), AppServerRequestId::Integer(123)),
         dynamic_tool_tasks::DynamicToolTask {
             source: side_thread_id.to_string(),
+            deferred: None,
             generation: uuid::Uuid::new_v4(),
             reply: app_server
                 .request_handle()
                 .server_request_reply_handle(AppServerRequestId::Integer(123)),
-            task: Some(tokio::spawn(std::future::pending::<()>())),
+            task: Some(AbortOnDropHandle::new(tokio::spawn(std::future::pending()))),
         },
     );
     app.discard_closed_side_thread(side_thread_id).await;
@@ -9080,7 +9122,6 @@ async fn make_test_app() -> Box<App> {
         runtime_working_directory_override: None,
         local_settings: crate::test_support::client_settings(&config),
         config,
-        state_db: None,
         cli_kv_overrides: Vec::new(),
         harness_overrides: ConfigOverrides::default(),
         loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
@@ -9193,7 +9234,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             runtime_working_directory_override: None,
             local_settings: crate::test_support::client_settings(&config),
             config,
-            state_db: None,
             cli_kv_overrides: Vec::new(),
             harness_overrides: ConfigOverrides::default(),
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
@@ -10495,6 +10535,7 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
         .await
         .unwrap_err();
         assert!(format!("{error:#}").contains("invalid thread id"));
+        let writes = session_lifecycle_requests::recorded_params(&requests, "fs/writeFile");
         let recorded = std::mem::take(&mut *requests.lock().unwrap());
         let upload = recorded
             .iter()
@@ -10502,21 +10543,13 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
             .unwrap();
         let upload: FeedbackUploadParams = serde_json::from_value(upload.params.clone().unwrap())?;
         if include_logs && !staging_fails {
-            let write = recorded
-                .iter()
-                .find(|r| r.method == "fs/writeFile")
-                .unwrap();
-            let write = write.params.as_ref().unwrap();
-            assert_eq!(
-                STANDARD.decode(write["dataBase64"].as_str().unwrap())?,
-                expected_logs.as_bytes()
-            );
+            assert_eq!(writes.len(), 1);
+            let data = STANDARD.decode(writes[0]["dataBase64"].as_str().unwrap())?;
+            assert_eq!(data, expected_logs.as_bytes());
+            let path = writes[0]["path"].as_str().unwrap();
             assert_eq!(
                 upload.extra_log_files,
-                Some(vec![
-                    PathBuf::from("existing-rollout.jsonl"),
-                    PathBuf::from(write["path"].as_str().unwrap())
-                ])
+                Some(vec![PathBuf::from("existing-rollout.jsonl"), path.into()])
             );
             assert_eq!(std::fs::read_dir(&tmp)?.count(), 0);
         } else if staging_fails {
@@ -10547,12 +10580,8 @@ async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell(
     )
     .await;
 
-    let cell = match app_event_rx.try_recv() {
-        Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-        other => panic!("expected feedback error history cell, saw {other:?}"),
-    };
     assert_eq!(
-        lines_to_single_string(&cell.display_lines(/*width*/ 120)),
+        next_history_message(&mut app_event_rx),
         "■ Failed to upload feedback: boom"
     );
     Ok(())
@@ -11176,7 +11205,6 @@ async fn in_app_resume_session_cwd_without_metadata_is_non_fatal() -> Result<()>
         app.config.codex_home.join("config.toml"),
         "[tui]\nresume_cwd = \"session\"\n",
     )?;
-    app.state_db = None;
     let active_thread_id = app.chat_widget.thread_id();
     app.chat_widget.insert_str("keep this draft");
     let mut app_server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
@@ -11470,7 +11498,6 @@ async fn in_app_resume_uses_configured_or_explicit_cwd() -> Result<()> {
                     &crate::AppServerTarget::Embedded,
                     Vec::new(),
                     LoaderOverrides::without_managed_config_for_tests(),
-                    /*state_db*/ None,
                     Arc::clone(&environment_manager),
                 )
                 .await?,
@@ -11638,23 +11665,18 @@ async fn remembered_current_cwd_stays_at_launch_across_in_app_resumes() -> Resul
             history_mode: None,
         });
     }
-    let state_db =
-        crate::init_state_db_for_app_server_target(&config, &crate::AppServerTarget::Embedded)
-            .await?;
     let mut app_server = Box::pin(crate::start_app_server_for_picker(
         backend_id,
         &config,
         &crate::AppServerTarget::Embedded,
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
-        state_db.clone(),
         Arc::new(EnvironmentManager::default_for_tests()),
     ))
     .await?;
     let (mut app, _app_event_rx, _op_rx) = Box::pin(make_test_app_with_channels()).await;
     app.config = config;
     app.launch_cwd = launch_cwd.clone();
-    app.state_db = state_db;
     app.configure_test_session_quiet(test_thread_session(ThreadId::new(), active_cwd));
     let mut tui = crate::tui::test_support::make_test_tui()?;
 

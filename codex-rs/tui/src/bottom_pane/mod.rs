@@ -55,6 +55,7 @@ use crate::render::renderable::RenderableItem;
 use crate::terminal_palette::effective_stdout_color_level;
 use crate::terminal_program_status::ProgramStatusKind;
 use crate::tui::FrameRequester;
+pub(crate) const ARCHIVE_CONFIRMATION_VIEW_ID: &str = "archive-confirmation";
 pub(crate) const STATUS_VIEW_ID: &str = "status";
 pub(crate) use bottom_pane_view::BottomPaneView;
 pub(crate) use bottom_pane_view::ViewCompletion;
@@ -319,6 +320,7 @@ pub(crate) struct BottomPane {
 
     /// Stack of views displayed instead of the composer (e.g. popups/modals).
     view_stack: Vec<Box<dyn BottomPaneView>>,
+    pub(crate) archive_prompt_needs_redraw: bool,
     pub(crate) key_chord_reset_requested: bool,
     pub(crate) key_chord_pending: bool,
     warnings_view: Option<warnings_view::WarningsView>,
@@ -422,6 +424,7 @@ impl BottomPane {
         Self {
             composer,
             view_stack: Vec::new(),
+            archive_prompt_needs_redraw: false,
             key_chord_reset_requested: false,
             key_chord_pending: false,
             warnings_view: None,
@@ -513,9 +516,15 @@ impl BottomPane {
         self.composer.command_center_enabled = true;
     }
 
-    pub(crate) fn agents_navigation_key_available(&self) -> bool {
-        let left = KeyEvent::from(KeyCode::Left);
-        self.composer.agents_navigation_key_available()
+    pub(crate) fn agents_navigation_hint_for(
+        &self,
+        available: impl Fn(KeyEvent) -> bool,
+    ) -> Option<KeyBinding> {
+        self.composer.agents_navigation_hint_for(available)
+    }
+
+    pub(crate) fn agents_navigation_key_available(&self, key: KeyEvent) -> bool {
+        self.composer.agents_navigation_key_available(key)
             && !crate::keymap::keymap_action_ids()
                 .filter(|action| {
                     matches!(
@@ -529,13 +538,13 @@ impl BottomPane {
                         action.context.config_name(),
                         action.action,
                     )
-                    .is_some_and(|bindings| bindings.is_pressed(left))
+                    .is_some_and(|bindings| bindings.is_pressed(key))
                 })
             && !self.keymap.chords.bindings.iter().any(|binding| {
                 matches!(
                     binding.action.context,
                     KeymapContext::Global | KeymapContext::Chat | KeymapContext::Voice
-                ) && binding.chord.prefix.is_press(left)
+                ) && binding.chord.prefix.is_press(key)
             })
     }
 
@@ -681,12 +690,14 @@ impl BottomPane {
         self.request_redraw();
     }
 
-    pub fn set_service_tier_commands(
+    pub fn set_model_commands(
         &mut self,
+        model_command_description: Option<String>,
         commands: Vec<ServiceTierCommand>,
         speeds: crate::slash_command_settings::ModelSpeeds,
     ) {
-        self.composer.set_service_tier_commands(commands, speeds);
+        self.composer
+            .set_model_commands(model_command_description, commands, speeds);
         self.request_redraw();
     }
 
@@ -808,13 +819,23 @@ impl BottomPane {
             self.cancel_vim_count();
         }
         self.key_chord_reset_requested = true;
+        // A prompt replacing an archive decision must not consume its keys or
+        // reveal an armed archive choice when the new prompt closes.
+        if self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID) {
+            self.view_stack.pop();
+            self.archive_prompt_needs_redraw = true;
+        }
         self.view_stack.push(view);
         self.schedule_active_view_frame();
         self.request_redraw();
     }
 
     fn pop_active_view_with_completion(&mut self, completion: Option<ViewCompletion>) {
-        if self.view_stack.pop().is_some() {
+        if let Some(view) = self.view_stack.pop() {
+            // Input can still target the last frame even if another prompt arrives
+            // and resolves before the next draw.
+            self.archive_prompt_needs_redraw |=
+                view.view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
             match completion {
                 Some(ViewCompletion::Accepted) => {
                     while self
@@ -940,6 +961,8 @@ impl BottomPane {
             self.request_redraw();
             return result;
         }
+        self.archive_prompt_needs_redraw |=
+            self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
         self.view_stack.clear();
         self.warnings_view = None;
         self.clear_delayed_prompts();
@@ -1045,11 +1068,18 @@ impl BottomPane {
                 )
             };
 
-            if self.queued_prompt_needs_draw() {
+            let archive_complete =
+                view_complete && self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
+            if archive_complete || self.queued_prompt_needs_draw() {
+                let suppression = if archive_complete {
+                    ActivationKeySuppression::PressOnlyFallback
+                } else {
+                    ActivationKeySuppression::ViewTransition
+                };
                 self.suppress_current_view_key_until_release(
                     routed_key,
                     Instant::now(),
-                    ActivationKeySuppression::ViewTransition,
+                    suppression,
                 );
             }
             if ctrl_c_completed {
@@ -1260,6 +1290,10 @@ impl BottomPane {
         }
     }
 
+    pub(crate) fn recent_submission_had_quotes(&self) -> bool {
+        self.composer.recent_submission_had_quotes
+    }
+
     pub(crate) fn set_composer_quotes(&mut self, quotes: Vec<String>) {
         self.composer
             .edit_stored_draft(|composer| composer.set_quotes(quotes));
@@ -1381,6 +1415,10 @@ impl BottomPane {
     /// Include buffered typing before a shortcut takes ownership of composer input.
     pub(crate) fn flush_pending_composer_input(&mut self) {
         self.composer.flush_pending_input();
+    }
+
+    pub(crate) fn composer_draft_preview(&self) -> (&'static str, &TextArea) {
+        self.composer.draft_preview()
     }
 
     /// Returns whether the composer currently accepts interactive draft edits.
@@ -1845,18 +1883,22 @@ impl BottomPane {
     }
 
     pub(crate) fn dismiss_active_view_if_id(&mut self, view_id: &'static str) -> bool {
+        self.take_active_view(view_id).is_some()
+    }
+
+    pub(crate) fn take_active_view(&mut self, view_id: &str) -> Option<Box<dyn BottomPaneView>> {
         let is_match = self
             .view_stack
             .last()
             .is_some_and(|view| view.view_id() == Some(view_id));
         if !is_match {
-            return false;
+            return None;
         }
 
         self.key_chord_reset_requested = true;
-        self.view_stack.pop();
+        let view = self.view_stack.pop();
         self.request_redraw();
-        true
+        view
     }
 
     /// Dismiss the newest matching view without disturbing views stacked above it.
@@ -2027,8 +2069,10 @@ impl BottomPane {
     }
 
     pub(crate) fn queued_prompt_needs_draw(&self) -> bool {
-        self.active_view()
-            .is_some_and(BottomPaneView::queued_prompt_needs_draw)
+        self.archive_prompt_needs_redraw
+            || self
+                .active_view()
+                .is_some_and(BottomPaneView::queued_prompt_needs_draw)
     }
 
     pub(crate) fn active_view_accepts_input_when_disconnected(&self) -> bool {
@@ -2061,9 +2105,19 @@ impl BottomPane {
         self.no_modal_or_popup_active() && self.composer.shortcut_overlay_visible()
     }
 
-    pub(crate) fn handle_shortcut_view_key(&mut self, key: KeyEvent) -> bool {
-        let handled = self.composer.handle_shortcut_view_key(key);
-        if handled {
+    pub(crate) fn shortcut_guide_is_keyboard(&self) -> bool {
+        self.composer.shortcut_guide_is_keyboard()
+    }
+
+    pub(crate) fn handle_shortcut_guide_event(
+        &mut self,
+        event: &crate::tui::TuiEvent,
+        guide_owns_input: bool,
+    ) -> bool {
+        let (handled, changed) = self
+            .composer
+            .handle_shortcut_guide_event(event, guide_owns_input);
+        if changed {
             self.request_redraw();
         }
         handled
@@ -2152,7 +2206,9 @@ impl BottomPane {
     }
 
     pub(crate) fn prepare_composer_mouse(&mut self, event: crossterm::event::MouseEvent) -> bool {
-        if event.kind != crossterm::event::MouseEventKind::Moved {
+        if event.kind != crossterm::event::MouseEventKind::Moved
+            && self.active_view_id() != Some(ARCHIVE_CONFIRMATION_VIEW_ID)
+        {
             self.view_transition_key_guard = None;
         }
         if self.has_active_view() || self.questions.as_ref().is_some_and(|q| q.expanded) {
@@ -2590,6 +2646,15 @@ impl BottomPane {
     pub(crate) fn on_file_search_result(&mut self, query: String, matches: Vec<FileMatch>) {
         self.composer.on_file_search_result(query, matches);
         self.request_redraw();
+    }
+
+    pub(crate) fn on_mcp_server_names(&mut self, id: uuid::Uuid, names: Option<Vec<String>>) {
+        self.composer.on_mcp_server_names(id, names);
+        self.request_redraw();
+    }
+
+    pub(crate) fn invalidate_mcp_server_names(&mut self) {
+        self.composer.invalidate_mcp_server_names();
     }
 
     /// Settle typing before an accepted handoff image without starting shell mode.

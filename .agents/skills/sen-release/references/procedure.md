@@ -1,5 +1,25 @@
 # Release procedure
 
+## Before local release work
+
+After release approval, check the host before pinning or starting builds. Record
+available RAM, free swap, memory pressure and swap traffic, free bytes and inodes
+on build and temporary storage, and container limits. Check worktrees, leases,
+processes, open files and locks. Compare with recent peak use and leave room
+for active development. On the personal Linux builder, expect 48 GiB total
+swap; verify it is active. Swap is not free RAM.
+
+- Reclaim memory only by gracefully stopping confirmed orphaned release helpers
+  or containers from finished work. Never stop active builds, editors, servers
+  or other tasks. Do not drop system caches, cycle swap or change host settings.
+- Follow the [fork cleanup rules](../../../../docs/porting-from-codex.md#build-the-binary-first).
+  Remove only verified disposable, inactive release files and volumes. Preserve
+  evidence, recovery assets, warm caches and anything with uncertain ownership.
+  Never prune Docker or Cargo globally. Record removals and recheck headroom.
+- Run at low CPU and I/O priority with explicit container limits. If headroom is
+  marginal, reduce v3 to one job. If a single Fat LTO cannot fit safely, defer
+  that build and report the blocker. Keep independent work moving.
+
 ## Operate a release
 
 1. **Prepare:** require an explicit release request. Prioritize the complete installable package over unrelated features. Use the existing workflow and explicit repository slug (resolve it with `gh api repositories/1311776648 --jq .full_name`). Use the candidate and version rules in the [release contract](contract.md#version). Start new releases from the intended commit on `origin/main`. Do not sync upstream source unless the owner asks. Verify the V8 prerequisite before dispatch. Never release unpushed work. Follow the [Linux v3 procedure](linux.md#linux-v3-package) to pin the candidate and start the local build. A release request authorizes candidate publication, the verified remote `main` update, and a safe local fast-forward. It does not authorize installation or a shared-server restart. Source fixes require PRs.
@@ -28,7 +48,7 @@ resume the same candidate.
 
 ## Completion
 
-A target is ready after all six checked archives and the pinned installer are published and `SHA256SUMS-<target>` has been uploaded last. Publish each target as soon as its own checks pass. The first ready target makes the release public by tag, not Latest. Latest requires both standard targets. The base workflow requires `release`, both `verify_native` jobs, and `sync_main` success for that candidate. Direct `v*` builds require publication and both native checks, not `sync_main`. Inspect recorded checks and current asset metadata. Do not repeat successful checks on unchanged artifacts. Builds, tag pushes, and version labels do not prove publication.
+A target is ready after all six checked archives and the pinned installer are published and `SHA256SUMS-<target>` has been uploaded last. Publish each target as soon as its own checks pass. Report the verified public v3 tag immediately so compatible hosts can run `sen_update`. Keep monitoring the other targets; do not report the release complete yet. The first ready target makes the release public by tag, not Latest. Latest requires both standard targets. The base workflow requires `release`, both `verify_native` jobs, and `sync_main` success for that candidate. Direct `v*` builds require publication and both native checks, not `sync_main`. Inspect recorded checks and current asset metadata. Do not repeat successful checks on unchanged artifacts. Builds, tag pushes, and version labels do not prove publication.
 
 A release request includes the full Linux v3 target set. Follow the [v3 upload steps](linux.md#linux-v3-package). Report the release complete only after v3 passes or the owner approves a skip. An approved skip must be recorded for the exact tag and commit before selecting another version. Report the skip explicitly.
 

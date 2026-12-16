@@ -184,7 +184,7 @@ async fn detached_memory_responses_metadata_starts_an_independent_root_turn() {
     let turn_id = parsed["turn_id"].as_str().expect("memory turn ID");
     uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
     assert_eq!(parsed[ROOT_TURN_ID_KEY], parsed["turn_id"]);
-    let client_metadata = metadata.client_metadata(/*include_internal*/ true);
+    let client_metadata = metadata.client_metadata("test", /*include_internal*/ true);
     assert_eq!(
         client_metadata.get("turn_id").map(String::as_str),
         Some(turn_id)
@@ -767,7 +767,7 @@ async fn guardian_affinity_requires_the_captured_parent_and_stays_out_of_metadat
                 .contains("private-parent-pin")
         );
         assert!(
-            !serde_json::to_string(&metadata.client_metadata(/*include_internal*/ true))
+            !serde_json::to_string(&metadata.client_metadata("test", /*include_internal*/ true))
                 .unwrap()
                 .contains("private-parent-pin")
         );
@@ -836,7 +836,10 @@ async fn inferred_workspace_kind_stays_with_the_originating_turn() {
     let state = &turn.turn_metadata_state;
     state.set_inferred_workspace_kind("project".into());
 
-    assert_eq!(state.workspace_kind().as_deref(), Some("project"));
+    let metadata: Value =
+        serde_json::from_str(&test_turn_responses_metadata_json(state, "thread:1"))
+            .expect("model request metadata");
+    assert_eq!(metadata[WORKSPACE_KIND_KEY].as_str(), Some("project"));
     let mcp = state
         .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
         .expect("MCP metadata");
@@ -1214,7 +1217,6 @@ fn turn_metadata_state_merges_client_metadata_without_replacing_reserved_fields(
     assert_eq!(extension_meta[TURN_TRIGGER_KEY], "goal");
     assert_eq!(extension_meta["model"], "gpt-5.4");
     assert!(extension_meta.get(TOOL_NAMESPACES_INFO_KEY).is_none());
-    assert_eq!(state.workspace_kind().as_deref(), Some("projectless"));
     assert_eq!(
         (state.turn_trigger(), state.codex_turn_source()),
         (

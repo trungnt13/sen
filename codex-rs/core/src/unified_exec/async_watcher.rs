@@ -169,9 +169,10 @@ pub(crate) fn exit_watcher(
             .as_ref()
             .and_then(take_plugin_metrics_sidecar);
         if let Some(message) = process.failure_message() {
+            turn_ref.reset_system1_stability();
             drop(plugin_metrics_sidecar);
             emit_failed_exec_end_for_unified_exec(
-                process.sandbox_type(),
+                &process,
                 session_ref,
                 turn_ref,
                 model_info,
@@ -189,6 +190,9 @@ pub(crate) fn exit_watcher(
         } else {
             let exit_code = process.exit_code().unwrap_or(-1);
             let timed_out = process.timed_out();
+            if timed_out || process.exit_code().is_some_and(|code| code != 0) {
+                turn_ref.reset_system1_stability();
+            }
             finish_and_track_measurements(
                 plugin_metrics_sidecar,
                 exit_code,
@@ -199,7 +203,7 @@ pub(crate) fn exit_watcher(
             )
             .await;
             emit_exec_end_for_unified_exec(
-                process.sandbox_type(),
+                &process,
                 session_ref,
                 turn_ref,
                 model_info,
@@ -306,7 +310,7 @@ impl Emitter {
 /// text when the transcript is empty.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn emit_exec_end_for_unified_exec(
-    sandbox_type: Option<codex_protocol::sandbox::SandboxType>,
+    process: &UnifiedExecProcess,
     session_ref: Arc<Session>,
     turn_ref: Arc<TurnContext>,
     model_info: Arc<CatalogModel>,
@@ -336,7 +340,8 @@ pub(crate) async fn emit_exec_end_for_unified_exec(
         &call_id,
         /*turn_diff_tracker*/ None,
     );
-    event_ctx.sandbox_type = sandbox_type;
+    event_ctx.sandbox_type = process.sandbox_type();
+    event_ctx.executor_environment_id = process.executor_environment_id.as_deref();
     let emitter = ToolEmitter::unified_exec(
         &command,
         cwd,
@@ -357,7 +362,7 @@ pub(crate) async fn emit_exec_end_for_unified_exec(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn emit_failed_exec_end_for_unified_exec(
-    sandbox_type: Option<codex_protocol::sandbox::SandboxType>,
+    process: &UnifiedExecProcess,
     session_ref: Arc<Session>,
     turn_ref: Arc<TurnContext>,
     model_info: Arc<CatalogModel>,
@@ -396,7 +401,8 @@ pub(crate) async fn emit_failed_exec_end_for_unified_exec(
         &call_id,
         /*turn_diff_tracker*/ None,
     );
-    event_ctx.sandbox_type = sandbox_type;
+    event_ctx.sandbox_type = process.sandbox_type();
+    event_ctx.executor_environment_id = process.executor_environment_id.as_deref();
     let emitter = ToolEmitter::unified_exec(
         &command,
         cwd,

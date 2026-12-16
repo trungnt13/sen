@@ -164,7 +164,7 @@ async fn command_start_before_message_completion_does_not_duplicate_preamble() -
                                         *exit_code,
                                         aggregated_output
                                             .as_deref()
-                                            .map(str::trim)
+                                            .map(|text| text.trim())
                                             .map(str::to_owned),
                                     ));
                                 }
@@ -267,7 +267,7 @@ async fn command_start_before_message_completion_does_not_duplicate_preamble() -
             • I’ll inspect the relevant streaming path first.
             • Ran echo fixture-output
             • Finished.
-              Worked for [duration] • [completion time]
+              Worked [duration] • [completion time]
             ");
         }
     }

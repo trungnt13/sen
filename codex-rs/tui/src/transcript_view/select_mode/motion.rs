@@ -197,7 +197,7 @@ impl TranscriptView {
         Some(cursor)
     }
 
-    fn move_select_word(
+    pub(super) fn move_select_word(
         &mut self,
         cells: &[Arc<dyn HistoryCell>],
         cursor: Anchor,
@@ -256,7 +256,7 @@ impl TranscriptView {
         }
     }
 
-    fn move_select_line(
+    pub(super) fn move_select_line(
         &mut self,
         cells: &[Arc<dyn HistoryCell>],
         cursor: Anchor,

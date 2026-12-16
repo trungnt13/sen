@@ -5,6 +5,7 @@ use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
+use codex_protocol::models::McpOutputMode;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ToolResultMetadata;
 use serde_json::Value as JsonValue;
@@ -20,6 +21,10 @@ pub trait ToolOutput: Send {
     fn log_output(&self) -> String;
 
     fn success_for_logging(&self) -> bool;
+
+    fn observed_failure(&self) -> bool {
+        self.was_aborted() || !self.success_for_logging()
+    }
 
     /// Whether the call was refused before its underlying operation started.
     fn was_aborted(&self) -> bool {
@@ -82,6 +87,10 @@ where
 
     fn success_for_logging(&self) -> bool {
         (**self).success_for_logging()
+    }
+
+    fn observed_failure(&self) -> bool {
+        (**self).observed_failure()
     }
 
     fn was_aborted(&self) -> bool {
@@ -195,7 +204,7 @@ impl ToolOutput for JsonToolOutput {
 
 impl ToolOutput for codex_protocol::mcp::CallToolResult {
     fn log_output(&self) -> String {
-        let output = self.as_function_call_output_payload();
+        let output = self.as_function_call_output_payload(McpOutputMode::PreferStructured);
         // Do not fall back to serializing media or encrypted content into logs.
         output.body.to_text().unwrap_or_default()
     }

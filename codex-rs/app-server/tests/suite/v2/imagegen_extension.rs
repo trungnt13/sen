@@ -1160,6 +1160,7 @@ fn create_config_toml(
     mode: ImagegenTestMode,
 ) -> std::io::Result<()> {
     let mut config = MockResponsesConfig::new(server_uri)
+        .disable_feature(Feature::DeferImageGeneration)
         .with_model_provider("openai-custom")
         .with_provider_name("OpenAI")
         .with_provider_base_url(&format!("{server_uri}/api/codex"))
@@ -1167,6 +1168,8 @@ fn create_config_toml(
         .with_provider_config("supports_websockets = false\nrequires_openai_auth = true");
     if matches!(mode, ImagegenTestMode::CodeModeOnly) {
         config = config.enable_feature(Feature::CodeModeOnly);
+    } else {
+        config = config.disable_feature(Feature::CodeMode);
     }
     config.write(codex_home)
 }

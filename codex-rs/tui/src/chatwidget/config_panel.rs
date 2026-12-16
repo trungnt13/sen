@@ -130,6 +130,7 @@ impl ChatWidget {
                 self.status_surface_overrides.status_line_use_colors = None;
             }
             ConfigToggle::AutomaticRecaps
+            | ConfigToggle::AutoCloseCommandCenter
             | ConfigToggle::CopyOnSelectClearSelection
             | ConfigToggle::Notifications
             | ConfigToggle::StartInVimMode
@@ -167,6 +168,7 @@ impl ChatWidget {
                     );
                 }
                 ConfigToggle::AutomaticRecaps
+                | ConfigToggle::AutoCloseCommandCenter
                 | ConfigToggle::CopyOnSelectClearSelection
                 | ConfigToggle::Notifications
                 | ConfigToggle::PasteDetection
@@ -215,6 +217,7 @@ impl ChatWidget {
 
     fn config_panel_status(&self) -> ConfigPanelStatus {
         ConfigPanelStatus {
+            workspace_enabled: self.local_settings.workspace_enabled(self.config_ref()),
             copy_on_select: self.local_settings.copy_on_select(),
             right_click_paste: crate::app::PasteEnvironment::detect().status(
                 self.local_settings.tui.right_click_paste,

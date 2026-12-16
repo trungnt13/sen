@@ -5,6 +5,7 @@ use crate::agent::LocalAgentControl;
 use codex_mcp::McpServerKey;
 use codex_protocol::ContextWindowId;
 use codex_protocol::RequestCountry;
+use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_thread_context_ids_test_support::thread_context_ids;
 use codex_thread_store::ThreadPersistenceMetadata;
 #[path = "compaction_replay_tests.rs"]
@@ -663,6 +664,7 @@ async fn regular_turn_emits_turn_started_with_trace_id_without_waiting_for_start
     sess.set_session_startup_prewarm(
         crate::session::startup_prewarm::SessionStartupPrewarmHandle::new(
             handle,
+            /*request*/ Arc::default(),
             std::time::Instant::now(),
             crate::client::WEBSOCKET_CONNECT_TIMEOUT,
             /*producer_span_link*/ None,
@@ -815,6 +817,7 @@ async fn timed_out_startup_prewarm_keeps_its_span_link() -> anyhow::Result<()> {
     session
         .set_session_startup_prewarm(SessionStartupPrewarmHandle::new(
             tokio::spawn(std::future::pending().instrument(prewarm)),
+            /*request*/ Arc::default(),
             Instant::now(),
             Duration::ZERO,
             link,
@@ -854,6 +857,7 @@ async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted
     sess.set_session_startup_prewarm(
         crate::session::startup_prewarm::SessionStartupPrewarmHandle::new(
             handle,
+            /*request*/ Arc::default(),
             std::time::Instant::now(),
             crate::client::WEBSOCKET_CONNECT_TIMEOUT,
             /*producer_span_link*/ None,
@@ -1439,12 +1443,6 @@ async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> an
                 tty: false,
                 proposed_execpolicy_amendment: None,
             })
-        }
-    }
-
-    impl crate::tools::sandboxing::Sandboxable for ProbeToolRuntime {
-        fn sandbox_preference(&self) -> codex_sandboxing::SandboxablePreference {
-            codex_sandboxing::SandboxablePreference::Auto
         }
     }
 
@@ -4179,10 +4177,9 @@ async fn set_rate_limits_updates_plan_type_when_present() {
 }
 
 #[test]
-fn prefers_structured_content_when_present() {
+fn structured_content_alone_remains_text() {
     let ctr = McpCallToolResult {
-        // Content present but should be ignored because structured_content is set.
-        content: vec![text_block("ignored")],
+        content: vec![],
         is_error: None,
         structured_content: Some(json!({
             "ok": true,
@@ -4352,19 +4349,25 @@ fn falls_back_to_content_when_structured_is_null() {
 }
 
 #[test]
-fn success_flag_reflects_is_error_true() {
+fn preserves_structured_error_and_explanation_on_failure() {
     let ctr = McpCallToolResult {
-        content: vec![text_block("unused")],
+        content: vec![text_block("execution_failed: file_not_found")],
         is_error: Some(true),
-        structured_content: Some(json!({ "message": "bad" })),
+        structured_content: Some(json!({"error_code": "INVALID_ARGUMENT"})),
         meta: None,
     };
 
-    let got = ctr.into_function_call_output_payload();
+    let got =
+        ctr.as_function_call_output_payload(codex_protocol::models::McpOutputMode::PreserveBoth);
     let expected = FunctionCallOutputPayload {
-        body: FunctionCallOutputBody::Text(
-            serde_json::to_string(&json!({ "message": "bad" })).unwrap(),
-        ),
+        body: FunctionCallOutputBody::ContentItems(vec![
+            FunctionCallOutputContentItem::InputText {
+                text: r#"{"error_code":"INVALID_ARGUMENT"}"#.into(),
+            },
+            FunctionCallOutputContentItem::InputText {
+                text: "execution_failed: file_not_found".into(),
+            },
+        ]),
         success: Some(false),
     };
 
@@ -6502,7 +6505,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
             Some(&codex_exec_server::FileSystemEnvironmentAccessor::unrestricted(&skill_fs)),
         )
         .await;
-    let turn_context = Session::make_turn_context(
+    let turn_context = session.make_turn_context(
         thread_id,
         SessionId::from(thread_id),
         Arc::clone(&session.services.granted_permissions_by_environment_id),
@@ -7267,7 +7270,6 @@ async fn request_permissions_tool_resolves_legacy_paths_against_selected_environ
     let step_context = StepContext::for_test(Arc::clone(&turn_context));
     let handle = tokio::spawn({
         let session = Arc::clone(&session);
-        let turn_context = Arc::clone(&turn_context);
         let step_context = Arc::clone(&step_context);
         let tracker = Arc::clone(&tracker);
         let call_id = call_id.clone();
@@ -7275,7 +7277,6 @@ async fn request_permissions_tool_resolves_legacy_paths_against_selected_environ
             let invocation = ToolInvocation {
                 session,
                 step_context,
-                turn: turn_context,
                 cancellation_token: CancellationToken::new(),
                 tracker,
                 call_id: call_id.into(),
@@ -7362,7 +7363,6 @@ async fn request_permissions_tool_rejects_invalid_requests(
     let invocation = ToolInvocation {
         session: Arc::new(session),
         step_context,
-        turn: turn_context,
         cancellation_token: CancellationToken::new(),
         tracker: Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new())),
         call_id: "call-1".into(),
@@ -8744,7 +8744,7 @@ where
             Some(&codex_exec_server::FileSystemEnvironmentAccessor::unrestricted(&skill_fs)),
         )
         .await;
-    let turn_context = Arc::new(Session::make_turn_context(
+    let turn_context = Arc::new(session.make_turn_context(
         thread_id,
         SessionId::from(thread_id),
         Arc::clone(&session.services.granted_permissions_by_environment_id),
@@ -9587,6 +9587,7 @@ async fn step_context_keeps_its_mcp_runtime_for_tools() -> anyhow::Result<()> {
             tool_input_schema_max_bytes: None,
             omit_tools_from: None,
             disabled_reason: None,
+            upstream_url: None,
             startup_timeout_sec: None,
             tool_timeout_sec: None,
             default_tools_approval_mode: None,
@@ -10546,7 +10547,7 @@ async fn turn_context_item_preserves_file_system_restrictions() {
     let permission_profile = PermissionProfile::from_runtime_permissions_with_enforcement(
         turn_context.permission_profile().enforcement(),
         &file_system_sandbox_policy,
-        turn_context.network_sandbox_policy(),
+        turn_context.permission_profile().network_sandbox_policy(),
     );
     let TurnEnvironmentState::Ready(environment) =
         &mut turn_context.initial_environments.environments[0]
@@ -10719,7 +10720,7 @@ async fn record_context_updates_and_set_reference_context_item_persists_permissi
     let permission_profile = PermissionProfile::from_runtime_permissions_with_enforcement(
         turn_context.permission_profile().enforcement(),
         &file_system_sandbox_policy,
-        turn_context.network_sandbox_policy(),
+        turn_context.permission_profile().network_sandbox_policy(),
     );
     let TurnEnvironmentState::Ready(environment) =
         &mut turn_context.initial_environments.environments[0]
@@ -12636,7 +12637,7 @@ async fn fatal_tool_error_stops_turn_and_reports_error() {
     };
 
     let call = router
-        .build_tool_call(item.clone())
+        .build_tool_call(&item)
         .expect("build tool call")
         .expect("tool call present");
     let tracker = Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new()));
@@ -12786,7 +12787,6 @@ async fn unified_exec_rejects_escalated_permissions_when_policy_not_on_request()
     let resp = handler
         .handle(ToolInvocation {
             session: Arc::clone(&session),
-            turn: Arc::clone(&turn_context),
             step_context,
             cancellation_token: CancellationToken::new(),
             tracker: Arc::clone(&tracker),

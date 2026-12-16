@@ -235,7 +235,7 @@ pub enum Feature {
     DeferredExecutor,
     /// Describe each selected environment's filesystem and permissions separately.
     PerEnvironmentContext,
-    /// Keep environment IDs in the prompt and expose details through the info tool.
+    /// Removed compatibility flag. Environment context deferral is controlled by the model catalog.
     DeferEnvironmentContext,
     /// Describe uniform workspace-write permissions without repeating paths or nested XML.
     CompactFilesystemContext,
@@ -321,6 +321,8 @@ pub enum Feature {
     Mcp20260728,
     /// Honor ordinary MCP server tool-list notifications within a turn.
     McpToolListChanged,
+    /// Preserve content blocks alongside structured JSON in direct MCP tool outputs.
+    McpDirectCallMixedOutput,
     /// Discover and share eligible local stdio connections across chats.
     McpConnectionSharing,
     /// Use the app server's fixed launch directories for shared REPL servers.
@@ -817,6 +819,12 @@ impl Features {
 
     /// Apply a table of key -> bool toggles (e.g. from TOML).
     pub fn apply_map(&mut self, m: &BTreeMap<String, bool>) {
+        // An inherited Code Mode Only default must not undo an explicit opt-out.
+        if m.get(Feature::CodeMode.key()) == Some(&false)
+            && !m.contains_key(Feature::CodeModeOnly.key())
+        {
+            self.disable(Feature::CodeModeOnly);
+        }
         for (k, v) in m {
             match k.as_str() {
                 "web_search_request" => {
@@ -853,7 +861,10 @@ impl Features {
                     self.record_legacy_usage_force("features.transcript_v2", Feature::TranscriptV2);
                     continue;
                 }
-                "tui_app_server" | "worktrees" | "realtime_conversation" => {
+                "tui_app_server"
+                | "worktrees"
+                | "realtime_conversation"
+                | "defer_environment_context" => {
                     continue;
                 }
                 "undo" => {
@@ -1410,7 +1421,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::DeferEnvironmentContext,
         key: "defer_environment_context",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -1465,13 +1476,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeMode,
         key: "code_mode",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::CodeModeToolSearch,
         key: "code_mode_tool_search",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::CodeModeMcpResultDedup,
@@ -1507,7 +1518,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeModePrewarm,
         key: "code_mode_prewarm",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::RestoredHistoryPrewarm,
@@ -1555,13 +1566,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CodeModeOnly,
         key: "code_mode_only",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::CodeModeOnlyStrictThirdPartyTools,
         key: "code_mode_only_strict_3p_tools",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::JsReplToolsOnly,
@@ -1968,6 +1979,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        id: Feature::McpDirectCallMixedOutput,
+        key: "mcp_direct_call_mixed_output",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
         id: Feature::McpConnectionSharing,
         key: "mcp_connection_sharing",
         stage: Stage::Stable,
@@ -2259,7 +2276,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::DeferImageGeneration,
         key: "defer_image_generation",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ImageGenerationAnimation,

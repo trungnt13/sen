@@ -16,7 +16,7 @@ const WHEEL_DOWN: MouseEvent = MouseEvent {
     modifiers: KeyModifiers::NONE,
 };
 
-fn painted_row(text: &str, label: &str) -> u16 {
+pub(super) fn painted_row(text: &str, label: &str) -> u16 {
     text.lines()
         .position(|line| line.contains(label))
         .unwrap_or_else(|| panic!("missing {label:?} in rendered screen:\n{text}")) as u16
@@ -164,6 +164,7 @@ async fn task_progress_follows_the_visible_status() {
     ));
     let state = &app.agents_overview.view_state;
     let opening = OpeningTask {
+        close_dock_id: None,
         thread_id: id,
         started_at: std::time::Instant::now(),
     };
@@ -1028,8 +1029,12 @@ async fn live_center_navigates_sections() {
     for (key, expected) in [
         (KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT), 102),
         (KeyCode::Char('J').into(), 104),
-        (KeyEvent::new(KeyCode::Char('j'), KeyModifiers::SHIFT), 104),
+        (KeyEvent::new(KeyCode::Char('j'), KeyModifiers::SHIFT), 105),
+        (KeyCode::Char('J').into(), 105),
+        (KeyCode::Char('K').into(), 104),
         (KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT), 102),
+        (KeyCode::Down.into(), 103),
+        (KeyCode::Char('K').into(), 102),
         (KeyCode::Char('K').into(), 100),
         (KeyEvent::new(KeyCode::Char('k'), KeyModifiers::SHIFT), 100),
     ] {
@@ -1650,12 +1655,16 @@ async fn live_center_show_more_navigation_search_and_loading() {
         "Recent task",
         ThreadStatus::NotLoaded,
     );
+    let mut view = app.agents_overview_view(vec![thread.clone()], /*selected_thread_id*/ None);
+    view.handle_key_event(KeyCode::Char('J').into());
     let mut view = app.agents_overview_view(vec![thread], /*selected_thread_id*/ None);
-    view.handle_key_event(KeyCode::Down.into());
     insta::assert_snapshot!(
         "live_center_show_more",
         screen(&view, /*width*/ 80, /*height*/ 12)
     );
+    view.handle_key_event(KeyCode::Char('K').into());
+    assert_eq!(view.selected_index(), Some(0));
+    view.handle_key_event(KeyCode::Down.into());
     view.handle_key_event(KeyCode::Enter.into());
     view.handle_key_event(KeyCode::Enter.into());
     assert_matches!(rx.try_recv(), Ok(AppEvent::ShowMoreAgentsOverview));
@@ -1705,6 +1714,7 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     let (mut app, mut events, _ops) = make_test_app_with_channels().await;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
     app.local_settings.tui.animations = false;
+    app.local_settings.tui.close_command_center_on_chat_switch = true;
     let wide = Size::new(/*width*/ 90, /*height*/ 14);
     let mut tui = crate::tui::test_support::make_test_tui_with_size(wide)?;
     tui.set_owned_screen(/*owned*/ true)?;
@@ -1834,6 +1844,21 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
         .0;
     insta::assert_snapshot!(status.trim(), @"◌ Opening… · retry-fix");
     app.finish_docked_task_opening(&tui, id);
+    let previous_primary = app.primary_thread_id;
+    let previous_view = app.current_displayed_thread_id();
+    let primary = ThreadId::new();
+    app.primary_thread_id = Some(primary);
+    app.bind_thread_view(Some(primary));
+    let key = app.thread_view_key(primary);
+    let _outcome = app.threads.overview.start_archive(key, [primary].into());
+    app.repaint_agents_overview();
+    app.keymap.app.select_transcript = vec![crate::key_hint::plain(KeyCode::F(12))];
+    Box::pin(app.handle_workspace_key(&mut tui, &mut server, KeyCode::F(12).into())).await;
+    assert!(app.workspace_center_owns_input());
+    app.threads.overview.pending_archives.remove(&key);
+    app.primary_thread_id = previous_primary;
+    app.bind_thread_view(previous_view);
+    app.repaint_agents_overview();
 
     let [center, conversation] = wide_styles.as_slice() else {
         panic!("expected both wide focus states");
@@ -1844,6 +1869,9 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     assert_ne!(center[2].fg, conversation[2].fg);
     assert_ne!(center[2].bg, conversation[2].bg);
 
+    let previous_mode = app.agents_overview.view().vim_enabled;
+    app.chat_widget.toggle_vim_mode_and_notify();
+
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,
         &mut server,
@@ -1852,6 +1880,8 @@ async fn workspace_navigation_preserves_the_draft_and_reading_position() -> Resu
     .await?;
     app.render_chat_widget_frame(&mut tui, wide)?;
     assert!(buffer_text(tui.terminal.previous_buffer()).contains("No matching tasks"));
+    assert_eq!(app.agents_overview.view().vim_enabled, !previous_mode);
+    app.chat_widget.toggle_vim_mode_and_notify();
     insta::assert_snapshot!("workspace_responsive_focus", screens.join("\n\n"));
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,

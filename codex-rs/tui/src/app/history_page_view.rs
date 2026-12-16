@@ -96,6 +96,7 @@ impl PassivePane<'_> {
     fn splice_older_cells(&mut self, range: Range<usize>, cells: TranscriptCells) {
         match self {
             Self::Resident(thread) => {
+                thread.chat_widget.warning_display_state.count_current = false;
                 thread.transcript_cells.splice(range, cells);
             }
             Self::Captured(pane) => pane.splice_older_cells(range, cells),

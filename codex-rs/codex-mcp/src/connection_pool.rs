@@ -77,6 +77,7 @@ impl ServerLease {
 #[derive(Clone, Default)]
 pub struct McpConnectionPool {
     entries: Arc<Mutex<Vec<Weak<Entry>>>>,
+    pub(crate) apps: Arc<Mutex<Weak<crate::apps_startup::Slot>>>,
 }
 
 #[derive(Clone)]

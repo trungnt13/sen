@@ -227,6 +227,7 @@ fn command_execution_started_and_completed_translate_to_thread_events() {
     let command_item = ThreadItemPayload::CommandExecution {
         model_context: None,
         sandbox_type: None,
+        executor_environment_id: None,
         id: "cmd-1".to_string(),
         command: "ls".to_string(),
         cwd: test_path_buf("/tmp/project").abs().into(),
@@ -274,6 +275,7 @@ fn command_execution_started_and_completed_translate_to_thread_events() {
             ThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "cmd-1".to_string(),
                 command: "ls".to_string(),
                 cwd: test_path_buf("/tmp/project").abs().into(),
@@ -283,7 +285,7 @@ fn command_execution_started_and_completed_translate_to_thread_events() {
                 source: CommandExecutionSource::UserShell,
                 status: ApiCommandExecutionStatus::Completed,
                 command_actions: Vec::<CommandAction>::new(),
-                aggregated_output: Some("a.txt\n".to_string()),
+                aggregated_output: Some("a.txt\n".to_string().into()),
                 exit_code: Some(0),
                 duration_ms: Some(3),
             },
@@ -1480,6 +1482,7 @@ fn token_usage_update_is_emitted_on_turn_completion() {
         codex_app_server_protocol::ThreadTokenUsageUpdatedNotification {
             thread_id: "thread-1".to_string(),
             turn_id: "turn-1".to_string(),
+            output_tokens_per_second: None,
             token_usage: TokenUsageInfo::full_context_window(/*context_window*/ 128_000).into(),
         },
     ));
@@ -1573,6 +1576,7 @@ fn turn_completion_reconciles_started_items_from_turn_items() {
             ThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "cmd-1".to_string(),
                 command: "ls".to_string(),
                 cwd: test_path_buf("/tmp/project").abs().into(),
@@ -1619,6 +1623,7 @@ fn turn_completion_reconciles_started_items_from_turn_items() {
                 items: vec![ThreadItem::untimed(ThreadItemPayload::CommandExecution {
                     model_context: None,
                     sandbox_type: None,
+                    executor_environment_id: None,
                     id: "cmd-1".to_string(),
                     command: "ls".to_string(),
                     cwd: test_path_buf("/tmp/project").abs().into(),
@@ -1628,7 +1633,7 @@ fn turn_completion_reconciles_started_items_from_turn_items() {
                     source: CommandExecutionSource::UserShell,
                     status: ApiCommandExecutionStatus::Completed,
                     command_actions: Vec::<CommandAction>::new(),
-                    aggregated_output: Some("a.txt\n".to_string()),
+                    aggregated_output: Some("a.txt\n".to_string().into()),
                     exit_code: Some(0),
                     duration_ms: Some(3),
                 })],

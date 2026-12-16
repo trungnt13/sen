@@ -8,4 +8,4 @@ $ cargo test -p codex-core
 
 • Final response.
 
-  Worked for [duration] • [completion time]
+  Worked [duration] • [completion time]

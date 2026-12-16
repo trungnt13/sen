@@ -1849,7 +1849,8 @@ impl CodexClient {
                         self.command_execution_statuses.push(status);
                         if let Some(aggregated_output) = aggregated_output {
                             self.note_helper_output(&aggregated_output);
-                            self.command_execution_outputs.push(aggregated_output);
+                            self.command_execution_outputs
+                                .push(std::sync::Arc::unwrap_or_clone(aggregated_output));
                         }
                     }
                     println!("< item completed: {:?}", payload.item.payload);

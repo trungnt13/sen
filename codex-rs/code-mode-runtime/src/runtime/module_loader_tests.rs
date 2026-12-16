@@ -1,7 +1,6 @@
 //! Checks that tool response delivery preserves live results without rooting discarded values.
 
 use std::collections::HashMap;
-use std::sync::mpsc as std_mpsc;
 
 use codex_code_mode_protocol::CodeModeToolResult;
 use pretty_assertions::assert_eq;
@@ -21,7 +20,7 @@ fn discarded_tool_response_is_collectible_before_cell_ends() {
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     let (event_tx, _event_rx) = mpsc::unbounded_channel();
-    let (runtime_command_tx, _runtime_command_rx) = std_mpsc::channel();
+    let (runtime_command_tx, _runtime_command_rx) = mpsc::unbounded_channel();
     scope.set_slot(RuntimeState {
         event_tx: event_tx.into(),
         pending_tool_calls: HashMap::new(),
@@ -34,6 +33,7 @@ fn discarded_tool_response_is_collectible_before_cell_ends() {
         tool_call_id: "cell".to_string(),
         runtime_command_tx,
         exit_requested: false,
+        external_bytes: 0,
     });
 
     let promise = {

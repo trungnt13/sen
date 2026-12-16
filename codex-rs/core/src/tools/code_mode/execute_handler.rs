@@ -25,6 +25,7 @@ use super::code_mode_schema_options;
 use super::handle_runtime_response;
 use super::is_exec_tool_name;
 use super::output::CodeModeToolOutput;
+use super::output::ThreadWaits;
 use super::prepare_code_mode_tool_definitions;
 use super::telemetry::CodeModeToolCallGuard;
 use super::telemetry::trace_id;
@@ -143,6 +144,12 @@ impl CodeModeExecuteHandler {
         code_cell_trace.record_initial_response(&response);
         // Yielded cells keep running, so terminal lifecycle is only emitted
         // here when the first response also ended the runtime.
+        let reminder = ThreadWaits::reminder(
+            &starting.waits,
+            &response,
+            step_context.preempt.as_ref(),
+            /*outer*/ None,
+        );
         if matches!(response, codex_code_mode::RuntimeResponse::Yielded { .. }) {
             starting.record_yield(&exec.session, &call_id);
         } else {
@@ -167,7 +174,8 @@ impl CodeModeExecuteHandler {
             args.max_output_tokens,
             code_mode_service.output_truncation(),
             wall_time,
-            exec.turn.config.code_mode.experimental_show_cell_overhead,
+            &exec.turn,
+            reminder,
         ))
     }
 
@@ -265,7 +273,7 @@ impl CodeModeExecuteHandler {
         skip_all,
         fields(
             conversation.id = %invocation.session.thread_id,
-            turn_id = invocation.turn.sub_id.as_str(),
+            turn_id = invocation.step_context.turn.sub_id.as_str(),
             call_id = trace_id(&invocation.call_id),
             cell.id = tracing::field::Empty,
             outcome = "interrupted",
@@ -279,13 +287,13 @@ impl CodeModeExecuteHandler {
         let originating_call = invocation.originating_call().await;
         let ToolInvocation {
             session,
-            turn,
             step_context,
             call_id,
             tool_name,
             payload,
             ..
         } = invocation;
+        let turn = step_context.turn.clone();
 
         let mut telemetry = CodeModeToolCallGuard::new(
             &session,

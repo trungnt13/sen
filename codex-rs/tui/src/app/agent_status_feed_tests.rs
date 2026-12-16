@@ -14,6 +14,7 @@ fn agent_status_uses_bounded_buffered_activity() {
             ThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "command-1".to_string(),
                 command: "cargo test -p codex-tui".to_string(),
                 cwd: AbsolutePathBuf::try_from("/workspace")
@@ -25,7 +26,7 @@ fn agent_status_uses_bounded_buffered_activity() {
                 source: CommandExecutionSource::Agent,
                 status: CommandExecutionStatus::Completed,
                 command_actions: Vec::new(),
-                aggregated_output: Some("unbounded output\n".repeat(10_000)),
+                aggregated_output: Some("unbounded output\n".repeat(10_000).into()),
                 exit_code: Some(0),
                 duration_ms: Some(42),
             },

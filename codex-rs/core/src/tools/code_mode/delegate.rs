@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::PUBLIC_TOOL_NAME;
+use super::output::ThreadWaits;
 use super::submit_nested_tool;
 use super::telemetry::DispatchInterruption;
 use super::telemetry::NestedToolDispatchTrace;
@@ -57,6 +58,7 @@ pub(super) struct YieldedCell {
     call_id: String,
     cell_id: CellId,
     pub(super) collected: AtomicBool,
+    pub(super) waits: Arc<Mutex<ThreadWaits>>,
 }
 
 impl YieldedCell {
@@ -88,6 +90,7 @@ pub(super) struct StartingCell<'a> {
     broker: &'a CodeModeDispatchBroker,
     cell_id: &'a CellId,
     handed_off: bool,
+    pub(super) waits: Arc<Mutex<ThreadWaits>>,
 }
 
 impl StartingCell<'_> {
@@ -97,6 +100,7 @@ impl StartingCell<'_> {
             call_id: call_id.into(),
             cell_id: self.cell_id.clone(),
             collected: AtomicBool::new(false),
+            waits: Arc::clone(&self.waits),
         });
         cell.report(CodeModeCellTiming::ExecYielded);
         // If closure won, dropping the local guard balances the buffered yield.
@@ -123,12 +127,25 @@ impl Drop for StartingCell<'_> {
 }
 
 struct CellDispatchGate {
+    // Exec and wait can receive the last response after the gate closes.
+    waits: Arc<Mutex<ThreadWaits>>,
     yielded: Option<Arc<YieldedCell>>,
     ready: watch::Sender<bool>,
     // Callbacks may create the gate before exec attaches its origin. None means
     // no origin is attached; Some retains the original item and window across
     // waits, even if the best-effort item lookup found no ID.
     originating_call: Option<ToolCallOrigin>,
+}
+
+impl super::CodeModeService {
+    pub(crate) fn desktop_waits(&self, cell_id: String) -> Option<Arc<Mutex<ThreadWaits>>> {
+        let gates = self
+            .dispatch_broker
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(Arc::clone(&gates.get(&CellId::new(cell_id))?.waits))
+    }
 }
 
 impl CodeModeDispatchBroker {
@@ -155,6 +172,7 @@ impl CodeModeDispatchBroker {
         let gate = dispatch_gates
             .entry(cell_id.clone())
             .or_insert_with(|| CellDispatchGate {
+                waits: Arc::default(),
                 ready: watch::channel(false).0,
                 yielded: None,
                 originating_call: None,
@@ -165,6 +183,7 @@ impl CodeModeDispatchBroker {
             broker: self,
             cell_id,
             handed_off: false,
+            waits: Arc::clone(&gate.waits),
         }
     }
 
@@ -364,6 +383,7 @@ fn dispatch_gate(
     dispatch_gates
         .entry(cell_id.clone())
         .or_insert_with(|| CellDispatchGate {
+            waits: Arc::default(),
             ready: watch::channel(false).0,
             yielded: None,
             originating_call: None,

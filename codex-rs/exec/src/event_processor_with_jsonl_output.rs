@@ -185,7 +185,7 @@ impl EventProcessorWithJsonOutput {
                 id: make_id(),
                 details: ThreadItemDetails::CommandExecution(CommandExecutionItem {
                     command,
-                    aggregated_output: aggregated_output.unwrap_or_default(),
+                    aggregated_output: aggregated_output.map(std::sync::Arc::unwrap_or_clone).unwrap_or_default(),
                     exit_code,
                     status: match status {
                         CommandExecutionStatus::InProgress => ExecCommandExecutionStatus::InProgress,

@@ -1098,6 +1098,13 @@ class ConfigReadParams(BaseModel):
             description="Optional working directory to resolve project config layers. If specified, return the effective config as seen from that directory (i.e., including any project layers between `cwd` and the project/repo root)."
         ),
     ] = None
+    exclude_origins: Annotated[
+        bool | None,
+        Field(
+            alias="excludeOrigins",
+            description="Return an empty `origins` map when only the configuration values are needed.",
+        ),
+    ] = None
     include_layers: Annotated[bool | None, Field(alias="includeLayers")] = None
 
 
@@ -1490,12 +1497,24 @@ class ExperimentalFeatureListParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    compact: Annotated[
+        bool | None,
+        Field(
+            description="Return this page in `states` instead of `data`, keeping any display text."
+        ),
+    ] = None
     cursor: Annotated[
         str | None, Field(description="Opaque pagination cursor returned by a previous call.")
     ] = None
     limit: Annotated[
         int | None,
         Field(description="Optional page size; defaults to a reasonable server-side value.", ge=0),
+    ] = None
+    names: Annotated[
+        list[str] | None,
+        Field(
+            description="Restrict the catalog to these names before pagination. Unknown names are ignored."
+        ),
     ] = None
     thread_id: Annotated[
         str | None,
@@ -1512,6 +1531,17 @@ class ExperimentalFeatureStage(Enum):
     stable = "stable"
     deprecated = "deprecated"
     removed = "removed"
+
+
+class ExperimentalFeatureState1(RootModel[tuple[str, ExperimentalFeatureStage, bool, bool]]):
+    root: Annotated[
+        tuple[str, ExperimentalFeatureStage, bool, bool],
+        Field(
+            description="`[name, stage, enabled, defaultEnabled]` when all display fields are null, otherwise the complete feature record.",
+            max_length=4,
+            min_length=4,
+        ),
+    ]
 
 
 class FeedbackRequirements(BaseModel):
@@ -7879,6 +7909,16 @@ class WindowsWorldWritableWarningNotification(BaseModel):
     sample_paths: Annotated[list[str], Field(alias="samplePaths")]
 
 
+class WorkspaceAnnouncement(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    button_label: Annotated[str | None, Field(alias="buttonLabel")] = None
+    id: str
+    message: str
+    title: str | None = None
+
+
 class WorkspaceMessageType(Enum):
     headline = "headline"
     announcement = "announcement"
@@ -9395,18 +9435,13 @@ class ExperimentalFeature(BaseModel):
     ]
 
 
-class ExperimentalFeatureListResponse(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    data: list[ExperimentalFeature]
-    next_cursor: Annotated[
-        str | None,
+class ExperimentalFeatureState(RootModel[ExperimentalFeatureState1 | ExperimentalFeature]):
+    root: Annotated[
+        ExperimentalFeatureState1 | ExperimentalFeature,
         Field(
-            alias="nextCursor",
-            description="Opaque cursor to pass to the next call to continue after the last item. If None, there are no more items to return.",
+            description="`[name, stage, enabled, defaultEnabled]` when all display fields are null, otherwise the complete feature record."
         ),
-    ] = None
+    ]
 
 
 class FeedbackSaveParams(BaseModel):
@@ -12890,6 +12925,26 @@ class ErrorNotification(BaseModel):
     will_retry: Annotated[bool, Field(alias="willRetry")]
 
 
+class ExperimentalFeatureListResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    data: Annotated[
+        list[ExperimentalFeature], Field(description="Full feature records, empty in compact mode.")
+    ]
+    next_cursor: Annotated[
+        str | None,
+        Field(
+            alias="nextCursor",
+            description="Opaque cursor to pass to the next call to continue after the last item. If None, there are no more items to return.",
+        ),
+    ] = None
+    states: Annotated[
+        list[ExperimentalFeatureState] | None,
+        Field(description="Compact rows in catalog order. Omitted for a regular or empty page."),
+    ] = None
+
+
 class FileChangePatchUpdatedNotification(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -13962,6 +14017,13 @@ class ConfigRequirements(BaseModel):
     models: ModelsRequirements | None = None
     otel: OtelRequirements | None = None
     sqlite_home: Annotated[str | None, Field(alias="sqliteHome")] = None
+    workspace_announcements: Annotated[
+        list[WorkspaceAnnouncement] | None,
+        Field(
+            alias="workspaceAnnouncements",
+            description="Managed workspace announcements in display order.",
+        ),
+    ] = None
 
 
 class ConfigRequirementsReadResponse(BaseModel):

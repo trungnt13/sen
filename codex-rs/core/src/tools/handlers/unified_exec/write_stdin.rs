@@ -80,7 +80,6 @@ impl WriteStdinHandler {
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
         let ToolInvocation {
             session,
-            turn,
             step_context,
             cancellation_token,
             call_id,
@@ -88,6 +87,7 @@ impl WriteStdinHandler {
             environments,
             ..
         } = invocation;
+        let turn = step_context.turn.clone();
 
         let ToolEnvironments::Terminal(terminal) = environments else {
             return Err(FunctionCallError::Fatal(
@@ -162,6 +162,9 @@ impl WriteStdinHandler {
             {
                 WaitReminder::Interrupted
             } else {
+                if response.is_quiet_wait() {
+                    turn.record_system1_quiet_wait(&invocation.source);
+                }
                 WaitReminder::Returned
             };
             response.wait_reminder = Some(reason.reminder("write_stdin", outcome));

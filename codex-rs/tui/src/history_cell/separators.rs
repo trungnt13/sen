@@ -1,7 +1,6 @@
 //! Subtle completion timestamps, elapsed durations, and runtime metrics for transcript history.
 
 use super::*;
-use crate::clock_format::ClockFormat;
 use crate::status::format_tokens_compact;
 use chrono::DateTime;
 use chrono::Datelike;
@@ -15,7 +14,7 @@ use std::collections::HashMap;
 /// Completion metadata shown after the assistant's final response.
 ///
 /// The timestamp records when the turn actually finished, including when restored from history.
-/// Times use the host's clock preference; other local days include the date and other years the year.
+/// Times use the local 24-hour clock; other local days include the date and other years the year.
 /// Known durations are always shown; sub-second durations display as less than one second.
 /// Absent metadata occupies no transcript rows.
 /// The display date is fixed at construction so crossing midnight cannot invalidate cached heights;
@@ -30,7 +29,6 @@ pub struct FinalMessageSeparator {
     runtime_metrics: Option<RuntimeMetricsSummary>,
     completed_at: Option<DateTime<Local>>,
     display_date: NaiveDate,
-    clock_format: ClockFormat,
 }
 impl FinalMessageSeparator {
     /// Full-screen transcripts also use untimed separators to identify completed turns.
@@ -65,7 +63,7 @@ impl FinalMessageSeparator {
             .with_session_id(thread_id)
             .with_turn_id(turn.id.clone());
         Some(match completed_at {
-            Some(completed_at) => cell.with_completed_at(completed_at, ClockFormat::system()),
+            Some(completed_at) => cell.with_completed_at(completed_at),
             None => cell,
         })
     }
@@ -84,17 +82,11 @@ impl FinalMessageSeparator {
             runtime_metrics,
             completed_at: None,
             display_date: Local::now().date_naive(),
-            clock_format: ClockFormat::TwelveHour,
         }
     }
 
-    pub(crate) fn with_completed_at(
-        mut self,
-        completed_at: DateTime<Local>,
-        clock_format: ClockFormat,
-    ) -> Self {
+    pub(crate) fn with_completed_at(mut self, completed_at: DateTime<Local>) -> Self {
         self.completed_at = Some(completed_at);
-        self.clock_format = clock_format;
         self
     }
 
@@ -148,21 +140,17 @@ impl FinalMessageSeparator {
             } else {
                 format!("{seconds}s")
             };
-            label_parts.push(format!("Worked for {elapsed}"));
+            label_parts.push(format!("Worked {elapsed}"));
         }
         if let Some(completed_at) = self.completed_at {
-            let date_format = if completed_at.date_naive() == today {
-                ""
+            let format = if completed_at.date_naive() == today {
+                "%H:%M"
             } else if completed_at.year() == today.year() {
-                "%b %-d at "
+                "%b %-d at %H:%M"
             } else {
-                "%b %-d, %Y at "
+                "%b %-d, %Y at %H:%M"
             };
-            label_parts.push(format!(
-                "{}{}",
-                completed_at.format(date_format),
-                completed_at.format(self.clock_format.time_format()),
-            ));
+            label_parts.push(completed_at.format(format).to_string());
         }
         if let Some(metrics_label) = self.runtime_metrics.and_then(runtime_metrics_label) {
             label_parts.push(metrics_label);

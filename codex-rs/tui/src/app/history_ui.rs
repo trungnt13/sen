@@ -92,6 +92,9 @@ impl ThreadView {
             overlay.insert_cell(cell.clone());
             output.redraw = true;
         }
+        if !cell.warning_keys().is_empty() {
+            self.chat_widget.warning_display_state.count_current = false;
+        }
         self.transcript_cells.push(cell.clone());
         history_cell::TurnActivityBoundary::position_header(&mut self.transcript_cells);
         if output.native_width.is_some() && !self.native_history.insert(&cell) {
@@ -280,7 +283,7 @@ impl App {
         self.threads.turn_tips.dismiss();
         self.chat_widget.warning_display_state.dismissed.clear();
         self.chat_widget.warning_display_state.transcript = Arc::default();
-        self.chat_widget.warning_display_state.synced_cells = None;
+        self.chat_widget.warning_display_state.count_current = false;
         self.native_history = Default::default();
         self.cancel_pending_key_chord();
         self.transcript_view = Default::default();

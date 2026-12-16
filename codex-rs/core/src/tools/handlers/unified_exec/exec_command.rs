@@ -224,7 +224,7 @@ impl ExecCommandHandler {
         if prepared.completion_timeout.is_none() && context.cancellation_token.is_cancelled() {
             return Ok(aborted());
         }
-        let process_id = manager.allocate_process_id().await;
+        let reservation = manager.reserve_process_id().await;
         let request = ExecCommandRequest {
             network: context
                 .step_context
@@ -232,7 +232,7 @@ impl ExecCommandHandler {
                 .network_for(prepared.turn_environment.permission_profile())
                 .cloned(),
             prepared,
-            process_id,
+            reservation,
         };
         let result = match request.prepared.completion_timeout {
             Some(timeout) => {
@@ -243,6 +243,11 @@ impl ExecCommandHandler {
         };
         match result {
             Ok(response) => {
+                if response.is_quiet_wait() {
+                    step_context
+                        .turn
+                        .record_system1_quiet_wait(&invocation.source);
+                }
                 let tags = [shell_snapshot_mode_tag(&session)];
                 step_context.session_telemetry.counter(
                     EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,

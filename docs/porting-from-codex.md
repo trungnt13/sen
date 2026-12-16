@@ -237,7 +237,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `d2843febf99d23ee3974a2bad7e995a72ba6c4cb`, 2026-12-12. Subject: Retry interrupted model refreshes during initial TUI thread setup (#67540).
+Last incorporated commit: `9f2d2897b2c9c16699906f01b3ebda7f51503ec2`, 2026-12-16. Subject: Remove the redundant `Sandboxable` trait from tool runtimes (#68630).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
@@ -254,6 +254,16 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 - Port useful upstream action, toolchain, security, and build fixes without broad matrices or routine local CI repetition. Exclude unrelated platforms, Bazel suites, SDKs, remote executors, V8 source-build canaries, and OpenAI-only infrastructure. The required two-target V8 build is not a broad suite or canary.
 
 ## Intentional behavior differences
+
+### WebSocket startup and warmup
+
+For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools. Once startup commits to skipping the empty request, prepare the first turn while its socket connects. Wait for the same worker before compaction or sampling. Keep the startup reasoning-effort baseline after successful preconnect. Instructions and tool declarations arrive with the first prompt. Each child starts its own handshake with its assigned identity and route; never borrow a parent socket.
+
+After the first successful app-server initialization on the default ChatGPT route, check for the account's Apps cache file without decoding it. If absent, allow one stateless, read-only exchange with the built-in legacy Apps service using cached credentials. Stop on auth changes, shutdown or after five seconds. Do not decode the tool list or publish a catalog for an idle server.
+
+Only the first matching client may use the replies. Match account, home, transport, capabilities and authenticated requests. Accept a listing only for the first shared startup fetch and only if the cache is still absent. Fall back to the ordinary request on a mismatch, error or expiry. The thread owns its client, catalog publication and tool calls.
+
+For other automatic WebSocket warmups, including resumes and forks, let an admitted regular turn skip a speculative request before the worker commits to sending it. Reuse the connection and let the first generation establish the request effort if not already pinned. If the worker wins, finish the warmup and reuse its continuation when compatible. Keep explicit warmups, history uploads, runtime authentication, subagent tier selection and HTTP fallback intact. Do not disconnect a pending warmup on cancellation during turn-start callbacks.
 
 ### Retired multi-agent V1 execution
 
@@ -322,7 +332,7 @@ Accept former `[adaptive_reasoning]` config, including deny-only roles, and form
 | `decision_timeout_ms` | `200` | 1–5000 ms |
 | `max_context_bytes` | `8192` | 128–32768 UTF-8 bytes across all Decisions input items |
 | `update_on` | `["turn_start", "tool_result"]` | Only these triggers |
-| `decision_every_n_turns` / `decision_every_n_steps` | `1` / `1` | Positive integers; see [cadence rules](#space-decision-calls-by-turn-and-step) |
+| `decision_every_n_turns` / `decision_every_n_steps` | `1` / `"adaptive"` | Positive integers; the step interval also accepts `"adaptive"`. See [cadence rules](#space-decision-calls-by-turn-and-step). |
 | `low_effort_description` / `medium_effort_description` / `high_effort_description` / `xhigh_effort_description` / `max_effort_description` | Built-in text below | Nonblank; at most 4096 UTF-8 bytes each |
 | `rubric_instructions` | Built-in rubric | Nonblank; at most 4096 UTF-8 bytes |
 
@@ -355,10 +365,10 @@ Keep descriptions separate from the selection/safety rubric, even with a replace
 ```toml
 [system1]
 low_effort_description = "Direct execution or reporting a verified result when no judgment remains."
-medium_effort_description = "Settled work that still needs care: make a scoped edit or verify a result."
-high_effort_description = "Substantive work within the model’s normal range, including implementation or interpretation that requires care."
-xhigh_effort_description = "Distinguishing plausible causes, reconciling interacting constraints, or catching subtle, consequential errors."
-max_effort_description = "Exceptionally difficult problems requiring the maximum supported reasoning budget."
+medium_effort_description = "Settled work that still requires care. The intended outcome, approach, and verification criteria are clear."
+high_effort_description = "Substantive work within the model's normal capabilities. Investigate problems, interpret evidence, develop solutions, and exercise professional judgment using established knowledge and methods."
+xhigh_effort_description = "Difficult judgment requiring deeper reasoning to distinguish plausible explanations, reconcile interacting constraints, uncover subtle errors, or resolve consequential uncertainty that ordinary analysis may miss."
+max_effort_description = "Exceptional intellectual demand requiring rare expertise, original insight, reasoning beyond established approaches, or resolving deeply ambiguous and consequential trade-offs. Use when pursuing unprecedented outcomes, challenging fundamental assumptions, or making decisions whose errors could invalidate substantial subsequent work, and deeper reasoning could materially improve the outcome. Do not select solely because the task is large, technical, or important."
 ```
 
 Before the first model request, weigh the reasoning needed to understand the task and choose an approach. On later requests, budget for work the current evidence allows, not for completed work or analysis that must wait. For direct execution, use the lowest sufficient offered level. For settled work that still needs care, use the matching choice description.
@@ -371,6 +381,58 @@ Use configured `rubric_instructions` verbatim instead of the built-in rubric. In
 - Use the header `Model: "<name>" - "<description>"` with both values JSON-quoted. Trim descriptions to 1024 UTF-8 bytes at character boundaries. For missing, blank, or fallback metadata, use `unavailable`. Keep the decision-service model and warmup unchanged.
 - Send only allowed main choices with selection guidance capped at 4096 UTF-8 bytes each, not catalog effort descriptions. Keep the synthetic low/medium warmup pair.
 - Reassess the whole next response against the task baseline. Use model capabilities for the task, not a fixed adjustment by name. Enforce allowed choices and runtime limits in code. Keep classifier instructions and results outside the main conversation.
+
+**Per-model policy.** Match the canonical executing model ID, not an alias or the
+Decisions connection model. Resolve each field independently: exact ID, then one
+configured family. A single `*` matches zero or more characters. Match the entire ID,
+case-sensitively. If families overlap, choose the one with the most literal UTF-8 bytes,
+then the lexically first key. Do not fill missing fields from other configured families.
+
+Without a configured model or family minimum, use these built-in choice floors:
+`gpt-*-astra` → low, `gpt-*-sol` → medium, `gpt-*-terra` → high. They replace the
+global minimum even when it is explicit. Other models use the global minimum.
+Missing ceilings and rubrics use the global setting or its built-in default.
+
+For `gpt-*-astra` and `gpt-*-sol`, offer Max only on the first ordinary request
+of a user-initiated root turn. After System1 raises effort to Max,
+reassess at the next eligible step even on a quiet wait or fixed interval.
+Keep normal settings and fallback behavior: Max can persist if reassessment
+fails or is unavailable. Steering, heartbeats and subagent assignments do not
+make Max eligible. Terra and other models retain Max on every eligible step.
+Respect model support, configured ceilings and manual settings.
+
+```toml
+[system1]
+min_effort = "medium"
+max_effort = "xhigh"
+```
+
+With no model entries, this offers low–xhigh for Astra, medium–xhigh for Sol and
+high–xhigh for Terra, subject to model support. To override one family and version:
+
+```toml
+[system1.models."gpt-*-astra"]
+min_effort = "medium"
+
+[system1.models."gpt-6.3-astra"]
+max_effort = "high"
+```
+
+Here, `gpt-6.3-astra` inherits the configured family floor and gets medium–high.
+Reject empty keys, whitespace, control characters, and multiple stars. Catalog
+membership is not required. Validate configured ranges after exact, family and global
+fallback. Apply built-in floors only when filtering choices: an existing low ceiling
+remains valid even if it leaves no choices. Rubrics must be nonblank and at most
+4096 UTF-8 bytes.
+
+An explicit role bound replaces the global fallback on that side and intersects any
+model, family or built-in limit. A reviewer floor of `"medium"` prevents Astra low
+and retains Terra high. A role rubric wins over all model guidance.
+With fewer than two supported choices, skip adaptation. No configured or fallback effort
+is clamped. Keep choice descriptions and the synthetic warmup payload separate.
+Look up policy again for the executing model on each eligible step. Reload the map
+for future turns against their retained global and role settings; active turns,
+connection, and cadence are unchanged.
 
 **Evidence.** Collect genuine user, assistant, and tool evidence, newest first. Exclude injected user instructions, compaction output, and encrypted reasoning. Give the first evidence slot to this turn’s latest recorded user message, within the text budget. Keep a distinct original task separate and before recent tool output. Do not repeat either as a user history row. Do not label inter-agent assignments as user corrections or borrow another turn’s prompt.
 
@@ -401,7 +463,7 @@ Keep captured effort and turn identity in live TUI snapshots, outside saved hist
 
 **Status.** `/system1 status` reads current mode, selected/last captured effort, health, and session-fixed connection identity. Show backend/protocol, model, captured profile name, and client initialization. Show unresolved identity before resolution. Do not present reloaded config as active. Initialization does not prove request success. Do not change settings, send a turn, resolve profiles, inspect credentials, or start warmup.
 
-Read only fixed-size in-memory totals for the loaded runtime. Exclude warmup, cadence/backoff skips, and incomplete tasks. Count unchanged decisions as accepted. Count only applied effort changes. Count client setup failures separately. Show total/last completed-decision wall time, not estimated net overhead, cost, or savings. Totals reset on unload/restart. Children have separate totals. Do not scan rollouts, persist totals, add per-step notifications, expose credentials/endpoints, or resume unloaded threads. Older servers show unavailable stats.
+Read only fixed-size in-memory totals for the loaded runtime. Exclude warmup, cadence/backoff skips, and incomplete tasks. Count unchanged decisions as accepted. Show applied effort changes as a share of accepted decisions. Count client setup failures separately. Show total, last, and average wall time for completed decisions, including preparation. Omit rates and averages without samples. Do not estimate net overhead, cost, or savings. Totals reset on unload/restart. Children have separate totals. Do not scan rollouts, persist totals, add per-step notifications, expose credentials/endpoints, or resume unloaded threads. Older servers show unavailable stats.
 
 **Errors and logs.** Use yellow warnings with category, fallback effort, and cooldown duration or recovery-blocked state. Deduplicate by failure episode. Warn on category changes, not identical errors. Do not invent cooldowns for old or restored events. Use bounded send/body-read codes and typed HTTP classifications where available. Preserve legacy transport events. Do not expose raw errors, URLs, or credentials. Show warmup timeouts and their deadline. Trace backend, model, elapsed time, and remaining deadline at request start. Omit content/endpoints.
 
@@ -411,8 +473,9 @@ Report latency and fallbacks without sensitive input. Deadlines bound result eli
 
 #### Space decision calls by turn and step
 
-A turn is a request and its work. A step is an ordinary model request, not a tool call. Select turns 1, 1 + N, 1 + 2N, ... . Defaults select every turn and eligible step. Reset step numbering and accepted-decision spacing each turn, not recovery.
+A step is an ordinary model request, not a tool call. Turns 1, 1 + N, 1 + 2N, ... are selected. The default step policy, `"adaptive"`, starts at interval 1 and uses interval 2 after three matching accepted choices (steps 1, 2, 3, 5, 7, ... while stable). A changed effort starts a streak of one. Reset on steering, manual settings or mode changes, observed failures, and recovery. Observed failures include nested shell errors and Code Mode script errors or termination. An unknown failure can delay reassessment by at most one adaptive skip. Reset step spacing each turn, not recovery. Set a positive integer N for fixed spacing, or `1` to check every eligible step.
 
+- After an accepted adaptive decision, keep the effort and streak when **all** direct results since that decision are quiet: empty Code Mode yields, silent running commands or empty terminal polls, agent timeouts, unchanged SEN thread timeouts, or uninterrupted sleeps. Count the outer cell, not its nested calls. Mixed or unknown results use normal cadence. Steering, failures, settings changes, and recovery take precedence. The main model still runs and counts as a step.
 - In selected turns, the first eligible step is due. After a current decision is accepted at step S, the next due step is S + N. This includes unchanged effort. With `decision_every_n_steps = 2`, decide before steps 1, 3, 5, ... when eligible and successful.
 - Due steps must pass `update_on` and eligibility checks. Ineligible, failed, cancelled, or superseded decisions do not advance spacing. Retry at a later eligible step when recovery permits, with fresh bounded evidence.
 - Retain effective effort between decisions and across skipped turns except on current main-step decision failure. Restore the latest trusted configured/manual baseline for the next request and during cooldown or blocked recovery. If unset, use the model default. Never use an adaptive selection as baseline. Role bounds restrict choices, not configured/manual fallback. Preserve effort for unsupported models or efforts, Ultra/Persistent, cancellation, and warmup-only failure. Never stop the main step on Decisions failure.
@@ -518,6 +581,18 @@ Top-level `include_web_search_copyright_compliance` defaults to `true`. False re
 
 Update setup-managed profiles for these three settings only after a supporting CLI release.
 
+### Defer built-ins in Code Mode Only
+
+Default `code_mode`, `code_mode_only`, `code_mode_tool_search`, `code_mode_prewarm`, `code_mode_only_strict_3p_tools` and `defer_image_generation` to true. Keep their upstream development stage. Default `features.multi_agent_v2.non_code_mode_only` to false so enabled agent tools follow the tool mode. Do not enable agents or the board as a side effect.
+
+Keep model catalog overrides. Without a catalog override, `code_mode_only = false` selects mixed mode. Setting `code_mode = false` alone opts out of both modes; explicit `code_mode_only = true` still requires Code Mode.
+
+When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
+
+Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.
+
+Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when the TUI serves those tools.
+
 ### Saved forks and upstream sides
 
 - For manual chat forks and model handoffs, select portable history from retained, attributable user and assistant messages after compaction and rollback. Keep supported inline images, order, and role attribution. Reject unsupported authored attachments. Exclude private runtime state, encrypted content, provider reasoning, tool calls and raw results, and source instructions. Never execute inherited tools. Use destination instructions and permissions.
@@ -544,7 +619,7 @@ End manual and automatic TUI recaps with dimmed `Session: <id>` after any next a
 
 ### Turn completion footer
 
-Use one dimmed logical line: `Worked for 5s • 11:05 AM • 12.4k in • 9.8k cc • 820|600 ou • 3ag • <session-id>`.
+Use one dimmed logical line with 24-hour local time: `Worked 5s • 11:05 • 12.4k in • 9.8k cc • 820|600 ou • 3ag • <session-id>`.
 
 - Preserve timing, optional runtime metrics, and narrow wrapping. Use displayed conversation ID, not turn ID.
 - Show provider-reported turn totals, including compaction. Include cached input in input and reasoning in output. Omit unknown counts; never substitute context estimates or session totals. Reuse saved usage. Paginated history may omit counts without migration.
@@ -568,7 +643,7 @@ Use SEN in local CLI help/TUI messages and `sen` in command hints, including res
 
 On Linux, set `/proc/self/comm` for normal CLI/app-server/code-mode-host/exec-server to `sen`/`sen-app-server`/`sen-code-host`/`sen-exec-server`, respectively. UI plugin helpers share `sen-code-host`. CLI-dispatched sandbox/filesystem helpers keep upstream labels. Preserve filenames, command arguments, helper dispatch, package discovery, and protocol identity. Leave other platforms unchanged. Warn on label failure without blocking startup.
 
-On Linux, display `sen` as argv[0] for normal CLI and standalone app-server commands. Use `sen-code-mode-host` for Code Mode host (including UI plugin mode) and `sen-exec-server` for standalone executor. Preserve every trailing argument and keep the list visible. Re-exec once at startup before consuming startup environment or creating helper aliases. Retain helper dispatch and canonical help/error names. External name-based monitoring must use the new labels. Executable-path discovery stays unchanged.
+On Linux, display `sen` as argv[0] for normal CLI and standalone app-server commands. Use `sen-code-mode-host` for Code Mode host (including UI plugin mode) and `sen-exec-server` for standalone executor. Preserve every trailing argument and keep the list visible. Set the name at spawn for same-executable managed daemon launches and the packaged Code Mode sibling. Otherwise re-exec if needed at startup before consuming startup environment or creating helper aliases. Retain helper dispatch and canonical help/error names. External name-based monitoring must use the new labels. Executable-path discovery stays unchanged.
 
 ### Background terminal waits
 
@@ -613,6 +688,7 @@ Opt in with `[tui] click_to_quote = true` (default `false`). Use only in owned f
 - On plain Enter in an empty generated comment, clear its number and leave a general-message blank line. Do not submit. Keep references, prior comments, and modified submit unchanged.
 - Track generated prefixes separately from user lists. Escape generated comment numbers in submitted Markdown. Keep displayed indices when comments are omitted. Submit all references and only entered comments. On removal, renumber associated comments. Keep the removed reference's entered comment as ordinary text. Restore associations with drafts. After external edits, detach uncertain associations rather than guessing.
 - Preserve the draft when removing a quote. Enter sends the Markdown blockquote and optional comment through the existing path.
+- Sending or queueing a draft with attached quotes preserves the transcript's current reading position or live-follow mode.
 - Reject references alone or a complete quote and comment above 10,000 UTF-8 bytes, including quoting and expanded pastes. Keep existing references and comments. Never truncate or limit reference count. Keep unquoted limits.
 - Items can exceed 1K tokens. Review changes manually. Do not add hidden instructions or API fields. Do not rewrite history.
 
@@ -630,7 +706,7 @@ Opt in with `[tui] click_to_quote = true` (default `false`). Use only in owned f
 
 ### Completed turn activity
 
-- In rich owned transcripts, show commentary and tools live. When the final answer starts, fold that turn's commentary, reasoning, and successful tool previews under expandable `Worked for …`. On successful completion, fold unphased legacy output except the last answer.
+- In rich owned transcripts, show commentary and tools live. When the final answer starts, fold that turn's commentary, reasoning, and successful tool previews under expandable `Worked …`. On successful completion, fold unphased legacy output except the last answer.
 - Keep user messages, notices, failures, approvals, and final answers visible. Leave interrupted turns without answers unfolded. Keep original cells for raw and full transcripts, copy sources, execution history, and model history. Preserve native scrollback.
 - Reuse disclosure controls. Index new cells once. Rebuild only for structural history changes. Cache at most 64 rendered fold layouts. Do not format hidden output.
 
@@ -640,6 +716,7 @@ Opt in with `[tui] click_to_quote = true` (default `false`). Use only in owned f
 - Lowercase model labels. Remove `gpt-`. Keep at most three letters, also for aliases. Append all version digits without separators: `GPT-6-Astra` → `ast6`, `GPT-6.1-Sol` → `sol61`, `Terra 5.6` → `ter56`. Omit the suffix if no digits exist.
 - Use three letters for effort, also in model-with-reasoning: `medium` → `med`, `high` → `hig`, `xhigh` → `xhi`.
 - Apply to the footer, `/statusline` previews, and `/subagents` model info. Keep IDs, other picker labels, titles, paths, roles, colors, order, and single-row truncation. Remove the space before the role only in the footer: `Main[default]`.
+- Opt-in `active-agents` in `/statusline` or `tui.status_line` shows running subagent threads and side chats for the primary conversation, e.g. `↳2:5·◫1`. Count running versus all known subagents, including descendants and finished threads in the total. Hide each idle category and omit the item from the inactive pane’s frozen footer. Reuse observed thread activity without polling, timers, or per-frame scans. Keep the completion footer’s distinct per-turn total separate.
 - Opt-in `cache-hit-rate` in `/statusline` or `tui.status_line` does not change defaults. Show the latest reported cached-to-input ratio for this thread as `CchN.N%`, to one decimal. Reuse usage. Do not add averages, totals, requests, or APIs. Hide unknown or zero-input usage. Missing cache detail looks like reported zero.
 - Opt-in `output-tps` does not change defaults. Show rounded `Ntps` for the latest successful ordinary Responses request or native Claude message. Divide reported `output_tokens - reasoning_output_tokens` by time from the first nonempty text or tool-argument delta to completion. Exclude reasoning deltas from the timing start. Require explicit reasoning-token usage.
 - Exclude failures, retry waits, compaction, warmup, tools, other threads, and initial latency. This measures streaming, not pure decoding. Buffering can change it. For Claude, use matching root `message_delta` output and thinking usage and `message_stop`, not turn totals or native children. Cursor TPS is unavailable. Omit requests with no generated deltas or zero-millisecond duration.
@@ -657,11 +734,13 @@ Top-level `continue_when_model_at_capacity = true` enables unlimited `ServerOver
 
 ### Multi-agent V2 depth
 
-Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. Reject deeper creation before child preparation. Keep existing agents and communication available.
+Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Reject deeper creation before child preparation, including requests outside the model tool path.
 
 ### Context budget and compaction
 
 `token_budget` adds a read-only counter and reminders. Keep summary compaction. When official Context Management and native notes tools are active, use catalog notes instructions and allow `new_context` without a summary. Otherwise, request summary compaction. Reuse or await eligible background work. Below the async threshold, compact in the foreground.
+
+Set top-level `subagent_post_turn_compact_threshold_percent` (0–100% of usable context, 0 disables) and `subagent_async_compact_threshold_percent` (1–100% of the full window) independently for spawned subagents. Omit either to inherit its model threshold. Keep root and internal workers unchanged. The async override does not enable background compaction or bypass `async_compaction_root_only`.
 
 ### Subagent context windows, reasoning defaults, service tiers, and picker
 
@@ -728,13 +807,16 @@ At startup and cold reload, use `$CODEX_HOME/SUBAGENTS.md` instead of global `AG
 
 ### Wait and sleep intent reminders
 
-Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, SEN TUI `wait_threads` including MCP, and empty `write_stdin` polls. Do not change nonempty input. Trim reasons. Reject more than 500 characters. Always name the tool in continuation guidance. Omit only the context line for empty reasons. JSON-quote other reasons outside tool output and truncation limits.
+Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, Desktop `codex_app.wait_threads`, SEN TUI `wait_threads` including MCP, and empty `write_stdin` polls. Do not change nonempty input. Trim reasons. Reject more than 500 characters. Always name the tool in continuation guidance. Omit only the context line for empty reasons. JSON-quote other reasons outside tool output and truncation limits.
 
 - On user interruption, prompt the model to understand intent. A status question alone does not stop work. If work remains, give commentary and call the named wait with current valid arguments. Use neutral guidance for other unidentified returns.
 - Keep children, cells, processes, and collected output. Do not prompt resumption after explicit stop. Reminders do not guarantee resumption or automatic waits.
-- Use `instant_interrupt` for Code Mode, terminal polls, and TUI waits. When off, wait normally. Interrupted TUI waits cancel only observation and return `interrupted: true` without snapshots.
-- Cancel early only marked MCP `codex_tui.wait_threads`. Keep its envelope. Do not rewrite input, persist reminders, or change app-server schemas. Apply schema changes after catalog overrides.
-- Exclude environment readiness, desktop-owned tools, and initial command execution.
+- Use `instant_interrupt` for Code Mode, terminal polls, and thread waits. When off, wait normally. Interrupted thread waits cancel only observation and return `interrupted: true` without snapshots.
+- For MCP, cancel early only marked `codex_tui.wait_threads`. Keep its input and result envelope. Do not persist reminders or change app-server schemas. Apply schema changes after catalog overrides.
+- For Desktop thread waits, require `reason` only in the model-facing schema. Strip it before dispatch. Keep guidance separate from the client message. Do not change the client result or saved dynamic tool item.
+- In Code Mode, append one Desktop thread-wait reminder after script output truncation, even when JavaScript filters the result. Combine it with the outer wait reason. On yield, collect the running cell first. On completion, check remaining targets. Do not treat empty polls as completion. Use the current observation for interruption, not the step that launched the cell. Keep pending reasons across yields and retire completed reasons after delivery. Keep at most eight distinct reasons per cell and display at most 500 characters of nested reasons per observation. Budget 512 bytes for escaped Desktop reason text per reminder, outer reason first. Mark shortening with an ellipsis. Keep guidance and confirmed IDs. Apply the history budget to the result before adding the reminder. Do not retain target snapshots.
+- Name up to eight pending thread IDs only for requested targets with a matching active poll, no attention flags and an in-progress latest turn. Use the specified host when present. A wake can return only the finished target. Do not infer the status of missing or failed targets or make extra requests.
+- Exclude environment readiness, other Desktop tools, and initial command execution.
 
 ### Test-only dependencies
 
@@ -750,9 +832,9 @@ Both catalog placements show usable child context after exact model settings, pr
 
 Show all supported efforts, including Max/Ultra, in one list without “More reasoning…”. Keep persistence, Plan-mode scope, and explicit-picker requirements for shortcuts that raise effort to Ultra.
 
-### GNU malloc arena cap
+### GNU malloc startup limits
 
-For non-release native GNU/Linux builds, at `codex` `main` before threads start, call `mallopt(M_ARENA_MAX, 4)` unless `MALLOC_ARENA_MAX` is set. Reduce idle glibc heap from CPU-scaled arenas. Keep the GNU system allocator. Upstream jemalloc replaces only musl's. Mock-model runs saved memory without measurable wall or CPU cost. Real sessions remain unmeasured. Drop the change if upstream caps glibc arenas.
+In native GNU/Linux `codex` builds, keep the system allocator. Before threads start, cap glibc at two arenas unless `MALLOC_ARENA_MAX` is set. Keep the mmap threshold at 128 KiB so large startup buffers can be returned independently instead of raising the adaptive threshold. Skip this threshold change with explicit mmap, trim or top-pad settings or `GLIBC_TUNABLES`. Fewer arenas can increase contention; separate mappings can add system calls. Neither setting affects the musl or macOS release allocator.
 
 ### Tokio worker cap
 

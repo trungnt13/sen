@@ -141,6 +141,96 @@ fn test_model_provider() -> SharedModelProvider {
     test_model_client(SessionSource::Cli).state.provider.clone()
 }
 
+#[tokio::test]
+async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
+    use codex_client::HttpTransport;
+    use codex_http_client::DestinationPolicy;
+    use codex_http_client::NetworkPolicyController;
+    use codex_http_client::NetworkPolicyDenied;
+    use codex_http_client::cache_system_proxy_route_for_test;
+
+    core_test_support::skip_if_no_network!();
+    core_test_support::skip_if_sandbox!();
+    const CHILD: &str = "CODEX_TEST_FACTORY_CACHE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("client::tests::responses_follow_proxy_and_network_policy_changes_within_a_turn")
+            .env(CHILD, "1")
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env_remove("CODEX_CA_CERTIFICATE")
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return;
+    }
+    let origin = MockServer::start().await;
+    let proxy = MockServer::start().await;
+    for (server, name) in [(&origin, "direct"), (&proxy, "proxy")] {
+        Mock::given(path("/responses"))
+            .respond_with(ResponseTemplate::new(/*status*/ 200).set_body_string(name))
+            .mount(server)
+            .await;
+    }
+    let mut setup = test_model_client(SessionSource::Cli)
+        .current_client_setup(super::ClientRouting::Workspace)
+        .await
+        .unwrap();
+    setup.api_provider.base_url = origin.uri();
+    let request = setup
+        .api_provider
+        .build_request(http::Method::POST, "/responses");
+    let mut cache = super::http_transport::ResponsesTransportCache::default();
+    let controller = NetworkPolicyController::default();
+    let policy = controller.policy();
+    assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
+    let fixed = HttpClientFactory::new(OutboundProxyPolicy::RespectSystemProxy);
+    let routed = fixed.clone().with_network_policy(policy.clone());
+
+    // A fixed client must be replaced. A routed client resolves each send.
+    for factory in [fixed, routed] {
+        setup.http_client_factory = factory;
+        for (route, expected) in [(None, "direct"), (Some(proxy.uri()), "proxy")] {
+            cache_system_proxy_route_for_test(&request.url, route);
+            let (transport, _) = cache.for_request(&setup).await.unwrap();
+            let response = transport.execute(request.clone()).await.unwrap();
+            assert_eq!(response.body.as_ref(), expected.as_bytes());
+        }
+    }
+    cache_system_proxy_route_for_test(&request.url, /*proxy_url*/ None);
+    // Use an eligible route for the factory-key check. An uncached client
+    // would reject the restricted request even if the key ignored the policy.
+    setup.http_client_factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
+        .with_network_policy(policy.clone());
+    let (original, _) = cache.for_request(&setup).await.unwrap();
+    original.execute(request.clone()).await.unwrap();
+    cache
+        .start_request()
+        .expect("cacheable route")
+        .send(())
+        .unwrap();
+    let restricted = policy.clone().restrict_to_endpoints(Default::default());
+    setup.http_client_factory = setup.http_client_factory.with_network_policy(restricted);
+    let (restricted, _) = cache.for_request(&setup).await.unwrap();
+    assert!(matches!(
+        restricted.execute(request.clone()).await,
+        Err(TransportError::Policy(NetworkPolicyDenied::Destination))
+    ));
+    controller.unavailable(policy.revision());
+    assert!(matches!(
+        original.execute(request).await,
+        Err(TransportError::Policy(NetworkPolicyDenied::Unavailable))
+    ));
+}
+
 #[test_case::test_case(None; "credential_auth")]
 #[test_case::test_case(Some(RuntimeAuthMode::DualHeader); "dual_header")]
 #[test_case::test_case(Some(RuntimeAuthMode::AssertionOnly); "assertion_only")]
@@ -236,7 +326,14 @@ async fn workspace_routed_http_rejects_redirects_without_a_routing_header(
         }
         // Exercise the resolved route's redirect policy against loopback HTTP servers.
         setup.api_provider.base_url = origin.uri();
-        let transport = setup.http_transport("/responses").unwrap();
+        // Prime the same turn with a less restrictive redirect policy. The newly
+        // resolved workspace policy must take effect even if it needs no routing header.
+        let mut cache = super::http_transport::ResponsesTransportCache::default();
+        let redirects = setup.redirect_policy;
+        setup.redirect_policy = codex_login::default_client::ClientRedirectPolicy::Default;
+        cache.for_request(&setup).await.unwrap();
+        setup.redirect_policy = redirects;
+        let (transport, _) = cache.for_request(&setup).await.unwrap();
         let request = setup
             .api_provider
             .build_request(http::Method::POST, "/responses")
@@ -715,9 +812,11 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
                 "resolved endpoint: {base_url}, responses_lite: {responses_lite}",
             );
             let expected_wire_input = serde_json::to_value(&request.input)?;
+            let http_request = serde_json::to_value(&request)?;
+            assert_eq!(http_request["input"], expected_wire_input);
             assert_eq!(
-                serde_json::to_value(&request)?["input"],
-                expected_wire_input
+                http_request["client_metadata"]["originator"],
+                "test_originator"
             );
             let ws_client_metadata = client.build_ws_client_metadata(
                 &responses_metadata,
@@ -730,6 +829,10 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
             };
             let ws_request = serde_json::to_value(ws_request)?;
             assert_eq!(ws_request["input"], expected_wire_input);
+            assert_eq!(
+                ws_request["client_metadata"]["originator"],
+                "test_originator"
+            );
             assert_eq!(
                 prompt.input.iter().map(Arc::as_ref).collect::<Vec<_>>(),
                 vec![&attributed_output, &omitted_output]
@@ -1486,6 +1589,69 @@ fn build_subagent_headers_sets_internal_memory_consolidation_label() {
     );
 }
 
+fn websocket_prewarm_client(uri: &str) -> (ModelClient, CodexResponsesMetadata) {
+    let mut client = test_model_client(SessionSource::Cli);
+    let mut provider = create_oss_provider_with_base_url(&format!("{uri}/v1"), WireApi::Responses);
+    provider.supports_websockets = true;
+    // Allow the handshake to stay in flight across a five-minute cooldown.
+    provider.websocket_connect_timeout_ms = Some(600_000);
+    Arc::get_mut(&mut client.state).unwrap().provider =
+        create_model_provider(provider, /*auth_manager*/ None);
+    let metadata = test_responses_metadata_for_client(
+        &client,
+        Some("turn-1"),
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Prewarm,
+    );
+    (client, metadata)
+}
+
+#[tokio::test]
+async fn websocket_reconnect_preserves_only_the_current_http_owner_token() -> anyhow::Result<()> {
+    use core_test_support::responses;
+
+    core_test_support::skip_if_no_network!(Ok(()));
+    let server = responses::start_websocket_server_with_headers(vec![
+        responses::WebSocketConnectionConfig {
+            requests: vec![],
+            response_headers: vec![],
+            accept_delay: None,
+            close_after_requests: false,
+        };
+        2
+    ])
+    .await;
+    let (mut client, metadata) = websocket_prewarm_client(server.uri());
+    let previous = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("previous"));
+    let current = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("current"));
+    let provider = client.state.provider.info().clone();
+    Arc::get_mut(&mut client.state).unwrap().provider =
+        create_model_provider(provider, Some(current.clone()));
+    let mut session = client.new_session();
+    for (owner, expected) in [
+        (previous.auth_owner(), None),
+        (current.auth_owner(), Some("token")),
+    ] {
+        session.websocket_session.auth_owner = Some(previous.auth_owner());
+        session.turn_state = super::ResponsesTurnState::new(Some(owner), Some("token".into()));
+        session
+            .preconnect_websocket(
+                &test_model_info(),
+                /*service_tier*/ None,
+                &test_session_telemetry(),
+                &metadata,
+            )
+            .await?;
+        assert_eq!(
+            session.turn_state_with_auth_owner(),
+            (expected.map(str::to_owned), Some(current.auth_owner()))
+        );
+    }
+    assert_eq!(server.handshakes().len(), 2);
+    Ok(())
+}
+
 #[test_case::test_case(false; "generation_picks_up_status")]
 #[test_case::test_case(true; "prewarm_keeps_initial_snapshot")]
 #[tokio::test]
@@ -1760,6 +1926,7 @@ async fn response_stream_records_last_model_feedback_ids() {
     let api_stream = futures::stream::iter([
         Ok(ResponseEvent::Created { response_id: None }),
         Ok(ResponseEvent::Completed {
+            interrupted: false,
             response_id: "resp-123".to_string(),
             token_usage: None,
             usage_metadata: None,
@@ -2451,6 +2618,7 @@ async fn realtime_auth_uses_request_scope_on_reconnect(mode: RuntimeAuthMode, ga
     )]);
     let setup = model_client
         .realtime_client_setup(
+            model_client.state.provider.info(),
             &context,
             model_client.http_client_factory.clone(),
             Some("wss://api.openai.com/v1"),
@@ -2462,6 +2630,7 @@ async fn realtime_auth_uses_request_scope_on_reconnect(mode: RuntimeAuthMode, ga
     assert_eq!(setup.runtime_id.as_deref(), Some(runtime_id.as_str()));
     let sideband = model_client
         .realtime_client_setup(
+            model_client.state.provider.info(),
             &context,
             setup.http_client_factory.clone(),
             Some("wss://api.openai.com/v1"),
@@ -2729,6 +2898,7 @@ async fn intercepted_output_reaches_websocket_bookkeeping() -> anyhow::Result<()
         .await?;
     tx_event
         .send(Ok(ResponseEvent::Completed {
+            interrupted: false,
             response_id: "response".into(),
             token_usage: None,
             usage_metadata: None,
@@ -2756,6 +2926,7 @@ async fn intercepted_output_reaches_websocket_bookkeeping() -> anyhow::Result<()
         continuation: Some(last_response_tx),
         normalize_fireworks_exec: false,
         normalize_fireworks_router_echo: false,
+        http_completed: None,
     }
     .into_raw_stream();
     let mut delivered = Vec::new();

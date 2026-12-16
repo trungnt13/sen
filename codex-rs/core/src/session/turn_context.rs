@@ -32,7 +32,7 @@ use codex_core_plugins::ResolvedPluginMetricsOperation;
 use codex_core_plugins::TrustedPluginRoots;
 use codex_exec_server::Environment;
 use codex_exec_server::ExecutorFileSystem;
-use codex_extension_api::SelectedPluginSnapshot;
+use codex_extension_api::SessionIsolation;
 use codex_file_system::EnvironmentAccess;
 use codex_file_system::FileSystemEnvironmentAccessor;
 use codex_file_system::FileSystemSandboxContext;
@@ -63,7 +63,6 @@ use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use codex_utils_path_uri::Platform;
-use codex_utils_plugins::PluginIdentity;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::future::Shared;
@@ -411,7 +410,6 @@ pub struct TurnContext {
     pub(crate) initial_settings: Arc<ResolvedStepSettings>,
     /// Thread-owned plugin selection captured when this turn was admitted.
     pub(crate) disabled_plugin_ids: Vec<String>,
-    pub(super) active_host_plugin_identities: Option<Vec<PluginIdentity>>,
     /// Settings for the next step; environments are owned by `ThreadEnvironments`.
     pub(super) next_step_settings: ArcSwap<ResolvedStepSettings>,
     /// Turn-wide telemetry; model-attributed step work should use `StepContext::session_telemetry`.
@@ -546,7 +544,6 @@ impl TurnContext {
             auth_manager: self.auth_manager.clone(),
             initial_settings: Arc::clone(&step_settings),
             disabled_plugin_ids: self.disabled_plugin_ids.clone(),
-            active_host_plugin_identities: None,
             next_step_settings: ArcSwap::from(step_settings),
             session_telemetry,
             provider: self.provider.clone(),
@@ -743,62 +740,6 @@ impl TurnContext {
         self.initial_settings.effective_collaboration_mode()
     }
 
-    /// Combines setup-time host identities with the first step's ready selected packages.
-    /// Keeps the complete observation or marks it unknown; never truncates membership.
-    pub(super) fn active_plugin_ids_for_telemetry(
-        &self,
-        selected: Option<&SelectedPluginSnapshot>,
-    ) -> Option<Vec<String>> {
-        const MAX_TELEMETRY_PLUGIN_IDS: usize = 512;
-        const MAX_TELEMETRY_PLUGIN_ID_BYTES: usize = 128;
-
-        let mut identities = self.active_host_plugin_identities.clone()?;
-        // Selected catalogs preserve local package keys or canonical remote identities.
-        if let Some(selected) = selected {
-            identities.extend(
-                selected
-                    .plugins
-                    .iter()
-                    .map(|plugin| match &plugin.plugin_id {
-                        codex_core_plugins::PluginIdentity::Local { plugin_id } => PluginIdentity {
-                            plugin_id: plugin_id.clone(),
-                            remote_plugin_id: None,
-                        },
-                        codex_core_plugins::PluginIdentity::Remote { remote_plugin_id } => {
-                            PluginIdentity {
-                                plugin_id: String::new(),
-                                remote_plugin_id: Some(remote_plugin_id.clone()),
-                            }
-                        }
-                    }),
-            );
-        }
-        let mut ids = Vec::with_capacity(identities.len());
-        for identity in identities {
-            let id = match identity.remote_plugin_id {
-                Some(remote_id) => {
-                    if !codex_core_plugins::remote::is_valid_remote_plugin_id(&remote_id) {
-                        return None;
-                    }
-                    remote_id
-                }
-                None => {
-                    if codex_plugin::PluginId::parse(&identity.plugin_id).is_err() {
-                        return None;
-                    }
-                    identity.plugin_id
-                }
-            };
-            if id.len() > MAX_TELEMETRY_PLUGIN_ID_BYTES {
-                return None;
-            }
-            ids.push(id);
-        }
-        ids.sort_unstable();
-        ids.dedup();
-        (ids.len() <= MAX_TELEMETRY_PLUGIN_IDS).then_some(ids)
-    }
-
     pub(crate) fn plugin_attribution_for_command(
         &self,
         command: &[String],
@@ -913,10 +854,6 @@ impl TurnContext {
         self.network
             .as_ref()
             .filter(|_| Session::managed_network_proxy_active_for_permission_profile(profile))
-    }
-
-    pub(crate) fn network_sandbox_policy(&self) -> NetworkSandboxPolicy {
-        self.permission_profile().network_sandbox_policy()
     }
 
     /// Legacy: returns the frozen initial-turn reasoning effort, including the initial model default.
@@ -1048,7 +985,6 @@ impl TurnContext {
             auth_manager: self.auth_manager.clone(),
             initial_settings: Arc::clone(&step_settings),
             disabled_plugin_ids: self.disabled_plugin_ids.clone(),
-            active_host_plugin_identities: self.active_host_plugin_identities.clone(),
             next_step_settings: ArcSwap::from(step_settings),
             session_telemetry,
             provider: self.provider.clone(),
@@ -1237,6 +1173,7 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     #[instrument(name = "turn_context.make", level = "trace", skip_all)]
     pub(crate) fn make_turn_context(
+        &self,
         thread_id: ThreadId,
         session_id: SessionId,
         session_grants: Arc<StdMutex<HashMap<String, AdditionalPermissionProfile>>>,
@@ -1269,10 +1206,31 @@ impl Session {
         );
 
         let mut per_turn_config = per_turn_config;
-        let configured_token_budget = per_turn_config.token_budget.clone();
-        let use_model_token_budget_defaults =
-            per_turn_config.features.enabled(Feature::TokenBudget)
-                && !has_explicit_settings(&per_turn_config);
+        if matches!(
+            session_source,
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+        ) {
+            if let Some(percent) = per_turn_config.subagent_post_turn_compact_threshold_percent {
+                per_turn_config.model_post_turn_compact_threshold_percent = percent;
+            }
+            if let Some(percent) = per_turn_config.subagent_async_compact_threshold_percent {
+                per_turn_config.async_compaction_threshold_percent = percent;
+            }
+        }
+        let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
+            && per_turn_config.features.enabled(Feature::TokenBudget)
+            && !has_explicit_settings(&per_turn_config);
+        let mut configured_token_budget = per_turn_config.token_budget.take();
+        // Both the config layers and the model catalog can supply instruction text.
+        if self.isolation == SessionIsolation::Explicit
+            && let Some(budget) = &mut configured_token_budget
+        {
+            budget.guidance_message = None;
+            budget.reminder_message_template =
+                TokenBudgetConfig::default().reminder_message_template;
+            budget.auto_compact_fallback_prompt = None;
+            budget.auto_compact_fallback_buffer_tokens = None;
+        }
         let official_notes_available = thread_store.get::<HistoryNotesAvailable>().is_some()
             && official_context_is_eligible(
                 &per_turn_config,
@@ -1356,7 +1314,6 @@ impl Session {
             auth_manager,
             initial_settings: Arc::clone(&step_settings),
             disabled_plugin_ids: session_configuration.disabled_plugin_ids.clone(),
-            active_host_plugin_identities: None,
             next_step_settings: ArcSwap::from(step_settings),
             session_telemetry: session_telemetry_for_context,
             provider,
@@ -1546,21 +1503,22 @@ impl Session {
                 &session_configuration.model_info_overrides,
             )
             .await;
-        let multi_agent_version = match build_mode {
-            TurnContextBuildMode::Full => {
-                // Only execution and initial context creation publish model metadata.
-                self.services
-                    .thread_extension_data
-                    .insert_arc(Arc::clone(&model_info.model));
-                self.resolve_multi_agent_version_for_model(&model_info, &per_turn_config)
-            }
-            TurnContextBuildMode::StartupPrewarm
-            | TurnContextBuildMode::InjectItems
-            | TurnContextBuildMode::InitialContext => per_turn_config
-                .multi_agent_version_for_model(
-                    self.multi_agent_version()
-                        .or(model_info.multi_agent_version),
-                ),
+        let full_context = matches!(build_mode, TurnContextBuildMode::Full);
+        if full_context {
+            // Only execution and initial context creation publish model metadata.
+            self.services
+                .thread_extension_data
+                .insert_arc(Arc::clone(&model_info.model));
+        }
+        let multi_agent_version = if self.isolation == SessionIsolation::Explicit {
+            MultiAgentVersion::Disabled
+        } else if full_context {
+            self.resolve_multi_agent_version_for_model(&model_info, &per_turn_config)
+        } else {
+            per_turn_config.multi_agent_version_for_model(
+                self.multi_agent_version()
+                    .or(model_info.multi_agent_version),
+            )
         };
         let plugins_input = per_turn_config.plugins_config_input().with_skill_catalog(
             (per_turn_config.include_skill_instructions
@@ -1582,6 +1540,7 @@ impl Session {
             TurnContextBuildMode::StartupPrewarm | TurnContextBuildMode::InjectItems => false,
         };
         let skill_discovery = if !needs_host_skills
+            || self.isolation == SessionIsolation::Explicit
             || crate::guardian::is_basic_session_source(&session_configuration.session_source)
             || (per_turn_config
                 .features
@@ -1650,7 +1609,7 @@ impl Session {
             Some(manager) => Some((manager, manager.get_remote_models().await)),
             None => None,
         };
-        let mut turn_context: TurnContext = Self::make_turn_context(
+        let mut turn_context: TurnContext = self.make_turn_context(
             self.thread_id(),
             self.session_id(),
             Arc::clone(&self.services.granted_permissions_by_environment_id),
@@ -1688,17 +1647,6 @@ impl Session {
                 .extension_data
                 .insert_arc(Arc::clone(&plugin_outcome.skill_catalog));
         }
-        turn_context.active_host_plugin_identities = Some(
-            plugin_outcome
-                .plugins()
-                .iter()
-                .filter(|plugin| plugin.is_active())
-                .map(|plugin| PluginIdentity {
-                    plugin_id: plugin.config_name.clone(),
-                    remote_plugin_id: plugin.remote_plugin_id.clone(),
-                })
-                .collect(),
-        );
         turn_context.realtime_active = self.conversation.running_state().await.is_some();
         turn_context.history_sequence_at_start = self.state.lock().await.history.input_sequence();
 
@@ -1797,7 +1745,8 @@ impl Session {
             turn_environments,
             NewTurnContextOptions::default(),
             build_mode,
-            self.git_enrichment_policy,
+            // Replay, history injection and shutdown never submit this context to the model.
+            GitEnrichmentPolicy::Skip,
         ))
         .await
     }
@@ -1841,7 +1790,3 @@ impl Session {
         state.session_configuration.clone()
     }
 }
-
-#[cfg(test)]
-#[path = "active_plugin_inventory_tests.rs"]
-mod tests;

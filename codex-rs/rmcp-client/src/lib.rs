@@ -1,3 +1,4 @@
+mod apps_prefetch;
 mod auth_status;
 mod bounded_stdio_transport;
 mod elicitation_client_service;
@@ -38,11 +39,14 @@ mod service_error;
 mod startup_error;
 mod stdio_server_launcher;
 mod tool_list_changes;
+mod tool_task;
 mod trace_context;
 mod user_verification;
 mod utils;
 mod www_authenticate;
 
+pub use apps_prefetch::AppsPrefetch;
+pub use apps_prefetch::preload_stateless_apps;
 pub use auth_status::McpAuthState;
 pub use auth_status::McpLoginRequirement;
 pub use auth_status::OAuthDiscoveryTimeout;
@@ -113,6 +117,7 @@ pub use rmcp_client::ListToolsWithConnectorIdResult;
 pub use rmcp_client::RmcpClient;
 pub use rmcp_client::SendElicitation;
 pub use rmcp_client::StreamableHttpBearerToken;
+pub use rmcp_client::ToolCallTimeout;
 pub use rmcp_client::ToolWithConnectorId;
 pub use service_error::mcp_error;
 pub use service_error::request_error_code;

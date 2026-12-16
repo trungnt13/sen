@@ -891,6 +891,15 @@ pub fn bundled_model_provider_defaults() -> &'static HashMap<&'static str, Model
                     },
                 ),
                 (
+                    "together",
+                    ModelProviderInfo {
+                        name: "Together AI".into(),
+                        base_url: Some("https://api.together.ai/v1".into()),
+                        env_key: Some("TOGETHER_API_KEY".into()),
+                        ..Default::default()
+                    },
+                ),
+                (
                     GEMINI_PROVIDER_ID,
                     ModelProviderInfo {
                         name: "Gemini".into(),

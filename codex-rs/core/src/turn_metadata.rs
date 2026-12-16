@@ -490,15 +490,6 @@ impl TurnMetadataState {
         let _ = self.inferred_workspace_kind.set(kind);
     }
 
-    pub(crate) fn workspace_kind(&self) -> Option<String> {
-        self.responsesapi_client_metadata
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(WORKSPACE_KIND_KEY)
-            .or_else(|| self.inferred_workspace_kind.get())
-            .cloned()
-    }
-
     fn responses_metadata_template(&self) -> CodexResponsesMetadata {
         let mut metadata = self.mcp_metadata_template();
         if metadata.parent_thread_id.is_some() {

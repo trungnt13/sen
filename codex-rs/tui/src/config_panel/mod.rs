@@ -90,6 +90,7 @@ fn reasoning_summary_label(summary: Option<ReasoningSummary>) -> &'static str {
 /// Effective state the panel cannot derive from the `Tui` preferences alone.
 #[derive(Clone, Copy)]
 pub(crate) struct ConfigPanelStatus {
+    pub(crate) workspace_enabled: bool,
     pub(crate) copy_on_select: bool,
     pub(crate) right_click_paste: Result<bool, &'static str>,
     pub(crate) custom_notification_filters: bool,
@@ -294,7 +295,7 @@ fn settings(tui: &Tui, status: ConfigPanelStatus) -> Vec<ConfigSetting> {
         tui.notification_settings.notifications,
         Notifications::Enabled(false)
     );
-    vec![
+    let mut settings = vec![
         ConfigSetting {
             section: ConfigSection::Appearance,
             label: "Theme",
@@ -480,7 +481,20 @@ fn settings(tui: &Tui, status: ConfigPanelStatus) -> Vec<ConfigSetting> {
             keywords: "clipboard mouse paste automatic",
             value: ConfigEditor::RightClickPaste.value(tui, status),
         },
-    ]
+    ];
+    if status.workspace_enabled {
+        settings.push(ConfigSetting {
+            section: ConfigSection::Sessions,
+            label: "Auto-close Command Center",
+            description: "Close the sidebar after you switch chats in /agents",
+            keywords: "close_command_center_on_chat_switch agents sidebar auto close task",
+            value: ConfigSettingValue::Toggle {
+                setting: ConfigToggle::AutoCloseCommandCenter,
+                enabled: ConfigToggle::AutoCloseCommandCenter.enabled(tui),
+            },
+        });
+    }
+    settings
 }
 
 pub(crate) struct ConfigPanel {

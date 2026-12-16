@@ -59,6 +59,8 @@ use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::AsyncCompactionMessages;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ToolMessage;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::permissions::NetworkSandboxPolicy;
@@ -67,6 +69,7 @@ use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
+use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::user_input::UserInput;
@@ -83,6 +86,8 @@ use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_message_item_added;
 use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_response_created;
+use core_test_support::responses::ev_tool_search_call;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -1505,10 +1510,6 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
                 config.workspace_roots = vec![config.cwd.clone()];
                 config
                     .features
-                    .enable(Feature::DeferEnvironmentContext)
-                    .unwrap();
-                config
-                    .features
                     .set_enabled(Feature::CodeMode, code_mode)
                     .unwrap();
                 config
@@ -1516,6 +1517,7 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
                     .set_enabled(Feature::CodeModeOnly, code_mode)
                     .unwrap();
             })
+            .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
             .build_with_auto_env(&server)
             .await?;
         let selection = test.executor_environment().selection();
@@ -1615,6 +1617,63 @@ async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
         ));
     }
     insta::assert_snapshot!(snapshots.join("\n\n"));
+    Ok(())
+}
+
+/// Switching models appends matching environment facts or a roster without
+/// rewriting earlier turns. Staying on the same model needs no update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn environment_info_follows_model_changes() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_config(configure_scenario_catalog)
+        .with_model_info_override("deferred-env", |model| {
+            model.defer_environment_context = true
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    let mut history = Vec::new();
+    for (model, deferred, updates) in [
+        ("deferred-env", true, 1),
+        ("gpt-5.5", false, 2),
+        ("deferred-env", true, 3),
+        ("deferred-env", true, 3),
+    ] {
+        let mock = mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
+        test.codex
+            .update_thread_settings(ThreadSettingsOverrides {
+                model: Some(model.to_string()),
+                ..Default::default()
+            })
+            .await?;
+        test.submit_text_turn("Check the workspace.").await?;
+        let request = mock.single_request();
+        let tools = request.body_json();
+        let lookup = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "environment_info");
+        let contexts = request
+            .message_input_texts("user")
+            .into_iter()
+            .filter(|text| text.starts_with("<environment_context>"))
+            .collect::<Vec<_>>();
+        assert_eq!(contexts.len(), updates);
+        assert!(contexts.starts_with(&history));
+        let current = contexts.last().unwrap();
+        assert_eq!(
+            (
+                lookup,
+                current.contains("<cwd>"),
+                current.contains("<shell>")
+            ),
+            (deferred, !deferred, !deferred)
+        );
+        history = contexts;
+    }
     Ok(())
 }
 
@@ -1810,12 +1869,25 @@ async fn async_compaction_image_checks_do_not_block_turn_completion() -> Result<
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum LiveSuffix {
-    User,
-    Tool,
-    RetainedTool,
-    OverBudgetRetainedTool,
+const BEFORE_SUFFIX: &str = "The following messages arrived after the summary's cutoff.";
+const AFTER_SUFFIX: &str = "Continue from the latest message, taking the summary into account.";
+
+fn enable_async_framing(config: &mut Config) {
+    let model = config
+        .model_catalog
+        .as_mut()
+        .expect("scenario catalog")
+        .models
+        .iter_mut()
+        .find(|model| model.slug == "gpt-6-astra")
+        .expect("scenario model");
+    model
+        .model_messages
+        .get_or_insert_default()
+        .async_compaction = Some(AsyncCompactionMessages {
+        before_suffix: Some(BEFORE_SUFFIX.into()),
+        after_suffix: Some(AFTER_SUFFIX.into()),
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -2106,6 +2178,53 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_compaction_does_not_summarize_twice_for_oversized_input() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let requests = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_assistant_message("seed", "seed"),
+                ev_completed_with_tokens("seed", /*total_tokens*/ 2_000),
+            ]),
+            sse(vec![compaction_output("ASYNC"), ev_completed("background")]),
+            sse(vec![
+                ev_assistant_message("answer", "Finished."),
+                ev_completed_with_tokens("answer", /*total_tokens*/ 100),
+            ]),
+        ],
+    )
+    .await;
+    let (_config_server, test) = async_compaction_test(
+        test_codex(),
+        &server.uri(),
+        vec![],
+        test_env().await?,
+        |config| {
+            config.async_compaction_threshold_percent = 1;
+            config.model_auto_compact_token_limit = Some(30_000);
+        },
+    )
+    .await?;
+    test.submit_text_turn("first").await?;
+    test.codex.wait_for_background_compaction_for_test().await;
+    // 40k tokens exceed the soft threshold even with no history.
+    let follow_up = "follow up ".repeat(16_000);
+    test.submit_text_turn(&follow_up).await?;
+    let requests = requests.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2]
+            .input()
+            .iter()
+            .any(|item| item["encrypted_content"] == "ASYNC")
+    );
+    assert!(requests[2].message_input_texts("user").contains(&follow_up));
+    Ok(())
+}
+
 #[derive(PartialEq)]
 enum PendingCompactionOutcome {
     Absent,
@@ -2115,6 +2234,7 @@ enum PendingCompactionOutcome {
     Failure,
     ReadyFailure,
     Interrupted,
+    InterruptedBeforeInput,
 }
 
 #[test_case::test_case(PendingCompactionOutcome::Success, CompactionTrigger::Auto; "auto uses pending result")]
@@ -2122,6 +2242,7 @@ enum PendingCompactionOutcome {
 #[test_case::test_case(PendingCompactionOutcome::ReadyFailure, CompactionTrigger::Auto; "auto falls back after failure before checkpoint")]
 #[test_case::test_case(PendingCompactionOutcome::StaleSuccess, CompactionTrigger::Auto; "auto falls back after account changes")]
 #[test_case::test_case(PendingCompactionOutcome::Interrupted, CompactionTrigger::Auto; "auto can be interrupted")]
+#[test_case::test_case(PendingCompactionOutcome::InterruptedBeforeInput, CompactionTrigger::Auto; "interrupt before sampling preserves prompt")]
 #[test_case::test_case(PendingCompactionOutcome::Absent, CompactionTrigger::Manual; "manual without background")]
 #[test_case::test_case(PendingCompactionOutcome::Success, CompactionTrigger::Manual; "manual uses pending result")]
 #[test_case::test_case(PendingCompactionOutcome::Failure, CompactionTrigger::Manual; "manual falls back after failure")]
@@ -2144,6 +2265,7 @@ async fn async_compaction_reuses_pending_work(
     };
     let retained_output = format!("LATE_OUTPUT {}", "x ".repeat(12_000));
     let manual = matches!(trigger, CompactionTrigger::Manual);
+    let before_input = outcome == PendingCompactionOutcome::InterruptedBeforeInput;
     let has_background = outcome != PendingCompactionOutcome::Absent;
     let seed_tokens = if over_budget {
         2_000
@@ -2186,7 +2308,7 @@ async fn async_compaction_reuses_pending_work(
             ),
         )]);
     }
-    if !manual {
+    if !manual && !before_input {
         responses.push(immediate(response(
             "second",
             ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
@@ -2216,7 +2338,7 @@ async fn async_compaction_reuses_pending_work(
         builder = builder.with_extensions(Arc::new(extensions.build()));
     }
     let env = test_env().await?;
-    let (_config_server, test) = async_compaction_test(
+    let (config_server, test) = async_compaction_test(
         builder,
         streaming.uri(),
         if over_budget {
@@ -2226,9 +2348,15 @@ async fn async_compaction_reuses_pending_work(
         },
         env,
         move |config| {
+            if manual || !succeeds {
+                enable_async_framing(config);
+            }
             if over_budget {
                 config.async_compaction_threshold_percent = 1;
                 config.model_auto_compact_token_limit = Some(5_000);
+            } else if before_input {
+                // Only the two tokens of "newer" bring the turn to the limit.
+                config.model_auto_compact_token_limit = Some(seed_tokens + 2);
             }
         },
     )
@@ -2271,10 +2399,18 @@ async fn async_compaction_reuses_pending_work(
             if matches!(event.item, TurnItem::ContextCompaction(_)))
     })
     .await;
+    let expected_requests = if manual || before_input { 2 } else { 3 };
     if has_background && outcome != PendingCompactionOutcome::ReadyFailure {
-        assert_eq!(streaming.requests().await.len(), if manual { 2 } else { 3 });
+        assert_eq!(streaming.requests().await.len(), expected_requests);
     }
-    if outcome == PendingCompactionOutcome::Interrupted {
+    if outcome == PendingCompactionOutcome::Interrupted || before_input {
+        if before_input {
+            let steer = TurnInputRequest::user_input(vec![text("pending steer")]);
+            assert!(matches!(
+                test.codex.start_or_steer_turn(steer).await?,
+                codex_core::TurnInputSubmission::Steered { .. }
+            ));
+        }
         test.codex.submit(Op::Interrupt).await?;
         wait_for_event(&test.codex, |event| {
             matches!(event, EventMsg::TurnAborted(_))
@@ -2285,8 +2421,21 @@ async fn async_compaction_reuses_pending_work(
             .send(())
             .expect("release unused result");
         completions.remove(1).await?;
-        test.codex.shutdown_and_wait().await?;
-        assert_eq!(streaming.requests().await.len(), if manual { 2 } else { 3 });
+        if before_input {
+            let response = mount_sse_once(&config_server, sse(vec![ev_completed("resumed")])).await;
+            let resumed = test_codex()
+                .with_model("gpt-6-astra")
+                .restart_with_auto_env(&config_server, &test)
+                .await?;
+            resumed.submit_text_turn("after restart").await?;
+            let messages = response.single_request().message_input_texts("user");
+            assert_eq!(messages.iter().filter(|text| *text == "newer").count(), 1);
+            // The client retries unacknowledged steers after the interrupt.
+            assert!(!messages.iter().any(|text| text == "pending steer"));
+        } else {
+            test.codex.shutdown_and_wait().await?;
+        }
+        assert_eq!(streaming.requests().await.len(), expected_requests);
         return Ok(());
     }
     if outcome == PendingCompactionOutcome::StaleSuccess {
@@ -2414,7 +2563,13 @@ async fn async_compaction_reuses_pending_work(
         assert_eq!(metadata["compaction"]["reason"], "user_requested");
         assert_eq!(metadata["compaction"]["phase"], "standalone_turn");
     }
-    let summaries: Vec<_> = requests.last().expect("continuation")["input"]
+    let continuation = &requests.last().expect("continuation")["input"];
+    // An empty suffix and a foreground fallback must leave no framing behind.
+    if manual || !succeeds {
+        let text = continuation.to_string();
+        assert!(!text.contains(BEFORE_SUFFIX) && !text.contains(AFTER_SUFFIX));
+    }
+    let summaries: Vec<_> = continuation
         .as_array()
         .expect("foreground input")
         .iter()

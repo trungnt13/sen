@@ -64,11 +64,7 @@ fn render_agents_config_lines(config: &Config) -> Vec<Line<'static>> {
             format_optional(config.agent_max_threads)
         )
         .into(),
-        format!(
-            "  - max_depth = {} (V1 only; ignored by V2)",
-            config.agent_max_depth
-        )
-        .into(),
+        format!("  - max_depth = {}", config.agent_max_depth).into(),
         format!(
             "  - default_subagent_model = {}",
             format_optional(config.agent_default_subagent_model.as_deref())
@@ -1002,6 +998,7 @@ interrupt_message = false
             hooks: None,
             mcp_servers: None,
             plugins: None,
+            workspace_announcements: None,
             marketplaces: None,
             otel: None,
             apps: None,

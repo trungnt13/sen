@@ -35,8 +35,8 @@ pub(crate) fn pin_if_visible(launch: &mut BwrapArgs) -> io::Result<bool> {
         }
     };
     if use_fd {
-        args[separator + 1] = fd_path;
-        args.insert(separator + 2, format!("--inner-exe-fd={fd}"));
+        args[separator + 1] = fd_path.into();
+        args.insert(separator + 2, format!("--inner-exe-fd={fd}").into());
         launch.preserved_files.push(exe);
     }
     Ok(use_fd)

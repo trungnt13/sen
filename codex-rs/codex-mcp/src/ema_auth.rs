@@ -266,6 +266,7 @@ impl EmaConnectionAuth {
             StreamableHttpRedirectMode::Legacy,
             McpOAuthRefreshMode::Legacy,
             server.request_hook().cloned(),
+            std::sync::Weak::new(),
         )
         .await
     }

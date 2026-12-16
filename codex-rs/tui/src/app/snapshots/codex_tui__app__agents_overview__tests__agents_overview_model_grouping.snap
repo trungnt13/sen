@@ -12,13 +12,13 @@ expression: "render_bottom_popup(&app.chat_widget,\n100).replace(&test_path_disp
                                                           │
   model-a  2                                              │ Model: Unknown
     ○ Recent task                                         │ Reasoning: Unknown
-      Ready                                               │
+      Ready · oai/mod                                     │
     ○ Older task                                          │ Project
-      Ready                                               │ /tmp/project
+      Ready · oai/mod                                     │ /tmp/project
                                                           │
   model-b  1                                              │ Prompt
     ○ Other model                                         │ Legacy task
-      Ready                                               │
+      Ready · oai/mod                                     │
                                                           │
                                                           │
                                                           │

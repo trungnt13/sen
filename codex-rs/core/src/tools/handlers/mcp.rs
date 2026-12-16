@@ -13,6 +13,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
+use crate::tools::context::mcp_output_mode;
 use crate::tools::flat_tool_name;
 use crate::tools::lifecycle::notify_tool_start;
 use crate::tools::registry::CoreToolRuntime;
@@ -222,6 +223,7 @@ impl McpHandler {
             McpToolContext::from_prepared_call(
                 call,
                 invocation
+                    .step_context
                     .turn
                     .config
                     .mcp_servers
@@ -324,6 +326,7 @@ impl McpHandler {
             .await
             {
                 Some(Ok(mut result)) => {
+                    let single = result.content.len() == 1 && result.structured_content.is_none();
                     for content in &mut result.content {
                         if let Some(text) = content
                             .get("text")
@@ -333,6 +336,9 @@ impl McpHandler {
                             && value.get("timedOut").is_some()
                             && value.get("polls").is_some()
                         {
+                            if single {
+                                super::tui_wait::record_result(&step_context.turn, &source, &value);
+                            }
                             value["message"] = serde_json::json!(
                                 reason.reminder(&wait_tool, codex_tools::WaitReminder::Returned)
                             );
@@ -371,6 +377,7 @@ impl McpHandler {
         };
         Ok(boxed_tool_output(McpToolOutput {
             result,
+            output_mode: mcp_output_mode(&step_context.turn.config.features),
             result_metadata_capture_allowed,
             result_capture,
             wall_time: started.elapsed(),
@@ -564,6 +571,7 @@ mod tests {
             arguments: json!({ "path": "/tmp/notes.txt" }).to_string(),
         };
         let output = McpToolOutput {
+            output_mode: Default::default(),
             result: codex_protocol::mcp::CallToolResult {
                 content: vec![json!({
                     "type": "text",
@@ -597,7 +605,6 @@ mod tests {
         let invocation = ToolInvocation {
             session: session.into(),
             step_context: StepContext::for_test(Arc::clone(&turn)),
-            turn,
             cancellation_token: tokio_util::sync::CancellationToken::new(),
             tracker: Arc::new(Mutex::new(TurnDiffTracker::new())),
             call_id: "call-mcp-post".into(),

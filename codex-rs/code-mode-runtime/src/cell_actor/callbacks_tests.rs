@@ -1,11 +1,7 @@
-use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::mpsc as std_mpsc;
-use std::time::Duration;
 
 use codex_code_mode_protocol::CodeModeToolResult;
 use pretty_assertions::assert_eq;
-use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -15,6 +11,7 @@ use crate::cell_actor::CellState;
 use crate::cell_actor::CompletionCommit;
 use crate::runtime::RuntimeCommand;
 use crate::session_runtime::CellEvent;
+use crate::session_runtime::StoredValues;
 use crate::session_runtime::ToolKind;
 use crate::session_runtime::ToolName;
 
@@ -40,7 +37,7 @@ impl CellHost for PanickingCallbackHost {
 
     async fn commit_completion(
         &self,
-        _stored_value_writes: HashMap<String, Arc<JsonValue>>,
+        _stored_value_writes: StoredValues,
         _event: impl FnOnce() -> CellEvent + Send,
         _cell_state: Arc<CellState>,
     ) -> CompletionCommit {
@@ -53,7 +50,7 @@ impl CellHost for PanickingCallbackHost {
 #[tokio::test]
 async fn tool_callback_panic_rejects_the_js_promise_and_reports_failure() {
     let mut tasks = JoinSet::new();
-    let (runtime_tx, runtime_rx) = std_mpsc::channel();
+    let (runtime_tx, mut runtime_rx) = mpsc::unbounded_channel();
     let (failure_tx, mut failure_rx) = mpsc::unbounded_channel();
     spawn_tool(
         &mut tasks,
@@ -65,7 +62,7 @@ async fn tool_callback_panic_rejects_the_js_promise_and_reports_failure() {
                 namespace: None,
             },
             kind: ToolKind::Function,
-            input: None,
+            input: crate::runtime::ToolInput::Decoded(None),
         },
         runtime_tx,
         CancellationToken::new(),
@@ -79,9 +76,7 @@ async fn tool_callback_panic_rejects_the_js_promise_and_reports_failure() {
         .await
         .expect("tool callback task")
         .expect("tool callback wrapper");
-    let command = runtime_rx
-        .recv_timeout(Duration::from_secs(1))
-        .expect("tool error command");
+    let command = runtime_rx.try_recv().expect("tool error command");
     let RuntimeCommand::ToolError { id, error_text } = command else {
         panic!("expected a tool error command");
     };

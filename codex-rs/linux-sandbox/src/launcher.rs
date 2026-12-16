@@ -1,5 +1,6 @@
 use std::ffi::CStr;
 use std::ffi::CString;
+use std::ffi::OsString;
 use std::fs::File;
 use std::os::raw::c_char;
 use std::os::unix::ffi::OsStrExt;
@@ -39,16 +40,16 @@ struct SystemBwrapCapabilities {
 static LAUNCHER: OnceLock<BubblewrapLauncher> = OnceLock::new();
 
 pub(crate) fn exec_bwrap(
-    mut argv: Vec<String>,
+    mut argv: Vec<OsString>,
     preserved_files: Vec<File>,
     transparent_tcp: bool,
 ) -> ! {
     if argv
         .iter()
-        .take_while(|arg| arg.as_str() != "--")
+        .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--unshare-pid")
     {
-        argv.insert(1, "--as-pid-1".to_string());
+        argv.insert(1, "--as-pid-1".into());
     }
 
     match preferred_bwrap_launcher() {
@@ -73,7 +74,7 @@ pub(crate) fn exec_bwrap(
     }
 }
 
-fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
+fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<OsString>) -> Result<(), String> {
     let command_separator = argv
         .iter()
         .position(|argument| argument == "--")
@@ -93,8 +94,9 @@ fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String
             .filter(|_| argument_index + 1 < command_separator)
             .ok_or_else(|| "--ro-bind-fd is missing its file descriptor".to_string())?;
         let fd = fd_argument
-            .parse::<libc::c_int>()
-            .map_err(|_| format!("invalid --ro-bind-fd file descriptor: {fd_argument}"))?;
+            .to_str()
+            .and_then(|fd| fd.parse::<libc::c_int>().ok())
+            .ok_or_else(|| format!("invalid --ro-bind-fd file descriptor: {fd_argument:?}"))?;
         if fd <= libc::STDERR_FILENO {
             return Err(format!(
                 "--ro-bind-fd file descriptor must not use standard descriptors: {fd}"
@@ -108,17 +110,21 @@ fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String
             .get(argument_index + 2)
             .filter(|_| argument_index + 2 < command_separator)
             .ok_or_else(|| "--ro-bind-fd is missing its mount destination".to_string())?;
+        // The legacy verification marker is parsed as text by the inner helper.
+        let destination = destination
+            .to_str()
+            .ok_or_else(|| "legacy bwrap fd-mount destinations must be valid UTF-8".to_string())?;
         if !Path::new(destination).is_absolute() {
             return Err(format!(
                 "--ro-bind-fd mount destination must be absolute: {destination}"
             ));
         }
 
-        verification_args.push("--verify-fd-mount".to_string());
-        verification_args.push(format!("{fd}:{destination}"));
+        verification_args.push("--verify-fd-mount".into());
+        verification_args.push(OsString::from(format!("{fd}:{destination}")));
         verified_fds.push(fd);
-        argv[argument_index] = "--ro-bind".to_string();
-        argv[argument_index + 1] = format!("/proc/self/fd/{fd}");
+        argv[argument_index] = "--ro-bind".into();
+        argv[argument_index + 1] = format!("/proc/self/fd/{fd}").into();
         argument_index += 3;
     }
 
@@ -131,7 +137,7 @@ fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String
     }
     if !argv[inner_command + 1..]
         .iter()
-        .take_while(|argument| argument.as_str() != "--")
+        .take_while(|argument| *argument != "--")
         .any(|argument| argument == "--apply-seccomp-then-exec")
     {
         return Err("descriptor-backed mounts require the trusted inner sandbox stage".to_string());
@@ -231,7 +237,7 @@ fn system_bwrap_capabilities(system_bwrap_path: &Path) -> Option<SystemBwrapCapa
     })
 }
 
-fn exec_system_bwrap(program: &AbsolutePathBuf, argv: Vec<String>) -> ! {
+fn exec_system_bwrap(program: &AbsolutePathBuf, argv: Vec<OsString>) -> ! {
     let program_path = program.as_path().display().to_string();
     let program = CString::new(program.as_path().as_os_str().as_bytes())
         .unwrap_or_else(|err| panic!("invalid system bubblewrap path: {err}"));

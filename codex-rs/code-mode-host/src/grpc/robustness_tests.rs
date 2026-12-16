@@ -37,13 +37,17 @@ fn assert_invalid<T>(result: Result<T, Status>) {
     }
 }
 
-fn invocation(cell_id: &str, name: &str) -> CodeModeNestedToolCall {
+fn invocation(
+    cell_id: &str,
+    name: &str,
+    input: Option<Vec<u8>>,
+) -> CodeModeNestedToolCall<Vec<u8>> {
     CodeModeNestedToolCall {
         cell_id: CellId::new(cell_id.to_string()),
         runtime_tool_call_id: "runtime-call".to_string(),
         tool_name: ToolName::plain(name),
         tool_kind: CodeModeToolKind::Function,
-        input: None,
+        input,
     }
 }
 
@@ -300,10 +304,9 @@ async fn oversized_encoded_tool_invocation_fails_without_closing_its_session() {
 
     let error = session
         .dispatch_tool(
-            invocation(&cell_id, "echo"),
+            invocation(&cell_id, "echo", Some(vec![0; MAX_FRAME_BYTES])),
             "execution-oversized".to_string(),
             Uuid::new_v4(),
-            Some(vec![0; MAX_FRAME_BYTES]),
             response,
             &cancellation,
         )
@@ -317,10 +320,9 @@ async fn oversized_encoded_tool_invocation_fails_without_closing_its_session() {
     let invocation_id = Uuid::new_v4();
     session
         .dispatch_tool(
-            invocation(&cell_id, "echo"),
+            invocation(&cell_id, "echo", Some(b"{}".to_vec())),
             "execution-oversized".to_string(),
             invocation_id,
-            Some(b"{}".to_vec()),
             response,
             &cancellation,
         )
@@ -364,10 +366,9 @@ async fn unmatched_tool_subscription_fails_without_closing_its_session() {
     assert!(
         session
             .dispatch_tool(
-                invocation(&cell_id, "echo"),
+                invocation(&cell_id, "echo", Some(b"{}".to_vec())),
                 "execution-unmatched".to_string(),
                 Uuid::new_v4(),
-                Some(b"{}".to_vec()),
                 response,
                 &cancellation,
             )
@@ -393,10 +394,9 @@ async fn unmatched_tool_subscription_fails_without_closing_its_session() {
     let invocation_id = Uuid::new_v4();
     session
         .dispatch_tool(
-            invocation(&cell_id, "echo"),
+            invocation(&cell_id, "echo", Some(b"{}".to_vec())),
             "execution-unmatched".to_string(),
             invocation_id,
-            Some(b"{}".to_vec()),
             response,
             &cancellation,
         )
@@ -459,10 +459,9 @@ async fn missing_selected_subscription_retries_another_matching_subscription() {
     let (response, _receiver) = oneshot::channel();
     let invocation_id = Uuid::new_v4();
     let dispatch = session.dispatch_tool(
-        invocation(&cell_id, "echo"),
+        invocation(&cell_id, "echo", /*input*/ None),
         "execution-retry".to_string(),
         invocation_id,
-        /*input_json*/ None,
         response,
         &cancellation,
     );
@@ -545,10 +544,9 @@ async fn saturated_subscription_does_not_block_independently_filtered_tools() {
         responses.push(receiver);
         session
             .dispatch_tool(
-                invocation(&cell_id, "slow"),
+                invocation(&cell_id, "slow", /*input*/ None),
                 "execution-backpressure".to_string(),
                 Uuid::new_v4(),
-                /*input_json*/ None,
                 response,
                 &cancellation,
             )
@@ -564,10 +562,9 @@ async fn saturated_subscription_does_not_block_independently_filtered_tools() {
     let blocked = tokio::spawn(async move {
         blocked_session
             .dispatch_tool(
-                invocation(&blocked_cell, "slow"),
+                invocation(&blocked_cell, "slow", /*input*/ None),
                 "execution-backpressure".to_string(),
                 Uuid::new_v4(),
-                /*input_json*/ None,
                 response,
                 &blocked_cancellation,
             )
@@ -582,10 +579,9 @@ async fn saturated_subscription_does_not_block_independently_filtered_tools() {
     tokio::time::timeout(
         Duration::from_secs(1),
         session.dispatch_tool(
-            invocation(&cell_id, "fast"),
+            invocation(&cell_id, "fast", /*input*/ None),
             "execution-backpressure".to_string(),
             invocation_id,
-            /*input_json*/ None,
             response,
             &cancellation,
         ),

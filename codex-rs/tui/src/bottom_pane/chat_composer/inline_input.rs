@@ -132,6 +132,11 @@ impl ChatComposer {
         self.draft.paste_burst.clear_after_explicit_paste();
     }
 
+    pub(in crate::bottom_pane) fn draft_preview(&self) -> (&'static str, &super::TextArea) {
+        let prompt = if self.draft.is_bash_mode { "!" } else { "›" };
+        (prompt, &self.draft.textarea)
+    }
+
     pub(crate) fn inline_input_height(&self, width: u16) -> u16 {
         self.draft.textarea.desired_height(width.max(1))
             + u16::from(self.history_search.is_some() || self.draft.textarea.vim_query().is_some())

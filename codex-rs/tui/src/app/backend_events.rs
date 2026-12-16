@@ -15,6 +15,19 @@ use codex_protocol::ThreadId;
 use std::collections::HashMap;
 
 impl App {
+    pub(super) fn disconnect_backend(&mut self, owner: BackendId) {
+        self.backend_registry.disconnect(owner);
+        for pane in self.threads.sidebars.values_mut() {
+            for doc in pane
+                .documents
+                .values_mut()
+                .filter(|doc| doc.backend == owner)
+            {
+                doc.path_actions.set_local_file(/*file*/ None);
+            }
+        }
+    }
+
     pub(super) async fn handle_polled_backend_event(
         &mut self,
         app_server: &AppServerSession,
@@ -40,14 +53,8 @@ impl App {
                 AppServerEvent::ServerNotification(notification) => Some(notification.as_ref()),
                 _ => None,
             };
-            if let Some(ServerNotification::ServerRequestResolved(resolved)) = notification
-                && let Some(task) = self
-                    .threads
-                    .dynamic_tool_tasks
-                    .remove(&(event.backend_id, resolved.request_id.clone()))
-                && let Some(job) = task.task
-            {
-                job.abort();
+            if let Some(notification) = notification {
+                self.cancel_stale_tools(event.backend_id, notification);
             }
             let lifecycle_changed = matches!(
                 notification,

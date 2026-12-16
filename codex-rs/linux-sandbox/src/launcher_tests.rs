@@ -96,7 +96,10 @@ fn translates_fd_mounts_for_legacy_system_bubblewrap() {
         "--".to_string(),
         "echo".to_string(),
         "--ro-bind-fd".to_string(),
-    ];
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
 
     translate_legacy_bwrap_fd_mounts(&mut argv).expect("fd mount should translate");
 
@@ -116,6 +119,9 @@ fn translates_fd_mounts_for_legacy_system_bubblewrap() {
             "echo".to_string(),
             "--ro-bind-fd".to_string(),
         ]
+        .into_iter()
+        .map(OsString::from)
+        .collect::<Vec<_>>()
     );
 }
 
@@ -134,7 +140,10 @@ fn translates_multiple_fd_mounts_for_legacy_system_bubblewrap() {
         "--apply-seccomp-then-exec".to_string(),
         "--".to_string(),
         "true".to_string(),
-    ];
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
 
     translate_legacy_bwrap_fd_mounts(&mut argv).expect("fd mounts should translate");
 
@@ -158,6 +167,9 @@ fn translates_multiple_fd_mounts_for_legacy_system_bubblewrap() {
             "--".to_string(),
             "true".to_string(),
         ]
+        .into_iter()
+        .map(OsString::from)
+        .collect::<Vec<_>>()
     );
 }
 
@@ -175,7 +187,10 @@ fn rejects_malformed_legacy_bubblewrap_fd_mounts() {
             destination.to_string(),
             "--".to_string(),
             "codex-linux-sandbox".to_string(),
-        ];
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
 
         assert!(translate_legacy_bwrap_fd_mounts(&mut argv).is_err());
     }
@@ -192,7 +207,10 @@ fn rejects_fd_mounts_without_the_trusted_inner_sandbox_stage() {
         "/bin/true".to_string(),
         "--".to_string(),
         "--apply-seccomp-then-exec".to_string(),
-    ];
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
 
     assert!(translate_legacy_bwrap_fd_mounts(&mut argv).is_err());
 }
@@ -209,7 +227,10 @@ fn rejects_duplicate_legacy_bubblewrap_fd_mounts() {
         "/tmp/second".to_string(),
         "--".to_string(),
         "codex-linux-sandbox".to_string(),
-    ];
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
 
     assert!(translate_legacy_bwrap_fd_mounts(&mut argv).is_err());
 }

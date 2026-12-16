@@ -16,6 +16,7 @@ use super::DEFAULT_WAIT_YIELD_TIME_MS;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
+use super::output::ThreadWaits;
 use super::telemetry::CodeModeToolCallGuard;
 use super::telemetry::trace_id;
 use super::wait_spec::create_wait_tool;
@@ -81,7 +82,7 @@ impl CodeModeWaitHandler {
         skip_all,
         fields(
             conversation.id = %invocation.session.thread_id,
-            turn_id = invocation.turn.sub_id.as_str(),
+            turn_id = invocation.step_context.turn.sub_id.as_str(),
             call_id = trace_id(&invocation.call_id),
             cell.id = tracing::field::Empty,
             outcome = "interrupted",
@@ -94,13 +95,13 @@ impl CodeModeWaitHandler {
         let handler_span = tracing::Span::current();
         let ToolInvocation {
             session,
-            turn,
             step_context,
             call_id,
             tool_name,
             payload,
             ..
         } = invocation;
+        let turn = step_context.turn.clone();
 
         let mut telemetry = CodeModeToolCallGuard::new(
             &session,
@@ -201,7 +202,7 @@ impl CodeModeWaitHandler {
                 } else {
                     telemetry.record_cell_timing(&cell_id, CodeModeCellTiming::CellUnavailable);
                 }
-                if let Some(cell) = yielded
+                if let Some(cell) = &yielded
                     && !matches!(
                         &wait_response,
                         codex_code_mode::WaitOutcome::LiveCell(RuntimeResponse::Yielded { .. })
@@ -223,15 +224,29 @@ impl CodeModeWaitHandler {
                         RuntimeResponse::Yielded { .. } | RuntimeResponse::Result { .. }
                     )
                 );
+                let reminder = match &wait_response {
+                    codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => yielded
+                        .and_then(|cell| {
+                            ThreadWaits::reminder(
+                                &cell.waits,
+                                response,
+                                step_context.preempt.as_ref(),
+                                Some(&reason),
+                            )
+                        }),
+                    _ => None,
+                };
+                let ordinary_wait = reminder.is_none() && !args.terminate && completed_or_yielded;
                 let mut output = handle_runtime_response(
                     &step_context.settings.model_info,
                     wait_response.into(),
                     args.max_tokens,
                     code_mode.output_truncation(),
                     wall_time,
-                    exec.turn.config.code_mode.experimental_show_cell_overhead,
+                    &exec.turn,
+                    reminder,
                 );
-                if !args.terminate && completed_or_yielded && output.success_for_logging() {
+                if ordinary_wait && output.success_for_logging() {
                     output.append_wait_reminder(
                         reason.reminder(WAIT_TOOL_NAME, codex_tools::WaitReminder::Returned),
                     );

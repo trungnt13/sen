@@ -1048,7 +1048,7 @@ async fn replacement_uses_server_defaults_and_preserves_explicit_launch_settings
                     client_home.path().display().to_string()
                 } else {
                     server_config.cwd.display().to_string()
-                }, "includeLayers": true})],
+                }, "includeLayers": true, "excludeOrigins": null})],
         );
         if explicit.starts_with("shadowed") {
             assert!(starts[0]["config"].get("model_reasoning_effort").is_none());
@@ -1760,12 +1760,12 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
     app.agents_overview.workspace.replace_view(view);
     app.startup_protected_input_boundary = false;
     app.local_settings.tui.animations = false;
+    app.local_settings.tui.close_command_center_on_chat_switch = true;
     boxed_future!(app.handle_workspace_key(&mut tui, &mut source, KeyCode::Enter.into())).await;
     let target = loop {
         match events.try_recv()? {
-            AppEvent::SelectAgentsOverviewThread { thread_id } => {
-                app.select_agents_overview_thread(&mut tui, &mut source, thread_id)
-                    .await?;
+            event @ AppEvent::SelectAgentsOverviewThread { .. } => {
+                boxed_future!(app.handle_event(&mut tui, &mut source, event)).await?;
             }
             AppEvent::ResumeBackendSession(target) => break target,
             _ => {}
@@ -1869,8 +1869,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         assert!(app.route_key_chord_event(&mut tui, held).is_none());
         assert!(app.chat_widget.has_active_modal());
     }
-    assert!(app.agents_overview.workspace.is_open());
-    assert!(!app.workspace_center_owns_input());
+    assert!(!app.agents_overview.workspace.is_open());
     assert_eq!(backends.displayed_owner(), destination_id);
     assert_eq!(app.chat_widget.thread_id(), Some(resumed_id));
     assert!(!app.chat_widget.has_provider_error());
@@ -2527,7 +2526,7 @@ async fn replacement_preserves_remote_launch_paths_and_older_servers() -> Result
         .await;
         assert_eq!(
             recorded_params(&requests, "config/read"),
-            vec![serde_json::json!({"cwd": ".", "includeLayers": true}),]
+            vec![serde_json::json!({"cwd": ".", "includeLayers": true, "excludeOrigins": null}),]
         );
         let starts = recorded_params(&requests, "thread/start");
         assert_eq!(starts.len(), 1);

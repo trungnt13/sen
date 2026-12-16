@@ -41,12 +41,13 @@ impl Handler {
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
         let ToolInvocation {
             session,
-            turn,
+            step_context,
             payload,
             call_id,
             tool_name,
             ..
         } = invocation;
+        let turn = step_context.turn.clone();
         let arguments = function_arguments(payload)?;
         let args: WaitArgs = parse_arguments(&arguments)?;
         let reason = codex_tools::WaitReason::new(&args.reason)
@@ -115,6 +116,9 @@ impl Handler {
             mailbox.notify_wait();
         }
         let mut result = WaitAgentResult::from_outcome(outcome, requested_timeout_ms, timeout_ms);
+        if result.timed_out {
+            turn.record_system1_quiet_wait(&invocation.source);
+        }
         let reminder = match outcome {
             WaitOutcome::Steered => codex_tools::WaitReminder::Interrupted,
             WaitOutcome::MailboxActivity | WaitOutcome::TimedOut => {

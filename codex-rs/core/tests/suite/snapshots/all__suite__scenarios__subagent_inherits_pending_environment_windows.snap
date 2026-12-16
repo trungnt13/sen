@@ -34,7 +34,9 @@ Scenario: A parent spawns a child before the selected environment is configured.
 02:message/developer:
     You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/user:
+03:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -45,8 +47,6 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-04:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
 05:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
 -- request 2 (request; parent waits for the worker) --
@@ -94,9 +94,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-04:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-05:agent_message
+04:agent_message
 
 ## Window 3 (after request 3: settings changed (tools))
 -- request 4 (request; child receives the ready result and updated environment) --
@@ -139,12 +137,10 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-04:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-05:agent_message
-06:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
-07:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
-08:message/user:
+04:agent_message
+05:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
+06:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
+07:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -183,7 +179,9 @@ Scenario: A parent spawns a child before the selected environment is configured.
 02:message/developer:
     You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/user:
+03:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -194,8 +192,6 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-04:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
 05:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
 06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}

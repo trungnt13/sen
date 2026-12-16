@@ -54,6 +54,7 @@ use uuid::Uuid;
 use crate::app_command::AppCommand;
 use crate::app_server_session::AppServerStartedThread;
 use crate::backend_id::BackendId;
+use crate::backend_id::ThreadKey;
 use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::StatusLineItem;
 use crate::bottom_pane::TerminalTitleItem;
@@ -434,6 +435,10 @@ pub(crate) enum AppEvent {
     CloseMisalignmentReview,
     /// Open the live command center for recent and locally retained root sessions.
     OpenAgentsOverview,
+    /// Carry the opening motion so a held key cannot act on the highlighted task.
+    OpenAgentsOverviewFromKey(crate::key_hint::KeyBinding),
+    /// Suppress held navigation while the modal hands focus back to a task.
+    GuardAgentsTaskKey(crate::key_hint::KeyBinding),
     ShowMoreAgentsOverview,
     SearchAgentsOverview(Uuid, usize),
     AgentsOverviewSearchPage {
@@ -621,6 +626,7 @@ pub(crate) enum AppEvent {
     OpenSidebarDocument {
         backend_id: crate::backend_id::BackendId,
         source: ThreadId,
+        focused_thread: ThreadId,
         link: crate::markdown_render::FileLink,
     },
     OpenModelSidebarDocument {
@@ -632,6 +638,7 @@ pub(crate) enum AppEvent {
         backend_id: crate::backend_id::BackendId,
         parent: ThreadId,
         source: ThreadId,
+        focused_thread: ThreadId,
         request: uuid::Uuid,
         original_path: codex_app_server_client::AppServerPath,
         path: std::result::Result<codex_utils_path_uri::PathUri, String>,
@@ -642,6 +649,7 @@ pub(crate) enum AppEvent {
         parent: ThreadId,
         tab: uuid::Uuid,
         request: uuid::Uuid,
+        local_file: Option<crate::sidebar_file::LocalFile>,
         result: color_eyre::Result<crate::sidebar_image::DocumentContent>,
     },
     SidebarFilesLoaded {
@@ -963,11 +971,17 @@ pub(crate) enum AppEvent {
     /// Show the loss warning for the displayed side chat before archiving.
     RequestSideArchive(ThreadId),
     /// Archive the confirmed side chat, provided it is still displayed.
-    ArchiveSideThread(ThreadId),
+    ArchiveSideThread {
+        thread_id: ThreadId,
+        key: crate::key_hint::KeyBinding,
+    },
+    /// Resolve temporary navigation protection once the archive knows the primary's ancestry.
+    ArchivePrimaryChecked(ThreadKey, bool),
     ArchiveFinished {
         backend_id: crate::backend_id::BackendId,
         thread_id: ThreadId,
         result: Result<(), String>,
+        overview: Option<OverviewRemoval>,
     },
 
     /// Permanently delete the current active main thread and return to the command center.
@@ -1461,6 +1475,16 @@ pub(crate) enum AppEvent {
     FetchMcpInventory {
         detail: McpServerStatusDetail,
         thread_id: Option<ThreadId>,
+    },
+
+    /// Load names only for the originating composer popup, without transcript output.
+    FetchMcpServerNames {
+        request_id: Uuid,
+        environment_id: Option<String>,
+    },
+    McpServerNamesLoaded {
+        request_id: Uuid,
+        names: Option<Vec<String>>,
     },
 
     StartMcpLogin {
@@ -2199,4 +2223,13 @@ pub(crate) enum SideStartMode {
 pub(crate) enum SideChatRemoval {
     CloseTab,
     Archive,
+}
+
+/// Server-side lifecycle outcome for a Command Center action.
+#[derive(Debug, Clone)]
+pub(crate) struct OverviewRemoval {
+    pub(crate) action: AgentsOverviewAction,
+    pub(crate) removes_subtree: bool,
+    pub(crate) attempted: bool,
+    pub(crate) detached: Option<ThreadId>,
 }

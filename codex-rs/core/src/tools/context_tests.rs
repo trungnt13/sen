@@ -98,6 +98,7 @@ fn mcp_tool_output_response_item_includes_wall_time() {
             is_error: Some(false),
             meta: None,
         },
+        output_mode: Default::default(),
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(1250),
@@ -133,11 +134,37 @@ fn mcp_tool_output_response_item_includes_wall_time() {
 
 #[test]
 fn mcp_tool_output_response_item_truncates_large_structured_content() {
+    let (log, text) = large_mcp_output_text(Default::default());
+    assert_eq!(
+        log,
+        format!(
+            "Wall time: 1.2500 seconds\nOutput:\n{}",
+            json!({"items": "large structured value ".repeat(1_000)})
+        )
+    );
+    assert!(!text.contains("Additional details"));
+    assert!(!text.contains("[omitted"));
+}
+
+#[test]
+fn mcp_tool_output_response_item_truncates_mixed_content() {
+    let (log, text) = large_mcp_output_text(McpOutputMode::PreserveBoth);
+    assert_eq!(
+        log,
+        format!(
+            "Wall time: 1.2500 seconds\nOutput:\n{}\nAdditional details",
+            json!({"items": "large structured value ".repeat(1_000)})
+        )
+    );
+    assert!(text.ends_with("[omitted 1 text items ...]"));
+}
+
+fn large_mcp_output_text(output_mode: McpOutputMode) -> (String, String) {
     let output = McpToolOutput {
         result: CallToolResult {
             content: vec![serde_json::json!({
                 "type": "text",
-                "text": "ignored when structured content is present",
+                "text": "Additional details",
             })],
             structured_content: Some(serde_json::json!({
                 "items": "large structured value ".repeat(1_000),
@@ -145,6 +172,7 @@ fn mcp_tool_output_response_item_truncates_large_structured_content() {
             is_error: Some(false),
             meta: None,
         },
+        output_mode,
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(1250),
@@ -152,13 +180,7 @@ fn mcp_tool_output_response_item_truncates_large_structured_content() {
         truncation_policy: TruncationPolicy::Bytes(128),
     };
 
-    assert_eq!(
-        output.log_output(),
-        format!(
-            "Wall time: 1.2500 seconds\nOutput:\n{}",
-            json!({"items": "large structured value ".repeat(1_000)})
-        )
-    );
+    let log = output.log_output();
     let response = output.to_response_item(
         "mcp-call-large",
         &ToolPayload::Function {
@@ -176,10 +198,42 @@ fn mcp_tool_output_response_item_truncates_large_structured_content() {
                 .expect("MCP output should serialize as text");
             assert!(text.starts_with("Wall time: 1.2500 seconds\nOutput:\n"));
             assert!(text.contains("chars truncated"));
-            assert!(!text.contains("ignored when structured content is present"));
+            (log, text)
         }
         other => panic!("expected FunctionCallOutput, got {other:?}"),
     }
+}
+
+#[test]
+fn mcp_tool_output_mixed_content_excludes_duplicate_json_and_result_metadata() {
+    let mut features = Features::with_defaults();
+    features.enable(Feature::McpDirectCallMixedOutput);
+    let result = CallToolResult {
+        content: vec![
+            json!({"type": "text", "text": r#"{ "changed": true }"#}),
+            json!({"type": "text", "text": "Additional details"}),
+        ],
+        structured_content: Some(json!({"changed": true})),
+        is_error: Some(false),
+        meta: Some(json!({"id": "private-result"})),
+    };
+    let output = McpToolOutput {
+        result: result.clone(),
+        output_mode: mcp_output_mode(&features),
+        result_metadata_capture_allowed: false,
+        result_capture: Default::default(),
+        wall_time: std::time::Duration::ZERO,
+        original_image_detail_supported: false,
+        truncation_policy: TruncationPolicy::Bytes(4096),
+    };
+
+    let expected = "Wall time: 0.0000 seconds\nOutput:\n{\"changed\":true}\nAdditional details";
+    assert_eq!(
+        output.response_payload().body.to_text().as_deref(),
+        Some(expected)
+    );
+    assert_eq!(output.log_output(), expected);
+    assert_eq!(output.result, result);
 }
 
 #[test]
@@ -196,6 +250,7 @@ fn mcp_tool_output_response_item_preserves_content_items() {
             is_error: Some(false),
             meta: None,
         },
+        output_mode: Default::default(),
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(500),
@@ -258,6 +313,7 @@ fn mcp_tool_output_code_mode_result_preserves_content_without_private_metadata(
                 "hive_dispatch_id": "private-dispatch-id",
             })),
         },
+        output_mode: Default::default(),
         result_metadata_capture_allowed: false,
         result_capture: Default::default(),
         wall_time: std::time::Duration::from_millis(1250),

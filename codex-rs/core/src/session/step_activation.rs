@@ -234,7 +234,7 @@ impl Session {
         .await
         .unwrap_or(TurnSettingsUpdateOutcome::TargetUnavailable);
         if outcome == TurnSettingsUpdateOutcome::Applied {
-            self.accept_system1_decision(turn);
+            self.accept_system1_decision(turn, unchanged);
             self.publish_system1_error(
                 super::system1::health::System1HealthUpdate::Decision(/*error*/ None),
                 /*generation*/ None,
@@ -431,6 +431,7 @@ impl Session {
         // waking waiting work. The next step cannot read either until we release this lock.
         if let Some(settings) = updated_settings {
             if manual_model || updates_system1_baseline {
+                task.turn_context.reset_system1_stability();
                 self.invalidate_system1();
             }
             if updates_system1_baseline {

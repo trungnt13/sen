@@ -577,7 +577,11 @@ impl ToolRegistry {
             &state.invocation
         } else {
             standalone = crate::agent::host::InvocationReservation::default();
-            standalone.reserve(&invocation.session, &invocation.turn, &invocation.call_id)?;
+            standalone.reserve(
+                &invocation.session,
+                &invocation.step_context.turn,
+                &invocation.call_id,
+            )?;
             &standalone
         };
         let cancellation_token = invocation.cancellation_token.clone();
@@ -587,10 +591,21 @@ impl ToolRegistry {
             .step_context
             .session_telemetry
             .clone()
-            .with_product_sku(invocation.turn.config.apps_mcp_product_sku.as_deref());
+            .with_product_sku(
+                invocation
+                    .step_context
+                    .turn
+                    .config
+                    .apps_mcp_product_sku
+                    .as_deref(),
+            );
         // TODO(anp): Reconcile these tags with TurnEnvironment::sandbox_context
         // instead of reporting the thread-wide backend for environment-scoped tools.
-        let sandbox_tags = invocation.turn.turn_metadata_state.sandbox_tags;
+        let sandbox_tags = invocation
+            .step_context
+            .turn
+            .turn_metadata_state
+            .sandbox_tags;
 
         {
             let mut active = invocation
@@ -867,7 +882,12 @@ async fn handle_any_tool(
         result: output,
     };
     if result.result.contains_external_context()
-        && invocation.turn.config.memories.disable_on_external_context
+        && invocation
+            .step_context
+            .turn
+            .config
+            .memories
+            .disable_on_external_context
     {
         state_db::mark_thread_memory_mode_polluted(
             invocation.session.services.state_db.as_deref(),

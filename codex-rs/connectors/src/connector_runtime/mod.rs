@@ -10,6 +10,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -258,6 +259,7 @@ impl<T: ConnectorRuntimePayload + 'static> ConnectorRuntimeManager<T> {
             entry,
             live_catalog: None,
             discovery_model: None,
+            first_listing: None,
         };
         Some(match scope {
             Some(scope) => context.with_live_scope(scope),
@@ -272,6 +274,7 @@ pub struct ConnectorRuntimeContext<T: ConnectorRuntimePayload> {
     entry: Arc<ConnectorRuntimeEntry<T>>,
     live_catalog: Option<Arc<CatalogProvider<T>>>,
     discovery_model: Option<String>,
+    first_listing: Option<Arc<OnceLock<PathBuf>>>,
 }
 
 impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
@@ -327,6 +330,12 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
         self
     }
 
+    /// Tie an in-flight HTTP listing to this client's first real catalog fetch.
+    /// No earlier refresh or different discovery scope may have taken a ticket.
+    pub fn bind_first_listing(&mut self, permit: Arc<OnceLock<PathBuf>>) {
+        self.first_listing = Some(permit);
+    }
+
     /// Lists and publishes startup tools. Only overlapping calls in the same live scope
     /// can join a fetch. If the listing fails or is cancelled, a waiter can use its own
     /// connection to retry. Opted-out clients keep the exact tools their server returned.
@@ -356,6 +365,13 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
         // A peer may have published while this startup waited for the lock.
         if !updates.borrow().has_changed() {
             let ticket = self.begin_fetch(ConnectorRuntimeFetchSource::Startup);
+            if ticket.generation == 1
+                && self.shares_account_snapshot()
+                && self.discovery_model.is_none()
+                && let Some(permit) = &self.first_listing
+            {
+                let _ = permit.set(tools_cache_path(&self.entry.identity));
+            }
             let (tools, meta) = list.await?;
             self.publish_runtime_if_newest_accepted(ticket, server_info, tools, meta);
         }

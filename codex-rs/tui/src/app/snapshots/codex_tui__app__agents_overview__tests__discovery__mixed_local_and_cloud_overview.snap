@@ -5,11 +5,11 @@ expression: rendered
   Agent command center  Group: Status  ⌃g
    All 3   Needs you 0   Working 0   Ready 0   Inactive 3
   ────────────────────────────────────────────────────────────────────────────
-      Tasks                                                 Status    Updated
+      Tasks                                     Model       Status    Updated
   Inactive  3
-  › ○ Newer Local saved task                                Inactive    [age]
-    ○ ☁️  Cloud task                                         Inactive    [age]
-    ○ Older Local saved task                                Inactive    [age]
+  › ○ Newer Local saved task                    —           Inactive    [age]
+    ○ ☁️  Cloud task                             —           Inactive    [age]
+    ○ Older Local saved task                    —           Inactive    [age]
 
       Show more
 

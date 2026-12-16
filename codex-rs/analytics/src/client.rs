@@ -25,7 +25,6 @@ use crate::facts::SubAgentThreadStartedInput;
 use crate::facts::TrackEventsContext;
 use crate::facts::TurnCodexErrorFact;
 use crate::facts::TurnProfileFact;
-use crate::facts::TurnResolvedConfigFact;
 use crate::facts::TurnTokenUsageFact;
 use crate::guardian_v2::GuardianV2Event;
 use crate::mcp_runtime_refresh::McpRuntimeRefreshEvent;
@@ -223,8 +222,6 @@ impl AnalyticsEventsClient {
     pub fn track_mcp_runtime_refresh(&self, _event: McpRuntimeRefreshEvent) {}
 
     pub fn track_image_preparation(&self, _fact: ImagePreparationFact) {}
-
-    pub fn track_turn_resolved_config(&self, _fact: TurnResolvedConfigFact) {}
 
     pub fn track_turn_token_usage(&self, _fact: TurnTokenUsageFact) {}
 

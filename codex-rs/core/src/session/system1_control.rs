@@ -134,7 +134,7 @@ impl Session {
                 ));
             }
             if active.as_ref().is_some_and(|settings| {
-                !self.system1_model_eligible(&config.system1, &settings.model_info)
+                !self.system1_model_eligible(&config.system1, &settings.model_info, &source)
             }) {
                 return Err(CodexErr::InvalidRequest(
                     "the active model does not support System1".to_string(),
@@ -145,7 +145,7 @@ impl Session {
                 .models_manager
                 .get_model_info(&model, &config.to_models_manager_config())
                 .await;
-            if !self.system1_model_eligible(&config.system1, &model_info) {
+            if !self.system1_model_eligible(&config.system1, &model_info, &source) {
                 return Err(CodexErr::InvalidRequest("System1 requires a supported model, at least two allowed efforts, and a compatible update trigger".to_string()));
             }
         }

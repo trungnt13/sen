@@ -194,7 +194,23 @@ impl GrpcCodeModeHost {
         let invocation_id = validation::uuid(&request.invocation_id, "tool invocation ID")?;
         let result = match request.outcome {
             Some(proto::complete_tool_call_request::Outcome::Succeeded(result)) => {
-                Ok(conversions::tool_result(&result)?)
+                // Keep large validations off the current-thread executor.
+                // Under load, validate inline rather than queueing more frames.
+                static DECODER: tokio::sync::Semaphore =
+                    tokio::sync::Semaphore::const_new(/*permits*/ 2);
+                let result = if result.output_json.len() >= 256 * 1024
+                    && let Ok(permit) = DECODER.try_acquire()
+                {
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        conversions::tool_result(result)
+                    })
+                    .await
+                    .map_err(|error| Status::internal(error.to_string()))??
+                } else {
+                    conversions::tool_result(result)?
+                };
+                Ok(result)
             }
             Some(proto::complete_tool_call_request::Outcome::Failed(error)) => Err(error.message),
             None => {

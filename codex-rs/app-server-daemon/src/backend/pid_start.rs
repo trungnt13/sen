@@ -128,6 +128,12 @@ impl PidBackend {
                 None
             };
         let mut command = Command::from(codex_utils_process::background_command(&codex_bin));
+        let mut probe = Command::new(&codex_bin);
+        #[cfg(target_os = "linux")]
+        if crate::managed_install::is_current_executable(&codex_bin) {
+            command.arg0("sen");
+            probe.arg0("sen");
+        }
         let stderr_log = match self.open_stderr_log().await {
             Ok(stderr_log) => stderr_log,
             Err(err) => {
@@ -151,7 +157,7 @@ impl PidBackend {
             && matches!(
                 tokio::time::timeout(
                     std::time::Duration::from_secs(5),
-                    Command::new(&codex_bin)
+                    probe
                         .args(["app-server", "--managed-daemon", "--help"])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())

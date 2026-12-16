@@ -1279,7 +1279,7 @@ async fn live_app_server_turn_completed_clears_working_status_after_answer_item(
         .collect::<Vec<_>>();
     assert_eq!(
         completion_cells,
-        vec!["Worked for [duration] • [completion time]"]
+        vec!["Worked [duration] • [completion time]"]
     );
     assert!(!chat.bottom_pane.is_task_running());
     assert!(chat.bottom_pane.status_widget().is_none());
@@ -1619,6 +1619,7 @@ async fn live_app_server_command_execution_strips_shell_wrapper() {
             AppServerThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "cmd-1".to_string(),
                 command: command.clone(),
                 cwd: test_path_buf("/tmp").abs().into(),
@@ -1645,6 +1646,7 @@ async fn live_app_server_command_execution_strips_shell_wrapper() {
             AppServerThreadItemPayload::CommandExecution {
                 model_context: None,
                 sandbox_type: None,
+                executor_environment_id: None,
                 id: "cmd-1".to_string(),
                 command,
                 cwd: test_path_buf("/tmp").abs().into(),
@@ -1656,7 +1658,7 @@ async fn live_app_server_command_execution_strips_shell_wrapper() {
                 command_actions: vec![AppServerCommandAction::Unknown {
                     command: script.to_string(),
                 }],
-                aggregated_output: Some("Hello, world!\n".to_string()),
+                aggregated_output: Some("Hello, world!\n".to_string().into()),
                 exit_code: Some(0),
                 duration_ms: Some(5),
             },
@@ -2350,9 +2352,12 @@ async fn live_app_server_interleaved_flush_repairs_mismatched_completion() {
 async fn live_app_server_stream_recovery_restores_previous_status_header() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
+    let thread_id = ThreadId::new();
+    chat.set_feature_enabled(Feature::Goals, /*enabled*/ true);
+    chat.thread_id = Some(thread_id);
     chat.handle_server_notification(
         ServerNotification::TurnStarted(TurnStartedNotification {
-            thread_id: "thread-1".to_string(),
+            thread_id: thread_id.to_string(),
             turn: AppServerTurn {
                 id: "turn-1".to_string(),
                 client_turn_id: None,
@@ -2371,6 +2376,60 @@ async fn live_app_server_stream_recovery_restores_previous_status_header() {
     );
     drain_insert_history(&mut rx);
 
+    let reason = "Selected model is at capacity. Please try a different model.";
+    chat.handle_server_notification(
+        ServerNotification::Error(ErrorNotification {
+            error: AppServerTurnError {
+                misalignment: None,
+                message: "Reconnecting... 1/5".to_string(),
+                codex_error_info: Some(CodexErrorInfo::ServerOverloaded),
+                additional_details: Some(reason.to_string()),
+            },
+            will_retry: true,
+            thread_id: thread_id.to_string(),
+            turn_id: "turn-1".to_string(),
+        }),
+        /*replay_kind*/ None,
+    );
+    assert_eq!(
+        chat.bottom_pane.status_widget().unwrap().header(),
+        "Reconnecting... 1/5"
+    );
+    chat.handle_server_notification(
+        ServerNotification::ThreadNameUpdated(
+            codex_app_server_protocol::ThreadNameUpdatedNotification {
+                thread_id: thread_id.to_string(),
+                thread_name: Some("Capacity check".to_string()),
+            },
+        ),
+        /*replay_kind*/ None,
+    );
+    assert_eq!(chat.thread_name.as_deref(), Some("Capacity check"));
+
+    super::status_and_layout::update_thread_goal(&mut chat, thread_id, AppThreadGoalStatus::Active);
+    assert!(
+        chat.current_goal_status
+            .as_ref()
+            .is_some_and(GoalStatusState::is_active)
+    );
+    let status = chat.bottom_pane.status_widget().unwrap();
+    assert_eq!(status.header(), "Reconnecting... 1/5");
+    assert_eq!(status.details(), Some(reason));
+
+    // Reopening a thread with no goal also refreshes its goal state.
+    chat.handle_server_notification(
+        ServerNotification::ThreadGoalCleared(
+            codex_app_server_protocol::ThreadGoalClearedNotification {
+                thread_id: thread_id.to_string(),
+            },
+        ),
+        /*replay_kind*/ None,
+    );
+    assert!(chat.current_goal_status.is_none());
+    let status = chat.bottom_pane.status_widget().unwrap();
+    insta::assert_snapshot!(status.header(), @"Reconnecting... 1/5");
+    assert_eq!(status.details(), Some(reason));
+
     chat.handle_server_notification(
         ServerNotification::Error(ErrorNotification {
             error: AppServerTurnError {
@@ -2382,7 +2441,7 @@ async fn live_app_server_stream_recovery_restores_previous_status_header() {
                 additional_details: None,
             },
             will_retry: true,
-            thread_id: "thread-1".to_string(),
+            thread_id: thread_id.to_string(),
             turn_id: "turn-1".to_string(),
         }),
         /*replay_kind*/ None,
@@ -2397,7 +2456,7 @@ async fn live_app_server_stream_recovery_restores_previous_status_header() {
     chat.handle_server_notification(
         ServerNotification::AgentMessageDelta(
             codex_app_server_protocol::AgentMessageDeltaNotification {
-                thread_id: "thread-1".to_string(),
+                thread_id: thread_id.to_string(),
                 turn_id: "turn-1".to_string(),
                 item_id: "item-1".to_string(),
                 delta: "hello".to_string(),

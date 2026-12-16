@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::fs::File;
 use std::fs::Metadata;
@@ -124,7 +125,7 @@ impl BwrapNetworkMode {
 
 #[derive(Debug)]
 pub(crate) struct BwrapArgs {
-    pub args: Vec<String>,
+    pub args: Vec<OsString>,
     pub proc_self_fd_access: ProcAccess,
     pub preserved_files: Vec<File>,
     pub synthetic_mount_targets: Vec<SyntheticMountTarget>,
@@ -281,7 +282,7 @@ pub(crate) fn create_bwrap_command_args(
     {
         return if options.network_mode == BwrapNetworkMode::FullAccess {
             Ok(BwrapArgs {
-                args: command,
+                args: command.into_iter().map(OsString::from).collect(),
                 proc_self_fd_access: ProcAccess::Inherited,
                 preserved_files: Vec::new(),
                 synthetic_mount_targets: Vec::new(),
@@ -301,41 +302,41 @@ pub(crate) fn create_bwrap_command_args(
 }
 
 fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOptions) -> BwrapArgs {
-    let mut args = vec![
-        "--new-session".to_string(),
-        "--die-with-parent".to_string(),
-        "--bind".to_string(),
-        "/".to_string(),
-        "/".to_string(),
+    let mut args: Vec<OsString> = vec![
+        "--new-session".into(),
+        "--die-with-parent".into(),
+        "--bind".into(),
+        "/".into(),
+        "/".into(),
         // Preserve nodev on the root bind while exposing only standard devices.
-        "--dev".to_string(),
-        "/dev".to_string(),
+        "--dev".into(),
+        "/dev".into(),
         // Restore shared memory without exposing other host devices.
-        "--bind-try".to_string(),
-        "/dev/shm".to_string(),
-        "/dev/shm".to_string(),
+        "--bind-try".into(),
+        "/dev/shm".into(),
+        "/dev/shm".into(),
         // Always enter a fresh user namespace so root inside a container does
         // not need ambient CAP_SYS_ADMIN to create the remaining namespaces.
-        "--unshare-user".to_string(),
-        "--unshare-ipc".to_string(),
+        "--unshare-user".into(),
+        "--unshare-ipc".into(),
     ];
     if !options.inherit_pid_namespace {
-        args.push("--unshare-pid".to_string());
+        args.push("--unshare-pid".into());
     }
     if options.network_mode.should_unshare_network() {
-        args.push("--unshare-net".to_string());
+        args.push("--unshare-net".into());
     }
     let proc_self_fd_access = if options.mount_proc {
-        args.push("--proc".to_string());
-        args.push("/proc".to_string());
+        args.push("--proc".into());
+        args.push("/proc".into());
         ProcAccess::Fresh
     } else {
         ProcAccess::Inherited
     };
-    args.push("--cap-drop".to_string());
-    args.push("ALL".to_string());
-    args.push("--".to_string());
-    args.extend(command);
+    args.push("--cap-drop".into());
+    args.push("ALL".into());
+    args.push("--".into());
+    args.extend(command.into_iter().map(OsString::from));
     BwrapArgs {
         args,
         proc_self_fd_access,
@@ -371,21 +372,21 @@ fn create_bwrap_flags(
     }
     let filesystem =
         create_filesystem_args(file_system_sandbox_policy, sandbox_policy_cwd, options)?;
-    let mut args = Vec::new();
-    args.push("--new-session".to_string());
-    args.push("--die-with-parent".to_string());
+    let mut args: Vec<OsString> = Vec::new();
+    args.push("--new-session".into());
+    args.push("--die-with-parent".into());
     args.extend(filesystem.args);
     // Request a user namespace explicitly rather than relying on bubblewrap's
     // auto-enable behavior, which is skipped when the caller runs as uid 0.
     // This also blocks host procfs root/cwd/fd links through ptrace permission
     // checks, including when a container requires retaining the host procfs.
-    args.push("--unshare-user".to_string());
+    args.push("--unshare-user".into());
     if !options.inherit_pid_namespace {
-        args.push("--unshare-pid".to_string());
+        args.push("--unshare-pid".into());
     }
-    args.push("--unshare-ipc".to_string());
+    args.push("--unshare-ipc".into());
     if options.network_mode.should_unshare_network() {
-        args.push("--unshare-net".to_string());
+        args.push("--unshare-net".into());
     }
     let normalized_command_cwd = if options.require_command_cwd {
         command_cwd.to_path_buf()
@@ -397,13 +398,13 @@ fn create_bwrap_flags(
         // a symlink alias that disappears once the sandbox only mounts
         // canonical roots. Enter the canonical command cwd explicitly so
         // relative paths stay aligned with the mounted filesystem view.
-        args.push("--chdir".to_string());
-        args.push(path_to_string(normalized_command_cwd.as_path()));
+        args.push("--chdir".into());
+        args.push(normalized_command_cwd.into_os_string());
     }
-    args.push("--cap-drop".to_string());
-    args.push("ALL".to_string());
-    args.push("--".to_string());
-    args.extend(command);
+    args.push("--cap-drop".into());
+    args.push("ALL".into());
+    args.push("--".into());
+    args.extend(command.into_iter().map(OsString::from));
     Ok(BwrapArgs { args, ..filesystem })
 }
 
@@ -509,28 +510,24 @@ fn create_filesystem_args(
     let mut synthetic_roots = Vec::new();
     let mut proc_self_fd_access = ProcAccess::Inherited;
     let mut restricted_reads = false;
-    let mut args = if resolved.has_full_disk_read_access {
+    let mut args: Vec<OsString> = if resolved.has_full_disk_read_access {
         // Read-only root, then mount a minimal device tree.
         // In bubblewrap (`bubblewrap.c`, `SETUP_MOUNT_DEV`), `--dev /dev`
         // creates the standard minimal nodes: null, zero, full, random,
         // urandom, and tty. `/dev` must be mounted before writable roots so
         // explicit `/dev/*` writable binds remain visible.
         vec![
-            "--ro-bind".to_string(),
-            "/".to_string(),
-            "/".to_string(),
-            "--dev".to_string(),
-            "/dev".to_string(),
+            "--ro-bind".into(),
+            "/".into(),
+            "/".into(),
+            "--dev".into(),
+            "/dev".into(),
         ]
     } else {
         // Start from an empty filesystem and add only the approved readable
         // roots plus a minimal `/dev`.
-        let mut args = vec![
-            "--tmpfs".to_string(),
-            "/".to_string(),
-            "--dev".to_string(),
-            "/dev".to_string(),
-        ];
+        let mut args: Vec<OsString> =
+            vec!["--tmpfs".into(), "/".into(), "--dev".into(), "/dev".into()];
 
         let mut readable_roots: BTreeSet<PathBuf> = resolved
             .readable_roots
@@ -556,11 +553,11 @@ fn create_filesystem_args(
         // re-applied later.
         if readable_roots.iter().any(|root| root == Path::new("/")) {
             args = vec![
-                "--ro-bind".to_string(),
-                "/".to_string(),
-                "/".to_string(),
-                "--dev".to_string(),
-                "/dev".to_string(),
+                "--ro-bind".into(),
+                "/".into(),
+                "/".into(),
+                "--dev".into(),
+                "/dev".into(),
             ];
         } else {
             restricted_reads = true;
@@ -583,9 +580,9 @@ fn create_filesystem_args(
                     root
                 };
                 synthetic_roots.retain(|path| !path.starts_with(&mount_root));
-                args.push("--ro-bind".to_string());
-                args.push(path_to_string(&mount_root));
-                args.push(path_to_string(&mount_root));
+                args.push("--ro-bind".into());
+                args.push(mount_root.as_os_str().to_owned());
+                args.push(mount_root.as_os_str().to_owned());
                 finish_bind(
                     &mut args,
                     &mut proc_self_fd_access,
@@ -677,19 +674,15 @@ fn create_filesystem_args(
         }
 
         synthetic_roots.retain(|path| !path.starts_with(mount_root));
-        bwrap_args.args.push("--bind".to_string());
-        bwrap_args.args.push(path_to_string(mount_root));
-        bwrap_args.args.push(path_to_string(mount_root));
+        bwrap_args.args.push("--bind".into());
+        bwrap_args.args.push(mount_root.as_os_str().to_owned());
+        bwrap_args.args.push(mount_root.as_os_str().to_owned());
         if mount_root == Path::new("/") {
             // The root bind shadows the earlier device tree and applies nodev.
             // Recreate only standard devices before applying explicit deny masks.
-            bwrap_args.args.extend([
-                "--dev".to_string(),
-                "/dev".to_string(),
-                "--bind-try".to_string(),
-                "/dev/shm".to_string(),
-                "/dev/shm".to_string(),
-            ]);
+            bwrap_args.args.extend(
+                ["--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"].map(OsString::from),
+            );
         }
         finish_bind(
             &mut bwrap_args.args,
@@ -704,6 +697,13 @@ fn create_filesystem_args(
             let read_only_subpaths = writable_root
                 .read_only_subpaths
                 .iter()
+                // A rule named under the physical destination may be outside every
+                // logical writable root. Keep it even when this bind uses an alias.
+                .chain(resolved.unassigned_read_only_roots.iter().filter(|path| {
+                    root != mount_root
+                        && path.as_path() != mount_root
+                        && path.starts_with(mount_root)
+                }))
                 .filter(|path| !unreadable_paths.contains(path.as_path()))
                 .filter(|path| {
                     !missing_auto_metadata_read_only_project_root_subpaths.contains(path.as_path())
@@ -783,9 +783,9 @@ fn create_filesystem_args(
         };
         if let Some(registry_mount) = registry_mount {
             fs::create_dir_all(&registry_root)?;
-            bwrap_args.args.push("--ro-bind".to_string());
-            bwrap_args.args.push(path_to_string(registry_mount));
-            bwrap_args.args.push(path_to_string(registry_mount));
+            bwrap_args.args.push("--ro-bind".into());
+            bwrap_args.args.push(registry_mount.as_os_str().to_owned());
+            bwrap_args.args.push(registry_mount.as_os_str().to_owned());
             finish_bind(
                 &mut bwrap_args.args,
                 &mut bwrap_args.proc_self_fd_access,
@@ -845,14 +845,17 @@ fn create_filesystem_args(
         // Use the expanded masks, including symlink targets from deny globs.
         // An already hidden ancestor cannot accommodate a new child mount.
         // Otherwise apply this after every grant to exclude the duplicate view.
-        bwrap_args.args.extend([
-            "--perms".to_string(),
-            "000".to_string(),
-            "--tmpfs".to_string(),
-            WSLG_DISTRO_ROOT.to_string(),
-            "--remount-ro".to_string(),
-            WSLG_DISTRO_ROOT.to_string(),
-        ]);
+        bwrap_args.args.extend(
+            [
+                "--perms",
+                "000",
+                "--tmpfs",
+                WSLG_DISTRO_ROOT,
+                "--remount-ro",
+                WSLG_DISTRO_ROOT,
+            ]
+            .map(OsString::from),
+        );
     }
 
     // Directory deny masks are already sealed. A mask over / also hides /dev.
@@ -865,8 +868,8 @@ fn create_filesystem_args(
         // WSL's Windows-process bridge uses Unix sockets under /run/WSL.
         // Mask them after all filesystem binds so network access cannot bypass
         // the Linux filesystem policy by launching an unrestricted Windows process.
-        bwrap_args.args.push("--tmpfs".to_string());
-        bwrap_args.args.push(WSL_INTEROP_DIR.to_string());
+        bwrap_args.args.push("--tmpfs".into());
+        bwrap_args.args.push(WSL_INTEROP_DIR.into());
         if restricted_reads {
             synthetic_roots.push(Path::new(WSL_INTEROP_DIR));
         }
@@ -874,8 +877,8 @@ fn create_filesystem_args(
     if (options.mask_wsl_interop || options.mask_wslg_distro) && !options.mount_proc {
         // Without a fresh procfs, the root bind retains the host procfs.
         // Hide it so host process roots cannot restore the masked WSL views.
-        bwrap_args.args.push("--tmpfs".to_string());
-        bwrap_args.args.push("/proc".to_string());
+        bwrap_args.args.push("--tmpfs".into());
+        bwrap_args.args.push("/proc".into());
         bwrap_args.proc_self_fd_access = ProcAccess::Hidden;
         if restricted_reads {
             synthetic_roots.push(Path::new("/proc"));
@@ -883,15 +886,15 @@ fn create_filesystem_args(
     }
     // Mount a fresh /proc unless the caller explicitly disables it.
     if options.mount_proc {
-        bwrap_args.args.push("--proc".to_string());
-        bwrap_args.args.push("/proc".to_string());
+        bwrap_args.args.push("--proc".into());
+        bwrap_args.args.push("/proc".into());
         bwrap_args.proc_self_fd_access = ProcAccess::Fresh;
     }
     // Bubblewrap must finish creating mount points before sealing their backing
     // directories. --remount-ro is nonrecursive, so writable child mounts survive.
     for path in synthetic_roots {
-        bwrap_args.args.push("--remount-ro".to_string());
-        bwrap_args.args.push(path_to_string(path));
+        bwrap_args.args.push("--remount-ro".into());
+        bwrap_args.args.push(path.as_os_str().to_owned());
     }
     Ok(bwrap_args)
 }
@@ -899,7 +902,7 @@ fn create_filesystem_args(
 // Record the effect of the bind and mask any daemon sockets it exposes before
 // policy deny masks can hide their parents. Use the destination for read-root aliases.
 fn finish_bind(
-    args: &mut Vec<String>,
+    args: &mut Vec<OsString>,
     proc_self_fd_access: &mut ProcAccess,
     mount_root: &Path,
     daemon_directories: &BTreeSet<PathBuf>,
@@ -920,19 +923,19 @@ fn finish_bind(
         if let Ok(relative) = daemon_directory.strip_prefix(&source) {
             let destination = mount_root.join(relative);
             proc_self_fd_access.mask(&destination);
-            // A lossy conversion could mask a different path and expose the socket.
-            let destination = destination
-                .to_str()
-                .ok_or_else(|| {
-                    CodexErr::Fatal("app-server socket mask path must be valid UTF-8".to_string())
-                })?
-                .to_string();
+            // Preserve the daemon-directory UTF-8 contract independently of mount argv.
+            if destination.to_str().is_none() {
+                return Err(CodexErr::Fatal(
+                    "app-server socket mask path must be valid UTF-8".into(),
+                ));
+            }
+            let destination = destination.into_os_string();
             args.extend([
-                "--perms".to_string(),
-                "000".to_string(),
-                "--tmpfs".to_string(),
+                "--perms".into(),
+                "000".into(),
+                "--tmpfs".into(),
                 destination.clone(),
-                "--remount-ro".to_string(),
+                "--remount-ro".into(),
                 destination,
             ]);
         }
@@ -1014,7 +1017,7 @@ fn split_glob_pattern(pattern: &str, cwd: &Path) -> Option<(AbsolutePathBuf, Str
     // the file glob. Root-level glob scans are intentionally skipped because
     // they are too broad for startup-time sandbox construction.
     let absolute_pattern = AbsolutePathBuf::resolve_path_against_base(pattern, cwd);
-    let pattern = absolute_pattern.to_string_lossy();
+    let pattern = absolute_pattern.to_str()?;
     let first_glob_index = pattern
         .char_indices()
         .find_map(|(index, ch)| matches!(ch, '*' | '?' | '[' | ']').then_some(index))?;
@@ -1122,8 +1125,9 @@ fn glob_files(
         .map_err(|_| CodexErr::Fatal("unreadable glob scan result mutex poisoned".to_string()))?
 }
 
+#[cfg(test)]
 fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().to_string()
+    path.to_str().expect("UTF-8 test path").to_owned()
 }
 
 fn path_depth(path: &Path) -> usize {
@@ -1172,7 +1176,11 @@ fn normalize_command_cwd_for_bwrap(command_cwd: &Path) -> PathBuf {
         .unwrap_or_else(|_| command_cwd.to_path_buf())
 }
 
-fn append_mount_target_parent_dir_args(args: &mut Vec<String>, mount_target: &Path, anchor: &Path) {
+fn append_mount_target_parent_dir_args(
+    args: &mut Vec<OsString>,
+    mount_target: &Path,
+    anchor: &Path,
+) {
     let mount_target_dir = if mount_target.is_dir() {
         mount_target
     } else if let Some(parent) = mount_target.parent() {
@@ -1187,8 +1195,8 @@ fn append_mount_target_parent_dir_args(args: &mut Vec<String>, mount_target: &Pa
         .collect();
     mount_target_dirs.reverse();
     for mount_target_dir in mount_target_dirs {
-        args.push("--dir".to_string());
-        args.push(path_to_string(&mount_target_dir));
+        args.push("--dir".into());
+        args.push(mount_target_dir.as_os_str().to_owned());
     }
 }
 
@@ -1226,9 +1234,9 @@ fn append_read_only_subpath_args(
     }
 
     if is_within_allowed_write_paths(subpath, allowed_write_paths) {
-        bwrap_args.args.push("--ro-bind".to_string());
-        bwrap_args.args.push(path_to_string(subpath));
-        bwrap_args.args.push(path_to_string(subpath));
+        bwrap_args.args.push("--ro-bind".into());
+        bwrap_args.args.push(subpath.as_os_str().to_owned());
+        bwrap_args.args.push(subpath.as_os_str().to_owned());
         finish_bind(
             &mut bwrap_args.args,
             &mut bwrap_args.proc_self_fd_access,
@@ -1243,22 +1251,22 @@ fn append_empty_file_bind_data_args(bwrap_args: &mut BwrapArgs, path: &Path) -> 
     bwrap_args.proc_self_fd_access.mask(path);
     // Bubblewrap consumes and closes the descriptor for each bind-data mount.
     let null_file = File::open("/dev/null")?;
-    let null_fd = null_file.as_raw_fd().to_string();
+    let null_fd = OsString::from(null_file.as_raw_fd().to_string());
     bwrap_args.preserved_files.push(null_file);
-    bwrap_args.args.push("--ro-bind-data".to_string());
+    bwrap_args.args.push("--ro-bind-data".into());
     bwrap_args.args.push(null_fd);
-    bwrap_args.args.push(path_to_string(path));
+    bwrap_args.args.push(path.as_os_str().to_owned());
     Ok(())
 }
 
 fn append_empty_directory_args(bwrap_args: &mut BwrapArgs, path: &Path) {
     bwrap_args.proc_self_fd_access.mask(path);
-    bwrap_args.args.push("--perms".to_string());
-    bwrap_args.args.push("555".to_string());
-    bwrap_args.args.push("--tmpfs".to_string());
-    bwrap_args.args.push(path_to_string(path));
-    bwrap_args.args.push("--remount-ro".to_string());
-    bwrap_args.args.push(path_to_string(path));
+    bwrap_args.args.push("--perms".into());
+    bwrap_args.args.push("555".into());
+    bwrap_args.args.push("--tmpfs".into());
+    bwrap_args.args.push(path.as_os_str().to_owned());
+    bwrap_args.args.push("--remount-ro".into());
+    bwrap_args.args.push(path.as_os_str().to_owned());
 }
 
 fn append_missing_read_only_subpath_args(bwrap_args: &mut BwrapArgs, path: &Path) -> Result<()> {
@@ -1357,18 +1365,18 @@ fn append_existing_unreadable_path_args(
             .map(PathBuf::as_path)
             .filter(|path| *path != unreadable_root && path.starts_with(unreadable_root))
             .collect();
-        bwrap_args.args.push("--perms".to_string());
+        bwrap_args.args.push("--perms".into());
         // Execute-only perms let the process traverse into explicitly
         // re-opened writable descendants while still hiding the denied
         // directory contents. Plain denied directories with no writable child
         // mounts stay at `000`.
         bwrap_args.args.push(if writable_descendants.is_empty() {
-            "000".to_string()
+            "000".into()
         } else {
-            "111".to_string()
+            "111".into()
         });
-        bwrap_args.args.push("--tmpfs".to_string());
-        bwrap_args.args.push(path_to_string(unreadable_root));
+        bwrap_args.args.push("--tmpfs".into());
+        bwrap_args.args.push(unreadable_root.as_os_str().to_owned());
         // Recreate any writable descendants inside the tmpfs before remounting
         // the denied parent read-only. Otherwise bubblewrap cannot mkdir the
         // nested mount targets after the parent has been frozen.
@@ -1380,13 +1388,13 @@ fn append_existing_unreadable_path_args(
                 unreadable_root,
             );
         }
-        bwrap_args.args.push("--remount-ro".to_string());
-        bwrap_args.args.push(path_to_string(unreadable_root));
+        bwrap_args.args.push("--remount-ro".into());
+        bwrap_args.args.push(unreadable_root.as_os_str().to_owned());
         return Ok(());
     }
 
-    bwrap_args.args.push("--perms".to_string());
-    bwrap_args.args.push("000".to_string());
+    bwrap_args.args.push("--perms".into());
+    bwrap_args.args.push("000".into());
     append_empty_file_bind_data_args(bwrap_args, unreadable_root)
 }
 

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -488,10 +489,7 @@ impl Session {
         }
         if turn_context.config.include_environment_context {
             world_state.host_roster_reader = self.host_roster_reader(turn_context).cloned();
-            let mode = if turn_context
-                .config
-                .features
-                .enabled(Feature::DeferEnvironmentContext)
+            let mode = if step_context.settings.model_info.defer_environment_context
                 && step_context
                     .tool_router
                     .exposes_tool(&ToolName::plain(ENVIRONMENT_INFO_TOOL_NAME))
@@ -541,19 +539,23 @@ impl Session {
                     .features
                     .enabled(Feature::DeferredExecutor),
         ));
-        let apps_available =
-            if turn_context.config.include_apps_instructions && turn_context.apps_enabled() {
-                AppToolPolicyEvaluator::new(&turn_context.config.config_layer_stack)
-                    .apply_app_enabled_state(connectors::accessible_connectors_from_mcp_tools(
-                        step_context.mcp.tools(),
-                    ))
-                    .into_iter()
-                    .any(|connector| connector.is_accessible && connector.is_enabled)
-            } else {
-                false
+        // Guidance only needs one enabled app. Avoid constructing and sorting the
+        // full display catalog on every sampling step.
+        let apps_usage_instructions_available = model_info.include_apps_usage_instructions
+            && turn_context.config.include_apps_instructions
+            && turn_context.apps_enabled()
+            && {
+                // Skip merging config layers when no Apps tool has a connector ID.
+                let policy = LazyCell::new(|| {
+                    AppToolPolicyEvaluator::new(&turn_context.config.config_layer_stack)
+                });
+                step_context
+                    .mcp
+                    .tools()
+                    .iter()
+                    .filter_map(connectors::accessible_connector_id)
+                    .any(|id| policy.app_enabled(id))
             };
-        let apps_usage_instructions_available =
-            apps_available && model_info.include_apps_usage_instructions;
         let apps_messages = if turn_context
             .config
             .features
@@ -656,10 +658,16 @@ impl Session {
                 .extension_data
                 .get::<codex_skills_extension::ShowSettingsSkill>()
                 .is_some();
-        world_state.add_section(MultiAgentGuidanceState {
-            max_concurrency,
-            can_change_concurrency,
-        });
+        if turn_context
+            .config
+            .child_spawn_depth(&turn_context.session_source)
+            .is_ok()
+        {
+            world_state.add_section(MultiAgentGuidanceState {
+                max_concurrency,
+                can_change_concurrency,
+            });
+        }
         if step_context.tool_router.exposes_agent_model_lookup() {
             // Observe mid-turn refreshes without reading the disk cache on every step.
             let listing = agent_model_listing(

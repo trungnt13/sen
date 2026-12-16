@@ -337,6 +337,16 @@ pub struct ConfigToml {
     #[schemars(range(min = 0, max = 100))]
     pub model_post_turn_compact_threshold_percent: Option<u8>,
 
+    /// Override the post-turn threshold for spawned subagents. Zero disables
+    /// post-turn compaction; omission inherits the model setting.
+    #[schemars(range(min = 0, max = 100))]
+    pub subagent_post_turn_compact_threshold_percent: Option<u8>,
+
+    /// Override the background compaction threshold for spawned subagents.
+    /// Omission inherits the model setting. Does not enable async compaction.
+    #[schemars(range(min = 1, max = 100))]
+    pub subagent_async_compact_threshold_percent: Option<u8>,
+
     /// Default approval policy for executing commands.
     #[schemars(with = "Option<crate::schema::ConfigAskForApproval>")]
     pub approval_policy: Option<AskForApproval>,
@@ -1009,7 +1019,7 @@ pub struct AgentsToml {
     #[serde(alias = "max_threads")]
     #[schemars(range(min = 1))]
     pub max_concurrent_threads_per_session: Option<usize>,
-    /// Maximum nesting depth for V1 agent threads. Ignored by V2.
+    /// Maximum agent nesting depth. The root is depth 0. Defaults to 1 (direct children only).
     pub max_depth: Option<i32>,
     /// Default model for spawned subagents when the spawn call does not select one.
     pub default_subagent_model: Option<String>,

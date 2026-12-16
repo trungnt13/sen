@@ -70,8 +70,10 @@ impl ChatWidget {
         };
 
         if cell.append_output(call_id, delta) {
-            self.bump_active_cell_revision();
-            self.request_redraw();
+            self.transcript.bump_output_revision();
+            if self.transcript.folded_command_revision.is_none() {
+                self.request_redraw();
+            }
         }
     }
 

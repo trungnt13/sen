@@ -448,6 +448,7 @@ use self::user_messages::remap_placeholders_for_message;
 use self::user_messages::user_message_display_for_history;
 use self::user_messages::user_message_for_restore;
 use self::user_messages::user_message_preview_text;
+pub(crate) use working_directory::background_terminal_message;
 mod warnings;
 use self::warnings::WarningDisplayState;
 pub(crate) use crate::branch_summary::StatusLineGitSummary;
@@ -601,6 +602,7 @@ pub(crate) struct ChatWidget {
     token_usage_pending: bool,
     // Cached display text; status-line refreshes do not recalculate throughput.
     output_tps: Option<String>,
+    active_agents: (usize, usize, usize),
     // ChatGPT limits are shared across chats. Gateway spend belongs to this widget’s thread.
     rate_limit_snapshots_by_limit_id: BTreeMap<String, RateLimitSnapshotDisplay>,
     pub(crate) provider_usage_unavailable_for: Option<ThreadId>,
@@ -1077,21 +1079,13 @@ impl ChatWidget {
         can_save: bool,
     ) {
         let snapshot = self.feedback.snapshot(self.thread_id);
-        #[cfg(target_os = "windows")]
-        let include_windows_sandbox_log =
-            codex_windows_sandbox::current_log_file_path_for_codex_home(
-                &self.local_settings.codex_home,
-            )
-            .is_file();
-        #[cfg(not(target_os = "windows"))]
-        let include_windows_sandbox_log = false;
         let params = crate::bottom_pane::feedback_consent_params(
             self.app_event_tx.clone(),
             category,
             self.current_rollout_path.clone(),
             self.thread_id
                 .map(|thread_id| format!("auto-review-rollout-{thread_id}.jsonl")),
-            include_windows_sandbox_log,
+            /*include_windows_sandbox_log*/ false,
             can_save,
             snapshot.feedback_diagnostics(),
         );
@@ -1255,7 +1249,7 @@ impl ChatWidget {
     }
 
     fn flush_active_cell(&mut self) {
-        if let Some(active) = self.transcript.take_active_cell() {
+        if let Some(active) = self.transcript.take_active_cell_for_history() {
             self.app_event_tx.send(AppEvent::InsertHistoryCell(active));
             self.request_pending_usage_output_insertion();
         }
@@ -1322,12 +1316,12 @@ impl ChatWidget {
         {
             // Only break exec grouping if the cell renders visible lines.
             if !self.has_active_stream_tail() {
-                return self.transcript.take_active_cell();
+                return self.transcript.take_active_cell_for_history();
             }
         } else if self.has_completed_tool_activity()
             && !cell.transcript_lines(history_width).is_empty()
         {
-            return self.transcript.take_active_cell();
+            return self.transcript.take_active_cell_for_history();
         }
         None
     }
@@ -1694,6 +1688,10 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn on_mcp_server_names(&mut self, id: uuid::Uuid, names: Option<Vec<String>>) {
+        self.bottom_pane.on_mcp_server_names(id, names);
+    }
+
     /// Forward file-search results to the bottom pane.
     pub(crate) fn apply_file_search_result(&mut self, query: String, matches: Vec<FileMatch>) {
         self.bottom_pane.on_file_search_result(query, matches);
@@ -1875,6 +1873,11 @@ impl ChatWidget {
 
     pub(crate) fn queued_prompt_needs_draw(&self) -> bool {
         self.bottom_pane.queued_prompt_needs_draw()
+    }
+
+    /// Keep stale input blocked while a pending terminal drain defers the frame.
+    pub(crate) fn begin_prompt_draw(&mut self) {
+        self.bottom_pane.archive_prompt_needs_redraw = false;
     }
 
     pub(crate) fn show_esc_backtrack_hint(&mut self) {

@@ -146,6 +146,8 @@ impl PreparedConversation {
         {
             frame.set_cursor_style(bottom.cursor_style(bottom_area));
             frame.set_cursor_position(position);
+        } else {
+            chat_widget.park_approval_cursor(frame, bottom_area);
         }
         if chat_widget.no_modal_or_popup_active() {
             frame.image_placements.extend(view.image_placements());
@@ -243,7 +245,7 @@ impl App {
 
     pub(super) fn sync_owned_transcript(&mut self, width: u16) -> bool {
         let thread_view = self.thread_views.current_mut();
-        let chat_widget = &thread_view.chat_widget;
+        let chat_widget = &mut thread_view.chat_widget;
         let transcript_width = chat_widget.history_wrap_width(width);
         let view = &mut thread_view.transcript_view;
         view.mouse_scroll_speed = self.local_settings.tui.mouse_scroll_speed.unwrap_or(1.0);
@@ -269,7 +271,7 @@ impl App {
             /*enabled*/ false,
             active,
         );
-        let active_key = chat_widget.active_cell_transcript_key();
+        let active_key = chat_widget.sync_owned_transcript_key(view, expanded);
         let detailed = view.is_detailed();
         let search_changed = view.sync_search_live_tail(transcript_width, active_key, |width| {
             chat_widget.active_cell_transcript_hyperlink_lines(width)
@@ -279,11 +281,19 @@ impl App {
                 chat_widget.active_cell_transcript_hyperlink_lines(width)
             })
         } else if let Some(row) = live_summary {
+            let active = chat_widget.active_activity_cell();
             let bidi_layout = view.bidi_layout;
             view.sync_live_layout(transcript_width, active_key, |width| {
                 let lines =
                     bidi::session_lines(chat_widget.active_auxiliary_lines(width), bidi_layout);
-                Some(row.layout(width, expanded, lines))
+                Some(row.layout(
+                    width,
+                    expanded,
+                    active,
+                    lines,
+                    bidi_layout,
+                    /*first_open*/ false,
+                ))
             })
         } else {
             view.sync_live_activity_tail(transcript_width, active_key, expanded, |width| {
@@ -343,6 +353,10 @@ impl App {
         let content = available.unwrap_or_default();
         let layout = available.and_then(|area| sidebar::paint_layout(self, tui, area));
         let displayed = self.current_displayed_thread_id();
+        let preview_links = conversation_available
+            && self.sidebar_chooser_available()
+            && self.app_server_target.thread_params_mode() != crate::ThreadParamsMode::Cloud
+            && (self.app_server_target.uses_remote_workspace() || !cfg!(windows));
         let chat = match displayed.and_then(|id| self.side_pair_key(id)) {
             Some(child) if Some(child) == displayed => TabState::Active,
             Some(_) => TabState::Inactive,
@@ -531,13 +545,12 @@ impl App {
                         companion.view.agent_links = thread_view.transcript_view.agent_links;
                         companion.view.image_protocol = thread_view.transcript_view.image_protocol;
                         companion.view.cell_size = thread_view.transcript_view.cell_size;
-                        panes.paint_companion(
-                            companion,
-                            frame,
-                            &self.local_settings,
-                            &frames,
-                            watch_only,
-                        );
+                        companion.view.document_links =
+                            preview_links && companion.has_preview_workspace;
+                        panes.paint_companion(companion, frame, &self.local_settings, watch_only);
+                        companion
+                            .view
+                            .paint_document_links(frame.buffer, link_pointer);
                         if let Some(local_workspace) = local_workspace {
                             let streaming = companion
                                 .answer
@@ -585,6 +598,12 @@ impl App {
                         {
                             frame.cursor_position = Some(cursor);
                         }
+                        sidebar_targets.extend(
+                            doc.path_actions
+                                .targets
+                                .iter()
+                                .map(|&(action, area)| (SidebarTarget::File(action), area)),
+                        );
                     } else if let Some(creation) =
                         self.sidebar().and_then(|pane| pane.creation.as_ref())
                     {
@@ -780,7 +799,9 @@ impl App {
             }
             if let Some(point) = pointer {
                 for &(target, area) in &sidebar_targets {
-                    if matches!(target, SidebarTarget::Footer(_)) && area.contains(point) {
+                    if matches!(target, SidebarTarget::Footer(_) | SidebarTarget::File(_))
+                        && area.contains(point)
+                    {
                         frame.buffer.set_style(
                             area,
                             crate::style::hover_style(crate::style::quiet_workspace_style()),
@@ -1018,7 +1039,14 @@ impl App {
             rows_above_composer.saturating_sub(u16::from(composer_gap.is_none())),
         );
         chat_widget.rendered_selection.borrow_mut().areas.clear();
-        ratatui::widgets::Clear.render(area, frame.buffer);
+        // The transcript clears its own rectangle. A completion tip can
+        // reserve a row inside that rectangle, so keep the full clear then.
+        let mut uncovered = area;
+        if transcript_width == area.width && completion_tip.is_none() {
+            uncovered.y = transcript_area.bottom();
+            uncovered.height = area.bottom() - uncovered.y;
+        }
+        ratatui::widgets::Clear.render(uncovered, frame.buffer);
         let mut completion_tip_area = view.render_with_turn_tip_space(
             transcript_area,
             frame.buffer,
@@ -1190,7 +1218,7 @@ impl App {
         {
             query.into()
         } else {
-            let hints = sidebar_document::footer::reading_hints(
+            let hints = sidebar_document::footer::reading_hints::<()>(
                 &self.keymap,
                 sidebar_document::footer::PagerHints::SingleKeys,
                 /*link*/ None,
@@ -1426,7 +1454,7 @@ impl App {
                 } else {
                     self.transcript_view.can_scroll_without_refresh(
                         &self.transcript_cells,
-                        self.chat_widget.active_cell_transcript_key(),
+                        self.chat_widget.owned_transcript_key(),
                     )
                 }
             };
@@ -1446,7 +1474,7 @@ impl App {
                 && panes.passive.contains((mouse.column, mouse.row).into())
             {
                 let id = panes.passive_thread;
-                let handled = self.handle_passive_transcript_event(tui, id, event);
+                let handled = self.handle_passive_transcript_event(tui, app_server, id, event);
                 if mouse.kind == MouseEventKind::ScrollUp
                     && app_server.has_older_history(id)
                     && self
@@ -1769,11 +1797,7 @@ impl App {
             } else if let ViewAction::OpenDocument(link) = action
                 && let Some(source) = self.current_displayed_thread_id()
             {
-                self.app_event_tx.send(AppEvent::OpenSidebarDocument {
-                    backend_id: app_server.backend_id(),
-                    source,
-                    link,
-                });
+                self.queue_document_open(app_server, source, link);
             }
         }
         if was_select_mode && !self.transcript_view.is_select_mode() {

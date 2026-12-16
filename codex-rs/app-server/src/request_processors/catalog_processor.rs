@@ -1,5 +1,6 @@
 use super::*;
 use crate::model_catalog::ModelCatalog;
+use codex_app_server_protocol::ExperimentalFeatureState;
 use codex_config::ConfigPathContext;
 use codex_core::config::permission_profile_catalog;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
@@ -341,6 +342,8 @@ impl CatalogRequestProcessor {
             cursor,
             limit,
             thread_id,
+            names,
+            compact,
         } = params;
         let config = match thread_id.as_deref() {
             Some(thread_id) => {
@@ -364,6 +367,7 @@ impl CatalogRequestProcessor {
         };
         let data = FEATURES
             .iter()
+            .filter(|spec| names.as_ref().is_none_or(|names| names.contains(spec.key)))
             .map(|spec| {
                 let (stage, display_name, description, announcement) = match spec.stage {
                     Stage::Experimental {
@@ -402,12 +406,6 @@ impl CatalogRequestProcessor {
             .collect::<Vec<_>>();
 
         let total = data.len();
-        if total == 0 {
-            return Ok(ExperimentalFeatureListResponse {
-                data: Vec::new(),
-                next_cursor: None,
-            });
-        }
 
         // Clamp to 1 so limit=0 cannot return a non-advancing page.
         let effective_limit = limit.unwrap_or(total as u32).max(1) as usize;
@@ -427,14 +425,32 @@ impl CatalogRequestProcessor {
         }
 
         let end = start.saturating_add(effective_limit).min(total);
-        let data = data[start..end].to_vec();
-        let next_cursor = if end < total {
-            Some(end.to_string())
+        let page = data.into_iter().skip(start).take(effective_limit);
+        let (data, states) = if compact.unwrap_or_default() {
+            let states = page.map(|feature| {
+                if feature.display_name.is_some()
+                    || feature.description.is_some()
+                    || feature.announcement.is_some()
+                {
+                    ExperimentalFeatureState::Full(feature)
+                } else {
+                    ExperimentalFeatureState::State(
+                        feature.name,
+                        feature.stage,
+                        feature.enabled,
+                        feature.default_enabled,
+                    )
+                }
+            });
+            (Vec::new(), states.collect())
         } else {
-            None
+            (page.collect(), Vec::new())
         };
-
-        Ok(ExperimentalFeatureListResponse { data, next_cursor })
+        Ok(ExperimentalFeatureListResponse {
+            data,
+            states,
+            next_cursor: (end < total).then(|| end.to_string()),
+        })
     }
 
     async fn permission_profile_list_response(

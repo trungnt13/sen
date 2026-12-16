@@ -656,12 +656,11 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> Result<()> {
-        if self
-            .threads
-            .overview
-            .pending_archives
-            .contains_key(&thread_id)
-        {
+        if let Err(error) = self.check_thread_owner(app_server.backend_id().thread(thread_id)) {
+            self.add_agents_overview_error(error.to_string());
+            return Ok(());
+        }
+        if self.threads.overview.blocks_open(&thread_id) {
             return Ok(());
         }
         if self

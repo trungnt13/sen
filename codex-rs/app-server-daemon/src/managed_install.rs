@@ -134,8 +134,26 @@ pub(crate) async fn resolved_managed_codex_bin(codex_bin: &Path) -> Result<PathB
     })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn is_current_executable(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    matches!(
+        (std::fs::metadata(path), std::fs::metadata("/proc/self/exe")),
+        (Ok(selected), Ok(current)) if (selected.dev(), selected.ino()) == (current.dev(), current.ino())
+    )
+}
+
 pub(crate) async fn managed_codex_version(codex_bin: &Path) -> Result<String> {
     let mut command = Command::new(codex_bin);
+    #[cfg(target_os = "linux")]
+    if let Ok(pinned) = std::fs::canonicalize(codex_bin)
+        && is_current_executable(&pinned)
+    {
+        // Use the verified target even if the installer retargets `current`.
+        command = Command::new(pinned);
+        command.arg0("sen");
+    }
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let output = command
