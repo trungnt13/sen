@@ -4,11 +4,9 @@
 use super::App;
 use super::app_server_event_targets::ServerNotificationThreadTarget;
 use super::app_server_event_targets::server_notification_thread_target;
-use crate::chatwidget::ActiveAgentCounts;
 use crate::multi_agents::sub_agent_activity_display;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::SessionSource;
-use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadItem;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadStatus;
@@ -22,9 +20,6 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct TurnAgentCounts {
     active: HashMap<ThreadId, ActiveTurnAgents>,
-    // Rebuilt on lifecycle samples, not on redraws. A parent can be idle while its children run.
-    running_subagents: HashMap<ThreadId, usize>,
-    total_subagents: HashMap<ThreadId, usize>,
     completed: HashMap<(ThreadId, String), usize>,
     native: HashMap<(ThreadId, String), HashSet<(ThreadId, String, String)>>,
     // V2 spawn activity can arrive without a child thread metadata notification.
@@ -39,23 +34,6 @@ struct ActiveTurnAgents {
 }
 
 impl TurnAgentCounts {
-    fn track_parent(&mut self, agent: ThreadId, parent: ThreadId) {
-        if self.parents.insert(agent, parent) != Some(parent) {
-            // A newly discovered ancestor can connect an entire subtree.
-            self.total_subagents.clear();
-        }
-    }
-
-    fn is_running(&self, id: ThreadId, threads: &HashMap<ThreadId, Option<Thread>>) -> bool {
-        if let Some((running, _)) = self.running.get(&id) {
-            return *running;
-        }
-        threads
-            .get(&id)
-            .and_then(Option::as_ref)
-            .is_some_and(|thread| matches!(thread.status, ThreadStatus::Active { .. }))
-    }
-
     pub(super) fn count(&self, thread_id: ThreadId, turn_id: &str) -> Option<usize> {
         let key = (thread_id, turn_id.to_owned());
         let asm = self.completed.get(&key).copied();
@@ -107,13 +85,21 @@ impl TurnAgentCounts {
             {
                 return;
             }
-            for parent_id in agent_ancestors(&self.parents, thread_id) {
+            let mut ancestor = thread_id;
+            for _ in 0..self.parents.len() {
+                let Some(parent_id) = self.parents.get(&ancestor).copied() else {
+                    break;
+                };
+                if parent_id == thread_id {
+                    break;
+                }
                 if let Some(turn) = self.active.get(&parent_id) {
                     self.native
                         .entry((parent_id, turn.turn_id.clone()))
                         .or_default()
                         .insert((thread_id, server.clone(), task_id.to_owned()));
                 }
+                ancestor = parent_id;
             }
         }
     }
@@ -125,18 +111,23 @@ impl TurnAgentCounts {
             }
         }
     }
-}
 
-// Follow only subagent edges, bounding traversal in case ancestry contains a cycle.
-fn agent_ancestors(
-    parents: &HashMap<ThreadId, ThreadId>,
-    agent: ThreadId,
-) -> impl Iterator<Item = ThreadId> + '_ {
-    std::iter::successors(parents.get(&agent).copied(), move |id| {
-        parents.get(id).copied()
-    })
-    .take(parents.len())
-    .take_while(move |id| *id != agent)
+    fn record_active_agent(&mut self, agent_id: ThreadId) {
+        let mut ancestor = agent_id;
+        // Follow only subagent edges, bounding traversal in case ancestry contains a cycle.
+        for _ in 0..self.parents.len() {
+            let Some(parent_id) = self.parents.get(&ancestor) else {
+                break;
+            };
+            if *parent_id == agent_id {
+                break;
+            }
+            if let Some(turn) = self.active.get_mut(parent_id) {
+                turn.agents.insert(agent_id);
+            }
+            ancestor = *parent_id;
+        }
+    }
 }
 
 impl App {
@@ -168,7 +159,7 @@ impl App {
         if let Some((turn_id, activity)) = activity {
             let agent_id = activity.thread_id;
             if activity.is_running_hint {
-                state.track_parent(agent_id, thread_id);
+                state.parents.insert(agent_id, thread_id);
                 // A fast child may have finished before its parent's spawn item arrives.
                 state.running.entry(agent_id).or_insert((true, refresh_id));
                 if state
@@ -176,11 +167,7 @@ impl App {
                     .get(&thread_id)
                     .is_none_or(|turn| &turn.turn_id == turn_id)
                 {
-                    for parent in agent_ancestors(&state.parents, agent_id) {
-                        if let Some(turn) = state.active.get_mut(&parent) {
-                            turn.agents.insert(agent_id);
-                        }
-                    }
+                    state.record_active_agent(agent_id);
                 }
             } else if !state.active.contains_key(&agent_id) {
                 // Do not stop a newer child turn because its earlier completion arrived late.
@@ -262,54 +249,51 @@ impl App {
                     parent_thread_id, ..
                 }) = &thread.source
             {
-                state.track_parent(*agent_id, *parent_thread_id);
+                state.parents.insert(*agent_id, *parent_thread_id);
             }
         }
-        let recount = state.total_subagents.is_empty();
-        state.running_subagents.clear();
-        for &agent in state.parents.keys() {
-            let running = state.is_running(agent, threads);
-            if !running && !recount {
-                continue;
-            }
-            for parent in agent_ancestors(&state.parents, agent) {
-                if recount {
-                    *state.total_subagents.entry(parent).or_default() += 1;
-                }
-                if !running {
-                    continue;
-                }
-                *state.running_subagents.entry(parent).or_default() += 1;
-                if let Some(turn) = state.active.get_mut(&parent) {
-                    turn.agents.insert(agent);
-                }
-            }
+        let running_agents: Vec<_> = state
+            .parents
+            .keys()
+            .copied()
+            .filter(|agent_id| {
+                state.running.get(agent_id).map_or_else(
+                    || {
+                        threads
+                            .get(agent_id)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|thread| {
+                                matches!(thread.status, ThreadStatus::Active { .. })
+                            })
+                    },
+                    |(running, _)| *running,
+                )
+            })
+            .collect();
+        for agent_id in running_agents {
+            state.record_active_agent(agent_id);
         }
         self.sync_active_agents();
     }
 
     pub(super) fn sync_active_agents(&mut self) {
-        let mut counts = ActiveAgentCounts::default();
-        if let Some(root) = self.primary_thread_id {
-            let state = &self.threads.turn_agent_counts;
-            counts.subagents = state
-                .running_subagents
-                .get(&root)
-                .copied()
-                .unwrap_or_default();
-            if counts.subagents > 0 {
-                counts.total_subagents = state.total_subagents[&root];
-            }
-            counts.side_chats = self
-                .threads
-                .side_threads
-                .iter()
-                .filter(|(id, side)| {
-                    side.parent_thread_id == root
-                        && state.is_running(**id, &self.threads.overview.threads)
-                })
-                .count();
+        let items = &self.chat_widget.local_settings.tui.status_line;
+        if !items.iter().flatten().any(|id| id == "active-agents") {
+            return;
         }
-        self.chat_widget.set_active_agents(counts);
+        let running = &self.threads.turn_agent_counts.running;
+        let (mut active, mut total, mut sides) = (0, 0, 0);
+        for (id, entry) in &self.threads.agent_navigation.threads {
+            let busy = running.get(id).map_or(entry.is_running, |(busy, _)| *busy);
+            if let Some(side) = self.threads.side_threads.get(id) {
+                sides += usize::from(busy && Some(side.parent_thread_id) == self.primary_thread_id);
+            } else if Some(*id) != self.primary_thread_id
+                && (entry.agent_path.is_some() || self.is_sidebar_agent(*id))
+            {
+                total += 1;
+                active += usize::from(busy);
+            }
+        }
+        self.chat_widget.set_active_agents((active, total, sides));
     }
 }

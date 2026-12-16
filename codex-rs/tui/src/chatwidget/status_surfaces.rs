@@ -88,27 +88,10 @@ pub(super) struct CachedProjectRootName {
     pub(super) root_name: Option<String>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ActiveAgentCounts {
-    pub(crate) subagents: usize,
-    pub(crate) total_subagents: usize,
-    pub(crate) side_chats: usize,
-}
-
 impl ChatWidget {
-    pub(crate) fn set_active_agents(&mut self, counts: ActiveAgentCounts) {
-        if self.active_agents == counts {
-            return;
-        }
-        self.active_agents = counts;
-        if self
-            .local_settings
-            .tui
-            .status_line
-            .as_ref()
-            .is_some_and(|items| items.iter().any(|id| id == "active-agents"))
-            && self.selected_statusline_provider().is_none()
-        {
+    pub(crate) fn set_active_agents(&mut self, value: (usize, usize, usize)) {
+        if self.active_agents != value {
+            self.active_agents = value;
             self.refresh_status_line_from_selections(&self.status_surface_selections());
         }
     }
@@ -947,15 +930,12 @@ impl ChatWidget {
                 )
             }),
             StatusLineItem::OutputTps => self.output_tps.clone(),
-            StatusLineItem::ActiveAgents => {
-                let total = self.active_agents.total_subagents;
-                match (self.active_agents.subagents, self.active_agents.side_chats) {
-                    (0, 0) => None,
-                    (agents, 0) => Some(format!("↳{agents}:{total}")),
-                    (0, sides) => Some(format!("◫{sides}")),
-                    (agents, sides) => Some(format!("↳{agents}:{total}·◫{sides}")),
-                }
-            }
+            StatusLineItem::ActiveAgents => match self.active_agents {
+                (0, _, 0) => None,
+                (0, _, sides) => Some(format!("◫{sides}")),
+                (n, total, 0) => Some(format!("↳{n}:{total}")),
+                (n, total, sides) => Some(format!("↳{n}:{total}·◫{sides}")),
+            },
             StatusLineItem::ThreadCredits => self
                 .status_line_thread_credits_micros()
                 .map(|credits| format!("{} credits", format_credit_micros(credits))),

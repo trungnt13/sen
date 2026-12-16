@@ -197,7 +197,7 @@ impl ChatWidget {
             token_info: None,
             token_usage_pending: false,
             output_tps: None,
-            active_agents: ActiveAgentCounts::default(),
+            active_agents: Default::default(),
             rate_limit_snapshots_by_limit_id: BTreeMap::new(),
             provider_usage_unavailable_for: None,
             inherited_quota_provider: None,
