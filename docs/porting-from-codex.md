@@ -251,9 +251,11 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 
 ## Intentional behavior differences
 
-### Fresh WebSocket sessions
+### WebSocket startup and warmup
 
-For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools and keep the startup reasoning-effort baseline. Send the first prompt directly on that socket. Instructions and tool declarations arrive with the first turn, so an empty non-generating request adds a round trip without preparing that prompt. Keep request warmup for resumes, forks, explicit warmups, runtime auth, other providers and non-incremental tools.
+For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools, keep the startup reasoning-effort baseline, and send the first prompt directly. Instructions and tool declarations arrive with that turn.
+
+For other automatic WebSocket warmups, including resumes and forks, let an admitted regular turn skip a speculative request before the worker commits to sending it. Reuse the connection and let the first generation establish the request effort if not already pinned. If the worker wins, finish the warmup and reuse its continuation when compatible. Keep explicit warmups, history uploads, runtime authentication, subagent tier selection and HTTP fallback intact. Do not disconnect a pending warmup on cancellation during turn-start callbacks.
 
 ### Retired multi-agent V1 execution
 
