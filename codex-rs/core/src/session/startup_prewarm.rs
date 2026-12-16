@@ -1,10 +1,15 @@
 //! Background model warmup shared by startup and idle-thread resume.
 //! One scheduled task owns the prepared client session until the next regular
-//! turn consumes it; shutdown and turn cancellation use the same handoff.
-//! Warmup settings are captured when the worker constructs its turn.
+//! turn consumes it. The turn can skip a speculative request until the worker
+//! commits to it. After that the turn awaits the same session and its continuation.
+//! Shutdown and turn cancellation use the same handoff.
+//! The worker captures warmup settings when it constructs its turn.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -39,6 +44,7 @@ use futures::FutureExt;
 pub(crate) enum PrewarmInput {
     FreshChatgpt,
     Base,
+    Explicit,
     History,
     Restoring(tokio::sync::oneshot::Receiver<()>),
 }
@@ -46,7 +52,7 @@ pub(crate) enum PrewarmInput {
 impl PrewarmInput {
     fn as_str(&self) -> &'static str {
         match self {
-            Self::FreshChatgpt | Self::Base => "base",
+            Self::FreshChatgpt | Self::Base | Self::Explicit => "base",
             Self::History => "history",
             Self::Restoring(_) => "restored_history",
         }
@@ -59,8 +65,29 @@ pub(crate) enum PrewarmEligibility {
     Ineligible,
 }
 
+/// A waiting turn is a hint, not a committed skip. An explicit caller can
+/// still require the same worker's request without restarting its deadline.
+#[derive(Default)]
+pub(super) struct WarmupRequest {
+    turn_waiting: AtomicBool,
+    decision: OnceLock<WarmupDecision>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WarmupDecision {
+    Send,
+    Skip,
+}
+
+impl WarmupRequest {
+    fn commit(&self, decision: WarmupDecision) -> WarmupDecision {
+        *self.decision.get_or_init(|| decision)
+    }
+}
+
 pub(crate) struct SessionStartupPrewarmHandle {
     task: AbortOnDropHandle<CodexResult<ModelClientSession>>,
+    request: Arc<WarmupRequest>,
     started_at: Instant,
     timeout: Duration,
     producer_span_link: Option<SpanLink>,
@@ -76,14 +103,16 @@ pub(crate) enum SessionStartupPrewarmResolution {
 }
 
 impl SessionStartupPrewarmHandle {
-    pub(crate) fn new(
+    pub(super) fn new(
         task: JoinHandle<CodexResult<ModelClientSession>>,
+        request: Arc<WarmupRequest>,
         started_at: Instant,
         timeout: Duration,
         producer_span_link: Option<SpanLink>,
     ) -> Self {
         Self {
             task: AbortOnDropHandle::new(task),
+            request,
             started_at,
             timeout,
             producer_span_link,
@@ -104,6 +133,7 @@ impl SessionStartupPrewarmHandle {
         let resolve_started_at = Instant::now();
         let Self {
             mut task,
+            request: _,
             started_at,
             timeout,
             producer_span_link,
@@ -260,15 +290,14 @@ impl Session {
         input: PrewarmInput,
         websocket_connect_timeout: Duration,
     ) {
-        if let Some(prewarm) = state.startup_prewarm.as_mut() {
-            let Some(completed) = (&mut prewarm.task).now_or_never() else {
-                return;
-            };
-            // Return a completed warmup's client to the existing cache before
-            // rechecking its socket: it may have closed since the last resume.
-            drop(completed);
-            state.startup_prewarm = None;
+        let explicit = matches!(input, PrewarmInput::Explicit | PrewarmInput::History);
+        if let Some(prewarm) = &state.startup_prewarm
+            && !prewarm.task.is_finished()
+            && (!explicit || prewarm.request.commit(WarmupDecision::Send) == WarmupDecision::Send)
+        {
+            return;
         }
+        let previous = state.startup_prewarm.take();
 
         if self.features().enabled(Feature::CodeModePrewarm)
             && self.services.code_mode_service.is_available()
@@ -305,9 +334,21 @@ impl Session {
         );
         // Capture before or_current() can substitute the startup request span.
         let producer_span_link = SpanLink::capture(&prewarm_span);
+        let request = Arc::new(WarmupRequest::default());
+        if explicit {
+            request.commit(WarmupDecision::Send);
+        }
+        let worker_request = Arc::clone(&request);
         let startup_prewarm = tokio::spawn(
             async move {
-                let result = schedule_startup_prewarm_inner(startup_prewarm_session, input).await;
+                // An explicit call can arrive after a skip was decided but before the
+                // worker exited. Return its socket to the cache before checking for reuse.
+                if let Some(previous) = previous {
+                    drop(previous.task.await);
+                }
+                let result =
+                    schedule_startup_prewarm_inner(startup_prewarm_session, input, &worker_request)
+                        .await;
                 let status = if result.is_ok() { "ready" } else { "failed" };
                 session_telemetry.record_startup_phase(
                     "startup_prewarm_total",
@@ -325,10 +366,27 @@ impl Session {
         );
         state.set_session_startup_prewarm(SessionStartupPrewarmHandle::new(
             startup_prewarm,
+            request,
             started_at,
             websocket_connect_timeout,
             producer_span_link,
         ));
+    }
+
+    /// Signal demand before lifecycle callbacks, but leave ownership here until they
+    /// succeed so an interrupted callback cannot drop an in-flight warmup.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn claim_startup_prewarm_for_regular_turn(&self) {
+        if let Some(prewarm) = &self.state.lock().await.startup_prewarm {
+            prewarm
+                .request
+                .turn_waiting
+                .store(/*val*/ true, Ordering::Relaxed);
+            tracing::debug!(
+                name: "codex.startup_prewarm.claimed",
+                "regular turn claimed the startup prewarm"
+            );
+        }
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
@@ -351,6 +409,7 @@ impl Session {
 async fn schedule_startup_prewarm_inner(
     session: Arc<Session>,
     input: PrewarmInput,
+    request: &WarmupRequest,
 ) -> CodexResult<ModelClientSession> {
     let prewarm_started_at = Instant::now();
     let mut client_session = session.services.model_client.new_session();
@@ -503,10 +562,6 @@ async fn schedule_startup_prewarm_inner(
     let incremental_tools = session
         .current_window_uses_incremental_tools(&step_context)
         .await;
-    // Pin effort even when the first generation will be the first request.
-    let effort = session
-        .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
-        .await;
     let provider = &step_context.turn.provider;
     let info = provider.info();
     if fresh_chatgpt
@@ -517,9 +572,14 @@ async fn schedule_startup_prewarm_inner(
         && info.base_url.as_deref().is_none_or(|url| {
             url.trim_end_matches('/') == codex_model_provider::CHATGPT_CODEX_BASE_URL
         })
+        && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip
     {
         // Instructions and tool declarations arrive with the first turn. Keep the
         // socket without an empty request. Runtime auth requires request admission.
+        // Preserve SEN's startup effort baseline on this unconditional fast path.
+        session
+            .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
+            .await;
         tracing::debug!("skipping empty startup request after websocket preconnect");
         return Ok(client_session);
     }
@@ -540,6 +600,21 @@ async fn schedule_startup_prewarm_inner(
     // Tool discovery may have updated Responses Lite metadata since the eager handshake.
     let responses_metadata = session
         .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Prewarm)
+        .await;
+    // A turn arriving after this point waits for completion on the same socket.
+    // Runtime admission and history uploads are never speculative.
+    if startup_prompt.input.is_empty()
+        && provider.runtime_auth().is_none()
+        && session.services.model_client.responses_websocket_enabled()
+        && request.turn_waiting.load(Ordering::Relaxed)
+        && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip
+    {
+        tracing::debug!("skipping unsent startup request for a waiting turn");
+        return Ok(client_session);
+    }
+    // A skipped warmup must leave the first real request free to set the effort baseline.
+    let effort = session
+        .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
         .await;
     let websocket_warmup_started_at = Instant::now();
     client_session

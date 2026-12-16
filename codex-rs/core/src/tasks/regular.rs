@@ -86,6 +86,7 @@ impl SessionTask for RegularTask {
         // Regular turns emit `TurnStarted` inline so first-turn lifecycle does
         // not wait on startup prewarm resolution.
         let prewarmed_client_session = async {
+            sess.claim_startup_prewarm_for_regular_turn().await;
             sess.emit_turn_started(&ctx, TaskKind::Regular).await;
             sess.start_deferred_mcp_reprojection();
             // Regular-start contributors run once, after the task is visible and interruptible.
