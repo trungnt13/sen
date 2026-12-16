@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
@@ -27,25 +28,54 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use tokio::sync::mpsc;
 
-static WORKERS: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
+static POOL: Mutex<Pool> = Mutex::new(Pool {
+    workers: Vec::new(),
+    backlog: VecDeque::new(),
+});
+const HANDOFF_LIMIT: Duration = Duration::from_millis(/*millis*/ 10);
 const WARM_WORKERS: usize = 4;
 const MAX_SHARED_CELLS: usize = 16;
 const IDLE_GC_DELAY: Duration = Duration::from_millis(/*millis*/ 300);
 const IDLE_RETIRE_DELAY: Duration = Duration::from_secs(/*secs*/ 30);
 
-// The registry lock covers admission, publication and retirement. Each
-// worker owns one isolate; only this mailbox crosses the thread boundary.
+// A worker may take an unstarted job only after its last realm has
+// drained. Handoff, timeout and cancellation remove it under the same lock.
+struct Pool {
+    workers: Vec<Worker>,
+    backlog: VecDeque<RuntimeJob>,
+}
+
+impl Pool {
+    fn take_queued(&mut self, token: &Arc<Mutex<Termination>>) -> Option<RuntimeJob> {
+        let index = self
+            .backlog
+            .iter()
+            .position(|job| Arc::ptr_eq(&job.termination, token))?;
+        self.backlog.remove(index)
+    }
+}
+
 struct Worker {
     thread: thread::Thread,
     sender: mpsc::UnboundedSender<RuntimeJob>,
     // Includes newly admitted jobs, running JS and parked cells.
     live: usize,
+    // A worker publishes its result before reclaiming memory and
+    // constructing the next realm. Prefer one already prepared.
+    preparation: Preparation,
+    missed_warmups: u8,
     lane: Lane,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Preparation {
+    Ready,
+    Warming,
+    Collecting,
 }
 
 const COLLECT_HEAP_BYTES: usize = 2 * 1024 * 1024;
 const COLLECT_EXTERNAL_BYTES: usize = 512 * 1024;
-const COLLECT_INTERVAL_CELLS: usize = 16;
 const RECYCLE_HEAP_BYTES: usize = 24 * 1024 * 1024;
 
 /// An isolate may serve another cell by the time the actor cleans up. Do not
@@ -96,6 +126,9 @@ impl TerminateHandle {
                 }
             };
         }
+        if self.queued_at.is_some() && !self.shared {
+            let _ = POOL.lock().unwrap().take_queued(&self.state);
+        }
         let _ = self.commands.send(RuntimeCommand::Terminate);
         let _ = self.controls.send(RuntimeControlCommand::Terminate);
         true
@@ -141,7 +174,8 @@ pub(crate) fn spawn_runtime(
     // workers under sustained load. Otherwise each newly free worker
     // becomes exclusive and the pool expands as the shared lanes drain.
     let contended = {
-        let workers = WORKERS.lock().unwrap();
+        let pool = POOL.lock().unwrap();
+        let workers = &pool.workers;
         let active = workers.iter().filter(|w| w.live > 0);
         let busy = active.clone().count();
         busy >= 2
@@ -173,16 +207,37 @@ pub(crate) fn spawn_runtime(
         task_failure_handler,
         tokio: tokio::runtime::Handle::current(),
     };
-    let mut workers = WORKERS.lock().unwrap();
-    workers.retain(|worker| !worker.sender.is_closed());
+    let mut pool = POOL.lock().unwrap();
+    pool.workers.retain(|worker| !worker.sender.is_closed());
+    // Give exclusive async jobs a short chance to reuse a draining
+    // worker. Don't queue compute or explicit yields behind tool waits.
+    // These are hints only: even misclassified jobs run exclusively.
+    let source = &job.request.source;
+    let can_wait = lane == Lane::Exclusive
+        && (pool.workers.len() >= WARM_WORKERS || !pool.backlog.is_empty())
+        && source.len() <= 4096
+        && source.contains("await")
+        && !source.contains("yield_control");
+    // A worker finishing cleanup is not free to skip earlier waiters.
+    let join_queue = can_wait && !pool.backlog.is_empty();
+    let workers = &mut pool.workers;
     // Separate explicitly yielding work from foreground turns: collecting
     // a heap full of parked realms can stall unrelated short calls.
     let multiplex =
         lane != Lane::Exclusive && workers.iter().filter(|w| w.live > 0).count() >= WARM_WORKERS;
-    if let Some(worker) = workers
-        .iter_mut()
-        .filter(|w| w.live == 0 || (multiplex && w.lane == lane && w.live < MAX_SHARED_CELLS))
-        .min_by_key(|w| w.live)
+    // Overlap preparation only when sequential arrivals repeatedly
+    // outrun a single worker. A GC pause alone is not evidence of demand.
+    let expand = workers.len() == 1
+        && workers[0].missed_warmups >= 2
+        && workers[0].preparation != Preparation::Ready;
+    if !join_queue
+        && let Some(worker) = workers
+            .iter_mut()
+            .filter(|w| {
+                (!expand && w.live == 0)
+                    || (multiplex && w.lane == lane && w.live < MAX_SHARED_CELLS)
+            })
+            .min_by_key(|w| (w.live, w.preparation))
     {
         match worker.sender.send(job) {
             Ok(()) => {
@@ -198,6 +253,46 @@ pub(crate) fn spawn_runtime(
             Err(error) => job = error.0,
         }
     }
+    if can_wait {
+        let start = tokio::time::Instant::now();
+        terminate.queued_at = Some(start);
+        let token = Arc::clone(&job.termination);
+        pool.backlog.push_back(job);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(start + HANDOFF_LIMIT).await;
+            let (events, error) = {
+                let mut pool = POOL.lock().unwrap();
+                let Some(job) = pool.take_queued(&token) else {
+                    return;
+                };
+                let events = job.events.clone();
+                let Err(error) = start_worker(&mut pool.workers, job, lane) else {
+                    return;
+                };
+                (events, error)
+            };
+            // Failure to allocate a thread affects only this cell. The
+            // channel is empty because no worker has run the job.
+            let result = RuntimeEvent::Result {
+                stored_value_writes: HashMap::new(),
+                error_text: Some(error),
+            };
+            match events {
+                RuntimeEventSender::Legacy(tx) => {
+                    let _ = tx.send(result);
+                }
+                RuntimeEventSender::Bounded(tx) => {
+                    let _ = tx.try_send(result);
+                }
+            }
+        });
+    } else {
+        start_worker(workers, job, lane)?;
+    }
+    Ok((command_tx, control_tx, terminate))
+}
+
+fn start_worker(workers: &mut Vec<Worker>, job: RuntimeJob, lane: Lane) -> Result<(), String> {
     let (sender, receiver) = mpsc::unbounded_channel();
     let handle = thread::Builder::new()
         .spawn(move || worker_loop(job, receiver))
@@ -206,9 +301,11 @@ pub(crate) fn spawn_runtime(
         thread: handle.thread().clone(),
         sender,
         live: 1,
+        preparation: Preparation::Ready,
+        missed_warmups: 0,
         lane,
     });
-    Ok((command_tx, control_tx, terminate))
+    Ok(())
 }
 
 fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJob>) {
@@ -217,7 +314,6 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
     // These futures own V8 globals and never leave this thread. Declare them
     // after the isolate so unwind also drops their handles first.
     let mut parked = FuturesUnordered::new();
-    let mut cells_since_collection = 0;
     let mut live_heap = 0;
     let mut live_external = 0;
     let mut next = Some(first);
@@ -275,7 +371,6 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 .used_heap_size()
                 .saturating_add(stats.external_memory())
                 > RECYCLE_HEAP_BYTES;
-            cells_since_collection += 1;
             // Charge growth over the last collection, not the live buffers
             // of parked cells. Once they drain, reclaim the full footprint.
             if parked.is_empty() {
@@ -284,8 +379,7 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
             }
             heap_growth = stats.used_heap_size().saturating_sub(live_heap);
             collect = external_bytes >= COLLECT_EXTERNAL_BYTES
-                || stats.external_memory().saturating_sub(live_external) >= COLLECT_EXTERNAL_BYTES
-                || cells_since_collection >= COLLECT_INTERVAL_CELLS;
+                || stats.external_memory().saturating_sub(live_external) >= COLLECT_EXTERNAL_BYTES;
             if reset {
                 current.cancel_terminate_execution();
                 collect = true;
@@ -294,15 +388,17 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
             // contexts can legitimately keep more than this much alive.
             if parked.is_empty() && (reset || oversized) {
                 isolate = None;
-                cells_since_collection = 0;
             }
         }
         let (idle, retire) = {
-            let mut workers = WORKERS.lock().unwrap();
+            let mut pool = POOL.lock().unwrap();
+            let workers = &mut pool.workers;
             // Bound aggregate garbage while exclusive turns expand the
             // pool. Don't charge parked cells for their surviving heap.
             let budget = if workers.len() > WARM_WORKERS {
-                COLLECT_HEAP_BYTES / 2
+                COLLECT_HEAP_BYTES / 4
+            } else if workers.len() > 1 {
+                COLLECT_HEAP_BYTES * 3 / 4
             } else {
                 COLLECT_HEAP_BYTES
             };
@@ -313,6 +409,13 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 .unwrap();
             worker.live -= 1;
             let idle = worker.live == 0;
+            worker.preparation = if !idle || isolate.is_none() {
+                Preparation::Ready
+            } else if collect {
+                Preparation::Collecting
+            } else {
+                Preparation::Warming
+            };
             let retire = idle && workers.iter().filter(|w| w.live == 0).count() > WARM_WORKERS;
             if retire {
                 workers.retain(|worker| worker.thread.id() != id);
@@ -340,7 +443,6 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
             // Let V8 decide whether a second pass is worthwhile. The idle
             // path can afford the exhaustive low-memory collection.
             current.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
-            cells_since_collection = 0;
             if !parked.is_empty() {
                 let live = current.get_heap_statistics();
                 live_heap = live.used_heap_size();
@@ -349,8 +451,29 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
         }
         drop(cancelled_events);
         if idle {
-            if let Some(current) = isolate.as_mut() {
-                warm = fresh_context(current).ok();
+            warm = isolate
+                .as_mut()
+                .and_then(|current| fresh_context(current).ok());
+            {
+                let mut pool = POOL.lock().unwrap();
+                let Pool { workers, backlog } = &mut *pool;
+                let worker = workers.iter_mut().find(|w| w.thread.id() == id).unwrap();
+                worker.preparation = Preparation::Ready;
+                worker.missed_warmups = if worker.live > 0 && !collect {
+                    worker.missed_warmups.saturating_add(1)
+                } else {
+                    0
+                };
+                // Do not claim a queued job before the previous result and
+                // GC: the actor must still be able to cancel or time it out.
+                if worker.live == 0
+                    && let Some(job) = backlog.pop_front()
+                {
+                    worker.live = 1;
+                    worker.lane = Lane::Exclusive;
+                    next = Some(job);
+                    continue;
+                }
             }
             let start = Instant::now();
             for delay in [IDLE_GC_DELAY, IDLE_RETIRE_DELAY] {
@@ -358,16 +481,16 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 while receiver.is_empty() && Instant::now() < deadline {
                     thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
                 }
-                let mut workers = WORKERS.lock().unwrap();
+                let mut pool = POOL.lock().unwrap();
+                let workers = &mut pool.workers;
                 if !receiver.is_empty() {
                     break;
                 }
                 if workers.len() == 1 && delay == IDLE_GC_DELAY {
-                    drop(workers);
+                    drop(pool);
                     warm = None;
                     if let Some(current) = isolate.as_mut() {
                         current.low_memory_notification();
-                        cells_since_collection = 0;
                     }
                 } else {
                     workers.retain(|worker| worker.thread.id() != id);
