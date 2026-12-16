@@ -85,6 +85,8 @@ Add `--candidate-bin` and `--candidate-source` to alternate comparable binaries 
 
 Each case starts a fresh CLI and derived-history database with synthetic rollouts and no provider requests. It does not clear the OS page cache. Latencies end at the expected terminal frame, not at a quiet-period heuristic. RSS, process CPU, and lifetime peak RSS are for the interactive CLI PID, not helper processes. Use the per-case rows and retained PTY logs to interpret summaries; don't combine unlike interactions into one percentile. The memory workload holds Main fixed as sides are added. It measures display history, not tool-result arrays in model history.
 
+To isolate transcript paint and terminal diff from PTY transport, run `just bench --features codex-tui/bench-support --bench tui_perf -- transcript_frame` (or filter on `terminal_diff`). Apply the same benchmark fixtures to both source revisions. The fixture API is compiled only with the benchmark feature, not into shipping builds.
+
 ### Shared config compatibility
 
 - Managed settings, MDM, and administrator policy features are out of scope for this personal fork. Do not add or enforce managed-policy gates in SEN-owned code or reviews; any remaining references to managed policy or requirements in fork docs describe retained inherited compatibility behavior rather than requirements for new SEN changes or reviews.

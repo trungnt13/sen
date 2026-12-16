@@ -4361,6 +4361,7 @@ dependencies = [
  "derive_more",
  "diffy",
  "dirs",
+ "divan",
  "dunce",
  "futures",
  "http",
