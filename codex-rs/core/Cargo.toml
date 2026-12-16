@@ -177,6 +177,7 @@ opentelemetry_sdk = { workspace = true, features = ["experimental_metrics_custom
 serial_test = { workspace = true }
 tempfile = { workspace = true }
 test-log = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tracing-opentelemetry = { workspace = true }

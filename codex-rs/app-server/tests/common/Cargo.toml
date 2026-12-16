@@ -35,7 +35,6 @@ tokio = { workspace = true, features = [
     "process",
     "rt-multi-thread",
     "sync",
-    "test-util",
     "time",
 ] }
 tokio-util = { workspace = true }
@@ -47,3 +46,4 @@ shlex = { workspace = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

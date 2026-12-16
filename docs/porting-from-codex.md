@@ -240,7 +240,7 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 ## Platforms and CI
 
 - Support Apple Silicon macOS (`aarch64-apple-darwin`) and Linux x86-64 (static musl; verify on Ubuntu 22.04 and Alpine). Default Linux releases omit the GNU voice sidecar. The installer still accepts older packages that include it. Exclude Intel macOS (`x86_64-apple-darwin`) from support, validation, and releases. Do not add or require its CI jobs or release artifacts. Preserve inherited Intel-compatible source without promising support.
-- Use Cargo `opt-level = "s"` for the four SEN executables in release and postmerge builds on all release targets. Keep Bubblewrap and local development profiles unchanged.
+- Use Cargo `opt-level = "s"` for the four SEN executables in release and postmerge builds on all release targets. Keep Bubblewrap’s optimization level and local development profiles unchanged. Use explicit LLD RELR packing for portable Linux and v3, including Bubblewrap; the alternate linker spelling is ineffective on Ubuntu 22.04.
 - Use `panic = "abort"` in the release profile on both release targets. Accept process exit instead of recovering from a Rust panic to reduce binary size.
 - Do not add other platforms to fork CI or releases. Preserve other inherited code and workflows unless removal is requested. Get approval for other inherited workflow changes.
 - Inspect triggers: [V8 canary](../.github/workflows/v8-canary.yml) runs on PRs; expensive builds depend on relevant changes. [CLA](../.github/workflows/cla.yml) restricts its job to `openai`.
@@ -816,7 +816,9 @@ Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, De
 - Name up to eight pending thread IDs only for requested targets with a matching active poll, no attention flags and an in-progress latest turn. Use the specified host when present. A wake can return only the finished target. Do not infer the status of missing or failed targets or make extra requests.
 - Exclude environment readiness, other Desktop tools, and initial command execution.
 
-### Test-only dependencies
+### Release dependency features
+
+Keep Tokio’s test clock and JWT PEM fixtures in dev-dependencies, including the test clock in the test-support crates. Workspace binary selection can otherwise enable these features in release builds. Use Tokio for the Linux desktop portal, the existing flate2 backend for ZIP deflate, forward-only MIME lookup and OS information without serialization.
 
 Keep `codex-ollama`'s `wiremock` in `[dev-dependencies]` while only tests need it. This removes the test-server chain from production builds, not necessarily the linked binary. Drop the change if upstream adopts it. Restore the dependency if production needs it.
 
