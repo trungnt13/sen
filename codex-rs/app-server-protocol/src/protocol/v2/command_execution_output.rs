@@ -77,6 +77,10 @@ impl CommandExecutionOutput {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len_bytes() == 0
+    }
+
     fn len_bytes(&self) -> usize {
         match self.0.as_ref() {
             Storage::Plain(text) => text.len(),
