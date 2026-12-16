@@ -164,6 +164,7 @@ pub(crate) struct MessageProcessor {
     skills_watcher: Arc<SkillsWatcher>,
     account_processor: Arc<AccountRequestProcessor>,
     apps_processor: AppsRequestProcessor,
+    apps_startup: std::sync::Mutex<Option<Arc<Config>>>,
     catalog_processor: CatalogRequestProcessor,
     command_exec_processor: CommandExecRequestProcessor,
     process_exec_processor: ProcessExecRequestProcessor,
@@ -544,7 +545,6 @@ impl MessageProcessor {
             config_manager.clone(),
             app_list_shutdown_token,
         );
-        apps_processor.preload_apps(Arc::clone(&config));
         let catalog_processor = CatalogRequestProcessor::new(
             outgoing.clone(),
             Arc::clone(&skills_watcher),
@@ -699,6 +699,7 @@ impl MessageProcessor {
             skills_watcher,
             account_processor,
             apps_processor,
+            apps_startup: std::sync::Mutex::new(Some(config)),
             catalog_processor,
             command_exec_processor,
             process_exec_processor,
@@ -1038,7 +1039,18 @@ impl MessageProcessor {
                 .initialize_processor
                 .initialize(id.connection_id, request_id, params, &session)
                 .await
-                .map(|()| session.activate(id.connection_id)),
+                .map(|()| {
+                    if let Some(config) = self
+                        .apps_startup
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                    {
+                        self.apps_processor
+                            .preload_apps(config, session.client_mcp_extensions());
+                    }
+                    session.activate(id.connection_id)
+                }),
             Ok(request) => self
                 .dispatch_initialized_client_request(id.clone(), request, session, context)
                 .await

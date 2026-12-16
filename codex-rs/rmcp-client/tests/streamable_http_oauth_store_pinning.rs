@@ -213,6 +213,7 @@ async fn transport_provided_bearer_token_avoids_placeholder_headers_and_redirect
         StreamableHttpRedirectMode::AgentPluginV1,
         codex_rmcp_client::McpOAuthRefreshMode::Legacy,
         /*request_hook*/ None,
+        std::sync::Weak::new(),
     )
     .await?;
 

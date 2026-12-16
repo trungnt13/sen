@@ -255,7 +255,9 @@ Before fetching, verify the upstream URL. Sync on a task branch and submit a PR.
 
 For new ChatGPT threads on the Codex backend with incremental tools, preconnect while capturing tools. Once startup commits to skipping the empty request, prepare the first turn while its socket connects. Wait for the same worker before compaction or sampling. Keep the startup reasoning-effort baseline after successful preconnect. Instructions and tool declarations arrive with the first prompt. Each child starts its own handshake with its assigned identity and route; never borrow a parent socket.
 
-On a cold app-server start with the default ChatGPT route, allow one concurrent discovery of built-in Apps declarations with cached credentials. Stop on auth changes, shutdown or after five seconds. Use only matching account, home and client scope. Never write these speculative declarations to disk or use them as execution authority. Required tools and calls still use the thread's own client.
+After the first successful app-server initialization on the default ChatGPT route, check for the account's Apps cache file without decoding it. If absent, allow one stateless, read-only exchange with the built-in legacy Apps service using cached credentials. Stop on auth changes, shutdown or after five seconds. Do not decode the tool list or publish a catalog for an idle server.
+
+Only the first matching client may use the replies. Match account, home, transport, capabilities and authenticated requests. Accept a listing only for the first shared startup fetch and only if the cache is still absent. Fall back to the ordinary request on a mismatch, error or expiry. The thread owns its client, catalog publication and tool calls.
 
 For other automatic WebSocket warmups, including resumes and forks, let an admitted regular turn skip a speculative request before the worker commits to sending it. Reuse the connection and let the first generation establish the request effort if not already pinned. If the worker wins, finish the warmup and reuse its continuation when compatible. Keep explicit warmups, history uploads, runtime authentication, subagent tier selection and HTTP fallback intact. Do not disconnect a pending warmup on cancellation during turn-start callbacks.
 
@@ -823,9 +825,9 @@ Both catalog placements show usable child context after exact model settings, pr
 
 Show all supported efforts, including Max/Ultra, in one list without “More reasoning…”. Keep persistence, Plan-mode scope, and explicit-picker requirements for shortcuts that raise effort to Ultra.
 
-### GNU malloc arena cap
+### GNU malloc startup limits
 
-For non-release native GNU/Linux builds, at `codex` `main` before threads start, call `mallopt(M_ARENA_MAX, 4)` unless `MALLOC_ARENA_MAX` is set. Reduce idle glibc heap from CPU-scaled arenas. Keep the GNU system allocator. Upstream jemalloc replaces only musl's. Mock-model runs saved memory without measurable wall or CPU cost. Real sessions remain unmeasured. Drop the change if upstream caps glibc arenas.
+In native GNU/Linux `codex` builds, keep the system allocator. Before threads start, cap glibc at two arenas unless `MALLOC_ARENA_MAX` is set. Keep the mmap threshold at 128 KiB so large startup buffers can be returned independently instead of raising the adaptive threshold. Skip this threshold change with explicit mmap, trim or top-pad settings or `GLIBC_TUNABLES`. Fewer arenas can increase contention; separate mappings can add system calls. Neither setting affects the musl or macOS release allocator.
 
 ### Tokio worker cap
 

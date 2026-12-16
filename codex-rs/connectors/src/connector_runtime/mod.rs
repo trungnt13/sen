@@ -232,22 +232,6 @@ impl<T: ConnectorRuntimePayload + 'static> ConnectorRuntimeManager<T> {
         .await
     }
 
-    /// Reserve one process-local discovery result for a cold account. The producer
-    /// uses a separate in-memory manager: it must not publish to account storage
-    /// or to clients subscribed to an executable catalog.
-    pub async fn begin_startup_preload(
-        &self,
-        identity: ConnectorRuntimeIdentity,
-    ) -> Option<watch::Sender<Weak<ConnectorRuntimeSnapshot<T>>>> {
-        let context = self.context(identity, /*mcp*/ None)?;
-        if context.load_snapshot().await.is_some() {
-            return None;
-        }
-        let (sender, receiver) = watch::channel(Weak::new());
-        context.entry.preload.set(receiver).ok()?;
-        Some(sender)
-    }
-
     /// Bind a server to its catalog, or look up the shared account catalog if no
     /// server is specified. A private entry requires the server's MCP config.
     pub fn context(
@@ -275,6 +259,7 @@ impl<T: ConnectorRuntimePayload + 'static> ConnectorRuntimeManager<T> {
             entry,
             live_catalog: None,
             discovery_model: None,
+            first_listing: None,
         };
         Some(match scope {
             Some(scope) => context.with_live_scope(scope),
@@ -289,6 +274,7 @@ pub struct ConnectorRuntimeContext<T: ConnectorRuntimePayload> {
     entry: Arc<ConnectorRuntimeEntry<T>>,
     live_catalog: Option<Arc<CatalogProvider<T>>>,
     discovery_model: Option<String>,
+    first_listing: Option<Arc<OnceLock<PathBuf>>>,
 }
 
 impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
@@ -344,6 +330,12 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
         self
     }
 
+    /// Tie an in-flight HTTP listing to this client's first real catalog fetch.
+    /// No earlier refresh or different discovery scope may have taken a ticket.
+    pub fn bind_first_listing(&mut self, permit: Arc<OnceLock<PathBuf>>) {
+        self.first_listing = Some(permit);
+    }
+
     /// Lists and publishes startup tools. Only overlapping calls in the same live scope
     /// can join a fetch. If the listing fails or is cancelled, a waiter can use its own
     /// connection to retry. Opted-out clients keep the exact tools their server returned.
@@ -373,6 +365,13 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
         // A peer may have published while this startup waited for the lock.
         if !updates.borrow().has_changed() {
             let ticket = self.begin_fetch(ConnectorRuntimeFetchSource::Startup);
+            if ticket.generation == 1
+                && self.shares_account_snapshot()
+                && self.discovery_model.is_none()
+                && let Some(permit) = &self.first_listing
+            {
+                let _ = permit.set(tools_cache_path(&self.entry.identity));
+            }
             let (tools, meta) = list.await?;
             self.publish_runtime_if_newest_accepted(ticket, server_info, tools, meta);
         }
@@ -422,33 +421,6 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeContext<T> {
             Arc::make_mut(&mut snapshot).tool_list_meta = None;
         }
         Some(snapshot)
-    }
-
-    /// Race only against a pending Apps client. The producer owns the lifetime
-    /// of these declarations. No list metadata or executable bindings transfer.
-    pub async fn preloaded_tools(&self) -> Option<Vec<T>> {
-        let catalog = self.live_catalog.as_ref()?;
-        if self.discovery_model.is_some() {
-            return None;
-        }
-        let mut preload = self.entry.preload.get()?.clone();
-        preload.changed().await.ok()?;
-        let snapshot = preload.borrow().upgrade()?;
-        if snapshot.model_scoped
-            || !snapshot
-                .discovery_scope
-                .starts_with(&catalog.discovery_scope())
-        {
-            return None;
-        }
-        if self.entry.live_snapshot().is_some() {
-            return self
-                .load_snapshot()
-                .await
-                .map(|current| current.tools().to_vec());
-        }
-        tracing::debug!("using matching startup Apps declarations");
-        Some(snapshot.tools().to_vec())
     }
 
     /// Inspect the live listing for this client's discovery scope while reading
@@ -639,7 +611,6 @@ struct ConnectorRuntimeEntry<T: ConnectorRuntimePayload> {
     mcp: Option<Arc<AppsMcpConfig>>,
     persistence: Arc<dyn AppsCatalogPersistence<T>>,
     snapshot: watch::Sender<SnapshotState<T>>,
-    preload: OnceLock<watch::Receiver<Weak<ConnectorRuntimeSnapshot<T>>>>,
     next_fetch_generation: AtomicU64,
     last_accepted_generation: Mutex<u64>,
     live_catalogs: Mutex<HashMap<Vec<String>, Weak<CatalogProvider<T>>>>,
@@ -673,7 +644,6 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeEntry<T> {
             mcp,
             persistence,
             snapshot: watch::channel(snapshot).0,
-            preload: OnceLock::new(),
             next_fetch_generation: AtomicU64::new(0),
             last_accepted_generation: Mutex::new(0),
             live_catalogs: Mutex::new(HashMap::new()),

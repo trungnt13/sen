@@ -1062,8 +1062,26 @@ fn main() -> anyhow::Result<()> {
     if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
         // SAFETY: `mallopt` only changes allocator tunables, and no other thread exists yet.
         unsafe {
-            libc::mallopt(libc::M_ARENA_MAX, /*value*/ 4)
+            libc::mallopt(libc::M_ARENA_MAX, /*value*/ 2)
         };
+    }
+    // A cold catalog can raise glibc's adaptive mmap threshold into the
+    // megabytes. Keep subsequent large startup buffers independently releasable.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if [
+        "MALLOC_MMAP_THRESHOLD_",
+        "MALLOC_TRIM_THRESHOLD_",
+        "MALLOC_TOP_PAD_",
+        "MALLOC_MMAP_MAX_",
+        "GLIBC_TUNABLES",
+    ]
+    .iter()
+    .all(|key| std::env::var_os(key).is_none())
+    {
+        // SAFETY: As above, allocator configuration runs before any worker starts.
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, /*value*/ 128 * 1024);
+        }
     }
     if std::env::args_os().nth(/*n*/ 1).as_deref()
         == Some(std::ffi::OsStr::new("--asm-native-tools"))

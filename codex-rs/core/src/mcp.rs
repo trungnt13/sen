@@ -207,6 +207,85 @@ impl McpManager {
         &self.shared_definitions
     }
 
+    /// Avoid building every MCP registration and connector snapshot on an idle
+    /// server. Only a single, unmodified hosted contribution is unambiguous.
+    /// Leave overrides, conflicts and disabled-name vetoes to normal resolution.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn prepare_apps(
+        &self,
+        config: &Config,
+        auth: &CodexAuth,
+        context: codex_mcp::McpRuntimeContext,
+        extensions: codex_protocol::mcp::ClientMcpExtensions,
+        deadline: tokio::time::Instant,
+    ) {
+        if !config.features.enabled(Feature::Apps)
+            || config.features.enabled(Feature::CodexAppsMcp20260728)
+            || config
+                .mcp_servers
+                .get()
+                .contains_key(CODEX_APPS_MCP_SERVER_NAME)
+        {
+            return;
+        }
+        let originator = codex_login::default_client::originator();
+        let host = McpServerContributionContext::for_host(
+            config,
+            /*thread_init*/ None,
+            Some(&originator.value),
+            /*session_source*/ None,
+        );
+        let expected = codex_apps_mcp_server_config(
+            &config.chatgpt_base_url,
+            config.apps_mcp_product_sku.as_deref(),
+            host.originator(),
+        );
+        let mut hosted = false;
+        for contributor in self.extensions.mcp_server_contributors() {
+            for action in contributor.contribute(host).await {
+                match action {
+                    McpServerContribution::HostedApps {
+                        config,
+                        protocol_mode: None,
+                        request_hook: None,
+                        auth_provider: None,
+                    } if !hosted && *config == expected => hosted = true,
+                    McpServerContribution::HostedApps { .. } => return,
+                    McpServerContribution::Set { name, .. }
+                    | McpServerContribution::Remove { name } => {
+                        if name == CODEX_APPS_MCP_SERVER_NAME {
+                            return;
+                        }
+                    }
+                    McpServerContribution::HostedPluginConnectors { .. } => {}
+                }
+            }
+        }
+        if !hosted
+            || self
+                .plugins_manager
+                .plugins_for_config(&config.plugins_config_input())
+                .await
+                .plugins()
+                .iter()
+                .any(|plugin| plugin.mcp_servers.contains_key(CODEX_APPS_MCP_SERVER_NAME))
+        {
+            return;
+        }
+        self.connection_pool
+            .prepare_apps(
+                expected,
+                config.codex_home.to_path_buf(),
+                config.mcp_elicitation_capability(),
+                &self.auth_manager(),
+                auth,
+                context,
+                extensions,
+                deadline,
+            )
+            .await;
+    }
+
     /// Returns the MCP config after applying compatibility built-ins and
     /// runtime-only extension overlays and restrictions from the supplied contribution context.
     pub async fn runtime_config(

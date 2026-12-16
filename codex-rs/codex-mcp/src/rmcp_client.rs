@@ -849,21 +849,14 @@ impl AsyncManagedClient {
         &self,
         fallback: Option<Vec<ToolInfo>>,
     ) -> Option<Vec<ToolInfo>> {
-        if let Some(context) = &self.codex_apps_tools_cache_context {
-            if let Some(snapshot) = self.apps_startup_snapshot().await {
-                return Some(snapshot.tools().to_vec());
-            }
-            // Speculation must never extend the thread's own startup, even on failure.
-            return tokio::select! {
-                biased;
-                _ = self.cancel_token.cancelled() => None,
-                _ = self.client() => None,
-                tools = context.preloaded_tools() => tools,
-            };
-        }
-        self.tool_catalog_cache_context
-            .as_ref()
-            .and_then(|cache| cache.current_tools_or(fallback))
+        self.apps_startup_snapshot()
+            .await
+            .map(|snapshot| snapshot.tools().to_vec())
+            .or_else(|| {
+                self.tool_catalog_cache_context
+                    .as_ref()
+                    .and_then(|cache| cache.current_tools_or(fallback))
+            })
     }
 
     async fn cached_catalog(&self) -> Option<(Vec<ToolInfo>, Option<Arc<serde_json::Value>>)> {
@@ -1851,6 +1844,7 @@ pub(crate) async fn make_rmcp_client(
                 redirect_mode,
                 oauth_refresh_mode,
                 server.request_hook().cloned(),
+                runtime_context.apps_prefetch.clone(),
             )
             .await
             .map_err(StartupOutcomeError::from)

@@ -765,6 +765,7 @@ impl RmcpClient {
             StreamableHttpRedirectMode::Legacy,
             McpOAuthRefreshMode::Legacy,
             /*request_hook*/ None,
+            std::sync::Weak::new(),
         )
         .await
     }
@@ -785,6 +786,7 @@ impl RmcpClient {
         redirect_mode: StreamableHttpRedirectMode,
         oauth_refresh_mode: McpOAuthRefreshMode,
         request_hook: Option<crate::McpRequestHookProvider>,
+        apps_prefetch: std::sync::Weak<crate::AppsPrefetch>,
     ) -> Result<Self> {
         let transport_recipe = TransportRecipe::StreamableHttp {
             server_name: server_name.to_string(),
@@ -804,7 +806,12 @@ impl RmcpClient {
             request_hook,
             handshake: Arc::default(),
         };
-        let transport = Self::create_pending_transport(&transport_recipe).await?;
+        let transport = Box::pin(Self::create_pending_transport_inner(
+            &transport_recipe,
+            InitializeMode::Normal,
+            apps_prefetch,
+        ))
+        .await?;
         Ok(Self {
             state: Mutex::new(ClientState::Connecting {
                 transport: Some(transport),
@@ -1665,12 +1672,17 @@ impl RmcpClient {
         transport_recipe: &TransportRecipe,
         mode: InitializeMode,
     ) -> BoxFuture<'_, Result<PendingTransport>> {
-        Box::pin(Self::create_pending_transport_inner(transport_recipe, mode))
+        Box::pin(Self::create_pending_transport_inner(
+            transport_recipe,
+            mode,
+            std::sync::Weak::new(),
+        ))
     }
 
     async fn create_pending_transport_inner(
         transport_recipe: &TransportRecipe,
         mode: InitializeMode,
+        apps_prefetch: std::sync::Weak<crate::AppsPrefetch>,
     ) -> Result<PendingTransport> {
         match transport_recipe {
             TransportRecipe::InProcess { factory } => {
@@ -1863,6 +1875,7 @@ impl RmcpClient {
                         *redirect_mode,
                         Arc::clone(handshake),
                     );
+                    adapter.apps_prefetch = apps_prefetch;
                     let handshake_rejection = adapter.set_request_hook(request_hook.clone());
                     let (initialize_cancellation, handshake_cleanup) =
                         mode.cancellation(&mut adapter);

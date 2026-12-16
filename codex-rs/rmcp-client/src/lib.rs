@@ -1,3 +1,4 @@
+mod apps_prefetch;
 mod auth_status;
 mod bounded_stdio_transport;
 mod elicitation_client_service;
@@ -43,6 +44,8 @@ mod user_verification;
 mod utils;
 mod www_authenticate;
 
+pub use apps_prefetch::AppsPrefetch;
+pub use apps_prefetch::preload_stateless_apps;
 pub use auth_status::McpAuthState;
 pub use auth_status::McpLoginRequirement;
 pub use auth_status::OAuthDiscoveryTimeout;
