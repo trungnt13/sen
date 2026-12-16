@@ -113,7 +113,7 @@ jobs:
             export CODEX_BWRAP_SHA256 STABLE_GIT_COMMIT
             STABLE_GIT_COMMIT="$(git rev-parse HEAD)"
           fi
-          cargo build --locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo build --locked --release --target "$TARGET" --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "${GITHUB_WORKSPACE}/diagnostics/build-${TARGET}.log"
 
       - name: Create SEN release archives
         working-directory: .
