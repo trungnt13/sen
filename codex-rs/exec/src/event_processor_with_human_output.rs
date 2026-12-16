@@ -1,6 +1,7 @@
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
+use codex_app_server_protocol::CommandExecutionOutput;
 use codex_app_server_protocol::CommandExecutionStatus;
 use codex_app_server_protocol::McpToolCallStatus;
 use codex_app_server_protocol::PatchApplyStatus;
@@ -180,7 +181,7 @@ impl EventProcessorWithHumanOutput {
                         ));
                     }
                 }
-                if let Some(output) = aggregated_output
+                if let Some(output) = aggregated_output.map(CommandExecutionOutput::into_string)
                     && !output.trim().is_empty()
                 {
                     self.output.stderr(format_args!("{output}"));
