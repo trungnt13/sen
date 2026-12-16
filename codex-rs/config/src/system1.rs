@@ -106,10 +106,10 @@ impl Default for System1Config {
             max_context_bytes: 8192,
             update_on: vec![System1Trigger::TurnStart, System1Trigger::ToolResult],
             low_effort_description: "Direct execution or reporting a verified result when no judgment remains.".to_string(),
-            medium_effort_description: "Settled work that still needs care: make a scoped edit or verify a result.".to_string(),
-            high_effort_description: "Substantive work within the model’s normal range, including implementation or interpretation that requires care.".to_string(),
-            xhigh_effort_description: "Distinguishing plausible causes, reconciling interacting constraints, or catching subtle, consequential errors.".to_string(),
-            max_effort_description: "Exceptional judgment where a mistaken objective, interpretation, or approach could invalidate substantial subsequent work. Resolve consequential technical uncertainty and competing architectural trade-offs when deeper reasoning could materially improve the outcome. Do not select solely because the task is large or technical.".to_string(),
+            medium_effort_description: "Settled work that still requires care. The intended outcome, approach, and verification criteria are clear.".to_string(),
+            high_effort_description: "Substantive work within the model's normal capabilities. Investigate problems, interpret evidence, develop solutions, and exercise professional judgment using established knowledge and methods.".to_string(),
+            xhigh_effort_description: "Difficult judgment requiring deeper reasoning to distinguish plausible explanations, reconcile interacting constraints, uncover subtle errors, or resolve consequential uncertainty that ordinary analysis may miss.".to_string(),
+            max_effort_description: "Exceptional intellectual demand requiring rare expertise, original insight, reasoning beyond established approaches, or resolving deeply ambiguous and consequential trade-offs. Use when pursuing unprecedented outcomes, challenging fundamental assumptions, or making decisions whose errors could invalidate substantial subsequent work, and deeper reasoning could materially improve the outcome. Do not select solely because the task is large, technical, or important.".to_string(),
             rubric_instructions: None,
         }
     }
