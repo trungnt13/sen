@@ -20,13 +20,16 @@ pub(super) async fn side_context_checkpoint(path: Option<&Path>) -> io::Result<O
         return Ok(None);
     };
     let mut reader = codex_rollout::open_rollout_line_reader(path).await?;
-    // The two bootstrap items are written before the first child turn. Inspect
-    // only the child's own records, even when its parent has side context.
+    // Only inspect the child's own setup before its first turn. Desktop writes
+    // the boundary without a TUI policy, including in older untagged forks.
     let mut has_policy = false;
     while let Some(line) = reader.next_line().await? {
         let record = codex_rollout::parse_rollout_line(&line)?;
         match record.item {
             RolloutItem::SessionMeta(meta) if !meta.meta.attached_thread => return Ok(None),
+            RolloutItem::ResponseItem(envelope) if envelope.item.is_desktop_side_boundary() => {
+                return Ok(Some(record.timestamp));
+            }
             RolloutItem::ResponseItem(envelope) => {
                 let ResponseItem::Message { role, content, .. } = envelope.item.as_ref() else {
                     continue;

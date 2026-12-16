@@ -1899,7 +1899,13 @@ impl AppServerSession {
             {
                 color_eyre::eyre::bail!("Cannot verify custom launch rules on a saved fork.");
             }
-            params.cwd = None;
+            // The thread index can resolve symlinks. Keep the confirmed spelling
+            // alongside the parent roots so the fork passes the same strict checks.
+            params.cwd = if params.attach_to_source {
+                parent.map(|parent| parent.cwd.inferred_native_path_string())
+            } else {
+                None
+            };
         }
         if matches!(presentation, ForkPresentation::SideConversation(_)) {
             params.thread_source =
