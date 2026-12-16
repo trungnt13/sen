@@ -79,6 +79,7 @@ use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_bytes_for_tokens;
 use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::approx_tokens_from_byte_count_i64;
+use codex_utils_output_truncation::text_output_fits;
 use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
 use codex_utils_string::serialized_json_bytes;
@@ -832,23 +833,24 @@ impl ContextManager {
             metadata: metadata.cloned(),
         };
         self.sampling.record(&mut processed);
-        if matches!(
-            processed.item.as_ref(),
-            ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
-        ) && !metadata.is_some_and(|metadata| metadata.tool_audio_budget_applied)
+        if let ResponseItem::FunctionCallOutput { output, .. }
+        | ResponseItem::CustomToolCallOutput { output, .. } = processed.item.as_ref()
+            && !metadata.is_some_and(|metadata| metadata.tool_audio_budget_applied)
         {
-            let (ResponseItem::FunctionCallOutput { output, .. }
-            | ResponseItem::CustomToolCallOutput { output, .. }) =
-                Arc::make_mut(&mut processed.item)
-            else {
-                unreachable!("tool output checked before copy-on-write");
-            };
             // The override already includes the tool's serialization allowance.
             let policy = metadata
                 .and_then(|metadata| metadata.history_truncation_token_limit)
                 .map(TruncationPolicy::Tokens)
                 .unwrap_or_else(|| with_serialization_allowance(policy));
-            truncate_function_output_payload(output, policy, estimate_tool_audio_tokens);
+            if !text_output_fits(output, policy) {
+                let (ResponseItem::FunctionCallOutput { output, .. }
+                | ResponseItem::CustomToolCallOutput { output, .. }) =
+                    Arc::make_mut(&mut processed.item)
+                else {
+                    unreachable!("tool output checked before copy-on-write");
+                };
+                truncate_function_output_payload(output, policy, estimate_tool_audio_tokens);
+            }
         }
         if is_model_generated_item(&processed.item) {
             self.last_model_output_item_count = Some(self.items.len() + 1);
