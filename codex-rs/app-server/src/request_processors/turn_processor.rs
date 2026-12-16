@@ -1276,7 +1276,7 @@ impl TurnRequestProcessor {
         request_id: &ConnectionRequestId,
         params: ThreadInjectItemsParams,
     ) -> Result<ThreadInjectItemsResponse, JSONRPCErrorError> {
-        let (thread_id, thread) = self.load_thread(&params.thread_id).await?;
+        let (_, thread) = self.load_thread(&params.thread_id).await?;
         let items = params
             .items
             .into_iter()
@@ -1316,32 +1316,21 @@ impl TurnRequestProcessor {
         }
 
         let side_boundary = !agent_mail
-            && matches!(items.as_slice(), [item]
-            if item.item.is_desktop_side_boundary());
-        if side_boundary {
-            if config_snapshot
+            && config_snapshot
                 .thread_source
                 .as_ref()
                 .map(ThreadSource::as_str)
                 == Some(ThreadSource::DESKTOP_SIDE_CHAT_SOURCE)
-                && NativeRuntime::for_model(&config_snapshot.model).is_some()
-            {
-                let origin = if config_snapshot.forked_from_thread_id.is_some() {
+            && matches!(items.as_slice(), [item] if item.item.is_desktop_side_boundary());
+        if side_boundary {
+            let native = NativeRuntime::for_model(&config_snapshot.model).map(|_| {
+                if config_snapshot.forked_from_thread_id.is_some() {
                     super::desktop_side::SideOrigin::Fork
                 } else {
                     super::desktop_side::SideOrigin::Start
-                };
-                super::desktop_side::bound_native_reference(&mut items[0].item, origin);
-            }
-            let thread_state = self.thread_state_manager.thread_state(thread_id).await;
-            if let Some(prompt) = thread_state
-                .lock()
-                .await
-                .pending_desktop_side_prompt
-                .clone()
-            {
-                items.push(prompt.into());
-            }
+                }
+            });
+            super::desktop_side::replace_boundary(&mut items[0].item, native);
         }
         let bootstrap = match config_snapshot
             .thread_source
@@ -1378,14 +1367,6 @@ impl TurnRequestProcessor {
             CodexErrorDetails::InvalidRequest(message) => invalid_request(message.clone()),
             _ => internal_error(format!("failed to inject response items: {err}")),
         })?;
-        if side_boundary {
-            self.thread_state_manager
-                .thread_state(thread_id)
-                .await
-                .lock()
-                .await
-                .pending_desktop_side_prompt = None;
-        }
         Ok(ThreadInjectItemsResponse {})
     }
 

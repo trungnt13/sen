@@ -22,6 +22,8 @@ pub use responses_headers::UsageAttributionPolicy;
 mod responses_metadata;
 mod responses_retry;
 pub(crate) mod session;
+pub use codex_context_fragments::SideConversationPolicy;
+pub use codex_context_fragments::side_conversation_boundary_text;
 pub use codex_protocol::InvalidRequestCountry;
 pub use codex_protocol::RequestCountry;
 pub use codex_protocol::turn_input::NotSubmittedReason;
