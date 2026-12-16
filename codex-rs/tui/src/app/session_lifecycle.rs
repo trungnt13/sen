@@ -31,24 +31,6 @@ use codex_app_server_protocol::ThreadPrepareApprovedPlanParams;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use std::collections::HashSet;
 
-pub(super) fn maybe_trim_allocator() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    tokio::task::spawn_blocking(|| {
-        static LAST_TRIM: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-        let Ok(mut last_trim) = LAST_TRIM.try_lock() else {
-            return;
-        };
-        if last_trim.is_some_and(|last| last.elapsed() < Duration::from_secs(/*secs*/ 1)) {
-            return;
-        }
-        *last_trim = Some(Instant::now());
-        // SAFETY: glibc permits trimming across threads while allocations are live.
-        unsafe {
-            libc::malloc_trim(/*pad*/ 0)
-        };
-    });
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResumeOrigin {
     Manual,
@@ -1033,9 +1015,12 @@ impl App {
             .get_mut(&thread_id)
             .ok_or("not_parked")?;
         companion.ensure_idle_transcript()?;
-        let (generation, _) = companion.replay_state.as_ref().ok_or("uncaptured_widget")?;
+        let (generation, state) = companion.replay_state.as_ref().ok_or("uncaptured_widget")?;
         if *generation != store.transcript_generation {
             return Err("generation_changed");
+        }
+        if state.show_raw_agent_reasoning != self.config.show_raw_agent_reasoning {
+            return Err("raw_agent_reasoning_preference_changed");
         }
         let prompts = ChatWidget::parked_replay_prompts(store.turn_metadata())?;
         let (_, state) = companion.replay_state.take().ok_or("uncaptured_widget")?;

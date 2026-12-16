@@ -208,9 +208,6 @@ impl App {
                 self.request_scrollback_history_top_up(retained_rows);
             }
         }
-        if self.pending_thread_switch_resets == 0 {
-            super::session_lifecycle::maybe_trim_allocator();
-        }
     }
 
     pub(super) fn insert_history_cell_lines_with_initial_replay_buffer(

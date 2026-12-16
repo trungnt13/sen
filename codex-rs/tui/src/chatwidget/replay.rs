@@ -23,6 +23,7 @@ fn replay_completed_command_directly(item: &ThreadItemPayload) -> bool {
 /// Widget state that accompanies an unchanged, fully settled transcript. The
 /// active cell, pending review and stream owners must never cross this boundary.
 pub(crate) struct ParkedReplayState {
+    pub(crate) show_raw_agent_reasoning: bool,
     transcript: Box<super::transcript::TranscriptState>,
     token_info: Option<TokenUsageInfo>,
     last_turn_id: Option<String>,
@@ -92,6 +93,7 @@ impl ChatWidget {
             return Err("unsettled_widget");
         }
         Ok(ParkedReplayState {
+            show_raw_agent_reasoning: self.config.show_raw_agent_reasoning,
             transcript: Box::new(std::mem::take(&mut self.transcript)),
             token_info: self.token_info.take(),
             last_turn_id: self.turn_lifecycle.last_turn_id.take(),

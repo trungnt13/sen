@@ -25,6 +25,7 @@ import tempfile
 import termios
 import time
 import uuid
+from contextlib import nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -123,21 +124,29 @@ class Terminal:
 
     def close(self):
         try:
-            if self.status is None:
-                # pty.fork gives the child its own session/process group.
-                for sig in (signal.SIGHUP, signal.SIGKILL):
-                    try:
-                        os.killpg(self.pid, sig)
-                    except ProcessLookupError:
+            self.check_alive()
+            expected_exits = set()
+            pid = 0
+            # pty.fork gives the child its own session/process group.
+            for sig in (signal.SIGHUP, signal.SIGKILL):
+                try:
+                    os.killpg(self.pid, sig)
+                except ProcessLookupError:
+                    break
+                expected_exits.add(-sig)
+                for _ in range(20):
+                    pid, status = os.waitpid(self.pid, os.WNOHANG)
+                    if pid:
                         break
-                    for _ in range(20):
-                        pid, status = os.waitpid(self.pid, os.WNOHANG)
-                        if pid:
-                            self.status = os.waitstatus_to_exitcode(status)
-                            return
-                        time.sleep(0.01)
+                    time.sleep(0.01)
+                if pid:
+                    break
+            if not pid:
                 _, status = os.waitpid(self.pid, 0)
-                self.status = os.waitstatus_to_exitcode(status)
+            self.status = os.waitstatus_to_exitcode(status)
+            # The process can exit between the liveness check and the signal.
+            if self.status not in expected_exits:
+                self.check_alive()
         finally:
             os.close(self.fd)
             self.transcript.close()
@@ -888,11 +897,21 @@ def run_case(binary, workload, scenario, sides, output_kib, evidence):
                 "side_hydration": opened,
             }
         finally:
-            terminal.close()
-            log = case / "logs" / "codex-tui.log"
-            if log.is_file():
-                contents = log.read_text(encoding="utf-8", errors="replace")
-                (evidence / log.name).write_text(contents, encoding="utf-8")
+            try:
+                cleanup = (
+                    suppress(OSError, RuntimeError)
+                    if sys.exc_info()[0]
+                    else nullcontext()
+                )
+                with cleanup:
+                    terminal.close()
+            finally:
+                cleanup = suppress(OSError) if sys.exc_info()[0] else nullcontext()
+                with cleanup:
+                    log = case / "logs" / "codex-tui.log"
+                    if log.is_file():
+                        contents = log.read_text(encoding="utf-8", errors="replace")
+                        (evidence / log.name).write_text(contents, encoding="utf-8")
     if workload == "switch":
         replay_lines = [line for line in contents.splitlines() if REPLAY_MARKER in line]
         result.update(
@@ -1092,20 +1111,28 @@ def comparison_metrics(data):
         ).append(result)
     for (workload, scenario), runs in scenarios_by_name.items():
         name = f"{workload}/{scenario}"
-        for field, label in (
-            ("Rss", "Total RSS"),
-            ("Anonymous", "Anonymous RSS"),
-            ("File_Rss", "File RSS"),
-            ("Pss", "Pss"),
-        ):
-            metrics[name, f"{label} (MiB)"] = (
-                statistics.median(row["memory"][field] for row in runs) / 1024
-            )
+        memory_groups = [(name, "memory")]
+        if workload == "concurrency":
+            memory_groups.append((f"{name}/live", "rss_live"))
+        for group, source in memory_groups:
+            for field, label in (
+                ("Rss", "Total RSS"),
+                ("Anonymous", "Anonymous RSS"),
+                ("File_Rss", "File RSS"),
+                ("Pss", "Pss"),
+            ):
+                metrics[group, f"{label} (MiB)"] = (
+                    statistics.median(row[source][field] for row in runs) / 1024
+                )
         latency_groups = {}
         for result in runs:
             for sample in result["samples"]:
                 group = sample.get("geometry") or sample.get("direction", "")
                 latency_groups.setdefault(group, []).append(sample["latency_ms"])
+                if workload == "concurrency":
+                    latency_groups.setdefault(f"{group}/key_echo", []).append(
+                        sample["key_echo_ms"]
+                    )
         for group, values in latency_groups.items():
             stats = latency_stats(values)
             label = f"{name}/{group}" if group else name

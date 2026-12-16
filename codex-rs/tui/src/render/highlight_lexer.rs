@@ -269,6 +269,7 @@ pub(super) struct LexerState {
     fence: Option<(u8, usize)>,
     in_tag: bool,
     heredocs: VecDeque<Heredoc>,
+    shell_arithmetic_depth: usize,
 }
 
 impl LexerState {
@@ -284,11 +285,8 @@ impl LexerState {
             fence: None,
             in_tag: false,
             heredocs: VecDeque::new(),
+            shell_arithmetic_depth: 0,
         })
-    }
-
-    pub(super) fn is_shell(&self) -> bool {
-        self.lang == Language::Shell
     }
 
     pub(super) fn render_line(&mut self, line: &str, palette: &Palette) -> Vec<Span<'static>> {
@@ -463,7 +461,9 @@ impl LexerState {
                     Token::Operator
                 }
                 b'<' if lang == Shell && tail.starts_with("<<") => {
-                    if let Some((heredoc, word_start, word_end)) = Heredoc::parse(tail) {
+                    if self.shell_arithmetic_depth == 0
+                        && let Some((heredoc, word_start, word_end)) = Heredoc::parse(tail)
+                    {
                         self.heredocs.push_back(heredoc);
                         emit(Token::Operator, i + word_start);
                         end = i + word_end;
@@ -472,6 +472,19 @@ impl LexerState {
                         end = i + 2;
                         Token::Operator
                     }
+                }
+                b'(' if lang == Shell && self.shell_arithmetic_depth > 0 => {
+                    self.shell_arithmetic_depth += 1;
+                    Token::Punctuation
+                }
+                b'(' if lang == Shell && tail.starts_with("((") => {
+                    self.shell_arithmetic_depth = 2;
+                    end += 1;
+                    Token::Punctuation
+                }
+                b')' if lang == Shell && self.shell_arithmetic_depth > 0 => {
+                    self.shell_arithmetic_depth -= 1;
+                    Token::Punctuation
                 }
                 b'<' if lang == Html && tail.starts_with("<!--") => {
                     self.continuation = Continuation::HtmlComment;

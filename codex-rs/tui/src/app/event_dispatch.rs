@@ -1289,7 +1289,6 @@ impl App {
                 }
                 if finished_current_replay {
                     self.compact_idle_history(id).await;
-                    session_lifecycle::maybe_trim_allocator();
                     tui.frame_requester().schedule_frame();
                 }
                 if finished_current_replay && self.chooser_focus().is_some()

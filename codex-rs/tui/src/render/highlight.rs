@@ -162,9 +162,7 @@ impl ActiveTheme {
 
     fn syntax(&self, lang: &str) -> Option<CodeSyntax> {
         if let Some(lexer) = LexerState::new(lang) {
-            // Shell stays native on the execution-cell hot path even with custom themes.
             if self.theme.language_selectors
-                && !lexer.is_shell()
                 && let Some(syntax) = find_syntax(lang)
             {
                 return Some(CodeSyntax::Syntect(syntax));
@@ -634,7 +632,7 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         "cppm" | "cxxm" | "ixx" => "cpp",
         "golang" => "go",
         "python3" => "python",
-        "shell" => "bash",
+        "shell" | "console" | "shellsession" => "bash",
         _ => lang,
     };
 
