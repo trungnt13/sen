@@ -18,6 +18,10 @@ name = "codex_tui"
 path = "src/lib.rs"
 doctest = false
 
+[[bench]]
+name = "tui_perf"
+harness = false
+
 [lints]
 workspace = true
 
@@ -186,6 +190,7 @@ core_test_support = { workspace = true }
 codex-utils-cargo-bin = { workspace = true }
 assert_matches = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
+divan = { workspace = true }
 futures = { workspace = true }
 insta = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }

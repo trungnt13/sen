@@ -117,6 +117,8 @@ mod approval_events;
 mod async_question_reply;
 mod backend_banners;
 mod backend_id;
+#[doc(hidden)]
+pub mod bench_support;
 mod bottom_pane;
 mod branch_summary;
 mod chatwidget;

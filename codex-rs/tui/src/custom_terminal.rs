@@ -722,7 +722,7 @@ where
 use ratatui::buffer::Cell;
 
 #[derive(Debug, IsVariant)]
-enum DrawCommand {
+pub(crate) enum DrawCommand {
     Put { x: u16, y: u16, cell: Cell },
     ClearToEnd { x: u16, y: u16 },
 }
@@ -733,7 +733,7 @@ fn is_skip(cell: &Cell) -> bool {
         || (cell.skip && cell.diff_option == CellDiffOption::None)
 }
 
-fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
+pub(crate) fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
     let next_buffer = &b.content;
 
     let mut updates = vec![];
