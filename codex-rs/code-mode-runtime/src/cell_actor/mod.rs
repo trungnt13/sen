@@ -47,6 +47,7 @@ pub(crate) struct CellActor;
 
 impl CellActor {
     pub(crate) fn prepare<H: CellHost>(
+        scheduling_key: Arc<()>,
         request: CellRequest,
         stored_values: StoredValues,
         host: Arc<H>,
@@ -66,6 +67,7 @@ impl CellActor {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (initial_response_tx, initial_response_rx) = oneshot::channel();
         let (runtime_tx, runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
+            scheduling_key,
             stored_values,
             request,
             event_tx,

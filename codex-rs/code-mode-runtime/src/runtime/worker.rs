@@ -15,6 +15,7 @@ use super::RuntimeControlCommand;
 use super::RuntimeEvent;
 use super::RuntimeEventSender;
 use super::RuntimeState;
+use super::admission::Admission;
 use super::admission::Lane;
 use super::globals;
 use super::module_loader;
@@ -24,15 +25,17 @@ use crate::TaskFailureHandler;
 use crate::session_runtime::CreateCellRequest;
 use crate::session_runtime::StoredValues;
 use crate::v8_init::ensure_v8_initialized;
+use futures::FutureExt;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use tokio::sync::mpsc;
 
 static POOL: Mutex<Pool> = Mutex::new(Pool {
+    last_session: None,
     workers: Vec::new(),
     backlog: VecDeque::new(),
 });
-const HANDOFF_LIMIT: Duration = Duration::from_millis(/*millis*/ 10);
+const HANDOFF_LIMIT: Duration = Duration::from_millis(/*millis*/ 8);
 const WARM_WORKERS: usize = 4;
 const MAX_SHARED_CELLS: usize = 16;
 const IDLE_GC_DELAY: Duration = Duration::from_millis(/*millis*/ 300);
@@ -41,17 +44,58 @@ const IDLE_RETIRE_DELAY: Duration = Duration::from_secs(/*secs*/ 30);
 // A worker may take an unstarted job only after its last realm has
 // drained. Handoff, timeout and cancellation remove it under the same lock.
 struct Pool {
+    last_session: Option<Arc<()>>,
     workers: Vec<Worker>,
     backlog: VecDeque<RuntimeJob>,
 }
 
 impl Pool {
+    fn worker_mut(&mut self, id: thread::ThreadId) -> &mut Worker {
+        self.workers
+            .iter_mut()
+            .find(|w| w.thread.id() == id)
+            .unwrap()
+    }
+
     fn take_queued(&mut self, token: &Arc<Mutex<Termination>>) -> Option<RuntimeJob> {
         let index = self
             .backlog
             .iter()
             .position(|job| Arc::ptr_eq(&job.termination, token))?;
         self.backlog.remove(index)
+    }
+
+    // Start the oldest waiter immediately when no worker can make progress.
+    fn ensure_progress(&mut self) {
+        if self.backlog.is_empty() || self.workers.iter().any(|w| !w.blocked) {
+            return;
+        }
+        while let Some(job) = self.backlog.pop_front() {
+            if self.start_exclusive(job) {
+                break;
+            }
+        }
+    }
+
+    fn start_exclusive(&mut self, job: RuntimeJob) -> bool {
+        let events = job.events.clone();
+        let Err(error) = start_worker(&mut self.workers, job, Lane::Exclusive) else {
+            return true;
+        };
+        // No worker has run this job, so its channel is still empty.
+        let result = RuntimeEvent::Result {
+            stored_value_writes: HashMap::new(),
+            error_text: Some(error),
+        };
+        match events {
+            RuntimeEventSender::Legacy(tx) => {
+                let _ = tx.send(result);
+            }
+            RuntimeEventSender::Bounded(tx) => {
+                let _ = tx.try_send(result);
+            }
+        }
+        false
     }
 }
 
@@ -60,6 +104,8 @@ struct Worker {
     sender: mpsc::UnboundedSender<RuntimeJob>,
     // Includes newly admitted jobs, running JS and parked cells.
     live: usize,
+    // All live cells are waiting on commands; no jobs are in the inbox.
+    blocked: bool,
     // A worker publishes its result before reclaiming memory and
     // constructing the next realm. Prefer one already prepared.
     preparation: Preparation,
@@ -155,6 +201,7 @@ struct RuntimeJob {
 }
 
 pub(crate) fn spawn_runtime(
+    scheduling_key: Arc<()>,
     stored_values: StoredValues,
     request: CreateCellRequest,
     events: impl Into<RuntimeEventSender>,
@@ -170,27 +217,9 @@ pub(crate) fn spawn_runtime(
 > {
     let (command_tx, commands) = mpsc::unbounded_channel();
     let (control_tx, controls) = mpsc::unbounded_channel();
-    // Prefer a free worker without parsing, but keep enough shareable
-    // workers under sustained load. Otherwise each newly free worker
-    // becomes exclusive and the pool expands as the shared lanes drain.
-    let contended = {
-        let pool = POOL.lock().unwrap();
-        let workers = &pool.workers;
-        let active = workers.iter().filter(|w| w.live > 0);
-        let busy = active.clone().count();
-        busy >= 2
-            && (busy == workers.len()
-                || (busy >= WARM_WORKERS
-                    && active.filter(|w| w.lane != Lane::Exclusive).count() < 2))
-    };
-    let lane = if contended {
-        super::admission::classify(&request)
-    } else {
-        Lane::Exclusive
-    };
     let mut terminate = TerminateHandle {
         queued_at: None,
-        shared: lane != Lane::Exclusive,
+        shared: false,
         state: Arc::default(),
         commands: command_tx.clone(),
         controls: control_tx.clone(),
@@ -208,26 +237,48 @@ pub(crate) fn spawn_runtime(
         tokio: tokio::runtime::Handle::current(),
     };
     let mut pool = POOL.lock().unwrap();
+    // Skip parsing only if we can dispatch under the same lock. During
+    // cleanup a worker can look idle while an older job awaits handoff.
+    let active = pool.workers.iter().filter(|w| w.live > 0);
+    let busy = active.clone().count();
+    let contended = busy >= 2
+        && (busy == pool.workers.len()
+            || (busy >= WARM_WORKERS && active.filter(|w| w.lane != Lane::Exclusive).count() < 2));
+    let admission = if contended || !pool.backlog.is_empty() {
+        drop(pool);
+        let admission = super::admission::classify(&job.request);
+        pool = POOL.lock().unwrap();
+        admission
+    } else {
+        Admission::Immediate
+    };
+    let lane = match admission {
+        Admission::Share(lane) => lane,
+        Admission::Immediate | Admission::Handoff => Lane::Exclusive,
+    };
+    terminate.shared = lane != Lane::Exclusive;
     pool.workers.retain(|worker| !worker.sender.is_closed());
-    // Give exclusive async jobs a short chance to reuse a draining
-    // worker. Don't queue compute or explicit yields behind tool waits.
-    // These are hints only: even misclassified jobs run exclusively.
-    let source = &job.request.source;
-    let can_wait = lane == Lane::Exclusive
-        && (pool.workers.len() >= WARM_WORKERS || !pool.backlog.is_empty())
-        && source.len() <= 4096
-        && source.contains("await")
-        && !source.contains("yield_control");
-    // A worker finishing cleanup is not free to skip earlier waiters.
-    let join_queue = can_wait && !pool.backlog.is_empty();
+    // A parked realm cannot hand off its isolate until an external event.
+    // Preserve FIFO during cleanup, even after the last runnable cell exits.
+    let join_queue = matches!(admission, Admission::Handoff) && !pool.backlog.is_empty();
+    let can_wait = join_queue
+        || (matches!(admission, Admission::Handoff)
+            && pool.workers.len() >= WARM_WORKERS
+            && pool.workers.iter().any(|w| w.live > 0 && !w.blocked));
+    // Only overlap warmup across distinct callers. One fast session
+    // (even with idle sessions open) should not keep two isolates alive.
+    let switched = pool
+        .last_session
+        .as_ref()
+        .is_some_and(|last| !Arc::ptr_eq(last, &scheduling_key));
+    pool.last_session = Some(scheduling_key);
     let workers = &mut pool.workers;
-    // Separate explicitly yielding work from foreground turns: collecting
-    // a heap full of parked realms can stall unrelated short calls.
+    // Separate explicit yields from foreground work. Collecting a
+    // heap full of parked realms can stall unrelated short calls.
     let multiplex =
-        lane != Lane::Exclusive && workers.iter().filter(|w| w.live > 0).count() >= WARM_WORKERS;
-    // Overlap preparation only when sequential arrivals repeatedly
-    // outrun a single worker. A GC pause alone is not evidence of demand.
-    let expand = workers.len() == 1
+        terminate.shared && workers.iter().filter(|w| w.live > 0).count() >= WARM_WORKERS;
+    let expand = switched
+        && workers.len() == 1
         && workers[0].missed_warmups >= 2
         && workers[0].preparation != Preparation::Ready;
     if !join_queue
@@ -246,6 +297,7 @@ pub(crate) fn spawn_runtime(
                 } else {
                     terminate.queued_at = Some(tokio::time::Instant::now());
                 }
+                worker.blocked = false;
                 worker.lane = lane;
                 worker.live += 1;
                 return Ok((command_tx, control_tx, terminate));
@@ -260,30 +312,9 @@ pub(crate) fn spawn_runtime(
         pool.backlog.push_back(job);
         tokio::spawn(async move {
             tokio::time::sleep_until(start + HANDOFF_LIMIT).await;
-            let (events, error) = {
-                let mut pool = POOL.lock().unwrap();
-                let Some(job) = pool.take_queued(&token) else {
-                    return;
-                };
-                let events = job.events.clone();
-                let Err(error) = start_worker(&mut pool.workers, job, lane) else {
-                    return;
-                };
-                (events, error)
-            };
-            // Failure to allocate a thread affects only this cell. The
-            // channel is empty because no worker has run the job.
-            let result = RuntimeEvent::Result {
-                stored_value_writes: HashMap::new(),
-                error_text: Some(error),
-            };
-            match events {
-                RuntimeEventSender::Legacy(tx) => {
-                    let _ = tx.send(result);
-                }
-                RuntimeEventSender::Bounded(tx) => {
-                    let _ = tx.try_send(result);
-                }
+            let mut pool = POOL.lock().unwrap();
+            if let Some(job) = pool.take_queued(&token) {
+                pool.start_exclusive(job);
             }
         });
     } else {
@@ -301,6 +332,7 @@ fn start_worker(workers: &mut Vec<Worker>, job: RuntimeJob, lane: Lane) -> Resul
         thread: handle.thread().clone(),
         sender,
         live: 1,
+        blocked: false,
         preparation: Preparation::Ready,
         missed_warmups: 0,
         lane,
@@ -322,11 +354,28 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
         let (mut cell, command) = if let Some(job) = next.take() {
             (Cell::new(job), None)
         } else {
+            let pending = parked.len();
             futures::executor::block_on(async {
-                tokio::select! {
-                    Some(ready) = parked.next(), if !parked.is_empty() => ready,
-                    Some(job) = receiver.recv() => (Cell::new(job), None),
+                let mut ready = std::pin::pin!(async {
+                    tokio::select! {
+                        Some(ready) = parked.next(), if !parked.is_empty() => ready,
+                        Some(job) = receiver.recv() => (Cell::new(job), None),
+                    }
+                });
+                // A tool response or another admitted job may already be
+                // ready. Publish a blocked worker only after polling both.
+                if let Some(next) = ready.as_mut().now_or_never() {
+                    return next;
                 }
+                {
+                    let mut pool = POOL.lock().unwrap();
+                    let worker = pool.worker_mut(id);
+                    worker.blocked = worker.live == pending;
+                    pool.ensure_progress();
+                }
+                let next = ready.await;
+                POOL.lock().unwrap().worker_mut(id).blocked = false;
+                next
             })
         };
         let events = cell.job.events.clone();
@@ -390,7 +439,7 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 isolate = None;
             }
         }
-        let (idle, retire) = {
+        let (idle, retire, reclaim_large_reply) = {
             let mut pool = POOL.lock().unwrap();
             let workers = &mut pool.workers;
             // Bound aggregate garbage while exclusive turns expand the
@@ -420,7 +469,9 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
             if retire {
                 workers.retain(|worker| worker.thread.id() != id);
             }
-            (idle, retire)
+            let reclaim_large_reply =
+                idle && workers.len() > WARM_WORKERS && external_bytes >= COLLECT_EXTERNAL_BYTES;
+            (idle, retire, reclaim_large_reply)
         };
         if !requested && let Some(result) = result {
             let error_text = match result {
@@ -440,9 +491,13 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
         }
 
         if collect && let Some(current) = isolate.as_mut() {
-            // Let V8 decide whether a second pass is worthwhile. The idle
-            // path can afford the exhaustive low-memory collection.
-            current.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+            // A large tool response can leave several times its wire size
+            // in parsed objects. Reclaim it fully once the last realm drains.
+            if reclaim_large_reply {
+                current.low_memory_notification();
+            } else {
+                current.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+            }
             if !parked.is_empty() {
                 let live = current.get_heap_statistics();
                 live_heap = live.used_heap_size();
@@ -456,7 +511,9 @@ fn worker_loop(first: RuntimeJob, mut receiver: mpsc::UnboundedReceiver<RuntimeJ
                 .and_then(|current| fresh_context(current).ok());
             {
                 let mut pool = POOL.lock().unwrap();
-                let Pool { workers, backlog } = &mut *pool;
+                let Pool {
+                    workers, backlog, ..
+                } = &mut *pool;
                 let worker = workers.iter_mut().find(|w| w.thread.id() == id).unwrap();
                 worker.preparation = Preparation::Ready;
                 worker.missed_warmups = if worker.live > 0 && !collect {

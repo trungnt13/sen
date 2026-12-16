@@ -228,6 +228,7 @@ text("continued after cancellation");
         ] {
             let (event_tx, mut event_rx) = mpsc::unbounded_channel();
             let (_runtime_tx, _runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
+                Default::default(),
                 HashMap::new(),
                 execute_request(source),
                 event_tx,
@@ -273,6 +274,7 @@ text("continued after cancellation");
     async fn pending_mode_freezes_runtime_commands_until_resume() {
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let (runtime_tx, runtime_control_tx, _runtime_terminate_handle) = spawn_runtime(
+            Default::default(),
             HashMap::new(),
             execute_request(
                 r#"
@@ -340,6 +342,7 @@ await new Promise(() => {});
     async fn timers_release_tasks_when_cleared_or_the_cell_finishes() {
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let (_runtime_tx, _runtime_control_tx, _runtime_terminate_handle) = spawn_runtime(
+            Default::default(),
             HashMap::new(),
             execute_request(
                 r#"

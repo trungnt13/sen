@@ -130,6 +130,7 @@ fn spawn_cell_actor_harness_with_host_and_failure_handler<H: CellHost>(
     let (initial_event_tx, initial_event_rx) = oneshot::channel();
     let (runtime_event_tx, runtime_event_rx) = mpsc::unbounded_channel();
     let (runtime_tx, _runtime_control_tx, runtime_terminate_handle) = spawn_runtime(
+        Default::default(),
         HashMap::new(),
         CellRequest {
             tool_call_id: "call-1".to_string(),

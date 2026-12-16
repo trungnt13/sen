@@ -19,9 +19,15 @@ pub(super) enum Lane {
     Yielding,
 }
 
-pub(super) fn classify(request: &CreateCellRequest) -> Lane {
+pub(super) enum Admission {
+    Immediate,
+    Handoff,
+    Share(Lane),
+}
+
+pub(super) fn classify(request: &CreateCellRequest) -> Admission {
     if !request.tool_preloads.is_empty() || request.source.len() > 4096 {
-        return Lane::Exclusive;
+        return Admission::Immediate;
     }
     let deadline = Instant::now() + Duration::from_micros(/*micros*/ 500);
     let source = request.source.as_bytes();
@@ -30,7 +36,7 @@ pub(super) fn classify(request: &CreateCellRequest) -> Lane {
         .set_language(&tree_sitter_javascript::LANGUAGE.into())
         .is_err()
     {
-        return Lane::Exclusive;
+        return Admission::Immediate;
     }
     let mut expired = |_: &tree_sitter::ParseState| Instant::now() >= deadline;
     let Some(tree) = parser.parse_with_options(
@@ -38,7 +44,7 @@ pub(super) fn classify(request: &CreateCellRequest) -> Lane {
         /*old_tree*/ None,
         Some(ParseOptions::new().progress_callback(&mut expired)),
     ) else {
-        return Lane::Exclusive;
+        return Admission::Immediate;
     };
     let root = tree.root_node();
     let mut calls = Calls {
@@ -47,10 +53,44 @@ pub(super) fn classify(request: &CreateCellRequest) -> Lane {
         deadline,
         lane: Lane::Foreground,
     };
-    if root.has_error() || root.end_byte() != source.len() || !calls.accepts(root, /*depth*/ 0) {
-        return Lane::Exclusive;
+    if root.has_error() || root.end_byte() != source.len() {
+        return Admission::Immediate;
     }
-    calls.lane
+    if calls.accepts(root, /*depth*/ 0) {
+        return Admission::Share(calls.lane);
+    }
+
+    // Only tool pipelines may wait for a draining worker. Match syntax,
+    // not words in comments or strings. Never share these cells.
+    let mut cursor = root.walk();
+    let mut awaits = false;
+    let mut tools = false;
+    loop {
+        if Instant::now() >= deadline {
+            return Admission::Immediate;
+        }
+        let node = cursor.node();
+        match node.kind() {
+            "await_expression" => awaits = true,
+            "identifier" | "property_identifier" => match &source[node.byte_range()] {
+                b"tools" => tools = true,
+                b"yield_control" => return Admission::Immediate,
+                _ => {}
+            },
+            _ => {}
+        }
+        if !cursor.goto_first_child() {
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return if awaits && tools {
+                        Admission::Handoff
+                    } else {
+                        Admission::Immediate
+                    };
+                }
+            }
+        }
+    }
 }
 
 struct Calls<'a> {

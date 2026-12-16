@@ -48,6 +48,8 @@ type RuntimeEventFuture = Pin<Box<dyn Future<Output = Result<CellEvent, Error>> 
 
 /// Owns all cells and shared state for one transport-neutral code-mode session.
 pub(crate) struct SessionRuntime {
+    // Opaque identity for scheduling. The pool must not retain session data.
+    scheduling_key: Arc<()>,
     inner: Arc<Inner>,
 }
 
@@ -72,6 +74,7 @@ impl SessionRuntime {
         task_failure_handler: Option<TaskFailureHandler>,
     ) -> Self {
         Self {
+            scheduling_key: Arc::default(),
             inner: Arc::new(Inner {
                 stored_values: Mutex::new(HashMap::new()),
                 cells: Mutex::new(HashMap::new()),
@@ -192,6 +195,7 @@ impl SessionRuntime {
         }
         let cell_state = Arc::new(CellState::new(self.inner.shutdown_token.child_token()));
         let (handle, initial_event, task) = CellActor::prepare(
+            Arc::clone(&self.scheduling_key),
             request,
             stored_values,
             host,
