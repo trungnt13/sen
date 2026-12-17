@@ -23,7 +23,6 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::ARCHIVED_SESSIONS_SUBDIR;
 use codex_rollout::RolloutReferenceIndex;
-use codex_rollout::SESSIONS_SUBDIR;
 use codex_rollout::ThreadItem;
 use codex_rollout::WriterLockCoordinator;
 use codex_rollout::WriterLockGuard;
@@ -85,17 +84,10 @@ pub(super) async fn guard_rollout_image_mutation<'a>(
     let mut checked_homes = HashSet::new();
     let mut guards = Vec::new();
     for (source, destination) in paths {
-        let local = [SESSIONS_SUBDIR, ARCHIVED_SESSIONS_SUBDIR]
-            .iter()
-            .any(|root| source.starts_with(canonical_home.join(root)));
-        let source_home = if local {
-            canonical_home.clone()
-        } else {
-            match codex_rollout::rollout_image_home(codex_home, source).await {
-                Ok((_, home)) => home,
-                Err(err) if err.kind() == ErrorKind::NotFound => continue,
-                Err(err) => return Err(path_error(err)),
-            }
+        let source_home = match codex_rollout::rollout_image_home(codex_home, source).await {
+            Ok((_, home)) => home,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Err(path_error(err)),
         };
         if source_home != canonical_home && locked_homes.insert(source_home.clone()) {
             // The caller's lock only protects its own home. A writer in the
