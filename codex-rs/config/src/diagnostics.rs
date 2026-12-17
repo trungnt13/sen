@@ -138,22 +138,6 @@ enum DiagnosticSchema {
     ShellEnvironmentFilters,
 }
 
-impl DiagnosticSchema {
-    fn deserialize_text_error(
-        self,
-        deserializer: toml::de::Deserializer<'_>,
-    ) -> Option<serde_path_to_error::Error<toml::de::Error>> {
-        match self {
-            Self::Config => serde_path_to_error::deserialize::<_, ConfigToml>(deserializer).err(),
-            Self::ShellEnvironmentFilters => serde_path_to_error::deserialize::<
-                _,
-                ShellEnvironmentPolicyFilterConfigToml,
-            >(deserializer)
-            .err(),
-        }
-    }
-}
-
 pub fn config_error_from_typed_toml(path: &Path, contents: &str) -> Option<ConfigError> {
     config_error_from_typed_toml_for_source(
         DiagnosticSchema::Config,
@@ -169,39 +153,43 @@ fn config_error_from_typed_toml_for_source(
     contents: &str,
     layer: Option<&ConfigLayerSource>,
 ) -> Option<ConfigError> {
-    let deserializer = match toml::de::Deserializer::parse(contents) {
-        Ok(deserializer) => deserializer,
+    let raw = match toml::from_str::<toml::Value>(contents) {
+        Ok(value) => value,
         Err(err) => return Some(config_error_from_toml_for_source(source, contents, err)),
     };
+    // Diagnose the same values the layer contributes, but locate errors in the original text.
+    let value = match layer.map(|layer| layer.effective_values(&raw)) {
+        Some(std::borrow::Cow::Owned(effective)) => effective,
+        Some(std::borrow::Cow::Borrowed(_)) | None => raw,
+    };
+    let err = match schema {
+        DiagnosticSchema::Config => {
+            deserialize_toml_value::<ConfigToml>(value, /*ignored_paths*/ None).err()?
+        }
+        DiagnosticSchema::ShellEnvironmentFilters => {
+            serde_path_to_error::deserialize::<_, ShellEnvironmentPolicyFilterConfigToml>(value)
+                .err()?
+        }
+    };
+    Some(config_error_from_path(source, contents, err))
+}
 
-    let mut err = schema.deserialize_text_error(deserializer)?;
-    // Diagnose the same effective fields against the text we just read from disk.
-    if let Some(layer) = layer
-        && let Ok(raw) = toml::from_str(contents)
-        && let std::borrow::Cow::Owned(effective) = layer.effective_values(&raw)
-    {
-        err = match schema {
-            DiagnosticSchema::Config => {
-                deserialize_toml_value::<ConfigToml>(effective, /*ignored_paths*/ None).err()?
-            }
-            DiagnosticSchema::ShellEnvironmentFilters => serde_path_to_error::deserialize::<
-                _,
-                ShellEnvironmentPolicyFilterConfigToml,
-            >(effective)
-            .err()?,
-        };
-    }
-    let path_hint = err.path().clone();
-    let toml_err: toml::de::Error = err.into_inner();
-    let range = span_for_config_path(contents, &path_hint)
-        .or_else(|| toml_err.span())
+pub(crate) fn config_error_from_path(
+    source: ConfigDiagnosticSource<'_>,
+    contents: &str,
+    err: serde_path_to_error::Error<toml::de::Error>,
+) -> ConfigError {
+    let range = span_for_config_path(contents, err.path())
+        .or_else(|| err.inner().span())
         .map(|span| text_range_from_span(contents, span))
         .unwrap_or_else(default_range);
-    Some(ConfigError::new(
-        source.to_path_buf(),
-        range,
-        toml_err.message(),
-    ))
+    // The value decoder calls every non-string, non-table enum input a "unit
+    // variant". Keep the text decoder's actionable description of valid TOML.
+    let message = match err.inner().message() {
+        "invalid type: unit variant, expected string only" => "wanted string or table",
+        message => message,
+    };
+    ConfigError::new(source.to_path_buf(), range, message)
 }
 
 pub async fn first_layer_config_error(layers: &ConfigLayerStack) -> Option<ConfigError> {
@@ -409,10 +397,7 @@ fn span_for_path(contents: &str, path: &SerdePath) -> Option<std::ops::Range<usi
     }
 }
 
-pub(crate) fn span_for_config_path(
-    contents: &str,
-    path: &SerdePath,
-) -> Option<std::ops::Range<usize>> {
+fn span_for_config_path(contents: &str, path: &SerdePath) -> Option<std::ops::Range<usize>> {
     if is_features_table_path(path)
         && let Some(span) = span_for_features_value(contents)
     {
@@ -487,28 +472,25 @@ fn span_for_features_value(contents: &str) -> Option<std::ops::Range<usize>> {
 }
 
 fn node_for_path<'a>(item: &'a Item, path: &SerdePath) -> Option<TomlNode<'a>> {
-    let segments: Vec<_> = path.iter().cloned().collect();
+    let mut segments = path.iter().peekable();
     let mut node = TomlNode::Item(item);
-    let mut index = 0;
-    while index < segments.len() {
-        match &segments[index] {
-            SerdeSegment::Map { key } | SerdeSegment::Enum { variant: key } => {
+    while let Some(segment) = segments.next() {
+        match segment {
+            SerdeSegment::Map { key } => {
                 if let Some(next) = map_child(&node, key) {
                     node = next;
-                    index += 1;
-                    continue;
+                } else if segments.peek().is_none() {
+                    return None;
                 }
-
-                if index + 1 < segments.len() {
-                    index += 1;
-                    continue;
+            }
+            SerdeSegment::Enum { variant } => {
+                // A table has a variant key, but a bare variant such as
+                // approval_policy = "granular" is already at the offending value.
+                if let Some(next) = map_child(&node, variant) {
+                    node = next;
                 }
-                return None;
             }
-            SerdeSegment::Seq { index: seq_index } => {
-                node = seq_child(&node, *seq_index)?;
-                index += 1;
-            }
+            SerdeSegment::Seq { index } => node = seq_child(&node, *index)?,
             SerdeSegment::Unknown => return None,
         }
     }
