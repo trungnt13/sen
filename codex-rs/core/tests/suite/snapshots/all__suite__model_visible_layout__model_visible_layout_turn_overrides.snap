@@ -17,14 +17,16 @@ Scenario: Second turn changes cwd and approval policy while keeping model consta
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/user:
     first turn
 -- request 2 (turn; Second Request (Turn Overrides)) --
-04:message/assistant:
+05:message/assistant:
     turn one complete
-05:message/developer:
+06:message/developer:
     <PERMISSIONS_INSTRUCTIONS>
-06:message/user:
-    <ENVIRONMENT_CONTEXT>
 07:message/user:
+    <ENVIRONMENT_CONTEXT>
+08:message/user:
     second turn with context updates

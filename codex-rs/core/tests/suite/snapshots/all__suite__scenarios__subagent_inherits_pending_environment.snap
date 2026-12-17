@@ -31,12 +31,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
-    <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-04:message/user:
+02:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -47,13 +42,20 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-05:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/developer:
+    You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+    <STANDARD_MULTI_AGENT_INSTRUCTIONS>
+05:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+06:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
 -- request 2 (request; parent waits for the worker) --
-06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
-07:function_call_output:{"task_name":"/root/worker"}
+07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
+08:function_call_output:{"task_name":"/root/worker"}
 
-## Window 2 (after request 2: input diverged at item 02, settings changed (tools))
+## Window 2 (after request 2: input diverged at item 03, settings changed (tools))
 -- request 3 (request; child sees the inherited starting environment) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
@@ -80,10 +82,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    You are an agent in a team of agents collaborating to complete a task.
-    <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/user:
+02:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -94,11 +93,16 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-04:agent_message
+03:message/developer:
+    <current_agent role="subagent" model="gpt-5.5"/>
+04:message/developer:
+    You are an agent in a team of agents collaborating to complete a task.
+    <STANDARD_MULTI_AGENT_INSTRUCTIONS>
+05:agent_message
 -- request 4 (request; child receives the ready result and updated environment) --
-05:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
-06:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
-07:message/user:
+06:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
+07:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
+08:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -107,7 +111,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
 
-## Window 3 (after request 4: input diverged at item 02, settings changed (tools))
+## Window 3 (after request 4: input diverged at item 03, settings changed (tools))
 -- request 5 (request; parent receives the child result) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
@@ -134,12 +138,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
-    <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-04:message/user:
+02:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -150,14 +149,21 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-05:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/developer:
+    You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+    <STANDARD_MULTI_AGENT_INSTRUCTIONS>
+05:message/developer:
+    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+06:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
-06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
-07:function_call_output:{"task_name":"/root/worker"}
-08:function_call/collaboration.wait_agent:{"reason":"","timeout_ms":10000}
-09:function_call_output:{"message":"Wait completed. Your collaboration.wait_agent call returned.\\n\\nIf the task should continue,...delegated agent is still working.","timed_out":false} [hash=780fceb056e1c2fa]
-10:agent_message
-11:message/user:
+07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
+08:function_call_output:{"task_name":"/root/worker"}
+09:function_call/collaboration.wait_agent:{"reason":"","timeout_ms":10000}
+10:function_call_output:{"message":"Wait completed. Your collaboration.wait_agent call returned.\\n\\nIf the task should continue,...delegated agent is still working.","timed_out":false} [hash=780fceb056e1c2fa]
+11:agent_message
+12:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>

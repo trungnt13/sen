@@ -48,6 +48,11 @@ async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
         .with_config(move |config| {
             config.workspace_roots = vec![config.cwd.clone()];
             config.base_instructions = Some("Use the available tools to help the user.".into());
+            // Exercise a catalog with both inline and deferred MCP tools.
+            config
+                .features
+                .disable(Feature::CodeModeOnlyStrictThirdPartyTools)
+                .expect("allow inline MCP tools in code mode");
             config
                 .features
                 .enable(Feature::IncrementalTools)

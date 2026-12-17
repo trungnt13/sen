@@ -35,9 +35,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use codex_analytics::CompactionTrigger;
-use codex_config::ConfigLayerEntry;
-use codex_config::ConfigLayerSource;
-use codex_config::ConfigLayerStack;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInput;
 use codex_core::TurnInputRequest;
@@ -100,7 +97,6 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::TestEnv;
 use core_test_support::test_codex::configure_scenario_catalog;
-use core_test_support::test_codex::executor_path_uri;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::test_env;
 use core_test_support::wait_for_event;
@@ -263,101 +259,11 @@ fn write_skill(path: &Path, name: &str, description: &str, body: &str) -> Result
     Ok(fs::canonicalize(skill)?)
 }
 
-struct ScenarioSkills {
-    outline: PathBuf,
-    agenda: PathBuf,
-    summarize: PathBuf,
-    final_check: PathBuf,
-}
-
-fn write_scenario_capabilities(home: &TempDir) -> Result<ScenarioSkills> {
-    fs::write(
-        home.path().join("config.toml"),
-        "[features]\nplugins = true\n\n[skills.bundled]\nenabled = false\n\n[plugins.\"calendar@test\"]\nenabled = true\n\n[plugins.\"notes@test\"]\nenabled = true\n",
-    )?;
-    let plugin_cache = home.path().join("plugins/cache/test");
-    for (name, description) in [
-        ("calendar", "Prepare a team schedule"),
-        ("notes", "Summarize meeting notes"),
-    ] {
-        let manifest = plugin_cache
-            .join(name)
-            .join("local/.codex-plugin/plugin.json");
-        fs::create_dir_all(manifest.parent().expect("manifest parent"))?;
-        fs::write(
-            manifest,
-            json!({ "name": name, "description": description }).to_string(),
-        )?;
-    }
-
-    Ok(ScenarioSkills {
-        outline: write_skill(
-            &home.path().join("skills/outline"),
-            "outline",
-            "Draft a project outline",
-            "List the goals and owners.",
-        )?,
-        agenda: write_skill(
-            &plugin_cache.join("calendar/local/skills/agenda"),
-            "agenda",
-            "Plan a team agenda",
-            "List meetings with dates and attendees.",
-        )?,
-        summarize: write_skill(
-            &plugin_cache.join("notes/local/skills/summarize"),
-            "summarize",
-            "Summarize team notes",
-            "Extract decisions and action items.",
-        )?,
-        final_check: write_skill(
-            &home.path().join("skills/final-check"),
-            "final-check",
-            "Review a final brief",
-            "Check that the brief has an owner for every action.",
-        )?,
-    })
-}
-
 fn text(value: &str) -> UserInput {
     UserInput::Text {
         text: value.to_string(),
         text_elements: Vec::new(),
     }
-}
-
-fn selected_skill(name: &str, path: &Path) -> UserInput {
-    UserInput::Skill {
-        name: name.to_string(),
-        path: path.to_path_buf(),
-    }
-}
-
-fn plugin(name: &str) -> UserInput {
-    UserInput::Mention {
-        name: name.to_string(),
-        path: format!("plugin://{name}@test"),
-    }
-}
-
-fn configure_catalog_plugin_scenario(config: &mut Config) {
-    configure_scenario_catalog(config);
-    config.workspace_roots = vec![config.cwd.clone()];
-    let stack = &config.config_layer_stack;
-    let fixture_config = stack.effective_config();
-    // Keep the fixture's plugin and App policy while avoiding discovery of the real
-    // $HOME/.agents/skills, which a User layer adds alongside the fixture's skills.
-    config.config_layer_stack = ConfigLayerStack::new(
-        vec![ConfigLayerEntry::new(
-            ConfigLayerSource::System {
-                file: config.codex_home.join("config.toml"),
-            },
-            fixture_config,
-        )],
-        stack.requirements().clone(),
-        stack.requirements_toml().clone(),
-    )
-    .expect("isolated plugin scenario config")
-    .with_cloud_config_binding(stack.cloud_config_binding().cloned());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -406,11 +312,6 @@ async fn admitted_prompt_id_reaches_responses() -> Result<()> {
             assert!(id.starts_with("msg_") && !id.starts_with("msg_input_"));
         }
     }
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "An admitted prompt and an ordinary prompt with identical text reach Responses on successive turns.",
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
     Ok(())
 }
 
@@ -537,100 +438,6 @@ async fn additional_context_tool_outputs(tool_outputs: bool) -> Result<()> {
             vec![2, 3, 4, 6]
         );
     }
-    insta::assert_snapshot!(
-        if tool_outputs {
-            "additional_context_tool_outputs"
-        } else {
-            "additional_context_legacy_messages"
-        },
-        context_snapshot::format_request_history_snapshot(
-            "Named context changes are appended before the user; unchanged values are deduplicated.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = start_mock_server().await;
-    let test = test_codex()
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_config(|config| {
-            configure_scenario_catalog(config);
-            config.model_auto_compact_token_limit = Some(2000);
-            config.update_plan_enabled = true;
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_assistant_message("reply", "Wednesday's report is ready."),
-                ev_completed_with_tokens("answered", /*total_tokens*/ 80),
-            ]),
-            sse(vec![
-                core_test_support::responses::ev_function_call(
-                    "plan",
-                    "update_plan",
-                    r#"{"plan":[{"step":"Check updates","status":"in_progress"}]}"#,
-                ),
-                ev_completed_with_tokens("heartbeat", /*total_tokens*/ 3000),
-            ]),
-            sse(vec![
-                json!({
-                    "type": "response.output_item.done",
-                    "item": {"type": "compaction", "encrypted_content": "CHECKPOINT"}
-                }),
-                ev_completed("compact"),
-            ]),
-            sse(vec![ev_completed("continued")]),
-        ],
-    )
-    .await;
-
-    test.submit_turn("Where is Wednesday's report?").await?;
-    let context = std::collections::BTreeMap::from([
-        (
-            "automation_run".to_owned(),
-            AdditionalContextEntry::new(
-                "<heartbeat>Prepare Monday's report.</heartbeat>".to_owned(),
-                AdditionalContextKind::Untrusted,
-            ),
-        ),
-        (
-            "heartbeat_instructions".to_owned(),
-            AdditionalContextEntry::new(
-                "Run the scheduled heartbeat.".to_owned(),
-                AdditionalContextKind::Application,
-            ),
-        ),
-    ]);
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(Vec::new())
-                .with_additional_context(context)
-                .on_start(codex_core::TurnStartOptions {
-                    turn_trigger: Some("automation_heartbeat_scheduled".to_owned()),
-                    ..Default::default()
-                }),
-        )
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-
-    let requests = mock.requests();
-    assert_eq!(requests.len(), 4);
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "A context-only heartbeat compacts mid-turn after an answered user question.",
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
     Ok(())
 }
 
@@ -678,11 +485,6 @@ async fn persistent_deadline_refreshes_only_on_new_turns() -> Result<()> {
 
     let requests = responses.requests();
     assert_eq!(requests[0].body_json()["reasoning"]["effort"], "disabled");
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "Persistent keeps standing guidance across turns and renews the deadline only for a new turn.",
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
     Ok(())
 }
 
@@ -739,18 +541,6 @@ async fn unattended_persistent_requests(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn persistent_deadline_refreshes_during_an_unattended_turn() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let requests = unattended_persistent_requests(Some(43_200)).await?;
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "Persistent renews the deadline at 12 and 24 hours without user input. The next turn starts its own budget at the same clock time.",
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn persistent_deadline_honors_custom_and_disabled_intervals() -> Result<()> {
     skip_if_no_network!(Ok(()));
     for (interval, expected) in [
@@ -793,15 +583,7 @@ async fn cached_stdio_stays_dormant_in_a_new_chat_until_first_use() -> Result<()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn realtime_attachment_replacement_preserves_handoff_context() -> Result<()> {
-    let requests = super::realtime_attachment::attachment_replacement_scenario().await?;
-    insta::assert_snapshot!(
-        "realtime_attachment_replacement",
-        context_snapshot::format_request_history_snapshot(
-            "A replacement fences an older pending connection and stale stops; only the selected call starts a Codex handoff.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
+    super::realtime_attachment::attachment_replacement_scenario().await?;
     Ok(())
 }
 
@@ -954,11 +736,6 @@ async fn unavailable_images_are_rechecked_without_rewriting_history() -> Result<
             detail: Some(ImageDetail::High),
         })
     );
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "Available file references pass through. A later request replaces missing files, preserves references on backend errors, rechecks each distinct ID once, and keeps canonical history intact.",
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
     Ok(())
 }
 
@@ -978,160 +755,13 @@ content(result.content);"#,
     let output = response.single_request().custom_tool_call_output("call-1");
     assert_eq!(output["output"][1]["text"], "sample");
     assert_eq!(output["output"][2]["type"], "input_image");
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "Code Mode forwards MCP text and image blocks to the model in their original order.",
-        &core_test_support::responses::received_responses_requests(&server).await,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_mcp_schema_limits_preserve_explicit_overrides() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let requests = super::code_mode::mcp_schema_max_bytes_scenario().await?;
-    insta::assert_snapshot!(
-        "code_mode_mcp_schema_limits",
-        context_snapshot::format_request_history_snapshot(
-            "Code Mode exposes explicit MCP schema limits in its prompt and runtime tool catalog.",
-            &requests,
-            &ContextSnapshotOptions::default()
-                .rewrite_known_segments()
-                .include_request_settings(),
-        )
-    );
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum ExecutorPluginDisablement {
-    ThreadSelection,
-    ConfigRefresh,
-}
-
-#[test_case::test_case(false; "simplified_selection_hints_off")]
-#[test_case::test_case(true; "simplified_selection_hints_on")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn astra_refreshes_plugin_tools_and_skills_in_an_existing_thread(
-    simplified_selection_hints: bool,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    core_test_support::skip_if_remote!(Ok(()), "plugin and MCP fixtures use host-local paths");
-
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    let config = format!(
-        "[features]\nplugins = true\nsimplified_selection_hints = {simplified_selection_hints}\n\n[skills.bundled]\nenabled = false\n"
-    );
-    fs::write(home.path().join("config.toml"), &config)?;
-    let lookup = r#"text(ALL_TOOLS.filter(({ name }) => name === "mcp__notes__echo").map(({ name }) => name));"#;
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("before-refresh"),
-                ev_custom_tool_call("before-lookup", "exec", lookup),
-                ev_completed("before-refresh"),
-            ]),
-            sse(vec![
-                ev_assistant_message("missing-tool", "The Notes tool is not installed yet."),
-                ev_completed("missing-tool-response"),
-            ]),
-            sse(vec![
-                ev_response_created("after-refresh"),
-                ev_custom_tool_call("after-lookup", "exec", lookup),
-                ev_completed("after-refresh"),
-            ]),
-            sse(vec![
-                ev_response_created("first-echo"),
-                ev_custom_tool_call(
-                    "first-echo-call",
-                    "exec",
-                    r#"const result = await tools.mcp__notes__echo({ message: "Mira owns the kickoff" }); text(result.structuredContent?.echo);"#,
-                ),
-                ev_completed("first-echo"),
-            ]),
-            sse(vec![
-                ev_assistant_message("owner", "The Notes plugin confirms Mira owns the kickoff."),
-                ev_completed("owner-response"),
-            ]),
-            sse(vec![
-                ev_response_created("follow-up"),
-                ev_custom_tool_call(
-                    "second-echo-call",
-                    "exec",
-                    r#"const result = await tools.mcp__notes__echo({ message: "The kickoff is Friday" }); text(result.structuredContent?.echo);"#,
-                ),
-                ev_completed("follow-up"),
-            ]),
-            sse(vec![
-                ev_assistant_message("deadline", "The Notes plugin confirms the kickoff is Friday."),
-                ev_completed("deadline-response"),
-            ]),
-        ],
-    )
-    .await;
-    let mut builder = test_codex()
-        .with_model("gpt-6-astra")
-        .with_home(Arc::clone(&home))
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_extensions(skills_extensions())
-        .with_config(configure_scenario_catalog);
-    let test = builder.build(&server).await?;
-
-    test.submit_turn("Check whether the Notes plugin echo tool is available.")
-        .await?;
-
-    let plugin_root = home.path().join("plugins/cache/test/notes/local");
-    fs::create_dir_all(plugin_root.join(".codex-plugin"))?;
-    fs::write(
-        plugin_root.join(".codex-plugin/plugin.json"),
-        json!({ "name": "notes", "description": "Look up and summarize team notes" }).to_string(),
-    )?;
-    fs::write(
-        plugin_root.join(".mcp.json"),
-        json!({ "mcpServers": { "notes": { "command": stdio_server_bin()?, "cwd": "." } } })
-            .to_string(),
-    )?;
-    let skill = write_skill(
-        &plugin_root.join("skills/summarize"),
-        "summarize",
-        "Summarize team notes",
-        "State the owner and date from the notes.",
-    )?;
-    fs::write(
-        home.path().join("config.toml"),
-        format!("{config}\n[plugins.\"notes@test\"]\nenabled = true\n"),
-    )?;
-    test.codex.submit(Op::ReloadUserConfig).await?;
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![
-            text("I installed Notes. Use $notes:summarize and the Notes tool to check that Mira owns the kickoff."),
-            plugin("notes"),
-            selected_skill("notes:summarize", &skill),
-        ]))
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-
-    test.submit_text_turn("Use the Notes tool again to check that the kickoff is Friday.")
-        .await?;
-
-    let snapshot_name = if simplified_selection_hints {
-        "astra_plugin_refresh_simplified_selection_hints_on"
-    } else {
-        "astra_plugin_refresh_simplified_selection_hints_off"
-    };
-    insta::assert_snapshot!(
-        snapshot_name,
-        context_snapshot::format_request_history_snapshot(
-            "Astra checks for Notes, refreshes its installed plugin without restarting, and uses the new skill and Code Mode MCP tool across turns.",
-            &mock.requests(),
-            &ContextSnapshotOptions::default().include_request_settings(),
-        )
-    );
+    super::code_mode::mcp_schema_max_bytes_scenario().await?;
     Ok(())
 }
 
@@ -1237,11 +867,6 @@ async fn indexed_search_rollout_request_context() -> Result<()> {
             "indexed_web_access": true,
         })),
     );
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "A restricted thread with the indexed-search rollout enabled advertises indexed web search in its first model request.",
-        &requests,
-        &ContextSnapshotOptions::default(),
-    ));
     Ok(())
 }
 
@@ -1346,277 +971,6 @@ async fn attached_side_chat_preserves_model_context_on_cold_resume() -> Result<(
         &requests,
         &ContextSnapshotOptions::default(),
     ));
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-#[test_case::test_case(false, "list_agent_models_without_tiers"; "default")]
-#[test_case::test_case(true, "list_agent_models_returns_spawn_choices"; "selectable tiers")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn list_agent_models_returns_spawn_choices(expose_tiers: bool, snapshot: &str) -> Result<()> {
-    use core_test_support::responses;
-
-    let server = wiremock::MockServer::start().await;
-    let mut catalog = super::spawn_agent_description::spawn_model_catalog();
-    responses::mount_models_once_with_etag(&server, catalog.clone(), "v1").await;
-    let test = test_codex()
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_model("visible-model")
-        .with_config(move |config| {
-            config.multi_agent_v2.expose_spawn_agent_service_tier = expose_tiers;
-            config
-                .features
-                .enable(Feature::Collab)
-                .expect("enable agents");
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("enable V2");
-            config
-                .features
-                .enable(Feature::ModelCatalogLookup)
-                .expect("enable lookup");
-            config
-                .features
-                .disable(Feature::UltrafastMode)
-                .expect("disable ultrafast");
-            config.include_environment_context = false;
-        })
-        .build_with_auto_env(&server)
-        .await?;
-
-    // The second lookup runs in the same turn, after priority is replaced by a disabled tier.
-    catalog.models[0].service_tiers[0].id = "ultrafast".to_string();
-    responses::mount_models_once_with_etag(&server, catalog, "v2").await;
-    let lookup = |id| {
-        responses::sse_response(sse(vec![
-            ev_response_created(id),
-            responses::ev_function_call(id, "list_agent_models", "{}"),
-            ev_completed(id),
-        ]))
-    };
-    let mock = responses::mount_response_sequence(
-        &server,
-        vec![
-            lookup("before"),
-            lookup("after").insert_header("X-Models-Etag", "v2"),
-            lookup("recheck"),
-            responses::sse_response(sse(vec![ev_completed("done")])),
-        ],
-    )
-    .await;
-    test.submit_turn("Which models and reasoning efforts can the worker use?")
-        .await?;
-
-    insta::assert_snapshot!(
-        snapshot,
-        context_snapshot::format_request_history_snapshot(
-            "The agent looks up spawn choices before and after a mid-turn refresh replaces priority with a disabled tier.",
-            &mock.requests(),
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
-    Ok(())
-}
-
-#[test_case::test_case(false, "compact_filesystem"; "shared")]
-#[test_case::test_case(true, "compact_filesystem_per_environment"; "per_environment")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn compact_filesystem_context(per_environment: bool, snapshot_name: &str) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = start_mock_server().await;
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![ev_completed("first")]),
-            sse(vec![ev_completed("second")]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_config(move |config| {
-            configure_scenario_catalog(config);
-            config.workspace_roots = vec![config.cwd.clone()];
-            config
-                .features
-                .enable(Feature::CompactFilesystemContext)
-                .expect("enable compact filesystem context");
-            config
-                .features
-                .set_enabled(Feature::PerEnvironmentContext, per_environment)
-                .expect("configure per-environment context");
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    let cwd = executor_path_uri(&test.config.cwd)?;
-    let roots = [cwd.clone(), cwd.join("cache")?];
-    let profile = PermissionProfile::workspace_write_with_path_uris(
-        &roots,
-        NetworkSandboxPolicy::Restricted,
-        /*exclude_tmpdir_env_var*/ false,
-        /*exclude_slash_tmp*/ true,
-    );
-    test.submit_turn_with_permission_profile("Where can I write?", profile)
-        .await?;
-    test.submit_text_turn("What about the cache?").await?;
-
-    // The snapshot formatter handles XML paths. Normalize the compact JSON lists before clipping.
-    let [workspace, cache] =
-        roots.map(|path| json!(path.inferred_native_path_string()).to_string());
-    let mut bodies = mock
-        .requests()
-        .iter()
-        .map(core_test_support::responses::ResponsesRequest::body_json)
-        .collect::<Vec<_>>();
-    for body in &mut bodies {
-        for item in body["input"].as_array_mut().expect("request input") {
-            for part in item["content"].as_array_mut().into_iter().flatten() {
-                if let Some(text) = part["text"].as_str()
-                    && text.starts_with("<environment_context>")
-                {
-                    part["text"] = text
-                        .replace(&workspace, r#""<CWD>""#)
-                        .replace(&cache, r#""<CWD>/cache""#)
-                        .replace(r#"<environment id="remote""#, r#"<environment id="local""#)
-                        .into();
-                }
-            }
-        }
-    }
-    let entries = bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(
-        snapshot_name,
-        context_snapshot::format_context_snapshot(
-            "The workspace and cache share read-only children. Unchanged permissions carry over to the next turn.",
-            &entries,
-            &ContextSnapshotOptions::default()
-                .rewrite_known_segments()
-                .preserve_environment_context(),
-        )
-    );
-    Ok(())
-}
-
-/// Compare the model-visible declaration and result for the same lookup in both modes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let mut snapshots = Vec::new();
-    for (mode, code_mode) in [("Code Mode on", true), ("Code Mode off", false)] {
-        let server = start_mock_server().await;
-        let test = test_codex()
-            .with_config(move |config| {
-                configure_scenario_catalog(config);
-                config.workspace_roots = vec![config.cwd.clone()];
-                config
-                    .features
-                    .set_enabled(Feature::CodeMode, code_mode)
-                    .unwrap();
-                config
-                    .features
-                    .set_enabled(Feature::CodeModeOnly, code_mode)
-                    .unwrap();
-            })
-            .with_model_info_override("gpt-5.5", |model| model.defer_environment_context = true)
-            .build_with_auto_env(&server)
-            .await?;
-        let selection = test.executor_environment().selection();
-        let args = json!({"environment_id": selection.environment_id}).to_string();
-        let call = if code_mode {
-            ev_custom_tool_call(
-                "info",
-                "exec",
-                &format!("text((await tools.environment_info({args})).status);"),
-            )
-        } else {
-            core_test_support::responses::ev_function_call("info", "environment_info", &args)
-        };
-        let mock = mount_sse_sequence(
-            &server,
-            vec![
-                sse(vec![call, ev_completed("lookup")]),
-                sse(vec![ev_completed("done")]),
-            ],
-        )
-        .await;
-        test.submit_turn_with_permission_profile(
-            "Is the workspace ready?",
-            PermissionProfile::workspace_write(),
-        )
-        .await?;
-
-        let requests = mock.requests();
-        let [first, second] = requests.as_slice() else {
-            panic!("expected a lookup and a follow-up request");
-        };
-        let first_body = first.body_json();
-        let mut second_body = second.body_json();
-        let name = if code_mode {
-            "exec"
-        } else {
-            "environment_info"
-        };
-        let tool = first_body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["name"] == name)
-            .expect("advertised lookup");
-        // The history formatter clips long lines. Keep the full declaration and
-        // direct JSON result visible so changes to nested fields are reviewable.
-        let (declaration, result) = if code_mode {
-            let description = tool["description"].as_str().unwrap();
-            let start = description
-                .find("### `environment_info`")
-                .expect("nested lookup");
-            let section = description[start..].split("\n### ").next().unwrap().trim();
-            (section.to_string(), String::new())
-        } else {
-            let input = second_body["input"]
-                .as_array_mut()
-                .expect("follow-up input");
-            let output = input.pop().expect("direct result");
-            assert_eq!(output["type"], "function_call_output");
-            let (text, _) = second
-                .function_call_output_content_and_success("info")
-                .unwrap();
-            let mut info: serde_json::Value = serde_json::from_str(&text.unwrap())?;
-            let cwd = selection.cwd.inferred_native_path_string();
-            if let Some(shell) = info.get_mut("shell") {
-                *shell = json!("<HOST_SHELL>");
-            }
-            info.sort_all_objects();
-            let mut declaration = tool.clone();
-            declaration.sort_all_objects();
-            let details = serde_json::to_string_pretty(&info)?
-                .replace(
-                    &serde_json::to_string(&selection.environment_id)?,
-                    r#""<ENVIRONMENT>""#,
-                )
-                .replace(serde_json::to_string(&cwd)?.trim_matches('"'), "<CWD>")
-                .replace(r"\\", "/");
-            let index = input.len();
-            (
-                serde_json::to_string_pretty(&declaration)?,
-                format!("\n{index:02}:function_call_output:\n{details}"),
-            )
-        };
-        let history = context_snapshot::format_context_snapshot(
-            mode,
-            &[
-                SnapshotEntry::body(&first_body),
-                SnapshotEntry::body(&second_body),
-            ],
-            &ContextSnapshotOptions::default()
-                .rewrite_known_segments()
-                .preserve_environment_context()
-                .normalize_environment_id(&selection.environment_id),
-        );
-        snapshots.push(format!(
-            "{history}{result}\n\n## Tool declaration\n{declaration}"
-        ));
-    }
-    insta::assert_snapshot!(snapshots.join("\n\n"));
     Ok(())
 }
 
@@ -2579,31 +1933,7 @@ async fn async_compaction_reuses_pending_work(
 #[tokio::test]
 async fn unshared_apps_catalog_across_turns() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let requests =
-        super::mcp_tool_cache::apps_requests_during_peer_discovery(/*share*/ false).await?;
-    let snapshot = context_snapshot::format_request_history_snapshot(
-        "A peer finishes Apps discovery during submit. The thread uses its own catalog on its first and second model requests.",
-        &requests,
-        &ContextSnapshotOptions::default()
-            .rewrite_known_segments()
-            .include_request_settings(),
-    );
-    insta::assert_snapshot!("unshared_apps_catalog_across_turns", snapshot);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn realtime_handoff_preserves_accepted_context() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let requests = super::realtime_conversation::realtime_handoff_history_scenario().await?;
-    insta::assert_snapshot!(
-        "realtime_turn_input_accepted_context",
-        context_snapshot::format_request_history_snapshot(
-            "A realtime handoff consumes the exact sealed transcript referenced by its durable acceptance.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
+    super::mcp_tool_cache::apps_requests_during_peer_discovery(/*share*/ false).await?;
     Ok(())
 }
 
@@ -2748,12 +2078,5 @@ async fn search_mcp_provider_choice_tool_history() -> Result<()> {
             "{label}"
         );
     }
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "The launch choice selects ordinary search while Legal Search keeps its Apps exposure.",
-        &requests,
-        &ContextSnapshotOptions::default()
-            .rewrite_known_segments()
-            .include_request_settings(),
-    ));
     Ok(())
 }

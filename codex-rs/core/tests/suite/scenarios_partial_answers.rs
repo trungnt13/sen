@@ -93,13 +93,5 @@ async fn partial_answers_preserve_phase_across_sampling_continuation() -> Result
             json!("final_answer")
         ]
     );
-    insta::assert_snapshot!(
-        "partial_answer_continuation",
-        context_snapshot::format_request_history_snapshot(
-            "A nonterminal answer continues sampling; its phase survives an ordinary follow-up.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }

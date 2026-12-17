@@ -6,31 +6,23 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=01e930a9dc37fa49):
-        - namespace/functions; hash=bbd0938788e4a2de
+00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
+        - namespace/functions; hash=b09cacce00aba09a
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/user:
+03:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -41,44 +33,41 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         <agent name="/root/release" />
       </subagents>
     </environment_context>
+04:message/developer:
+    <current_agent role="root" model="gpt-6-astra"/>
 05:message/developer:
+    <MULTI_AGENT_ROLE>
+06:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+07:message/user:
     Start planning the release.
-07:message/developer:
+08:message/developer:
     <rollout_budget>
     You have 1000 weighted tokens left in the shared session token budget.
     </rollout_budget>
-08:configuration_update:reasoning={"effort":"low"}
+09:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-09:message/user:
+10:message/user:
     Continue planning.
 -- request 3 (turn) --
-10:message/developer:
+11:message/developer:
     <rollout_budget>
     You have 400 weighted tokens left in the shared session token budget.
     </rollout_budget>
-11:message/user:
+12:message/user:
     Check the release plan.
 -- request 4 (compaction) --
-12:compaction_trigger
+13:compaction_trigger
 
 ## Window 2 (after request 4: input diverged at item 02)
 -- request 5 (turn) --
-00:additional_tools/developer (3; hash=01e930a9dc37fa49):
-        - namespace/functions; hash=bbd0938788e4a2de
+00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
+        - namespace/functions; hash=b09cacce00aba09a
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/user:
@@ -89,11 +78,10 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/user:
+05:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -105,22 +93,26 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
         <agent name="/root/testing" />
       </subagents>
     </environment_context>
+06:message/developer:
+    <current_agent role="root" model="gpt-6-astra"/>
 07:message/developer:
+    <MULTI_AGENT_ROLE>
+08:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-08:message/user:
+09:message/user:
     Check the release plan.
-09:compaction:encrypted=true; chars=25; hash=455278c90f6b4d93
-10:message/developer:
+10:compaction:encrypted=true; chars=25; hash=455278c90f6b4d93
+11:message/developer:
     <rollout_budget>
     You have 350 weighted tokens left in the shared session token budget.
     </rollout_budget>
-11:message/user:
+12:message/user:
     Continue from the compacted plan.
 -- request 6 (turn) --
-12:message/user:
+13:message/user:
     Finish the release plan.
 -- request 7 (turn) --
-13:message/user:
+14:message/user:
     <environment_context>
       <cwd><CWD>/roster-check</cwd>
       <shell><HOST_SHELL></shell>
@@ -128,5 +120,5 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
     </environment_context>
-14:message/user:
+15:message/user:
     Check the unavailable roster.

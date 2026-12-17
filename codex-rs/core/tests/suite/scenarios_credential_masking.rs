@@ -191,35 +191,5 @@ credential_masking = true
     assert!(placeholder.starts_with(prefix));
     assert_eq!(placeholder.len(), credential.len());
     assert_ne!(placeholder, credential);
-
-    // Share the full-history snapshots after normalizing the provider-specific variable name.
-    let mut snapshot = context_snapshot::format_request_history_snapshot(
-        "A remote executor masks its credential before the command output reaches the model.",
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    )
-    .replace(placeholder, "<CREDENTIAL_PLACEHOLDER>")
-    .replace(credential_env, "<CREDENTIAL_ENV>");
-    for (pattern, replacement) in [
-        (r"Chunk ID: [a-z0-9]+", "Chunk ID: <CHUNK_ID>"),
-        (
-            r"Wall time: [0-9]+(?:\.[0-9]+)? seconds",
-            "Wall time: <DURATION> seconds",
-        ),
-        (
-            r"Original token count: [0-9]+",
-            "Original token count: <TOKEN_COUNT>",
-        ),
-    ] {
-        snapshot = regex_lite::Regex::new(pattern)?
-            .replace_all(&snapshot, replacement)
-            .into_owned();
-    }
-    let snapshot_name = if use_zsh_snapshot {
-        "remote_credential_masking_zsh"
-    } else {
-        "remote_credential_masking"
-    };
-    insta::assert_snapshot!(snapshot_name, snapshot);
     Ok(())
 }

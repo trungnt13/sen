@@ -14,18 +14,20 @@ Scenario: A catalog supplies initial guidance. After a restart, the client selec
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user:
+02:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+03:message/user:
     Inspect the migration.
 -- request 2 (turn) --
-03:message/user:
+04:message/user:
     Check the rollback path too.
 -- request 3 (turn) --
-04:message/developer:
+05:message/developer:
     <collaboration_mode>Prepare a plan before editing.</collaboration_mode>
-05:message/user:
+06:message/user:
     Plan the migration.
 -- request 4 (turn) --
-06:message/developer:
+07:message/developer:
     <collaboration_mode>Resume implementation.</collaboration_mode>
-07:message/user:
+08:message/user:
     Implement the plan.

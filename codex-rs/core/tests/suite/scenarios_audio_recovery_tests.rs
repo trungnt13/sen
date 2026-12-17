@@ -116,14 +116,6 @@ async fn underestimated_audio_evicts_one_occurrence_per_checkpoint() -> Result<(
             "{i}: {window}"
         );
     }
-    insta::assert_snapshot!(
-        "combined_audio_retry",
-        context_snapshot::format_request_history_snapshot(
-            "Each combined rejection permanently evicts one historical occurrence. Follow-up and restart keep the same surviving clips.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 

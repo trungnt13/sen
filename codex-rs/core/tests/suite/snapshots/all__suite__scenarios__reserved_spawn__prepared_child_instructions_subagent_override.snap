@@ -16,8 +16,8 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=82a1cf40dca77902):
-        - namespace/functions; hash=14ba3a667eecd893
+00:additional_tools/developer (2; hash=e53a98d55b0f7d4b):
+        - namespace/functions; hash=b2ca27488129e884
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -57,13 +57,15 @@ Settings:
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
 04:message/developer:
+    <current_agent role="root" model="gpt-6-astra"/>
+05:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-05:message/user:
+06:message/user:
     Prepare a worker with my instructions.
-06:configuration_update:reasoning={"effort":"low"}
+07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-07:function_call/host_spawn:{}
-08:function_call_output:Done.
+08:function_call/host_spawn:{}
+09:function_call_output:Done.
 
 ## Window 2 (after request 2: input diverged at item 00)
 Settings: relative to window 1
@@ -71,8 +73,8 @@ Settings: relative to window 1
   prompt_cache_key: "<PROMPT_CACHE_KEY 2>"
   reasoning: {"context":"all_turns","effort":"medium"}
 -- request 3 (turn) --
-00:additional_tools/developer (1; hash=4e1b03c507b85ff0):
-        - namespace/functions; hash=e2791cf3af5776aa
+00:additional_tools/developer (1; hash=52c19c75cf61d728):
+        - namespace/functions; hash=23a180fd1ea120a8
           - custom/exec
           - function/wait
 01:message/developer:
@@ -109,6 +111,8 @@ Settings: relative to window 1
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
 04:message/developer:
+    <current_agent role="subagent" model="gpt-5.6-terra"/>
+05:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-05:message/user:
+06:message/user:
     Report your findings.

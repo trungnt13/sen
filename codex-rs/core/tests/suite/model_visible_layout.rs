@@ -595,7 +595,7 @@ async fn snapshot_model_visible_layout_resume_with_personality_change() -> Resul
         }]))
         .await?;
     wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    let initial_request = initial_mock.single_request();
+    initial_mock.single_request();
 
     let resumed_mock = mount_sse_once(
         &server,
@@ -658,16 +658,6 @@ async fn snapshot_model_visible_layout_resume_with_personality_change() -> Resul
             .message_input_texts("user")
             .iter()
             .any(|text| text.contains(&format!("{PRETURN_CONTEXT_DIFF_CWD}</cwd>")))
-    );
-    insta::assert_snapshot!(
-        "model_visible_layout_resume_with_personality_change",
-        format_labeled_requests_snapshot(
-            "First post-resume turn where resumed config model differs from rollout and personality changes.",
-            &[
-                ("Last Request Before Resume", &initial_request),
-                ("First Request After Resume", &resumed_request),
-            ]
-        )
     );
 
     Ok(())

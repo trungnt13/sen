@@ -16,9 +16,11 @@ Scenario: An acknowledged child final queued during parent sampling survives int
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/user:
     Start work.
 -- request 2 (turn) --
-04:agent_message
-05:message/user:
+05:agent_message
+06:message/user:
     Continue work.

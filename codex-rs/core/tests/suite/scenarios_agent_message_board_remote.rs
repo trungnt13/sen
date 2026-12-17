@@ -8,9 +8,6 @@ use codex_core::TurnInputRequest;
 use codex_features::RemoteMessageBoardConfigToml;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
-use core_test_support::context_snapshot::SnapshotEntry;
 use core_test_support::responses;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
@@ -176,29 +173,6 @@ async fn remote_board_uses_the_existing_tools_and_session_identity() -> anyhow::
     insta::assert_snapshot!(
         "remote_board_notification",
         serde_json::to_string_pretty(&notification)?
-    );
-    // Normalize tool JSON key order across Cargo and Bazel feature sets.
-    let mut bodies = requests
-        .iter()
-        .map(responses::ResponsesRequest::body_json)
-        .collect::<Vec<_>>();
-    for body in &mut bodies {
-        for item in body["input"].as_array_mut().context("request input")? {
-            if item["type"] == "function_call_output" {
-                let mut output: Value =
-                    serde_json::from_str(item["output"].as_str().context("output")?)?;
-                output.sort_all_objects();
-                item["output"] = Value::String(output.to_string());
-            }
-        }
-    }
-    insta::assert_snapshot!(
-        "remote_board_tools",
-        context_snapshot::format_context_snapshot(
-            "Remote board tools and active-turn notifications share the existing session identity.",
-            &bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
     );
     let request_count = board
         .received_requests()

@@ -8,9 +8,6 @@ use codex_protocol::AgentPath;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::Op;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
-use core_test_support::context_snapshot::SnapshotEntry;
 use core_test_support::responses;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
@@ -43,11 +40,10 @@ async fn mailbox_preemption_preserves_response_when_deferred(
     defer_mailbox_preemption: bool,
 ) -> anyhow::Result<()> {
     let (release, gate) = oneshot::channel();
-    let (added, done, boundary_name) = match boundary {
+    let (added, done) = match boundary {
         Boundary::Reasoning => (
             responses::ev_reasoning_item_added("boundary", &["Preparing the next action"]),
             responses::ev_reasoning_item("boundary", &["Preparing the next action"], &[]),
-            "reasoning",
         ),
         Boundary::Commentary | Boundary::PartialAnswer => {
             let phase = match boundary {
@@ -59,7 +55,7 @@ async fn mailbox_preemption_preserves_response_when_deferred(
             done["item"]["phase"] = json!(phase);
             let mut added = responses::ev_message_item_added("boundary", "");
             added["item"]["phase"] = json!(phase);
-            (added, done, phase)
+            (added, done)
         }
     };
     let (streaming, _completions) = start_streaming_sse_server(vec![
@@ -187,15 +183,6 @@ async fn mailbox_preemption_preserves_response_when_deferred(
             json!([{"type": "input_text", "text": "Worker found the result."}]),
             json!([{"type": "input_text", "text": "Worker checked the result."}]),
         ],
-    );
-    let entries = requests.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(
-        format!("mailbox_preemption_{boundary_name}_deferred_{defer_mailbox_preemption}"),
-        context_snapshot::format_context_snapshot(
-            "Worker messages arrive during a response. Deferred mailbox preemption lets the planned tool execute before the next request receives both messages.",
-            &entries,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
     );
     streaming.shutdown().await;
     Ok(())

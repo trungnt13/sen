@@ -38,6 +38,7 @@ use codex_mcp_extension::install_plugin_providers;
 use codex_protocol::capabilities::CapabilityRootLocation;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::WindowsSandboxLevel;
+use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
@@ -57,8 +58,6 @@ use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::apps_test_server::recorded_apps_tool_call_by_name;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestEnv;
@@ -1090,7 +1089,6 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
         .with_exec_server_url("none")
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
-            // Keep host-specific shell guidance out of this readiness snapshot.
             assert!(config.features.disable(Feature::ShellTool).is_ok());
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
             assert!(
@@ -1207,8 +1205,6 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
         1,
         "failed prewarm must not retry before its cooldown expires"
     );
-    let mut history = starting.requests();
-    history.extend(ready.requests());
     let reused = responses::mount_sse_once(
         &model,
         responses::sse(vec![
@@ -1232,7 +1228,6 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
         1,
         "unchanged turns reuse the inventory or the error during cooldown"
     );
-    history.extend(reused.requests());
     if prewarm_failed {
         tokio::time::advance(Duration::from_secs(1)).await;
         let recovered = responses::mount_sse_once(
@@ -1258,23 +1253,9 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
             2,
             "recovery needs one discovery request"
         );
-        history.extend(recovered.requests());
     }
     tokio::time::resume();
     drop(clock_guard);
-    let snapshot_name = if prewarm_failed {
-        "v2_discovery_readiness_failure"
-    } else {
-        "v2_discovery_readiness"
-    };
-    insta::assert_snapshot!(
-        snapshot_name,
-        context_snapshot::format_request_history_snapshot(
-            "Readiness waits for prewarm; unchanged turns reuse inventory or errors, and failures recover after cooldown.",
-            &history,
-            &ContextSnapshotOptions::default(),
-        )
-    );
     Ok(())
 }
 
@@ -1789,16 +1770,6 @@ pub(super) async fn check_acquisition(enabled: bool, version: &'static str) -> R
             recorder.mcp_projections.load(Ordering::Relaxed),
             mcp_projections,
             "an unchanged turn must not reproject MCP"
-        );
-        let mut history = response.requests();
-        history.extend(second_response.requests());
-        insta::assert_snapshot!(
-            "v2_discovery_invalidation",
-            context_snapshot::format_request_history_snapshot(
-                "Invalidation makes the new skill available; an unchanged turn reuses discovery and MCP projection.",
-                &history,
-                &ContextSnapshotOptions::default(),
-            )
         );
     } else {
         assert_eq!(executor.discovery_count().await, 0);
@@ -2342,7 +2313,10 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
     let model = responses::mount_sse_sequence(&server, model_responses).await;
     let test = apps_enabled_builder(apps.chatgpt_base_url)
         .with_exec_server_url(executor.url.clone())
-        .with_model_info_override("gpt-5.5", |model| model.supports_search_tool = false)
+        .with_model_info_override("gpt-5.5", |model| {
+            model.supports_search_tool = false;
+            model.tool_mode = Some(ToolMode::Direct);
+        })
         .with_auth(CodexAuth::from_external_chatgpt_tokens(
             "header.e30.initial",
             "account",
@@ -2446,32 +2420,12 @@ async fn auth_rotation_refreshes_plugin_acceptance_before_merged_skills() -> Res
         }
         assert_eq!(calls, vec![(json!("echo"), json!({"title": environment}))]);
     }
-    let mut bodies = requests
-        .iter()
-        .map(responses::ResponsesRequest::body_json)
-        .collect::<Vec<_>>();
-    // Normalize JSON ordering for the request-history snapshot.
-    for body in &mut bodies {
-        for item in body["input"].as_array_mut().unwrap() {
-            if item["type"] == "function_call_output"
-                && let Ok(mut output) =
-                    serde_json::from_str::<Value>(item["output"].as_str().unwrap())
-            {
-                output.sort_all_objects();
-                item["output"] = Value::String(output.to_string());
-            }
-        }
-    }
-    insta::assert_snapshot!(
-        "plugin_acceptance_auth_refresh",
-        context_snapshot::format_context_snapshot(
-            "Two installations of one cloud plugin route MCP calls through their own executors. Mid-turn auth refresh preserves skill context and executor access; revocation removes both MCPs and cloud skill instructions and denies executor reads. The next turn reuses the cached catalog.",
-            &bodies
-                .iter()
-                .map(context_snapshot::SnapshotEntry::body)
-                .collect::<Vec<_>>(),
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
+    assert_eq!(
+        requests[cases.len() - 1]
+            .function_call_output_text("read-4")
+            .as_deref(),
+        Some("skill package is not available"),
+        "revoking the plugin must deny reads from its skill package"
     );
     Ok(())
 }

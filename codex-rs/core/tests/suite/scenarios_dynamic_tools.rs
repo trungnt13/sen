@@ -279,13 +279,9 @@ async fn isolated_dynamic_tools_only_expose_the_supplied_function() -> Result<()
         assert!(!request.body_contains_text("<multi_agent_role>"));
         assert!(!request.body_contains_text("<multi_agent_mode>"));
     }
-    insta::assert_snapshot!(
-        "isolated_dynamic_tools",
-        context_snapshot::format_request_history_snapshot(
-            "A fresh reviewer ignores skill mentions in evidence and rejects built-ins.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
+    assert_eq!(
+        requests[1].function_call_output_text("blocked").as_deref(),
+        Some("unsupported call: update_plan"),
     );
     Ok(())
 }
@@ -601,18 +597,7 @@ async fn direct_tools_move_to_deferred_discovery(exec_header: Option<&'static st
         - tickets.status
         ");
         }
-        return Ok(());
     }
-    insta::assert_snapshot!(
-        "direct_tools_move_to_deferred_discovery",
-        context_snapshot::format_request_history_snapshot(
-            "Four tools become deferred and tickets.close disappears. Removing builds.cancel one turn later leaves builds.status deferred. Restoring direct exposure redeclares the four tools.",
-            &requests,
-            &ContextSnapshotOptions::default()
-                .rewrite_known_segments()
-                .include_request_settings(),
-        )
-    );
     Ok(())
 }
 

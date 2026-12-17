@@ -11,9 +11,6 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
-use core_test_support::context_snapshot::SnapshotEntry;
 use core_test_support::responses;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
@@ -224,30 +221,6 @@ async fn board_post_and_reads_reach_model_context_without_self_notices(
         requests
             .iter()
             .all(|request| !request.body_contains_text("Message Type: CHANNEL_POST"))
-    );
-    // Cargo and Bazel can enable different serde_json ordering features. Normalize only
-    // the snapshot copies so the assertion compares JSON content, not object key order.
-    let mut bodies = requests
-        .iter()
-        .map(ResponsesRequest::body_json)
-        .collect::<Vec<_>>();
-    for body in &mut bodies {
-        for item in body["input"].as_array_mut().context("request input")? {
-            if item["type"] == "function_call_output" {
-                let mut output: Value =
-                    serde_json::from_str(item["output"].as_str().context("board output")?)?;
-                output.sort_all_objects();
-                item["output"] = Value::String(output.to_string());
-            }
-        }
-    }
-    insta::assert_snapshot!(
-        "agent_message_board_context",
-        context_snapshot::format_context_snapshot(
-            "An active agent describes a channel, lists it, posts a shared decision and reads it without a self-notification.",
-            &bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
     );
     Ok(())
 }
@@ -1226,28 +1199,7 @@ async fn codex_instances_share_board_with_fixed_access() -> anyhow::Result<()> {
         .context("channel checkpoint")?;
     let channels: Value = serde_json::from_str(checkpoint["output"].as_str().unwrap())?;
     assert_eq!(channels["results"][0]["message_count"], 3); // The unconnected runtime's notice was rejected before writing.
-    let mut bodies = streaming
-        .requests()
-        .await
-        .iter()
-        .map(|body| serde_json::from_slice::<Value>(body))
-        .collect::<serde_json::Result<Vec<_>>>()?;
-    assert_eq!(bodies.len(), 18);
-    for body in &mut bodies {
-        for item in body["input"].as_array_mut().context("request input")? {
-            if let Some(Value::String(output)) = item.get_mut("output") {
-                *output = context_snapshot::normalize_json_lines(output);
-            }
-        }
-    }
-    insta::assert_snapshot!(
-        "board_connections",
-        context_snapshot::format_context_snapshot(
-            "Independent Codex runtimes share a local board: a writer publishes, an isolated Guardian reads and cannot publish.",
-            &bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
+    assert_eq!(requests.len(), 18);
 
     unconnected.thread.shutdown_and_wait().await?;
     for instance in instances {

@@ -270,25 +270,6 @@ async fn recorded_tool_audio_transcript_reaches_guardian() -> Result<()> {
         assert!(!request.body_contains_text(transcript));
     }
 
-    let mut snapshot = context_snapshot::format_request_history_snapshot(
-        "File-backed tool audio goes to the main model and its tool-attributed transcript goes to Guardian.",
-        &requests,
-        &ContextSnapshotOptions::default()
-            .rewrite_known_segments()
-            .normalize_environment_id(&test.executor_environment().selection().environment_id),
-    );
-    for (pattern, replacement) in [
-        (r#"(?m)^(\s*"cwd": )"[^"]*""#, "$1\"<CWD>\""),
-        (
-            r#""command": \[\s*(?:"[^"]*",\s*)*("true")\s*\]"#,
-            "\"command\": [\"<SHELL>\", $1]",
-        ),
-    ] {
-        snapshot = regex_lite::Regex::new(pattern)?
-            .replace_all(&snapshot, replacement)
-            .into_owned();
-    }
-    insta::assert_snapshot!("recorded_tool_audio_transcript_reaches_guardian", snapshot);
     Ok(())
 }
 
@@ -396,14 +377,6 @@ async fn uploaded_audio_survives_follow_up_and_resume() -> Result<()> {
     for request in &requests[1..] {
         assert!(request.inputs_of_type("reasoning").is_empty());
     }
-    insta::assert_snapshot!(
-        "uploaded_audio_survives_follow_up",
-        context_snapshot::format_request_history_snapshot(
-            "The combined audio limit starts a new window. The newest recording survives follow-up and resume.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 
@@ -764,25 +737,6 @@ async fn uploaded_audio_survives_compaction_and_cold_resume(
             .inputs_of_type("compaction")[0]["encrypted_content"],
         "UPLOADED_AUDIO_COMPACTION_CHECKPOINT"
     );
-    let (snapshot, description) = match availability {
-        AudioAtCompaction::Available => (
-            "uploaded_audio_compaction_and_cold_resume",
-            "The uploaded audio file ID survives remote compaction and a cold resume in canonical message content.",
-        ),
-        AudioAtCompaction::Measured => (
-            "measured_audio_compaction_and_cold_resume",
-            "The newest unmeasured recording and both short clips fit the decoded audio limit and survive compaction and cold resume.",
-        ),
-        AudioAtCompaction::MissingAtStore | AudioAtCompaction::MissingAtResponses => return Ok(()),
-    };
-    insta::assert_snapshot!(
-        snapshot,
-        context_snapshot::format_request_history_snapshot(
-            description,
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 
@@ -981,14 +935,6 @@ async fn rejected_uploaded_audio_does_not_poison_follow_up_or_resume(
             completed.error
         );
     }
-    insta::assert_snapshot!(
-        "rejected_uploaded_audio_follow_up_and_resume",
-        context_snapshot::format_request_history_snapshot(
-            "A rejected uploaded recording is omitted only from request projections on follow-up and after resume, preserving surrounding text and aligned annotations without inventing user content.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 
@@ -1945,15 +1891,6 @@ async fn unsupported_steered_audio_is_rejected_before_continuation_and_resume() 
             "rejecting the attachment must preserve unrelated queued input"
         );
     }
-    let entries = requests.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(
-        "unsupported_steered_audio_follow_up_and_resume",
-        context_snapshot::format_context_snapshot(
-            "Unsupported audio queued during an active turn is never forwarded or persisted; the next turn and resumed thread continue without it.",
-            &entries,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 

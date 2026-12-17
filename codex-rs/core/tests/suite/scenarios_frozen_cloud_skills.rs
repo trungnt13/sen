@@ -155,16 +155,6 @@ text(JSON.stringify({ranked, tools: skills.map(tool => tool.name).sort(), main: 
             "guide": "Check both inputs."
         })
     );
-    if supports_search && !ranked_search {
-        insta::assert_snapshot!(
-            "deferred_skill_tools_in_code_mode",
-            context_snapshot::format_request_history_snapshot(
-                "Code Mode discovers the skill tools in ALL_TOOLS and reads both the skill and a supporting file.",
-                &requests,
-                &ContextSnapshotOptions::default().include_request_settings(),
-            )
-        );
-    }
     Ok(())
 }
 

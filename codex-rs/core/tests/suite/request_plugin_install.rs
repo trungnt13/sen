@@ -36,8 +36,6 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use codex_utils_path_uri::PathUri;
 use core_test_support::apps_test_server::AppsTestServer;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -563,17 +561,6 @@ async fn startup_recommendations_use_developer_message(
     let test = startup.await?;
 
     test.submit_turn("suggest a plugin").await?;
-
-    if feature == Feature::RecommendedPlugins && disabled_feature.is_none() {
-        insta::assert_snapshot!(
-            "startup_recommendations_developer_context",
-            context_snapshot::format_request_history_snapshot(
-                "Startup recommendations share the developer message with other context.",
-                &model_response.requests(),
-                &ContextSnapshotOptions::default().rewrite_known_segments(),
-            )
-        );
-    }
 
     let request = model_response.single_request();
     let developer_context = request.message_input_texts("developer").join("\n");

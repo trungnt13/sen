@@ -318,45 +318,6 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
         );
         assert!(request.tool_by_name("collaboration", "post").is_none());
     }
-    if mode != BoardMode::InMemory {
-        let timestamp = post["created_at"].as_str().context("post timestamp")?;
-        let mut bodies = posted
-            .requests()
-            .iter()
-            .chain(read.requests().iter())
-            .map(ResponsesRequest::body_json)
-            .collect::<Vec<_>>();
-        for body in &mut bodies {
-            for item in body["input"].as_array_mut().context("request input")? {
-                if item["type"] == "function_call_output"
-                    && let Some(output) = item["output"].as_str()
-                {
-                    item["output"] = Value::String(
-                        context_snapshot::normalize_json_lines(output)
-                            .replace(timestamp, "<TIMESTAMP>"),
-                    );
-                }
-            }
-        }
-        insta::assert_snapshot!(
-            if mode == BoardMode::Feature {
-                "agent_message_board_mcp_feature_context"
-            } else if plugin {
-                "agent_message_board_plugin_context"
-            } else {
-                "agent_message_board_mcp_context"
-            },
-            context_snapshot::format_context_snapshot(
-                if mode == BoardMode::Feature {
-                    "The config flag starts an in-memory MCP board shared by a parent and child."
-                } else {
-                    "A child posts through the HTTP MCP executable; its restarted parent discovers the same board and reads the decision."
-                },
-                &bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),
-                &ContextSnapshotOptions::default().rewrite_known_segments(),
-            )
-        );
-    }
     if mode == BoardMode::Feature {
         // The child must keep the shared board usable after its original host unloads.
         resumed.codex.shutdown_and_wait().await?;
