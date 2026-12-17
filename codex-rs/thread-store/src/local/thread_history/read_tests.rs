@@ -1910,7 +1910,8 @@ async fn lineage_reads_nested_forks() -> Result<(), Box<dyn std::error::Error>> 
         )
         .await;
     }
-    sqlx::query("UPDATE thread_turns SET root_turn_id = 'causal-root' WHERE thread_id = ? AND turn_id = 'shared'")
+    // A synthetic fork boundary ends at its own ordinal and inherits the parent items.
+    sqlx::query("UPDATE thread_turns SET rollout_end_ordinal = rollout_ordinal, root_turn_id = 'causal-root' WHERE thread_id = ? AND turn_id = 'shared'")
         .bind(middle_id.to_string())
         .execute(db)
         .await?;
