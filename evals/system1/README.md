@@ -1,0 +1,147 @@
+# SEN System1 evaluation
+
+Compare one change at a time: **binary**, **model** or **SEN config**. Run from
+`evals/system1/` with uv and Docker Compose on Linux. [The launcher](run)
+syncs a dedicated Python 3.14.10 `.venv` from the [hash-locked requirements](requirements.txt).
+Harbor starts fresh containers. First use downloads tasks and images.
+
+```sh
+# Check all ten graders without SEN or a provider. Expect nop to fail and oracle to pass.
+./run --check
+
+# Compare the previous release to a build. Set CODEX_API_KEY outside this command.
+./run --baseline /old/codex --candidate /new/codex \
+  --env CODEX_API_KEY --tasks session-window-debug
+
+# Same binary from PATH; compare two isolated configs, e.g. System1 off vs on.
+./run --configs /path/off.toml /path/on.toml \
+  --env CODEX_API_KEY --env DECISION_API_KEY --tasks quick
+```
+
+- Supply a Linux CLI with its matching `codex-code-mode-host` beside it. Use
+  immutable builds. The runner records both hashes and the config hash.
+- Default: `gpt-6.1-terra` at fixed High, standard tier, System1 off
+  ([fixed-high.toml](fixed-high.toml)). Use `--models NAME [NAME ...]` for
+  other SEN models. An explicit `--configs FILE [FILE ...]` replaces the
+  default config; it does not inherit from it. The runner passes
+  model names through to SEN. Provider endpoints must be reachable inside Docker;
+  external runtimes also need their executables in the image.
+- **Only run trusted tasks with scoped credentials.** SEN runs unsandboxed inside
+  the task container. Task code can access the config and credentials. No personal
+  SEN home is mounted. Repeat `--env NAME` for the variables the config uses, or
+  point `SEN_EVAL_AUTH` at a temporary access-only auth file without a refresh token.
+  Keep credentials, trial directories and reports private.
+
+To update dependencies, edit [pyproject.toml](pyproject.toml), run
+`uv export --upgrade --no-emit-project --no-annotate -o requirements.txt`
+and review the pins. Commit the export, not the local `uv.lock`.
+
+## Tasks and budget
+
+[The manifest](tasks.toml) pins three Terminal-Bench 4.0.0 tasks (event processing,
+warranty claims, phonology) and two Terminal-Bench Science 7.0.1 tasks (wave
+localization, foraging). They retain their original environments and graders.
+
+The five [SEN tasks](tasks/) use Python 3.14. The runner copies [shared Harbor
+files](tasks/_base/) then overlays each task once in `results/<run>/tasks/<name>/`.
+Use that directory for standalone Harbor runs. Agents receive the starter and
+prompt, never the grader or reference. To add a task, register it in the manifest
+and supply `instruction.md`, `environment/solution.py`, `solution/reference.py`
+and `tests/check.py`. Override shared files only where needed.
+
+| Task | Main constraint |
+| --- | --- |
+| [Accelerator](tasks/accelerator-codesign/instruction.md) | Find the exact minimum cycle count for a batch sharing one chip and five tile slots. |
+| [IR optimizer](tasks/tiny-ir-optimizer/instruction.md) | Reduce instruction count and compile representable fixed-width functions with one register product per output. |
+| [Ledger](tasks/fragmented-ledger/instruction.md) | Resolve historical ownership and voids under skew within a SQLite instruction budget. |
+| [Job pool](tasks/concurrent-job-scheduler/instruction.md) | Find a minimum deadlock witness when a job can wait for any of several alternatives. |
+| [Transactions](tasks/transactional-config/instruction.md) | Page through 64 concurrent snapshots and detect range conflicts within 8 MiB of extra memory. |
+
+Omit `--tasks` for all ten. Select `public` for Terminal-Bench, `private` for the
+five SEN tasks, individual names or `quick` (session windows, IR, transactions).
+Here `private` means custom, not confidential. No separate task download is
+needed for the SEN tasks. Defaults: `--jobs 1 --repeats 1 --timeout 180`.
+The timeout covers agent execution. Setup, measurement (separate 60 s limit)
+and verification are outside it. Use one job for timing. Parallel jobs can
+compete for resources and provider limits. One attempt is a regression screen.
+
+## Calibrate difficulty
+
+Use the five custom tasks with equal attempt counts. Keep the binary,
+task checksums, provider and budget fixed within each comparison. Record the
+deadline and concurrency with the score.
+
+```sh
+./run --candidate /path/codex --env CODEX_API_KEY \
+  --tasks private --repeats 4 --jobs 5
+```
+
+Target **30–40% on-time passes** across the five tasks at the default
+180 seconds (6–8 of the 20 attempts above). This is a calibration target,
+not a pass threshold for a candidate. A correct artifact from a timed-out
+attempt does not count as an on-time pass. Report those grades separately
+to distinguish speed from correctness. Use `--timeout 300` for a separate
+longer run.
+
+Report every attempt, including timeouts. Do not mix task revisions, retry
+only failures, or score infrastructure errors as evidence of difficulty.
+A small calibration run is not an estimate of general capability.
+
+## Compare System1 policies
+
+Use the same binary and model. Keep the provider, baseline effort, selector
+profile, cadence and bounds identical for the two adaptive configs. Enable
+`diagnostic_log_capture` at the top level in all files. For adaptive variants,
+set `enabled = true` under `[system1]` and configure the required
+[features and profile](../../docs/porting-from-codex.md#system1).
+Specify the effort descriptions explicitly if the binary defaults have
+changed. The runner checks hashes, not semantic equivalence.
+
+```sh
+./run --candidate /path/codex --models MODEL \
+  --configs previous.toml proposed.toml fixed-high.toml \
+  --env CODEX_API_KEY --env DECISION_API_KEY --tasks quick --repeats 3
+```
+
+This costs 27 trials. The first variant is the reference. For a five-way
+comparison add fixed Medium and XHigh configs and use five repeats. Each
+round shuffles tasks. Per task, a random initial variant order rotates by
+one each round. Each variant occupies each launch position once per full
+cycle. Only a serial run guarantees execution in that order.
+
+## Reading results
+
+Open the printed `results/<run>/report.html`. SQLite stores each attempt
+in `results/evals.db` (table `attempts`, keyed by run, task, repeat and
+variant). Position is zero-based. Harbor keeps raw trials in the run directory.
+
+- Only full reward passes. Agent timeouts count as failures. Infrastructure
+  errors, explicit model reroutes, measurement errors and degraded selection
+  flag the comparison and give a nonzero exit. Raw grades remain visible.
+  Do not interpret a clean subset as overall improvement.
+- For each candidate, pair by task and repeat against variant 0. Exclude a
+  pair if either attempt is flagged. Compare pass rate in percentage points
+  first, then time, reasoning tokens and cost on mutual passes. Average the
+  differences within each task, then across tasks. With at least five contributing
+  tasks, show an exploratory 95% percentile interval from 2,000 resamples of
+  whole tasks. Repeats are not independent tasks. The suite is small and curated.
+- System1 requires diagnostics. `agent_result.metadata.system1` in Harbor's
+  `result.json` records root-thread step decisions. Applied and unchanged
+  decisions count as accepted. Any nonaccepted decision marks a degraded run.
+  The report separates native selections from applied efforts. A selection
+  alone does not confirm application. Completed native turns count for outcomes.
+  Unpaired records or a lack of accepted or native decisions flag a completed trial.
+  Agent timeouts stay in pass rates even if no selector log was collected.
+  An immediate return undoes a raise on the next logged decision; cadence
+  skips are invisible. Step latency includes unsuccessful decisions, excludes
+  warmups and is already part of agent time. HTTP attempts are not invoices.
+- The CLI can emit zero reasoning tokens for missing usage details. Retain the
+  raw count, but show ambiguous zeros as unknown and suppress affected medians
+  and paired token differences.
+- Estimated USD uses reported turn usage, not invoices. Helper calls and retries
+  can be missing. Set `--rates INPUT CACHED WRITE OUTPUT` in USD per million for
+  one model or add per-model rates to the manifest. Unknown costs suppress totals.
+- Added lines and change in summed function cyclomatic complexity (Lizard) are
+  review signals, not quality scores. They cover visible Python files under
+  `/app` smaller than 1 MB, including comments in the line count. Compare only
+  correct solutions to the same coding task.
