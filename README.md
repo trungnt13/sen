@@ -2,6 +2,8 @@
 
 SEN is Trung Ngo's personal fork of [OpenAI Codex](https://github.com/openai/codex), a coding agent that runs locally. The executable remains `codex`, and configuration and state remain in the shared Codex home.
 
+**Execution defaults:** SEN runs commands with your account’s full access and no approval prompts unless you configure restrictions. To limit writes and allow approval requests, set `sandbox_mode = "workspace-write"` and `approval_policy = "on-request"` in `config.toml`.
+
 ## Install or update SEN
 
 New releases support Apple Silicon macOS and x86-64 Linux. On Linux, the static musl CLI runs on Ubuntu 22.04 and Alpine without glibc or system OpenSSL. The separate voice helper requires glibc 2.35+ and working host audio.

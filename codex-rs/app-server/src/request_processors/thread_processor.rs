@@ -1744,8 +1744,12 @@ impl ThreadRequestProcessor {
         // permissions after managed constraints can imply project trust.
         let effective_permission_profile = config.permissions.effective_permission_profile();
         let effective_permissions_trust_project = match &effective_permission_profile {
-            codex_protocol::models::PermissionProfile::Disabled
-            | codex_protocol::models::PermissionProfile::External { .. } => true,
+            // A named full-access profile can be inherited by a background task.
+            // Only the legacy full-access selection still implies project trust.
+            codex_protocol::models::PermissionProfile::Disabled => {
+                config.permissions.active_permission_profile().is_none()
+            }
+            codex_protocol::models::PermissionProfile::External { .. } => true,
             codex_protocol::models::PermissionProfile::Managed { .. } => {
                 effective_permission_profile
                     .file_system_sandbox_policy()

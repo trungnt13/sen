@@ -75,6 +75,10 @@ After approved integration, reuse checks and the verified CLI and helper pair on
 
 Use the opt-in [Harbor runner](../evals/system1/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/system1/tasks](../evals/system1/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
 
+### Execution defaults
+
+SEN defaults to `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`, including in local folders without a project. Commands can access the host with the user's privileges without asking first. Resolve these defaults at runtime, not by writing shared configuration or changing protocol defaults. Keep explicit overrides, saved permission selections, workspace restrictions, and explicitly untrusted project behavior. Do not forward local defaults as explicit grants at thread start or fork. The built-in full-access profile must not grant persistent project trust. If saved sandbox paths cannot be reused, fall back to restricted access rather than full access. Keep Bubblewrap in the full and headless Linux packages for sandboxed execution.
+
 ### Shared config compatibility
 
 - Managed settings, MDM, and administrator policy features are out of scope for this personal fork. Do not add or enforce managed-policy gates in SEN-owned code or reviews; any remaining references to managed policy or requirements in fork docs describe retained inherited compatibility behavior rather than requirements for new SEN changes or reviews.
