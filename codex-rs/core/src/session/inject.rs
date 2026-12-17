@@ -1,7 +1,7 @@
 //! Records client injections and preserves their existing active-turn delivery.
 
+use super::DurableRecord;
 use super::InputOrigin;
-use super::RealtimeRecord;
 use super::TurnInput as PendingTurnInput;
 use super::session::Session;
 use super::turn_context::TurnContext;
@@ -320,7 +320,7 @@ impl Session {
             model_info,
             items,
             images,
-            sealed_chunk.then_some(RealtimeRecord::Chunk),
+            sealed_chunk.then_some(DurableRecord::RealtimeChunk),
             Some(origin),
         )
         .await

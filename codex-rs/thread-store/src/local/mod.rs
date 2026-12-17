@@ -1595,6 +1595,7 @@ mod tests {
         live_thread
             .append_items(&[
                 RolloutItem::EventMsg(EventMsg::AgentMessage(AgentMessageEvent {
+                    file_environment: None,
                     moderation: None,
                     message: "commentary".to_string(),
                     phase: Some(MessagePhase::Commentary),

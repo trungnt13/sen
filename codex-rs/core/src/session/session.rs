@@ -78,6 +78,8 @@ pub(crate) struct Session {
     pub(crate) is_resumed: bool,
     pub(crate) context_ids: ThreadContextIds,
     pub(crate) agent_runtime: AgentRuntimeServices,
+    /// Stop admitting work before shutdown takes the last task and warmup.
+    pub(super) shutting_down: CancellationToken,
     pub(crate) outcome_reporting: Option<AgentOutcomeReporting>,
     /// Drain accepted settings writes and command approval results before closing the rollout.
     pub(super) approval_publications: TaskTracker,
@@ -726,16 +728,13 @@ async fn warm_plugins_and_skills_for_session_init(
 
 impl Session {
     pub(crate) fn turn_starts_closed(&self) -> bool {
-        self.conversation.history_recovery_required()
+        self.shutting_down.is_cancelled()
+            || self.conversation.history_recovery_required()
             || self
                 .services
                 .local_agent_runtime
                 .suspension_root()
                 .is_some()
-            || self
-                .outcome_reporting
-                .as_ref()
-                .is_some_and(|reporting| reporting.handoffs.is_closed())
     }
 
     pub(super) async fn effective_thread_config_snapshot(
@@ -1727,7 +1726,7 @@ impl Session {
                 ShellSnapshot::disabled()
             };
             let inherited_environments = inherited_environments.unwrap_or_default();
-            let turn_environments = Arc::new(ThreadEnvironments::new(
+            let turn_environments = Arc::new(ThreadEnvironments::from_selections(
                 environment_manager,
                 default_shell.clone(),
                 ThreadEnvironmentDefaults::new(
@@ -1735,13 +1734,13 @@ impl Session {
                     session_configuration.windows_sandbox_type,
                 ),
                 shell_snapshot,
-                inherited_environments.clone(),
+                environment_selections,
+                inherited_environments,
                 config.features.enabled(Feature::DeferredExecutor),
                 config.features.enabled(Feature::ExecutorCapabilityDiscoveryV2).then(|| {
                     thread_extension_data.get_or_init(super::ExecutorDiscovery::default)
                 }),
             ));
-            turn_environments.update_configured_selections(environment_selections);
             let configured_environments = turn_environments.configured_snapshot_now();
             session_configuration.environments = configured_environments.all_selections();
             let resolved_environments = turn_environments
@@ -2212,6 +2211,7 @@ impl Session {
                 is_resumed: matches!(initial_history, InitialHistory::Resumed(_)),
                 context_ids,
                 agent_runtime,
+                shutting_down: CancellationToken::new(),
                 outcome_reporting,
                 approval_publications: TaskTracker::new(),
                 installation_id,
@@ -2371,10 +2371,7 @@ impl Session {
             ))
             .await?;
             sess.start_mcp_prewarm_worker(mcp_prewarm_rx, mcp_auth_changes);
-            sess.follow_inherited_environment_configurations(
-                &inherited_environments,
-                &session_configuration.environments,
-            );
+            sess.follow_inherited_environment_configurations();
             let (input, history_ready) = if sess.features().enabled(Feature::RestoredHistoryPrewarm)
                 && matches!(&initial_history, InitialHistory::Resumed(saved) if !saved.history.is_empty())
             {

@@ -382,7 +382,7 @@ impl Session {
         // lookup or other preparation runs under these locks.
         let state = self.state.lock().await;
         if system1_guard.is_some_and(|guard| {
-            state.shutting_down
+            self.shutting_down.is_cancelled()
                 || guard.freshness.is_cancelled()
                 || tokio::time::Instant::now() >= guard.deadline
         }) {

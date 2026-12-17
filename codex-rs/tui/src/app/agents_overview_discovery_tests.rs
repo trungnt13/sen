@@ -322,6 +322,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
         "saved-turn",
         codex_app_server_protocol::TurnStatus::Completed,
         vec![ThreadItemPayload::AgentMessage {
+            file_environment: None,
             moderation: None,
             id: "saved-reply".into(),
             text: saved_reply.into(),

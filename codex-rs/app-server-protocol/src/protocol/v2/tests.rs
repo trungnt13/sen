@@ -3263,6 +3263,29 @@ fn prompt_wellbeing_results_round_trip_with_or_without_display() {
 }
 
 #[test]
+fn agent_message_without_a_saved_cwd_preserves_its_workspace_roots() {
+    let message: ThreadItemPayload = serde_json::from_value(json!({
+        "type": "agentMessage", "id": "previous", "text": "Older reply",
+        "fileEnvironment": {"environmentId": "remote", "workspaceRoots": ["/repo"]}
+    }))
+    .unwrap();
+    let ThreadItemPayload::AgentMessage {
+        file_environment, ..
+    } = message
+    else {
+        panic!("expected an assistant message");
+    };
+    assert_eq!(
+        file_environment,
+        Some(MessageFileEnvironment {
+            environment_id: String::from("remote"),
+            cwd: None,
+            workspace_roots: vec![LegacyAppPathString::from_string("/repo")],
+        })
+    );
+}
+
+#[test]
 fn core_turn_item_into_thread_item_converts_supported_variants() {
     let user_item = TurnItem::UserMessage(UserMessageItem {
         id: "user-1".to_string(),
@@ -3366,6 +3389,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         memory_citation: None,
         delivery: None,
         questions: None,
+        file_environment: None,
     });
 
     let agent_payload = ThreadItemPayload::from(agent_item);
@@ -3385,6 +3409,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            file_environment: None,
         }
     );
 
@@ -3410,6 +3435,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         }),
         delivery: None,
         questions: None,
+        file_environment: None,
     });
 
     assert_eq!(
@@ -3434,6 +3460,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             }),
             delivery: None,
             questions: None,
+            file_environment: None,
         }
     );
 
@@ -3450,14 +3477,29 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             title: "Which?".to_string(),
             options: None,
         }]),
+        file_environment: Some(MessageFileEnvironment {
+            environment_id: String::from("desktop"),
+            cwd: Some(LegacyAppPathString::from_string(r"C:\analysis\data")),
+            workspace_roots: vec![LegacyAppPathString::from_string(r"C:\analysis")],
+        }),
     }));
+    let wire_item = serde_json::to_value(&async_item).unwrap();
     assert_eq!(
-        serde_json::to_value(&async_item).unwrap(),
+        wire_item,
         json!({
             "type": "agentMessage", "id": "async-1", "text": "Which?", "phase": "final_answer",
             "moderation": null,
-            "memoryCitation": null, "delivery": "async", "questions": [{"title": "Which?", "options": null}]
+            "memoryCitation": null, "delivery": "async", "questions": [{"title": "Which?", "options": null}],
+            "fileEnvironment": {
+                "environmentId": "desktop",
+                "cwd": r"C:\analysis\data",
+                "workspaceRoots": [r"C:\analysis"]
+            }
         })
+    );
+    assert_eq!(
+        serde_json::from_value::<ThreadItemPayload>(wire_item).unwrap(),
+        async_item
     );
     let old_item: ThreadItemPayload = serde_json::from_value(json!({
         "type": "agentMessage", "id": "old-1", "text": "An old message"
@@ -3467,6 +3509,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         old_item,
         ThreadItemPayload::AgentMessage {
             questions: None,
+            file_environment: None,
             ..
         }
     ));

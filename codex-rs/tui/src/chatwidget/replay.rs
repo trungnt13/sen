@@ -468,6 +468,7 @@ impl ChatWidget {
                 }
             }
             ThreadItemPayload::AgentMessage {
+                file_environment,
                 id,
                 text,
                 phase,
@@ -479,6 +480,7 @@ impl ChatWidget {
                 if self.complete_realtime_delegated_agent_item(
                     &turn_id,
                     &ThreadItemPayload::AgentMessage {
+                        file_environment: file_environment.clone(),
                         moderation: None,
                         id: id.clone(),
                         text: text.clone(),
@@ -493,6 +495,7 @@ impl ChatWidget {
                 }
                 self.on_agent_message_item_completed(
                     AgentMessageItem {
+                        file_environment,
                         moderation: None,
                         id,
                         content: vec![AgentMessageContent::Text { text }],
@@ -583,7 +586,7 @@ impl ChatWidget {
                 self.on_context_compaction_completed(&id, from_replay);
             }
             ThreadItemPayload::FunctionCallOutput { .. } => {
-                if let Some(cell) = history_cell::DelegatedMessageCell::from_tool_output(&item) {
+                if let Some(cell) = history_cell::DeliveredPromptCell::from_tool_output(&item) {
                     self.add_to_history(cell);
                 }
             }

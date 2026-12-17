@@ -29,6 +29,8 @@ use crate::protocol::WritableRoot;
 
 mod deny_read_validator;
 mod enforcement;
+#[cfg(target_os = "linux")]
+mod linux_denied_path;
 mod local_aliases;
 mod path_access;
 mod target;
@@ -41,6 +43,8 @@ pub use deny_read_validator::DenyReadValidator;
 pub use deny_read_validator::DenyReadViolation;
 pub use enforcement::FileSystemPolicyProjection;
 pub use enforcement::ResolvedFileSystemPermissions;
+#[cfg(target_os = "linux")]
+pub use linux_denied_path::resolve_denied_path;
 pub use local_aliases::LocalFileSystemPolicyMatcher;
 pub use windows_glob::WindowsDenyReadGlobScan;
 pub use windows_glob::windows_deny_read_glob_scan;

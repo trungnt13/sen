@@ -49,6 +49,8 @@ use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::ThreadMetadataUpdateParams;
 use codex_app_server_protocol::ThreadMetadataUpdateResponse;
+use codex_app_server_protocol::ThreadReadParams;
+use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadSettingsUpdatedNotification;
 use codex_app_server_protocol::ThreadSource;
 use codex_app_server_protocol::ThreadStartParams;
@@ -694,7 +696,13 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView
         })
         .await?;
     let mut turn_ids = Vec::new();
-    let text = "Automation: Project report\nAutomation ID: project-report\n\nCheck the project.";
+    let text = concat!(
+        "Automation: Project report\n",
+        "Automation ID: project-report\n",
+        "Automation memory: /automations/project-report/memory.md\n",
+        "Last run: never\n\n",
+        "Check the project.",
+    );
     let context = HashMap::from([
         (
             "automation_run".to_owned(),
@@ -726,6 +734,16 @@ async fn each_scheduled_run_has_its_own_prompt_after_restart(view: TurnItemsView
     }
     assert!(mcp.shutdown_gracefully().await?.success());
     let mut mcp = builder().build_initialized().await?;
+    let read: ThreadReadResponse = mcp
+        .request(|request_id| ClientRequest::ThreadRead {
+            request_id,
+            params: ThreadReadParams {
+                thread_id: thread.id.clone(),
+                include_turns: false,
+            },
+        })
+        .await?;
+    assert_eq!(read.thread.preview, "Check the project.");
     let page_id = mcp
         .send_thread_turns_list_request(ThreadTurnsListParams {
             thread_id: thread.id,

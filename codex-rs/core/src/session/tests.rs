@@ -2248,6 +2248,7 @@ async fn record_response_item_and_emit_turn_item_emits_hook_prompt_lifecycle() {
             &turn_context,
             turn_context.model_info(),
             response_item,
+            /*file_environment*/ None,
         )
         .await;
 
@@ -6442,6 +6443,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
+        shutting_down: CancellationToken::new(),
         outcome_reporting: None,
         approval_publications: tokio_util::task::TaskTracker::new(),
         installation_id: "11111111-1111-4111-8111-111111111111".to_string(),
@@ -8683,6 +8685,7 @@ where
         is_resumed: false,
         context_ids,
         agent_runtime: crate::agent::host::AgentRuntimeServices::Controller,
+        shutting_down: CancellationToken::new(),
         outcome_reporting: None,
         approval_publications: tokio_util::task::TaskTracker::new(),
         installation_id: "11111111-1111-4111-8111-111111111111".to_string(),
