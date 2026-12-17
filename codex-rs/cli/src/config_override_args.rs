@@ -4,7 +4,6 @@ use crate::MultitoolCli;
 use crate::Subcommand;
 use clap::CommandFactory;
 use clap::FromArgMatches;
-use codex_app_server::AppServerTransport;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::collect_config_overrides;
 use std::ffi::OsString;
@@ -52,25 +51,10 @@ pub(super) fn validate_server_overrides(
     server: &crate::AppServerCommand,
     overrides: &CliConfigOverrides,
 ) -> Result<(), String> {
-    // Older launchers replay saved toggles on the default control socket.
-    // They may omit both --managed-daemon and --analytics-default-enabled.
-    if !overrides.raw_overrides.is_empty()
-        && server.subcommand.is_none()
-        && matches!(server.listen, AppServerTransport::UnixSocket { .. })
-        && AppServerTransport::from_listen_url("unix://")
-            .is_ok_and(|daemon| server.listen == daemon)
-    {
-        let saved_toggle = regex_lite::Regex::new(r"\Afeatures(?:\.[a-z0-9_-]+)+=(?:true|false)\z")
-            .map_err(|error| error.to_string())?;
-        if overrides
-            .raw_overrides
-            .iter()
-            .all(|entry| saved_toggle.is_match(entry))
-        {
-            return Ok(());
-        }
-    }
-    overrides.legacy_keys().map(|_| ())
+    codex_app_server::validate_server_overrides(
+        server.subcommand.is_none().then_some(&server.listen),
+        overrides,
+    )
 }
 
 /// Before expansion, the root contains every explicit `-c` exactly once.

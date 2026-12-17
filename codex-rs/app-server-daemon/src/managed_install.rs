@@ -40,15 +40,30 @@ pub(crate) fn package_root(codex_home: &Path) -> PathBuf {
     dedicated
 }
 
+pub(crate) const HEADLESS_ENTRYPOINT: &str = "bin/codex-app-server";
+
 /// Resolve both packaged and legacy binaries without requiring a valid install.
 pub(crate) fn managed_codex_bin(codex_home: &Path) -> PathBuf {
     let root = package_root(codex_home);
     let current = root.join("current");
     let packaged = current.join("bin").join(managed_codex_file_name());
-    let legacy = current.join(managed_codex_file_name());
-    if packaged.is_file()
-        || !legacy.is_file() && (cfg!(windows) || root.ends_with("app-server-daemon"))
+    if packaged.is_file() {
+        return packaged;
+    }
+    // A stray sibling is not a daemon selection. Require a complete headless
+    // package, and preserve the legacy lookup if it does not qualify.
+    #[cfg(unix)]
+    if root.ends_with("app-server-daemon")
+        && current.join(HEADLESS_ENTRYPOINT).is_file()
+        && let Ok(bytes) = std::fs::read(current.join("codex-package.json"))
+        && let Ok(metadata) = serde_json::from_slice(&bytes)
+        && crate::prepare_install::headless_manifest(&metadata)
+        && crate::prepare_install::validate_package(&current, HEADLESS_ENTRYPOINT).is_ok()
     {
+        return current.join(HEADLESS_ENTRYPOINT);
+    }
+    let legacy = current.join(managed_codex_file_name());
+    if !legacy.is_file() && (cfg!(windows) || root.ends_with("app-server-daemon")) {
         packaged
     } else {
         legacy
