@@ -1915,6 +1915,11 @@ impl Config {
             } else {
                 ThreadMemoryMode::Disabled
             },
+            rollout_image_mode: if self.features.enabled(Feature::RolloutImageBlobs) {
+                codex_rollout::RolloutImageMode::BlobReferences
+            } else {
+                codex_rollout::RolloutImageMode::Inline
+            },
         }
     }
 

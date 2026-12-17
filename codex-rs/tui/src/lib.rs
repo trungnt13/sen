@@ -203,7 +203,6 @@ mod resume_picker;
 mod screen_reader;
 mod service_tier_resolution;
 mod session_archive_commands;
-mod session_log;
 mod session_queue_commands;
 mod session_resume;
 mod session_start;
@@ -713,7 +712,6 @@ async fn shutdown_startup_session(
 ) {
     shutdown_app_server_if_present(app_server).await;
     terminal_restore_guard.restore_silently();
-    session_log::log_session_end();
 }
 
 fn session_target_from_app_server_thread(
@@ -1327,9 +1325,6 @@ async fn run_ratatui_app(
         }
     }
 
-    // Initialize high-fidelity session event logging only with both opt-ins.
-    session_log::maybe_init(&initial_config);
-
     // A picker can reload configuration in the selected thread's cwd. Keep
     // the launch server's storage location even when relative paths resolve
     // differently there. The server still opens and owns the databases.
@@ -1635,7 +1630,6 @@ async fn run_ratatui_app(
          terminal_restore_guard: &mut TerminalRestoreGuard| {
             error!("Error finding conversation path: {id_str}");
             terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
             let _ = tui.terminal.clear();
             Ok(AppExitInfo::fatal(format!(
                 "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
@@ -1745,7 +1739,6 @@ async fn run_ratatui_app(
             {
                 resume_picker::SessionSelection::Exit => {
                     terminal_restore_guard.restore_silently();
-                    session_log::log_session_end();
                     return Ok(AppExitInfo::default());
                 }
                 other => other,
@@ -1806,7 +1799,6 @@ async fn run_ratatui_app(
                 .await?;
                 if matches!(selection, resume_picker::SessionSelection::Exit) {
                     terminal_restore_guard.restore_silently();
-                    session_log::log_session_end();
                     return Ok(AppExitInfo::default());
                 }
                 selection
@@ -1868,7 +1860,6 @@ async fn run_ratatui_app(
         {
             resume_picker::SessionSelection::Exit => {
                 terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
                 return Ok(AppExitInfo::default());
             }
             other => other,
@@ -1914,12 +1905,10 @@ async fn run_ratatui_app(
         }
         Ok(ResolveCwdOutcome::Exit) => {
             terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
             return Ok(AppExitInfo::default());
         }
         Err(err) => {
             terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
             return Err(err);
         }
     };
@@ -2004,12 +1993,10 @@ async fn run_ratatui_app(
             }
             Ok(Err(err)) => {
                 terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
                 return Err(err);
             }
             Err(err) => {
                 terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
                 return Err(err.into());
             }
         },
@@ -2434,8 +2421,6 @@ async fn run_ratatui_app(
     if let Some(task) = daemon_update_task {
         let _ = task.await;
     }
-    // Mark the end of the recorded session.
-    session_log::log_session_end();
     // ignore error when collecting usage – report underlying error instead
     app_result
 }

@@ -706,8 +706,6 @@ impl App {
             return Ok(());
         }
 
-        crate::session_log::log_outbound_op(&op);
-
         if self.try_resolve_app_server_request(thread_id, &op).await? {
             return Ok(());
         }
@@ -1097,7 +1095,9 @@ impl App {
             // Another client can resolve a prompt while our reply is queued.
             return Ok(matches!(
                 op,
-                AppCommand::UserInputAnswer { .. } | AppCommand::RequestPermissionsResponse { .. }
+                AppCommand::UserInputAnswer { .. }
+                    | AppCommand::RequestPermissionsResponse { .. }
+                    | AppCommand::ResolveAppSignIn { .. }
             ));
         };
         let Some(reply) = resolution.request.reply else {

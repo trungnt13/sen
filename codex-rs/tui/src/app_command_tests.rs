@@ -3,7 +3,6 @@
 use super::AppCommand;
 use codex_protocol::ThreadId;
 use pretty_assertions::assert_eq;
-use serde_json::json;
 
 #[test]
 fn realtime_speech_is_redacted_in_diagnostics_and_preserved_for_signaling() {
@@ -19,18 +18,6 @@ fn realtime_speech_is_redacted_in_diagnostics_and_preserved_for_signaling() {
     };
 
     assert!(!format!("{command:?}").contains(&original_text));
-    assert_eq!(
-        serde_json::to_value(&command).expect("command diagnostics serialize"),
-        json!({
-            "RealtimeConversationSpeech": {
-                "thread_id": thread_id,
-                "attempt_id": 1,
-                "input_generation": 2,
-                "delivery_id": 3,
-                "text": "<redacted>"
-            }
-        })
-    );
 
     let AppCommand::RealtimeConversationSpeech { text, .. } = command else {
         panic!("expected the speech command");

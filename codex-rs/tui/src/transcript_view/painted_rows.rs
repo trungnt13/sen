@@ -54,8 +54,8 @@ impl PaintedRows {
         Clear.render(area, target);
         layout.render(area, target, row);
         let painted = &target.content[start..start + width];
-        if screen_row == self.keys.len() {
-            self.keys.push(None);
+        if screen_row >= self.keys.len() {
+            self.keys.resize(screen_row + 1, None);
             self.cells.resize(offset + width, Cell::EMPTY);
         }
         // OSC 8 destinations can be repeated in every linked cell. Do not retain

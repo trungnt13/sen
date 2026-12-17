@@ -18,11 +18,13 @@ use codex_protocol::ThreadId;
 use codex_rollout::ARCHIVED_SESSIONS_SUBDIR;
 use codex_rollout::RolloutReferenceIndex;
 use codex_rollout::SESSIONS_SUBDIR;
+use codex_rollout::WriterLockGuard;
 use codex_rollout::find_archived_thread_path_by_id_str;
 use codex_rollout::find_thread_path_by_id_str;
 use codex_rollout::remove_thread_name_entries;
 
 use super::LocalThreadStore;
+use super::helpers::guard_rollout_image_mutation;
 use super::helpers::scoped_rollout_path;
 use super::helpers::validated_rollout_file_name;
 use crate::DeleteThreadParams;
@@ -45,17 +47,34 @@ impl LocalThreadStore {
     ) -> ThreadStoreResult<()> {
         ensure_diagnostic_logs_available(self)?;
         let reference_index = scan_reference_index(self).await?;
-        check_attached_children(&reference_index, thread_ids)?;
+        check_attached_children(self, &reference_index, thread_ids).await?;
+        let rollouts = thread_ids
+            .iter()
+            .map(|id| ThreadRollouts::from_index(&reference_index, *id))
+            .collect::<Vec<_>>();
         if include_fork_references {
-            ensure_no_external_references(
-                &reference_index,
-                &thread_ids
-                    .iter()
-                    .map(|id| ThreadRollouts::from_index(&reference_index, *id))
-                    .collect::<Vec<_>>(),
-            )?;
+            ensure_no_external_references(&reference_index, &rollouts)?;
         }
+        for thread in &rollouts {
+            thread.guard_image_ownership(self).await?;
+        }
+        self.image_db_for_delete(thread_ids).await?;
         Ok(())
+    }
+
+    async fn image_db_for_delete(
+        &self,
+        thread_ids: &[ThreadId],
+    ) -> ThreadStoreResult<Option<codex_rollout::RolloutImageDb>> {
+        codex_rollout::RolloutImageDb::open_for_deletion(
+            &self.config.codex_home,
+            &self.config.sqlite,
+            thread_ids,
+        )
+        .await
+        .map_err(|err| ThreadStoreError::Internal {
+            message: format!("failed to prepare thread image cleanup: {err}"),
+        })
     }
 }
 
@@ -72,18 +91,36 @@ fn ensure_diagnostic_logs_available(store: &LocalThreadStore) -> ThreadStoreResu
     Ok(())
 }
 
-fn check_attached_children(
+async fn check_attached_children(
+    store: &LocalThreadStore,
     reference_index: &RolloutReferenceIndex,
     thread_ids: &[ThreadId],
 ) -> ThreadStoreResult<()> {
-    let Some(child) = reference_index.external_attached_child(thread_ids) else {
-        return Ok(());
-    };
-    Err(ThreadStoreError::InvalidRequest {
+    let attached_child_error = |child: ThreadId| ThreadStoreError::InvalidRequest {
         message: format!(
             "cannot delete thread while attached thread {child} exists; delete the attached thread first"
         ),
-    })
+    };
+    if let Some(child) = reference_index.external_attached_child(thread_ids) {
+        return Err(attached_child_error(child));
+    }
+    // A failed cleanup can leave an attached thread's state and images after its
+    // rollout is gone. The parent must still be deleted together with that child.
+    if let Some(state) = &store.state_db {
+        let deleting: HashSet<_> = thread_ids.iter().copied().collect();
+        for &parent in thread_ids {
+            let children = state
+                .list_attached_thread_ids(parent)
+                .await
+                .map_err(|err| ThreadStoreError::Internal {
+                    message: format!("failed to list attached threads for {parent}: {err}"),
+                })?;
+            if let Some(child) = children.into_iter().find(|child| !deleting.contains(child)) {
+                return Err(attached_child_error(child));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl ThreadRollouts {
@@ -106,6 +143,55 @@ impl ThreadRollouts {
         }
     }
 
+    async fn prepare_for_delete(&mut self, store: &LocalThreadStore) -> ThreadStoreResult<()> {
+        let thread_id = self.thread_id;
+        let thread_id_str = thread_id.to_string();
+        let codex_home = store.config.codex_home.as_path();
+        let state_db = store.state_db().await;
+        if let Some(path) =
+            find_thread_path_by_id_str(codex_home, &thread_id_str, state_db.as_deref())
+                .await
+                .map_err(|err| ThreadStoreError::InvalidRequest {
+                    message: format!("failed to locate thread id {thread_id}: {err}"),
+                })?
+        {
+            self.add_path(path);
+        }
+        if let Some(path) =
+            find_archived_thread_path_by_id_str(codex_home, &thread_id_str, state_db.as_deref())
+                .await
+                .map_err(|err| ThreadStoreError::InvalidRequest {
+                    message: format!("failed to locate archived thread id {thread_id}: {err}"),
+                })?
+        {
+            self.add_path(path);
+        }
+        Ok(())
+    }
+
+    async fn guard_image_ownership(
+        &self,
+        store: &LocalThreadStore,
+    ) -> ThreadStoreResult<Vec<WriterLockGuard>> {
+        let mut seen = HashSet::new();
+        let mut paths = Vec::new();
+        for path in &self.paths {
+            for candidate in rollout_file_candidates(path) {
+                if let Some(path) = scoped_delete_rollout_path(store, &candidate)?
+                    && seen.insert(path.clone())
+                {
+                    paths.push(path);
+                }
+            }
+        }
+        guard_rollout_image_mutation(
+            &store.config.codex_home,
+            self.thread_id,
+            paths.iter().map(|path| (path.as_path(), None)).collect(),
+        )
+        .await
+    }
+
     fn add_path(&mut self, path: PathBuf) {
         if let Some(rollout_id) = codex_rollout::rollout_id_from_path(path.as_path()) {
             self.rollout_ids.insert(rollout_id);
@@ -120,30 +206,8 @@ pub(super) async fn delete_thread(
     store: &LocalThreadStore,
     params: DeleteThreadParams,
 ) -> ThreadStoreResult<()> {
-    ensure_diagnostic_logs_available(store)?;
     let thread_id = params.thread_id;
-    let _lifecycle_guard = store.live_writer_locks.lock_lifecycle(thread_id).await;
-    let _live_writer_guard = store.live_writer_locks.lock(thread_id).await;
-    let mut writer_guards = store.acquire_writer_locks(&[thread_id]).await?;
-    let reference_index = scan_reference_index(store).await?;
-    let thread_rollouts = ThreadRollouts::from_index(&reference_index, thread_id);
-    check_attached_children(&reference_index, &[thread_id])?;
-    ensure_no_external_references(&reference_index, std::slice::from_ref(&thread_rollouts))?;
-    if let Some(cleanup) = &store.thread_data_cleanup {
-        cleanup(vec![thread_id]).await?;
-    }
-    let found_rollout =
-        match delete_thread_after_reference_check(store, thread_rollouts, &mut writer_guards).await
-        {
-            Ok(()) => true,
-            Err(ThreadStoreError::ThreadNotFound { .. }) => false,
-            Err(err) => return Err(err),
-        };
-    if let Some(cleanup) = &store.deleted_rollout_cleanup {
-        cleanup(vec![thread_id]).await?;
-    }
-    let deleted_state_rows = delete_state_rows(store, &[thread_id]).await?;
-    if found_rollout || deleted_state_rows > 0 {
+    if delete_threads_inner(store, vec![thread_id]).await? {
         Ok(())
     } else {
         Err(ThreadStoreError::ThreadNotFound { thread_id })
@@ -154,9 +218,17 @@ pub(super) async fn delete_threads(
     store: &LocalThreadStore,
     params: DeleteThreadsParams,
 ) -> ThreadStoreResult<()> {
-    let thread_ids = params.thread_ids;
+    delete_threads_inner(store, params.thread_ids).await?;
+    Ok(())
+}
+
+/// Returns whether any rollouts, image owners, or thread rows were found.
+async fn delete_threads_inner(
+    store: &LocalThreadStore,
+    thread_ids: Vec<ThreadId>,
+) -> ThreadStoreResult<bool> {
     if thread_ids.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
 
     ensure_diagnostic_logs_available(store)?;
@@ -174,28 +246,83 @@ pub(super) async fn delete_threads(
 
     let mut writer_guards = store.acquire_writer_locks(&lock_thread_ids).await?;
     let reference_index = scan_reference_index(store).await?;
-    let thread_rollouts = thread_ids
+    let mut thread_rollouts = thread_ids
         .iter()
         .map(|thread_id| ThreadRollouts::from_index(&reference_index, *thread_id))
         .collect::<Vec<_>>();
-    check_attached_children(&reference_index, &lock_thread_ids)?;
+    check_attached_children(store, &reference_index, &lock_thread_ids).await?;
     ensure_no_external_references(&reference_index, thread_rollouts.as_slice())?;
+    let mut _image_guards = Vec::new();
+    let mut guarded_threads = HashSet::new();
+    for rollouts in &mut thread_rollouts {
+        rollouts.prepare_for_delete(store).await?;
+        if guarded_threads.insert(rollouts.thread_id) {
+            _image_guards.extend(rollouts.guard_image_ownership(store).await?);
+        }
+    }
+    let mut image_db = store.image_db_for_delete(&lock_thread_ids).await?;
     if let Some(cleanup) = &store.thread_data_cleanup {
         cleanup(thread_ids.clone()).await?;
     }
-    for thread_rollouts in thread_rollouts {
-        match delete_thread_after_reference_check(store, thread_rollouts, &mut writer_guards).await
-        {
-            Ok(()) | Err(ThreadStoreError::ThreadNotFound { .. }) => {}
-            Err(err) => return Err(err),
+    let mut stopped_writer = false;
+    for &thread_id in &lock_thread_ids {
+        let live_entry = store.live_recorders.lock().await.remove(&thread_id);
+        if let Some(entry) = live_entry {
+            stopped_writer = true;
+            writer_guards.push(entry.writer_lock);
+            entry
+                .recorder
+                .discard()
+                .await
+                .map_err(|err| ThreadStoreError::Internal {
+                    message: format!("failed to stop thread writer before deletion: {err}"),
+                })?;
         }
     }
+    // A queued write may have saved the thread's first image during shutdown.
+    if stopped_writer && image_db.is_none() {
+        image_db = store.image_db_for_delete(&lock_thread_ids).await?;
+    }
+    let mut found = thread_rollouts
+        .iter()
+        .any(|rollouts| !rollouts.paths.is_empty());
+    for rollouts in thread_rollouts {
+        delete_thread_after_reference_check(store, rollouts).await?;
+    }
+
+    // Keep saved threads and their incoming spawn edges discoverable until
+    // their images are gone. Only an unindexed thread needs its last image
+    // owner to survive a failure while cleaning up residual state.
+    let image_only = match (lock_thread_ids.as_slice(), &store.state_db) {
+        ([id], Some(state)) if !found || image_db.is_some() => {
+            let has_state = state.has_thread_deletion_state(*id).await.map_err(|err| {
+                ThreadStoreError::Internal {
+                    message: format!("failed to inspect thread deletion state: {err}"),
+                }
+            })?;
+            found |= has_state;
+            !has_state && image_db.is_some()
+        }
+        _ => false,
+    };
     if let Some(cleanup) = &store.deleted_rollout_cleanup {
         cleanup(thread_ids.clone()).await?;
     }
-    // Retain the complete retry graph until every rollout has been removed.
-    delete_state_rows(store, &thread_ids).await?;
-    Ok(())
+    if image_only {
+        found |= delete_state_rows(store, &thread_ids).await? > 0;
+    }
+    if let Some(db) = image_db {
+        found |= db
+            .delete_thread_images(&lock_thread_ids)
+            .await
+            .map_err(|err| ThreadStoreError::Internal {
+                message: format!("failed to delete thread images: {err}"),
+            })?;
+    }
+    if !image_only {
+        found |= delete_state_rows(store, &thread_ids).await? > 0;
+    }
+    Ok(found)
 }
 
 pub(super) async fn delete_state_rows(
@@ -265,58 +392,13 @@ fn referenced_thread_error(thread_id: codex_protocol::ThreadId) -> ThreadStoreEr
 async fn delete_thread_after_reference_check(
     store: &LocalThreadStore,
     mut thread_rollouts: ThreadRollouts,
-    writer_guards: &mut Vec<super::WriterLockGuard>,
 ) -> ThreadStoreResult<()> {
     let thread_id = thread_rollouts.thread_id;
-    let thread_id_str = thread_id.to_string();
-    let state_db_ctx = store.state_db().await;
-    match find_thread_path_by_id_str(
-        store.config.codex_home.as_path(),
-        thread_id_str.as_str(),
-        state_db_ctx.as_deref(),
-    )
-    .await
-    {
-        Ok(Some(path)) => thread_rollouts.add_path(path),
-        Ok(None) => {}
-        Err(err) => {
-            return Err(ThreadStoreError::InvalidRequest {
-                message: format!("failed to locate thread id {thread_id}: {err}"),
-            });
-        }
-    }
-    match find_archived_thread_path_by_id_str(
-        store.config.codex_home.as_path(),
-        thread_id_str.as_str(),
-        state_db_ctx.as_deref(),
-    )
-    .await
-    {
-        Ok(Some(path)) => thread_rollouts.add_path(path),
-        Ok(None) => {}
-        Err(err) => {
-            return Err(ThreadStoreError::InvalidRequest {
-                message: format!("failed to locate archived thread id {thread_id}: {err}"),
-            });
-        }
-    }
+
     thread_rollouts.rollout_ids.insert(thread_id);
     // An existing history database must be accessible before any rollout is removed.
     let _ = super::thread_history::history_db_for_delete(store).await?;
 
-    // Stop queued file work before removing files, retaining ownership until cleanup finishes.
-    let live_entry = store.live_recorders.lock().await.remove(&thread_id);
-    if let Some(entry) = live_entry {
-        writer_guards.push(entry.writer_lock);
-        entry
-            .recorder
-            .discard()
-            .await
-            .map_err(|err| ThreadStoreError::Internal {
-                message: format!("failed to stop thread writer before deletion: {err}"),
-            })?;
-    }
-    let found_rollout_path = !thread_rollouts.paths.is_empty();
     for rollout_path in thread_rollouts.paths {
         delete_rollout_file(store, rollout_path.as_path())?;
     }
@@ -330,11 +412,6 @@ async fn delete_thread_after_reference_check(
         .map_err(|err| ThreadStoreError::Internal {
             message: format!("failed to delete thread name index entries for {thread_id}: {err}"),
         })?;
-
-    if !found_rollout_path {
-        return Err(ThreadStoreError::ThreadNotFound { thread_id });
-    }
-
     Ok(())
 }
 
@@ -342,15 +419,35 @@ pub(super) fn delete_rollout_file(
     store: &LocalThreadStore,
     rollout_path: &Path,
 ) -> ThreadStoreResult<bool> {
-    let plain_path = codex_rollout::plain_rollout_path(rollout_path);
-    let compressed_path = plain_path.with_extension("jsonl.zst");
-    let deleted_plain = delete_rollout_path(store, plain_path.as_path())?;
-    let deleted_compressed = delete_rollout_path(store, compressed_path.as_path())?;
-    Ok(deleted_plain || deleted_compressed)
+    let mut removed = false;
+    for candidate in rollout_file_candidates(rollout_path) {
+        let Some(path) = scoped_delete_rollout_path(store, &candidate)? else {
+            continue;
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed = true,
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(ThreadStoreError::Internal {
+                    message: format!("failed to delete rollout file `{}`: {err}", path.display()),
+                });
+            }
+        }
+    }
+    Ok(removed)
 }
 
-fn delete_rollout_path(store: &LocalThreadStore, rollout_path: &Path) -> ThreadStoreResult<bool> {
-    let canonical_rollout_path = scoped_rollout_path(
+fn rollout_file_candidates(rollout_path: &Path) -> [PathBuf; 2] {
+    let plain = codex_rollout::plain_rollout_path(rollout_path);
+    let compressed = plain.with_extension("jsonl.zst");
+    [plain, compressed]
+}
+
+fn scoped_delete_rollout_path(
+    store: &LocalThreadStore,
+    rollout_path: &Path,
+) -> ThreadStoreResult<Option<PathBuf>> {
+    let path = scoped_rollout_path(
         store.config.codex_home.join(SESSIONS_SUBDIR),
         rollout_path,
         "sessions",
@@ -361,22 +458,14 @@ fn delete_rollout_path(store: &LocalThreadStore, rollout_path: &Path) -> ThreadS
             rollout_path,
             "archived sessions",
         )
-    })
-    .or_else(|err| match rollout_path.try_exists() {
-        Ok(false) => Ok(rollout_path.to_path_buf()),
-        Ok(true) | Err(_) => Err(err),
-    })?;
-    validated_rollout_file_name(&canonical_rollout_path, rollout_path)?;
-    match std::fs::remove_file(&canonical_rollout_path) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(ThreadStoreError::Internal {
-            message: format!(
-                "failed to delete rollout file `{}`: {err}",
-                canonical_rollout_path.display()
-            ),
-        }),
-    }
+    });
+    let path = match path {
+        Ok(path) => path,
+        Err(_) if matches!(rollout_path.try_exists(), Ok(false)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    validated_rollout_file_name(&path, rollout_path)?;
+    Ok(Some(path))
 }
 
 #[cfg(test)]
@@ -385,6 +474,8 @@ mod tests {
     use codex_protocol::protocol::HistoryPosition;
     use codex_protocol::protocol::ThreadHistoryMode;
     use codex_protocol::protocol::ThreadMemoryMode;
+    use codex_rollout::RolloutImageMode;
+    use codex_rollout::RolloutImageOwner;
     use codex_utils_absolute_path::test_support::PathExt;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
@@ -704,6 +795,12 @@ mod tests {
         let thread_id = ThreadId::from_string(&uuid.to_string()).expect("valid thread id");
         let rollout_path =
             write_session_file(home.path(), "2025-01-03T12-00-00", uuid).expect("session file");
+        crate::local::test_support::store_image(
+            home.path(),
+            RolloutImageOwner::new(thread_id.into(), thread_id),
+            "data:image/png;base64,YQ==",
+        )
+        .await;
         std::fs::write(&rollout_path, "{not json}\n").expect("damage rollout metadata");
 
         store
@@ -714,6 +811,7 @@ mod tests {
             .expect("delete rollout with unreadable metadata");
 
         assert!(!rollout_path.exists());
+        assert!(!store.has_owned_thread_images(thread_id).await.unwrap());
     }
 
     #[tokio::test]
@@ -872,6 +970,7 @@ SELECT
                     cwd: Some(home.path().to_path_buf()),
                     model_provider: "test-provider".to_string(),
                     memory_mode: ThreadMemoryMode::Enabled,
+                    rollout_image_mode: RolloutImageMode::Inline,
                 },
             })
             .await

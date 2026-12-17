@@ -1458,7 +1458,9 @@ impl App {
                     )
                 }
             };
-            if mouse.kind != MouseEventKind::Moved && !wheel_ready {
+            let view = &self.transcript_view;
+            let painted_press = view.press_uses_painted_rows(*mouse);
+            if mouse.kind != MouseEventKind::Moved && !wheel_ready && !painted_press {
                 self.refresh_owned_transcript(tui)?;
             }
             if self

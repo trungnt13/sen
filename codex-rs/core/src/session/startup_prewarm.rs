@@ -38,8 +38,6 @@ use codex_otel::SessionTelemetry;
 use codex_otel::SpanLink;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::models::BaseInstructions;
-use futures::FutureExt;
 
 #[derive(Debug)]
 pub(crate) enum PrewarmInput {
@@ -496,14 +494,6 @@ async fn schedule_startup_prewarm_inner(
     if websocket_ready {
         return Ok(client_session);
     }
-    // Existing warm-ups snapshot instructions before building the turn context.
-    // Only a cold-restore preconnect must defer this read until history is ready.
-    let instructions = session.get_prompt_base_instructions();
-    let instructions = if matches!(input, PrewarmInput::Restoring(_)) {
-        instructions.left_future()
-    } else {
-        futures::future::ready(instructions.await).right_future()
-    };
     let startup_turn_context = session
         .new_startup_prewarm_turn_with_sub_id(INITIAL_SUBMIT_ID.to_owned())
         .await;
@@ -572,7 +562,7 @@ async fn schedule_startup_prewarm_inner(
             .await?;
         Ok::<_, CodexErr>(client_session)
     };
-    let (mut client_session, (step_context, base_instructions, socket_only)) = tokio::try_join!(
+    let (mut client_session, (step_context, socket_only)) = tokio::try_join!(
         async {
             if fresh_chatgpt {
                 AbortOnDropHandle::new(tokio::spawn(preconnect.in_current_span())).await?
@@ -595,7 +585,6 @@ async fn schedule_startup_prewarm_inner(
             } else {
                 Arc::clone(&startup_turn_context)
             };
-            let base_instructions = instructions.await.text;
             let built_tools_started_at = Instant::now();
             let step_context = session
                 .capture_step_context(prompt_context, &startup_cancellation_token)
@@ -622,7 +611,7 @@ async fn schedule_startup_prewarm_inner(
                 // by an explicit caller until its handshake completes.
                 ready.notify_one();
             }
-            Ok((step_context, base_instructions, socket_only))
+            Ok((step_context, socket_only))
         },
     )?;
     if socket_only && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip {
@@ -662,19 +651,13 @@ async fn schedule_startup_prewarm_inner(
     } else {
         Vec::new()
     };
-    let incremental_tools = session
-        .current_window_uses_incremental_tools(&step_context)
-        .await;
     let provider = &step_context.turn.provider;
-    let startup_prompt = build_prompt(
+    let mut startup_prompt = build_prompt(
         prompt_input,
-        step_context.as_ref(),
-        BaseInstructions {
-            text: base_instructions,
-            provenance: None,
-        },
-        incremental_tools,
+        &step_context,
+        session.top_level_instructions(&step_context).await,
     );
+    startup_prompt.base_instructions.provenance = None;
     startup_turn_context.session_telemetry.record_startup_phase(
         "startup_prewarm_build_prompt",
         build_prompt_started_at.elapsed(),

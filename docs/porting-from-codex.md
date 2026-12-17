@@ -237,7 +237,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `8e1f4d334a17ca609e725066db4340bf8f5e1a31`, 2026-12-16. Subject: Report where and why secure Codex credential saves fail (#68677).
+Last incorporated commit: `ad154261c00d36014c6224c2ccedfca0832681e0`, 2026-12-17. Subject: Preserve text elements on blank legacy user messages (#68771).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 
@@ -310,7 +310,7 @@ When removing a collector, preserve required Codex app config and protocol behav
 
 If app behavior could change, verify the affected flow in the Codex app with the candidate backend. Apply the [shared compatibility gate](#shared-compatibility-gate) where applicable.
 
-- Default `diagnostic_log_capture = false`. This startup policy controls Rust stderr/file logs, persistent diagnostics, feedback ring/continuous tags, optional TUI replay, and other opt-in local capture. `RUST_LOG`, `log_dir`, and recorder environment variables cannot override it.
+- Default `diagnostic_log_capture = false`. This startup policy controls Rust stderr/file logs, persistent diagnostics, feedback ring/continuous tags and other opt-in local capture. `RUST_LOG` and `log_dir` cannot override it. The TUI session recorder is removed.
 - To opt in, set `diagnostic_log_capture = true` and restart affected processes. Keep existing filters. An explicit `log_dir` also routes SQLite logs unless managed `sqlite_home` overrides it. Pass the policy to the code-mode helper. Inherited helper settings cannot override it. Standalone helpers without user config require explicit opt-in.
 - With capture off, omit feedback capture and its tracing layers. Do not open or migrate diagnostic databases or run insertion, pruning, or reclamation workers. Leave historical files unchanged at ordinary startup.
 - Explicit history inspection and feedback export can read old logs without capture. Thread deletion removes historical diagnostics through existing-only, on-demand access. Never create missing files. Preserve local feedback ZIPs and consent boundaries. Builds without Sentry upload reject `feedback/upload` before collecting report data. Do not invent evidence.

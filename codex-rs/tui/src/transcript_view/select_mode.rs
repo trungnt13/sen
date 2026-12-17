@@ -191,6 +191,7 @@ impl TranscriptView {
                 return false;
             };
             let snapshot = self.capture_snapshot(cells);
+            self.held_reading = None;
             self.selection = Some(Selection::keyboard(snapshot, cursor));
         }
         if self.position == Position::Latest {
@@ -595,7 +596,7 @@ impl TranscriptView {
         if column < self.area.width {
             let area = Rect::new(
                 self.area.x + column,
-                self.area.y + y as u16,
+                self.rows_area.y + y as u16,
                 /*width*/ 1,
                 /*height*/ 1,
             );

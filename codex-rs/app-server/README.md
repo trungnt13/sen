@@ -75,6 +75,28 @@ not add it to the agent's prompt.
 V2 is the only pipeline, so no migration threshold applies.
 `v2ConsolidatedThreads` still reports consolidation progress.
 
+# Delivered prompts in turn summaries
+
+Set `turn/start.toolOutput.kind` to `delegation` for a prompt from another
+thread, `automation` for a scheduled prompt, or `toolResult` for an ordinary
+result. The corresponding `functionCallOutput` history item carries the same
+kind. Omitting `kind` or passing `null` preserves legacy detection.
+
+Delegations and automations require a string in `toolOutput.output`.
+`turn/start` rejects content arrays for both, even if they contain only
+`input_text` items. Ordinary tool results can still contain arrays and media.
+To send a user prompt with images, use `turn/start.input`.
+
+Both prompt kinds can open a turn summary when their text is nonblank and
+only context compaction precedes them. When a delivery steers an active turn,
+the server sets `isSteer: true` on the history item. A steer keeps its kind
+and cannot open the summary. Neither field changes the model's input or the
+authority of the output.
+
+Thread previews and the TUI display delegations and skip automation prompts,
+which can contain scheduling metadata. The full automation record remains
+available in history and turn summaries.
+
 # Thread metadata pages (experimental)
 
 Clients using `experimentalApi: true` can request `thread/turns/list` with

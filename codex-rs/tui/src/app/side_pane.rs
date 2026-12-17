@@ -596,6 +596,7 @@ impl SidePaneLayout {
                     companion.display.active.as_deref(),
                     &companion.display.auxiliary,
                     /*collapse_turn_details*/ false,
+                    /*inset*/ 0,
                 );
             },
         );

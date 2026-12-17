@@ -532,6 +532,7 @@ fn configured_pager_page_motion_moves_the_select_cursor() {
         /*active*/ None,
         /*auxiliary*/ &[],
         /*collapse_turn_details*/ false,
+        /*inset*/ 0,
     );
     assert_eq!(view.position, saved_position);
     assert!(super::super::tests::text(&parked).contains("line 6"));

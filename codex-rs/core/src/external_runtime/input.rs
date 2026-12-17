@@ -56,7 +56,7 @@ enum PageContextPart {
 fn queued_page_context_part(item: &TurnInput) -> Option<PageContextPart> {
     let envelope = match item {
         TurnInput::ResponseItem(envelope) => envelope,
-        TurnInput::FunctionCallOutput(_)
+        TurnInput::FunctionCallOutput { .. }
         | TurnInput::UserInput { .. }
         | TurnInput::InterAgentCommunication(_) => return None,
     };
@@ -135,7 +135,8 @@ pub(super) fn prepare_input(input: &mut Vec<TurnInput>) -> anyhow::Result<usize>
                 skipped += 1;
                 continue;
             }
-            TurnInput::ResponseItem(envelope) | TurnInput::FunctionCallOutput(envelope) => {
+            TurnInput::ResponseItem(envelope)
+            | TurnInput::FunctionCallOutput { item: envelope, .. } => {
                 let original = envelope.item.as_ref();
                 let mut plaintext = original.clone();
                 plaintext.clear_encrypted_content();

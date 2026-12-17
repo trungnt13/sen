@@ -779,6 +779,10 @@ async fn run_memory_phase_one_model_request_test(
         ]}),
         json!({"type":"function_call", "name":"memory_test_tool", "call_id":"memory-test-call",
             "arguments":"{}", "encrypted_content":"memory-tool-ciphertext", "status":"completed"}),
+        json!({"type":"function_call_output", "call_id":"memory-test-call", "output":[
+            {"type":"input_image", "image_url":format!("@codex-rollout-image:{}", json!({"digest":"a".repeat(64), "prefix":"data:image/png;base64,"}))},
+            {"type":"input_image", "image_url":"data:image/png;base64,aW1hZ2U="},
+        ]}),
     ];
     items.extend([
         json!({"type":"message", "role":"user", "content":[
@@ -848,7 +852,7 @@ async fn run_memory_phase_one_model_request_test(
             ordinal: None,
             item: RolloutItem::ResponseItem(serde_json::from_value::<ResponseItem>(item)?.into()),
         };
-        contents.push_str(&serde_json::to_string(&line)?);
+        contents.push_str(&codex_rollout::encode_rollout_line(&line)?);
         contents.push('\n');
     }
     // Each block exceeds the 8 MiB reader budget, while each record stays below 1 MiB.
@@ -925,6 +929,12 @@ async fn run_memory_phase_one_model_request_test(
     assert!(evidence.contains("small assistant evidence behind ciphertext"));
     assert!(evidence.contains("newest correction after an oversized record"));
     assert!(!evidence.contains("encrypted_content"));
+    assert!(!evidence.contains("@codex-rollout-image:"));
+    assert!(evidence.contains("[image omitted]"));
+    {
+        assert!(evidence.contains("memory_test_tool"));
+        assert!(evidence.contains("data:image/png;base64,aW1hZ2U="));
+    }
     assert_eq!(tokio::fs::read_to_string(&path).await?, contents);
     let outputs = db
         .memories()

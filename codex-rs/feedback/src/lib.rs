@@ -50,10 +50,21 @@ pub const CODEX_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME: &str = "codex-app-direc
 pub const WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME: &str = "windows-sandbox.log";
 /// Whether this build can send feedback to Sentry.
 pub const SENTRY_UPLOAD_ENABLED: bool = false;
+/// Media type for buffered rollout history, including files with caller-selected names.
+pub const ROLLOUT_CONTENT_TYPE: &str = "application/jsonl";
+/// Image database containing only the images selected for this report.
+pub use codex_rollout::IMAGE_DB_FILENAME as ROLLOUT_IMAGES_FILENAME;
+/// Lists referenced images that could not be included with the selected rollouts.
+pub const ROLLOUT_IMAGE_OMISSIONS_FILENAME: &str = "omitted-rollout-images.txt";
 const DEFAULT_MAX_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 // Raw collection budgets used by the report API, not the interactive upload.
 pub const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_ATTACHMENTS_BYTES: usize = 126 * 1024 * 1024;
+// Bound decoded envelopes, including framing. Do not shorten attachments to fit:
+// they may already be compressed, and callers need an error for incomplete delivery.
+// This bounds the decoded request including framing, not guaranteed attachment storage.
+// https://develop.sentry.dev/sdk/foundations/envelopes/#size-limits
+pub const MAX_DECODED_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 1024 * 1024;
 const FEEDBACK_TAGS_TARGET: &str = "feedback_tags";
 // Leave room for every feature, usage settings, and request/auth diagnostics.
@@ -406,13 +417,51 @@ pub struct FeedbackAttachmentPath {
 }
 
 impl FeedbackAttachmentPath {
+    /// Returns the original compressed file when decoding fails and no preferred plain rollout exists.
+    fn undecodable_rollout_path(&self, error: &io::Error) -> Option<PathBuf> {
+        codex_rollout::rollout_id_from_path(&self.path)?;
+        let plain = codex_rollout::plain_rollout_path(&self.path);
+        (error.raw_os_error().is_none()
+            && matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData | io::ErrorKind::Other
+            )
+            && !plain.try_exists().unwrap_or(true))
+        .then(|| plain.with_extension("jsonl.zst"))
+    }
+
     /// Read a whole regular file within the caller's size limit.
     pub fn read_attachment(&self, max_bytes: usize) -> io::Result<Option<FeedbackAttachment>> {
+        self.read_attachment_bytes(max_bytes, /*known_rollout*/ false)
+    }
+
+    /// Reads a recognized rollout as decoded JSONL, including one with a custom filename.
+    pub fn read_rollout_attachment(
+        &self,
+        max_bytes: usize,
+    ) -> io::Result<Option<FeedbackAttachment>> {
+        let decoded = self.read_attachment_bytes(max_bytes, /*known_rollout*/ true);
+        // A custom archive was explicitly selected as a file. Preserve those exact
+        // compressed bytes if decoding is corrupt or exceeds the inspection budget.
+        if self.path.extension().is_some_and(|ext| ext == "zst")
+            && codex_rollout::rollout_id_from_path(&self.path).is_none()
+            && !matches!(decoded, Ok(Some(_)))
+        {
+            return self.read_attachment(max_bytes);
+        }
+        decoded
+    }
+
+    fn read_attachment_bytes(
+        &self,
+        max_bytes: usize,
+        known_rollout: bool,
+    ) -> io::Result<Option<FeedbackAttachment>> {
         let mut attachment_path = self.path.clone();
-        let mut rollout_path = codex_rollout::rollout_id_from_path(&self.path)
-            .map(|_| codex_rollout::plain_rollout_path(&self.path));
+        let is_rollout = known_rollout || codex_rollout::rollout_id_from_path(&self.path).is_some();
+        let mut rollout_path = is_rollout.then(|| codex_rollout::plain_rollout_path(&self.path));
         let mut raw_rollout = false;
-        let decoded = if let Some(plain_path) = &rollout_path {
+        let decoded = if rollout_path.is_some() {
             match codex_rollout::read_rollout_prefix(&self.path, max_bytes.saturating_add(1)) {
                 Ok(Some(buffer)) => Some(buffer),
                 Ok(None) => {
@@ -421,24 +470,15 @@ impl FeedbackAttachmentPath {
                     );
                     return Ok(None);
                 }
-                Err(error)
-                    if error.raw_os_error().is_none()
-                        && matches!(
-                            error.kind(),
-                            io::ErrorKind::UnexpectedEof
-                                | io::ErrorKind::InvalidData
-                                | io::ErrorKind::Other
-                        )
-                        && !plain_path.try_exists().unwrap_or(true) =>
-                {
-                    // Preserve a selected, undecodable archive for diagnosis. Never replace
-                    // a preferred plain rollout with its potentially stale compressed sibling.
-                    attachment_path = plain_path.with_extension("jsonl.zst");
+                Err(error) => {
+                    let Some(raw_path) = self.undecodable_rollout_path(&error) else {
+                        return Err(error);
+                    };
+                    attachment_path = raw_path;
                     rollout_path = None;
                     raw_rollout = true;
                     None
                 }
-                Err(error) => return Err(error),
             }
         } else {
             None
@@ -492,6 +532,7 @@ impl FeedbackAttachmentPath {
             .extension()
             .and_then(|extension| extension.to_str())
         {
+            _ if known_rollout && !raw_rollout => ROLLOUT_CONTENT_TYPE.to_string(),
             Some(extension) if extension.eq_ignore_ascii_case("jsonl") => "text/plain".to_string(),
             _ => mime_guess::from_path(&filename)
                 .first_or_octet_stream()
@@ -521,6 +562,15 @@ pub struct FeedbackAttachment {
     pub buffer: Vec<u8>,
 }
 
+/// Frozen rollouts and their optional, generated image data. A selected file is
+/// always required, even when its name matches one of the generated attachments.
+#[derive(Default)]
+pub struct FeedbackRollouts {
+    pub selected: Vec<FeedbackAttachment>,
+    pub images: Option<FeedbackAttachment>,
+    pub omissions: Option<FeedbackAttachment>,
+}
+
 /// Inputs that control one feedback upload to Sentry.
 ///
 /// The caller is responsible for applying any user-consent gate before setting
@@ -531,10 +581,8 @@ pub struct FeedbackUploadOptions<'a> {
     pub reason: Option<&'a str>,
     pub tags: Option<&'a BTreeMap<String, String>>,
     pub include_logs: bool,
-    /// Owned diagnostics and frozen rollout prefixes that are safe to upload.
-    ///
-    /// Diagnostics follow `codex-logs.log`; rollout prefixes join the archive with
-    /// path-backed rollouts. Callers must apply any user consent gate first.
+    pub rollouts: FeedbackRollouts,
+    /// Owned diagnostics that follow the logs in the upload.
     pub extra_attachments: Vec<FeedbackAttachment>,
     pub extra_attachment_paths: &'a [FeedbackAttachmentPath],
     pub session_source: Option<SessionSource>,

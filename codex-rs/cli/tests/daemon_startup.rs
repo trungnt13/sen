@@ -156,6 +156,9 @@ async fn restrictive_launcher_uses_embedded_if_daemon_cannot_start() -> Result<(
 }
 
 async fn daemon_startup(command: &str) -> Result<()> {
+    // The terminal matcher strips whitespace from the rendered model name.
+    const MODEL_LABEL: &str = "ter56";
+
     #[cfg(windows)]
     let elevated = codex_app_server_daemon::is_elevated()?;
     #[cfg(not(windows))]
@@ -332,17 +335,17 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
         };
         let expected = if command == "start" {
             args.extend(["--search".into(), "--approve-for-me".into()]);
-            steps.push_back(("GPT-5.6-Terra", b"/status\r"));
+            steps.push_back((MODEL_LABEL, b"/status\r"));
             "Server:Localbackgroundserver"
         } else if command == "agents-no-daemon" {
             args.extend(["agents".into(), "--no-daemon".into()]);
             steps.push_back(("Notasksyet", b"n"));
-            steps.push_back(("GPT-5.6-Terra", b"/daemon\r"));
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
             "Notconnectedtothelocalbackgroundserver"
         } else if command == "agents" {
             args.push("agents".into());
             steps.push_back(("Notasksyet", b"n"));
-            steps.push_back(("GPT-5.6-Terra", b"/daemon\r"));
+            steps.push_back((MODEL_LABEL, b"/daemon\r"));
             steps.push_back(("Restartbackgroundserver", b"\x1b[F\r"));
             "Restartbackgroundserver?"
         } else if trust_restart {
@@ -380,10 +383,10 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
                 args.push(action.into());
                 steps.push_back(("Nosessionsyet", b"\x1b"));
             }
-            steps.push_back(("GPT-5.6-Terra", b"\x14"));
+            steps.push_back((MODEL_LABEL, b"\x14"));
             "Runningasadministrator:sharedbackgroundserverdisabled."
         } else if command == "restrictive-job" {
-            steps.push_back(("GPT-5.6-Terra", b"\x14"));
+            steps.push_back((MODEL_LABEL, b"\x14"));
             "Runningwithoutthesharedbackgroundserver:thisWindowslauncher"
         } else if mismatch {
             args.extend(if disabling && !persisted {
@@ -401,7 +404,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             if command == "mismatch-cancel" {
                 "--no-daemon"
             } else {
-                steps.push_back(("GPT-5.6-Terra", b"/status\r"));
+                steps.push_back((MODEL_LABEL, b"/status\r"));
                 if restart { "Server:Localbackgroundserver" } else { "Model:" }
             }
         } else {
@@ -433,7 +436,7 @@ model_providers.local = {{ name = "local", base_url = "{}/v1", wire_api = "respo
             } else {
                 steps.push_back(("Nosessionsyet", b"\x1b"));
             }
-            steps.push_back(("GPT-5.6-Terra", b"\x14"));
+            steps.push_back((MODEL_LABEL, b"\x14"));
             if elevated {
                 "Runningasadministrator:sharedbackgroundserverdisabled."
             } else {

@@ -84,6 +84,7 @@ impl FeedbackSnapshot {
                         .iter()
                         .map(archive::Input::Path),
                 ),
+            options.rollouts,
             archive::Limits::default(),
         )
     }

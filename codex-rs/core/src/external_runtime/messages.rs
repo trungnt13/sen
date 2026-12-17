@@ -192,7 +192,8 @@ pub(super) fn validate_pending_prompt(
         .iter()
         .map(|item| match item {
             TurnInput::UserInput { content, .. } => session.response_item_from_user_input(content),
-            TurnInput::ResponseItem(envelope) | TurnInput::FunctionCallOutput(envelope) => {
+            TurnInput::ResponseItem(envelope)
+            | TurnInput::FunctionCallOutput { item: envelope, .. } => {
                 envelope.item.as_ref().clone()
             }
             TurnInput::InterAgentCommunication(message) => message.to_model_input_item(),

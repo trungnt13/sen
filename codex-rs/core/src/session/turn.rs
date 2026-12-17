@@ -99,6 +99,7 @@ use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::error::UsageLimitReachedError;
 use codex_protocol::items::FunctionCallOutputItem;
+use codex_protocol::items::FunctionCallOutputKind;
 use codex_protocol::items::PlanItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::build_hook_prompt_message;
@@ -1254,7 +1255,7 @@ pub(crate) async fn record_input_entries(
         }
         // Tool outputs retain their durability barrier, including in mixed input batches.
         let input_persist_context = if persist_context == PersistContext::SteeredUserInput
-            && matches!(input_item.as_ref(), TurnInput::FunctionCallOutput(_))
+            && matches!(input_item.as_ref(), TurnInput::FunctionCallOutput { .. })
         {
             PersistContext::Standard
         } else {
@@ -1342,7 +1343,11 @@ pub(crate) async fn record_pending_input(
                 .await
                 .map(Some);
         }
-        TurnInput::FunctionCallOutput(item) => {
+        TurnInput::FunctionCallOutput {
+            item,
+            kind,
+            is_steer,
+        } => {
             sess.record_input_item(
                 turn_context,
                 model_info,
@@ -1363,6 +1368,8 @@ pub(crate) async fn record_pending_input(
                     name,
                     namespace,
                     output: output.body,
+                    kind,
+                    is_steer,
                 });
                 sess.emit_turn_item_started(turn_context, &item).await;
                 sess.emit_turn_item_completed(turn_context, item).await;
@@ -1410,6 +1417,8 @@ pub(crate) async fn record_context_only_prompt(
             name: source.to_owned(),
             namespace: Some("agent".to_owned()),
             output: FunctionCallOutputBody::Text(entry.value.clone()),
+            kind: Some(FunctionCallOutputKind::Automation),
+            is_steer: false,
         });
         sess.emit_turn_item_started(turn_context, &item).await;
         sess.emit_turn_item_completed(turn_context, item).await;
@@ -1470,7 +1479,7 @@ fn user_input_items<'a>(
         .filter_map(|item| match item {
             TurnInput::UserInput { content, .. } => Some(content.as_slice()),
             TurnInput::ResponseItem(_)
-            | TurnInput::FunctionCallOutput(_)
+            | TurnInput::FunctionCallOutput { .. }
             | TurnInput::InterAgentCommunication(_) => None,
         })
         .flatten()
@@ -2089,11 +2098,10 @@ pub(super) fn collect_explicit_app_ids_from_skill_items(
 pub(crate) fn build_prompt(
     input: Vec<Arc<ResponseItem>>,
     step_context: &StepContext,
-    base_instructions: BaseInstructions,
-    incremental_tools: bool,
+    top_level_instructions: Option<BaseInstructions>,
 ) -> Prompt {
     let turn_context = &step_context.turn;
-    let tools = if incremental_tools {
+    let tools = if top_level_instructions.is_none() {
         // Hosted tools still require top-level Responses configuration.
         step_context
             .tool_router
@@ -2118,14 +2126,10 @@ pub(crate) fn build_prompt(
         input,
         tools,
         parallel_tool_calls: true,
-        base_instructions: if incremental_tools {
-            BaseInstructions {
-                text: String::new(),
-                provenance: None,
-            }
-        } else {
-            base_instructions
-        },
+        base_instructions: top_level_instructions.unwrap_or_else(|| BaseInstructions {
+            text: String::new(),
+            provenance: None,
+        }),
         output_schema: turn_context.final_output_json_schema.clone(),
         output_schema_strict: !crate::guardian::is_basic_session_source(
             &turn_context.session_source,
@@ -2181,7 +2185,6 @@ async fn run_sampling_request(
     } else {
         None
     };
-    let base_instructions = sess.get_prompt_base_instructions().await;
 
     let mut tool_runtime = ToolCallRuntime::new(
         Arc::clone(&sess),
@@ -2193,13 +2196,11 @@ async fn run_sampling_request(
         Arc::clone(&step_context),
         turn_diff_tracker,
     );
-    let incremental_tools = sess
-        .current_window_uses_incremental_tools(&step_context)
-        .await;
+    let top_level_instructions = sess.top_level_instructions(&step_context).await;
     record_registration_metrics(
         &step_context.tool_router,
         &step_context.session_telemetry,
-        incremental_tools,
+        top_level_instructions.is_none(),
     );
     sess.route_openai_request(&turn_context, client_session, /*rejection*/ None)
         .await?;
@@ -2270,8 +2271,7 @@ async fn run_sampling_request(
         let prompt = build_prompt(
             prompt_input,
             step_context.as_ref(),
-            base_instructions.clone(),
-            incremental_tools,
+            top_level_instructions.clone(),
         );
         let responses_metadata = sess
             .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)

@@ -3,8 +3,10 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::FileTimes;
 use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use chrono::DateTime;
@@ -22,6 +24,8 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::ARCHIVED_SESSIONS_SUBDIR;
 use codex_rollout::RolloutReferenceIndex;
 use codex_rollout::ThreadItem;
+use codex_rollout::WriterLockCoordinator;
+use codex_rollout::WriterLockGuard;
 use codex_rollout::find_thread_names_by_ids;
 use codex_state::ThreadMetadata;
 
@@ -59,6 +63,94 @@ pub(super) fn scoped_rollout_path(
             ),
         })
     }
+}
+
+/// Keep image ownership aligned with the rollout's physical path. Source paths
+/// have already been scoped to an enabled session root by the caller.
+pub(super) async fn guard_rollout_image_mutation<'a>(
+    codex_home: &Path,
+    thread_id: ThreadId,
+    paths: Vec<(&'a Path, Option<&'a Path>)>,
+) -> ThreadStoreResult<Vec<WriterLockGuard>> {
+    let path_error = |err| ThreadStoreError::Internal {
+        message: format!("failed to resolve image home for thread {thread_id}: {err}"),
+    };
+
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let canonical_home = std::fs::canonicalize(codex_home).map_err(path_error)?;
+    let mut locked_homes = HashSet::new();
+    let mut checked_homes = HashSet::new();
+    let mut guards = Vec::new();
+    for (source, destination) in paths {
+        let source_home = match codex_rollout::rollout_image_home(codex_home, source).await {
+            Ok((_, home)) => home,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Err(path_error(err)),
+        };
+        if source_home != canonical_home && locked_homes.insert(source_home.clone()) {
+            // The caller's lock only protects its own home. A writer in the
+            // linked home could commit the first image after the check.
+            let coordinator = Arc::new(WriterLockCoordinator::new(&source_home));
+            guards.push(coordinator.acquire(thread_id).map_err(|err| {
+                if err.kind() == ErrorKind::WouldBlock {
+                    ThreadStoreError::Conflict {
+                        message: err.to_string(),
+                    }
+                } else {
+                    path_error(err)
+                }
+            })?);
+        }
+
+        let stays_in_image_home = if let Some(directory) = destination.and_then(Path::parent) {
+            // The nearest existing ancestor determines where the new rollout
+            // directory will live, including through any symlink in the date path.
+            let mut stays = false;
+            for ancestor in directory.ancestors() {
+                let Ok(relative) = ancestor.strip_prefix(codex_home) else {
+                    break;
+                };
+                match std::fs::canonicalize(ancestor) {
+                    Ok(physical) => {
+                        stays = if relative.as_os_str().is_empty() {
+                            physical == source_home
+                        } else {
+                            physical == source_home.join(relative)
+                        };
+                        break;
+                    }
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(path_error(err)),
+                }
+            }
+            stays
+        } else {
+            // Deletion only releases image owners in the configured home.
+            source_home == canonical_home
+        };
+        if !stays_in_image_home
+            && checked_homes.insert(source_home.clone())
+            && codex_rollout::has_thread_images(&source_home, &[thread_id])
+                .await
+                .map_err(|err| ThreadStoreError::Internal {
+                    message: format!("failed to inspect images for thread {thread_id}: {err}"),
+                })?
+        {
+            return Err(ThreadStoreError::InvalidRequest {
+                message: format!(
+                    "cannot {} image-backed thread {thread_id} across linked session roots; use its owning Codex home",
+                    if destination.is_some() {
+                        "move"
+                    } else {
+                        "delete"
+                    }
+                ),
+            });
+        }
+    }
+    Ok(guards)
 }
 
 pub(super) fn rollout_path_is_archived(codex_home: &Path, path: &Path) -> bool {
