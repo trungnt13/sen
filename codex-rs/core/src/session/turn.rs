@@ -777,11 +777,11 @@ pub(crate) async fn run_turn(
                 let new_context_requested = auto_compaction_enabled
                     && (needs_follow_up || worker_self_stop)
                     && sess.take_new_context_window_request().await;
+                let context_action = step_context
+                    .turn
+                    .context_window_action(&step_context.settings.model_info);
                 let reset_requested = new_context_requested
-                    && step_context
-                        .turn
-                        .context_window_action(&step_context.settings.model_info)
-                        == super::token_budget::ContextWindowAction::ResetWithNotes;
+                    && context_action == super::token_budget::ContextWindowAction::ResetWithNotes;
                 let below_async_threshold = new_context_requested
                     && !super::async_compaction::threshold_reached(&step_context, &token_status);
                 if !reset_requested {
@@ -887,8 +887,13 @@ pub(crate) async fn run_turn(
                                 let result = message_from_parts(
                                     "developer",
                                     vec![AnnotatedContent::text(
-                                        "The new_context call completed. Continue the task without repeating that call.".to_string(),
-                                        ContentItemKind("compaction.new_context_completed".to_string()),
+                                        format!(
+                                            "The {} call completed. Continue the task without repeating that call.",
+                                            context_action.tool_name()
+                                        ),
+                                        ContentItemKind(
+                                            "compaction.new_context_completed".to_string(),
+                                        ),
                                         ContentItemMetadata::harness(),
                                     )],
                                 );

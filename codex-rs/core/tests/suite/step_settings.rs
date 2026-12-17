@@ -988,7 +988,7 @@ async fn new_context_after_model_switch_uses_captured_extension_window() -> Resu
             paused_response("resp-a", "pause-before-new-context"),
             sse(vec![
                 ev_response_created("resp-b"),
-                ev_function_call("new-window", "new_context", "{}"),
+                ev_function_call("new-window", "summarize_context", "{}"),
                 ev_completed("resp-b"),
             ]),
             sse_completed("resp-new-window"),

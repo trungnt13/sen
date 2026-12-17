@@ -4,7 +4,6 @@ use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
-use crate::tools::handlers::new_context_window_spec::NEW_CONTEXT_WINDOW_TOOL_NAME;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
 use codex_protocol::openai_models::ToolMessage;
@@ -25,7 +24,7 @@ impl NewContextWindowHandler {
 
 impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
     fn tool_name(&self) -> ToolName {
-        ToolName::plain(NEW_CONTEXT_WINDOW_TOOL_NAME)
+        ToolName::plain(self.spec.name())
     }
 
     fn spec(&self) -> ToolSpec {
@@ -35,9 +34,10 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(async move {
             if !matches!(invocation.payload, ToolPayload::Function { .. }) {
-                return Err(FunctionCallError::RespondToModel(
-                    "new_context handler received unsupported payload".to_string(),
-                ));
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "{} handler received unsupported payload",
+                    self.spec.name()
+                )));
             }
 
             if !invocation.session.allows_auto_compaction() {

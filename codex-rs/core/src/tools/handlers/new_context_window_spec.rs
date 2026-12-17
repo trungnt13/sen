@@ -6,8 +6,6 @@ use codex_tools::ToolSpec;
 use codex_tools::with_catalog_tool_message;
 use std::collections::BTreeMap;
 
-pub(crate) const NEW_CONTEXT_WINDOW_TOOL_NAME: &str = "new_context";
-
 pub(super) fn create_new_context_window_tool(
     action: ContextWindowAction,
     messages: Option<&ToolMessage>,
@@ -21,7 +19,7 @@ pub(super) fn create_new_context_window_tool(
         }
     };
     let tool = ResponsesApiTool {
-        name: NEW_CONTEXT_WINDOW_TOOL_NAME.to_string(),
+        name: action.tool_name().to_string(),
         description: String::new(),
         strict: false,
         defer_loading: None,

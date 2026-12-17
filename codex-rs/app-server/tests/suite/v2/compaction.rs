@@ -196,7 +196,7 @@ async fn prediction_context_failure_does_not_compact(reset_context: bool) -> Res
         )]),
         if reset_context {
             responses::sse(vec![
-                responses::ev_function_call("reset", "new_context", "{}"),
+                responses::ev_function_call("reset", "summarize_context", "{}"),
                 responses::ev_completed("prediction"),
             ])
         } else {
