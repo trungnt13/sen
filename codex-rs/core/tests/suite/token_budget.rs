@@ -318,7 +318,7 @@ async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
         assert!(
             tool_names(&request)
                 .iter()
-                .any(|name| name == "new_context")
+                .any(|name| name == "summarize_context")
         );
         assert!(token_budget_contexts(&request).is_empty());
         let turn_metadata: Value = serde_json::from_str(

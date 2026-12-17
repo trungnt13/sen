@@ -20,6 +20,15 @@ pub(crate) enum ContextWindowAction {
     ResetWithNotes,
 }
 
+impl ContextWindowAction {
+    pub(crate) fn tool_name(self) -> &'static str {
+        match self {
+            Self::ResetWithNotes => "new_context",
+            Self::Summarize => "summarize_context",
+        }
+    }
+}
+
 fn experimental_context_is_eligible(auth_mode: AuthMode, plan_type: Option<PlanType>) -> bool {
     auth_mode == AuthMode::Chatgpt
         && matches!(

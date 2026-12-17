@@ -737,7 +737,7 @@ Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct chi
 
 ### Context budget and compaction
 
-`token_budget` adds a read-only counter and reminders. Keep summary compaction. When official Context Management and native notes tools are active, use catalog notes instructions and allow `new_context` without a summary. Otherwise, request summary compaction. Reuse or await eligible background work. Below the async threshold, compact in the foreground.
+`token_budget` adds a read-only counter and reminders. Keep summary compaction. When official Context Management and native notes tools are active, use catalog notes instructions and allow `new_context` without a summary. Otherwise, expose `summarize_context` instead to request summary compaction. Reuse or await eligible background work. Below the async threshold, compact in the foreground.
 
 Set top-level `subagent_post_turn_compact_threshold_percent` (0–100% of usable context, 0 disables) and `subagent_async_compact_threshold_percent` (1–100% of the full window) independently for spawned subagents. Omit either to inherit its model threshold. Keep root and internal workers unchanged. The async override does not enable background compaction or bypass `async_compaction_root_only`.
 
