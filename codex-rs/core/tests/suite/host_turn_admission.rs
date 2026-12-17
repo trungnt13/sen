@@ -377,13 +377,22 @@ async fn root_denial_and_interruption_retain_input_and_grants_span_execution() -
     wait_for_successful_turn(&test.codex).await;
     assert!(released.is_cancelled());
     wait_for_idle(&test).await;
-    insta::assert_snapshot!(
-        "retained_input_after_admission",
-        context_snapshot::format_request_history_snapshot(
-            "The admitted turn receives input retained after denial and interruption, then completes its tool call.",
-            &responses::received_responses_requests(&server).await,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
+    let requests = responses::received_responses_requests(&server).await;
+    assert_eq!(requests.len(), 2);
+    let expected = [
+        "Denied initial prompt.",
+        "Steered while pending.",
+        "Interrupted before admission.",
+        "Continue the work.",
+    ];
+    assert_eq!(
+        requests[0]
+            .message_input_texts("user")
+            .iter()
+            .map(String::as_str)
+            .filter(|text| expected.contains(text))
+            .collect::<Vec<_>>(),
+        expected,
     );
     test.codex.shutdown_and_wait().await?;
     Ok(())

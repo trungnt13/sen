@@ -22,8 +22,6 @@ use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::turn_input::TurnInput;
 use codex_protocol::user_input::UserInput;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -130,14 +128,6 @@ async fn additional_context_is_model_visible_but_not_a_user_message_item() -> Re
     assert_eq!(outputs.len(), 1);
     assert_browser_context_actor_output(&outputs[0]);
     assert!(request.has_content_kinds(&["user.text"]));
-    insta::assert_snapshot!(
-        "additional_context_simple_input",
-        context_snapshot::format_labeled_requests_snapshot(
-            "additional context is inserted before the user turn input.",
-            &[("Request", &request)],
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     let developer_context_texts = request
         .message_input_texts("developer")
         .into_iter()

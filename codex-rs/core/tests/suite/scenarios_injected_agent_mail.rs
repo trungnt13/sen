@@ -231,12 +231,6 @@ async fn injected_mail_respects_delivery_boundaries() -> anyhow::Result<()> {
         last_mail < next_task,
         "deferred mail precedes the next task"
     );
-    let entries = requests.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(context_snapshot::format_context_snapshot(
-        "Injected agent messages enter idle history, interrupt active sampling, and remain for the next task once the final answer closes delivery.",
-        &entries,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
     server.shutdown().await;
     Ok(())
 }

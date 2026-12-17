@@ -16,9 +16,11 @@ Scenario: Pre-turn auto-compaction context-window failure: compaction request ex
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/user:
     USER_ONE
-04:message/assistant:
+05:message/assistant:
     FIRST_REPLY
-05:message/user:
+06:message/user:
     <SUMMARIZATION_PROMPT>

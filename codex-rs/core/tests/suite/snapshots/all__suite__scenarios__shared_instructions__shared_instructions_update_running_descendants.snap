@@ -46,7 +46,9 @@ Scenario: A host updates and clears shared instructions for surviving descendant
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user[2]:
+02:message/developer:
+    <current_agent role="subagent" model="gpt-5.5"/>
+03:message/user[2]:
     [01] # AGENTS.md instructions
 
         <INSTRUCTIONS>
@@ -62,10 +64,10 @@ Scenario: A host updates and clears shared instructions for surviving descendant
             - <UUID 1>
           </subagents>
         </environment_context>
-03:message/user:
+04:message/user:
     continue with the current instructions
 -- request 2 (turn) --
-04:message/user:
+05:message/user:
     # AGENTS.md instructions
 
     <INSTRUCTIONS>
@@ -73,22 +75,22 @@ Scenario: A host updates and clears shared instructions for surviving descendant
 
     Never send email.
     </INSTRUCTIONS>
-05:message/user:
+06:message/user:
     continue with the current instructions
 -- request 3 (turn) --
-06:message/user:
+07:message/user:
     # AGENTS.md instructions
 
     <INSTRUCTIONS>
     The previously provided AGENTS.md instructions no longer apply.
     </INSTRUCTIONS>
-07:message/user:
-    continue with the current instructions
--- request 4 (turn) --
 08:message/user:
     continue with the current instructions
+-- request 4 (turn) --
+09:message/user:
+    continue with the current instructions
 
-## Window 2 (after request 4: input diverged at item 02, settings changed (prompt_cache_key))
+## Window 2 (after request 4: input diverged at item 03, settings changed (prompt_cache_key))
 -- request 5 (turn) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
@@ -130,7 +132,9 @@ Scenario: A host updates and clears shared instructions for surviving descendant
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user[2]:
+02:message/developer:
+    <current_agent role="subagent" model="gpt-5.5"/>
+03:message/user[2]:
     [01] # AGENTS.md instructions
 
         <INSTRUCTIONS>
@@ -143,10 +147,10 @@ Scenario: A host updates and clears shared instructions for surviving descendant
           <timezone><HOST_TIMEZONE></timezone>
           <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
         </environment_context>
-03:message/user:
+04:message/user:
     continue with the current instructions
 -- request 6 (turn) --
-04:message/user:
+05:message/user:
     # AGENTS.md instructions
 
     <INSTRUCTIONS>
@@ -154,22 +158,22 @@ Scenario: A host updates and clears shared instructions for surviving descendant
 
     Never send email.
     </INSTRUCTIONS>
-05:message/user:
+06:message/user:
     continue with the current instructions
 -- request 7 (turn) --
-06:message/user:
+07:message/user:
     # AGENTS.md instructions
 
     <INSTRUCTIONS>
     The previously provided AGENTS.md instructions no longer apply.
     </INSTRUCTIONS>
-07:message/user:
-    continue with the current instructions
--- request 8 (turn) --
 08:message/user:
     continue with the current instructions
+-- request 8 (turn) --
+09:message/user:
+    continue with the current instructions
 
-## Window 3 (after request 8: input diverged at item 03, settings changed (prompt_cache_key))
+## Window 3 (after request 8: input diverged at item 02, settings changed (prompt_cache_key))
 -- request 9 (turn) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
@@ -211,7 +215,9 @@ Scenario: A host updates and clears shared instructions for surviving descendant
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/user[2]:
+02:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+03:message/user[2]:
     [01] # AGENTS.md instructions
 
         <INSTRUCTIONS>
@@ -224,14 +230,14 @@ Scenario: A host updates and clears shared instructions for surviving descendant
           <timezone><HOST_TIMEZONE></timezone>
           <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
         </environment_context>
-03:message/user:
+04:message/user:
     use the inherited instructions
 -- request 10 (turn) --
-04:message/user:
+05:message/user:
     # AGENTS.md instructions
 
     <INSTRUCTIONS>
     The previously provided AGENTS.md instructions no longer apply.
     </INSTRUCTIONS>
-05:message/user:
+06:message/user:
     use the inherited instructions

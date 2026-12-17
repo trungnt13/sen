@@ -17,40 +17,23 @@ Scenario: Initially available deferred tools remain unchanged until disabling Ca
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/user:
     inspect initially available deferred tools
 -- request 2 (turn; Unchanged follow-up) --
-04:message/assistant:
+05:message/assistant:
     done
-05:message/user:
+06:message/user:
     inspect unchanged deferred tools
-
-## Window 2 (after request 2: settings changed (tools))
 -- request 3 (turn; Removed and empty) --
-00:message/developer:
-    <MODEL_INSTRUCTIONS>
-01:message/developer[3]:
-    [01] <PERMISSIONS_INSTRUCTIONS>
-    [02] <APPS_INSTRUCTIONS>
-    [03] <tools>
-        Deferred tool namespaces:
-        - mcp__codex_apps__calendar: Plan events and manage your calendar.
-        </tools>
-02:message/user:
-    <ENVIRONMENT_CONTEXT>
-03:message/user:
-    inspect initially available deferred tools
-04:message/assistant:
+07:message/assistant:
     done
-05:message/user:
-    inspect unchanged deferred tools
-06:message/assistant:
-    done
-07:message/developer:
+08:message/developer:
     <tools>
     Removed deferred tool namespaces:
     - mcp__codex_apps__calendar: Plan events and manage your calendar.
     No deferred tool namespaces remain.
     </tools>
-08:message/user:
+09:message/user:
     inspect removed deferred tools

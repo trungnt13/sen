@@ -17,7 +17,9 @@ Scenario: Persisted deferred tools remain unchanged after resuming the thread.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/user:
     inspect deferred tools before resume
 
 ## Window 2 (after request 1: settings unavailable)
@@ -33,11 +35,13 @@ Scenario: Persisted deferred tools remain unchanged after resuming the thread.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/user:
     inspect deferred tools before resume
-04:message/assistant:
+05:message/assistant:
     done
-05:message/user:
-    <ENVIRONMENT_CONTEXT>
 06:message/user:
+    <ENVIRONMENT_CONTEXT>
+07:message/user:
     inspect unchanged deferred tools after resume

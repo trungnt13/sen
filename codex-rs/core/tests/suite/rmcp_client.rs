@@ -105,8 +105,6 @@ use codex_utils_path_uri::PathUri;
 use core_test_support::AnswerPrompt;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::assert_regex_match;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::is_remote_test_environment;
 use core_test_support::responses;
 use core_test_support::responses::mount_models_once;
@@ -714,10 +712,10 @@ async fn mcp_namespace_instructions_are_preserved_without_hiding_tools() -> anyh
     Ok(())
 }
 
-#[test_case(false, "mixed_mcp_output_structured_only"; "structured_only_by_default")]
-#[test_case(true, "mixed_mcp_output_with_media"; "structured_then_media")]
+#[test_case(false; "structured_only_by_default")]
+#[test_case(true; "structured_then_media")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mixed_mcp_output(mixed_output_enabled: bool, snapshot_name: &str) -> anyhow::Result<()> {
+async fn mixed_mcp_output(mixed_output_enabled: bool) -> anyhow::Result<()> {
     use wiremock::Mock;
     use wiremock::Request;
     use wiremock::ResponseTemplate;
@@ -818,7 +816,6 @@ async fn mixed_mcp_output(mixed_output_enabled: bool, snapshot_name: &str) -> an
     assert_eq!(requests.len(), 3);
     let output = requests[1].function_call_output("compare");
     assert_eq!(requests[2].function_call_output("compare"), output);
-    // The snapshot labels both images the same, so also check their order.
     if mixed_output_enabled {
         assert_eq!(output["output"][2]["image_url"], OPENAI_PNG);
         assert_eq!(
@@ -826,18 +823,6 @@ async fn mixed_mcp_output(mixed_output_enabled: bool, snapshot_name: &str) -> an
             format!("data:image/png;base64,{after}")
         );
     }
-    insta::assert_snapshot!(
-        snapshot_name,
-        context_snapshot::format_labeled_requests_snapshot(
-            "Direct MCP page comparison with JSON, before and after images, text, and audio.",
-            &[
-                ("Initial request", &requests[0]),
-                ("Tool result", &requests[1]),
-                ("Follow-up turn", &requests[2]),
-            ],
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 

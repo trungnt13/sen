@@ -6,20 +6,13 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=01e930a9dc37fa49):
-        - namespace/functions; hash=bbd0938788e4a2de
+00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
+        - namespace/functions; hash=b09cacce00aba09a
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     You are Codex, an agent based on GPT-6. You and the user share one workspace, and your job is to collabo...them until their intended goal is completely handled. [hash=efa50f074efa5803]
 
@@ -59,9 +52,20 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
         </permissions instructions>
     [03] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
+03:message/user:
+    <environment_context>
+      <cwd><CWD></cwd>
+      <shell><HOST_SHELL></shell>
+      <current_date><CURRENT_DATE></current_date>
+      <timezone><HOST_TIMEZONE></timezone>
+      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
+    </environment_context>
+04:message/developer:
+    <current_agent role="root" model="gpt-6-astra"/>
+05:message/developer:
     <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
 
     At the start of your turn, you are the active agent.
@@ -70,7 +74,7 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
 
     You can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task an...message to a running agent without triggering a turn. [hash=7d40ff8b58977202]
     `send_message` calls may be read by a human, so ensure they are legible. Always put proper spaces between words and/or numbers.
-    <OMITTED 15 LINES; ~217 TOKENS; hash=41c393d9a588c9b0>
+    <OMITTED 19 LINES; ~233 TOKENS; hash=35acdacfd19f9407>
     All agents share the same directory. In detail:
     - All agents have access to the same container and filesystem as you.
     - All agents use the same current working directory.
@@ -79,23 +83,15 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
 
     Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.</multi_agent_role>
-04:message/user:
-    <environment_context>
-      <cwd><CWD></cwd>
-      <shell><HOST_SHELL></shell>
-      <current_date><CURRENT_DATE></current_date>
-      <timezone><HOST_TIMEZONE></timezone>
-      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
-    </environment_context>
-05:message/developer:
+06:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-06:message/user:
+07:message/user:
     Plan a database migration.
-07:configuration_update:reasoning={"effort":"low"}
+08:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:message/assistant:
+09:message/assistant:
     The migration is scheduled for Thursday.
-09:message/developer:
+10:message/developer:
     <side_conversation>You are in a side conversation, not the main thread.
 
     Follow the user’s requests in this side conversation without disrupting the main thread. Do not present yourself as continuing the main thread's active task.
@@ -111,16 +107,16 @@ Scenario: A side chat receives the parent turn as reference, adds its own turn, 
     Normal permissions and approval requirements still apply. Keep actions local to the current request and avoid disrupting the main thread.
 
     Scheduled updates can’t run in temporary side chats. If the user asks for a recurring monitor here, expl...tandalone task remains available.</side_conversation> [hash=1f1fd2f1622935fa]
-10:message/user:
+11:message/user:
     Side conversation boundary.
 
     Everything before this boundary is inherited parent history, provided for reference only. Do not resume ...are active. If there is no new request, wait for one. [hash=bec31ffa023f84ef]
-11:message/user:
+12:message/user:
     What is the safest rollback plan?
-12:configuration_update:reasoning={"effort":"low"}
+13:configuration_update:reasoning={"effort":"low"}
 -- request 3 (turn) --
-13:message/assistant:
+14:message/assistant:
     Stage a rollback before migration.
-14:message/user:
+15:message/user:
     What did you recommend before I closed the chat?
-15:configuration_update:reasoning={"effort":"low"}
+16:configuration_update:reasoning={"effort":"low"}

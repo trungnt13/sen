@@ -16,17 +16,19 @@ Scenario: Repeated content-filter blocks append catalog guidance and retain deli
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
-03:message/user:
+03:message/developer:
+    <current_agent role="root" model="gpt-5.5"/>
+04:message/user:
     Help me with this topic.
 -- request 2 (turn) --
-04:message/assistant:
+05:message/assistant:
     I can help with this topic.
-05:message/developer:
+06:message/developer:
     <content_filter_guidance>
     Your previous response was blocked. Offer a permitted alternative.
     </content_filter_guidance>
 -- request 3 (turn) --
-06:message/developer:
+07:message/developer:
     <content_filter_guidance>
     Your previous response was blocked. Offer a permitted alternative.
     </content_filter_guidance>

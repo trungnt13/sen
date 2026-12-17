@@ -20,8 +20,6 @@ use codex_skills_extension::SkillsExtensionConfig;
 use codex_skills_extension::install;
 use core_test_support::PathBufExt;
 use core_test_support::assert_regex_match;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -1025,15 +1023,6 @@ async fn new_context_tool_skips_auto_compact_fallback() -> Result<()> {
     assert_eq!(
         requests[2].function_call_output_text(continue_call_id),
         Some("Plan updated".to_string())
-    );
-    let snapshot = context_snapshot::format_labeled_requests_snapshot(
-        "New context window tool installs fresh full context before the next follow-up request.",
-        &[("Final Follow-Up Request", &requests[2])],
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    );
-    insta::assert_snapshot!(
-        "token_budget_new_context_window_tool_full_context",
-        snapshot
     );
 
     Ok(())

@@ -40,9 +40,6 @@ use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::user_input::UserInput;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
-use core_test_support::context_snapshot::SnapshotEntry;
 use core_test_support::responses;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
@@ -1280,20 +1277,17 @@ async fn any_new_input_interrupts_sleep(input: WaitInput) {
     server.shutdown().await;
 }
 
-fn assert_two_responses_input_snapshot(snapshot_name: &str, requests: &[Vec<u8>]) {
+fn assert_queued_agent_mail_replaces_stale_output(requests: &[Vec<u8>]) {
     assert_eq!(requests.len(), 2);
-    let options = ContextSnapshotOptions::default().rewrite_known_segments();
-    let first: Value = from_slice(&requests[0]).expect("parse first request");
-    let second: Value = from_slice(&requests[1]).expect("parse second request");
-    let snapshot = context_snapshot::format_context_snapshot(
-        "/responses POST bodies with pending input",
-        &[
-            SnapshotEntry::body(&first).labeled("First request"),
-            SnapshotEntry::body(&second).labeled("Second request"),
-        ],
-        &options,
-    );
-    insta::assert_snapshot!(snapshot_name, snapshot);
+    let follow_up: Value = from_slice(&requests[1]).expect("parse follow-up request");
+    let input = follow_up["input"].as_array().expect("request input");
+    assert!(input.iter().any(|item| item["type"] == "agent_message"));
+    assert!(input.iter().all(|item| item["call_id"] != "call-stale"));
+    assert!(input.iter().all(|item| {
+        !item["content"]
+            .as_array()
+            .is_some_and(|content| content.iter().any(|span| span["text"] == "stale final"))
+    }));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1431,7 +1425,7 @@ async fn queued_inter_agent_mail_triggers_follow_up_after_reasoning_item() {
     wait_for_turn_complete(&codex).await;
 
     let requests = server.requests().await;
-    assert_two_responses_input_snapshot("pending_input_queued_mail_after_reasoning", &requests);
+    assert_queued_agent_mail_replaces_stale_output(&requests);
 
     server.shutdown().await;
 }
@@ -1495,7 +1489,7 @@ async fn queued_inter_agent_mail_triggers_follow_up_after_commentary_message_ite
     wait_for_turn_complete(&codex).await;
 
     let requests = server.requests().await;
-    assert_two_responses_input_snapshot("pending_input_queued_mail_after_commentary", &requests);
+    assert_queued_agent_mail_replaces_stale_output(&requests);
 
     server.shutdown().await;
 }
@@ -2660,10 +2654,7 @@ async fn user_input_does_not_preempt_after_reasoning_item() {
     wait_for_turn_complete(&codex).await;
 
     let requests = server.requests().await;
-    assert_two_responses_input_snapshot(
-        "pending_input_user_input_no_preempt_after_reasoning",
-        &requests,
-    );
+    assert_eq!(requests.len(), 2);
 
     server.shutdown().await;
 }

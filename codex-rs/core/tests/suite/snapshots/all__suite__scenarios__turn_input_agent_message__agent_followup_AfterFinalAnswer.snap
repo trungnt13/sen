@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_turn_input_agent_message.rs
-assertion_line: 198
 expression: "context_snapshot::format_context_snapshot(\"Agent follow-ups interrupt at a reasoning boundary, preserve encrypted input, and start a new turn when not consumed before the final answer completes.\",\n&entries, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: Agent follow-ups interrupt at a reasoning boundary, preserve encrypted input, and start a new turn when not consumed before the final answer completes.
@@ -9,18 +8,24 @@ Scenario: Agent follow-ups interrupt at a reasoning boundary, preserve encrypted
 -- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
-01:message/developer:
-    <PERMISSIONS_INSTRUCTIONS>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/user:
+01:message/developer[2]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        </tools>
+02:message/user:
     <ENVIRONMENT_CONTEXT>
-04:agent_message
+03:message/developer:
+    <current_agent role="subagent" model="gpt-5.4"/>
+04:message/developer:
+    <MULTI_AGENT_ROLE>
 05:agent_message
+06:agent_message
 -- request 2 (request) --
-06:reasoning:summary=Checking the task:encrypted=true
-07:agent_message
+07:reasoning:summary=Checking the task:encrypted=true
+08:agent_message
 -- request 3 (request) --
-08:message/assistant:
+09:message/assistant:
     The first task is finished.
-09:agent_message
+10:agent_message

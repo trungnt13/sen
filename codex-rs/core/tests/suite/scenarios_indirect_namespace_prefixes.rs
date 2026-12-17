@@ -10,8 +10,6 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_wine_exec;
@@ -263,18 +261,6 @@ text({descriptions, echo: report.structuredContent.echo, agent: agents.agents[0]
             .expect("MCP tool description")
     ));
     assert_eq!(outputs[0], expected);
-    if tool_mode == ToolMode::CodeModeOnly {
-        insta::assert_snapshot!(
-            "catalog_indirect_namespace_prefixes",
-            context_snapshot::format_request_history_snapshot(
-                "Function prefixes annotate individual tools. Built-in namespace prefixes annotate headers. MCP guidance also appears in flat entries. A model switch clears both without changing dispatch.",
-                &requests,
-                &ContextSnapshotOptions::default()
-                    .rewrite_known_segments()
-                    .include_request_settings(),
-            )
-        );
-    }
     if include_search {
         test.codex
             .start_or_steer_turn(

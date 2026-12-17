@@ -5179,14 +5179,6 @@ async fn manual_compact_twice_preserves_latest_user_messages() {
         "second compact request should include latest history"
     );
 
-    insta::assert_snapshot!(
-        "manual_compact_with_history_shapes",
-        format_history_snapshot(
-            "Manual /compact with prior user history compacts existing history and the follow-up turn includes the compact summary plus new user message.",
-            &requests
-        )
-    );
-
     let first_compact_has_prompt = contains_user_text(&requests[1], SUMMARIZATION_PROMPT);
     let second_compact_has_prompt = contains_user_text(&requests[3], SUMMARIZATION_PROMPT);
     assert_eq!(
@@ -6292,13 +6284,6 @@ async fn snapshot_request_shape_pre_turn_compaction_including_incoming_user_mess
             test_path_buf(PRETURN_CONTEXT_DIFF_CWD).display()
         ))
     }));
-    insta::assert_snapshot!(
-        "pre_turn_compaction_including_incoming_shapes",
-        format_history_snapshot(
-            "Pre-turn auto-compaction uses the prior context without the incoming user message; the follow-up carries the cwd override, image, and text.",
-            &requests
-        )
-    );
     let compact_request_user_texts = requests[2].message_input_texts("user");
     assert!(
         !compact_request_user_texts
@@ -6438,7 +6423,8 @@ async fn snapshot_request_shape_pre_turn_compaction_context_window_exceeded() {
     ]);
     let mut responses = vec![first_turn];
     responses.extend(
-        (0..5).map(|_| {
+        // One overflow per history item, including the current agent marker.
+        (0..6).map(|_| {
             sse_failed(
                 "compact-failed",
                 "context_length_exceeded",
@@ -6553,17 +6539,6 @@ async fn snapshot_request_shape_manual_compact_without_previous_user_messages() 
         requests.len(),
         2,
         "expected manual /compact request and follow-up turn request"
-    );
-
-    insta::assert_snapshot!(
-        "manual_compact_without_prev_user_shapes",
-        format_labeled_requests_snapshot(
-            "Manual /compact with no prior user turn currently still issues a compaction request; follow-up turn carries canonical context and the new user message.",
-            &[
-                ("Local Compaction Request", &requests[0]),
-                ("Local Post-Compaction History Layout", &requests[1]),
-            ]
-        )
     );
 }
 

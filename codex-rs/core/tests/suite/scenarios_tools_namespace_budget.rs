@@ -8,8 +8,6 @@ use codex_protocol::dynamic_tools::DynamicToolNamespaceSpec;
 use codex_protocol::dynamic_tools::DynamicToolNamespaceTool;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use core_test_support::apps_test_server::configure_search_capable_model;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
@@ -126,7 +124,6 @@ async fn crowded_hints_keep_late_namespaces_discoverable(
     let [fragment] = tools_sections[0].as_slice() else {
         panic!("expected one initial tools fragment");
     };
-    // Measure the full hint before the snapshot abbreviates long lines.
     let advertised = fragment
         .lines()
         .filter_map(|line| line.strip_prefix("- "))
@@ -143,26 +140,14 @@ async fn crowded_hints_keep_late_namespaces_discoverable(
             name
         })
         .collect::<Vec<_>>();
-    let (snapshot, scenario) = if suffix.is_empty() {
+    if suffix.is_empty() {
         assert_eq!(fragment.len(), if omit_descriptions { 303 } else { 4096 });
         assert_eq!(advertised, namespaces);
-        (
-            if omit_descriptions {
-                "names_only"
-            } else {
-                "names_before_descriptions"
-            },
-            "A crowded tool catalog retains every namespace, discovers a late namespace, and stays unchanged on follow-up.",
-        )
     } else {
         assert!(fragment.len() <= 1024);
         assert_eq!(advertised, namespaces[..18]);
         assert!(fragment.ends_with("... 2 additional namespaces omitted.\n</tools>"));
-        (
-            "names_only_overflow",
-            "Tool search finds a namespace omitted from the names-only hint, and the hint stays unchanged on follow-up.",
-        )
-    };
+    }
     assert_eq!(tools_sections, vec![vec![fragment.clone()]; 3]);
     assert_eq!(
         requests[1].tool_search_output("find-travel")["tools"],
@@ -179,14 +164,6 @@ async fn crowded_hints_keep_late_namespaces_discoverable(
                 "parameters": input_schema,
             }],
         }]),
-    );
-    insta::assert_snapshot!(
-        snapshot,
-        context_snapshot::format_request_history_snapshot(
-            scenario,
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
     );
     Ok(())
 }

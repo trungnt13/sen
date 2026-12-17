@@ -6,90 +6,83 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it a plainte
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=f029c3589fed2eb9):
-        - namespace/functions; hash=fe0fdd89189a8a90
+00:additional_tools/developer (1; hash=766ca366a6a47885):
+        - namespace/functions; hash=3475a4b2d5da5143
           - custom/exec
           - function/wait
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=b598999065dd49f6
-          - function/followup_task
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/stop_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <multi_agent_guidance>There are 2 available concurrency slots, meaning that up to 2 agents can be active at once, including you.</multi_agent_guidance>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user:
+04:message/developer:
+    <current_agent role="root" model="gpt-5.6-sol"/>
+05:message/developer:
+    <MULTI_AGENT_ROLE>
+06:message/developer:
+    <multi_agent_guidance>There are 2 available concurrency slots, meaning that up to 2 agents can be active at once, including you.</multi_agent_guidance>
+07:message/user:
     Run spawn_agent for the API migration.
 -- request 2 (turn) --
-07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_name":"worker"}
-08:function_call_output:{"task_name":"/root/worker"}
+08:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_name":"worker"}
+09:function_call_output:{"task_name":"/root/worker"}
 -- request 3 (turn) --
-09:message/user:
+10:message/user:
     Run list_agents for the API migration.
 -- request 4 (turn) --
-10:function_call/collaboration.list_agents:{"path_prefix":"/root/worker"}
-11:function_call_output:{"agents":[{"agent_name":"/root/worker","agent_status":{"completed":"Mira owns the API migration."}}]}
-12:agent_message
+11:function_call/collaboration.list_agents:{"path_prefix":"/root/worker"}
+12:function_call_output:{"agents":[{"agent_name":"/root/worker","agent_status":{"completed":"Mira owns the API migration."}}]}
+13:agent_message
 -- request 5 (turn) --
-13:message/user:
+14:message/user:
     Run send_message for the API migration.
 -- request 6 (turn) --
-14:function_call/collaboration.send_message:{"message":"Continue the migration using the new API.","target":"worker"}
-15:function_call_output:
+15:function_call/collaboration.send_message:{"message":"Continue the migration using the new API.","target":"worker"}
+16:function_call_output:
 
 ## Window 2 (after request 6: input diverged at item 00)
 -- request 7 (turn) --
-00:additional_tools/developer (2; hash=d3acb30e37da6ee5):
-        - namespace/functions; hash=fe0fdd89189a8a90
+00:additional_tools/developer (1; hash=2834cc076f2b7974):
+        - namespace/functions; hash=14ef6795252f5dd2
           - custom/exec
           - function/wait
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=4878df2f59fca8b2
-          - function/followup_task
-          - function/list_agents
-          - function/send_message
-          - function/stop_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-05:agent_message
+04:message/developer:
+    <current_agent role="subagent" model="gpt-5.6-sol"/>
+05:message/developer:
+    <MULTI_AGENT_ROLE>
+06:agent_message
 -- request 8 (turn) --
-06:function_call/client_echo:{"message":"Mira owns the API migration."}
-07:function_call_output:Mira owns the API migration.
-08:message/user:
+07:function_call/client_echo:{"message":"Mira owns the API migration."}
+08:function_call_output:Mira owns the API migration.
+09:message/user:
     <ENVIRONMENT_CONTEXT>
 -- request 9 (turn) --
-09:message/assistant:
+10:message/assistant:
     Mira owns the API migration.
-10:message/user:
+11:message/user:
     <ENVIRONMENT_CONTEXT>
-11:agent_message
+12:agent_message
 -- request 10 (turn) --
-12:function_call/client_echo:{"message":"I will continue with Mira using the new API."}
-13:function_call_output:I will continue with Mira using the new API.
-14:message/user:
+13:function_call/client_echo:{"message":"I will continue with Mira using the new API."}
+14:function_call_output:I will continue with Mira using the new API.
+15:message/user:
     <ENVIRONMENT_CONTEXT>
 
 Resumed worker mailbox:

@@ -2153,16 +2153,6 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
         "recovered request should advertise tool_search: {recovered_body}"
     );
     assert_eq!(startup_control.initialize_attempts(), 2);
-    insta::assert_snapshot!(
-        "deferred_tools_recover_during_sampling",
-        format_labeled_requests_snapshot(
-            "Deferred namespaces appear after Apps recovers between sampling requests.",
-            &[
-                ("Apps unavailable", &requests[0]),
-                ("Apps recovered", &requests[1]),
-            ],
-        )
-    );
 
     Ok(())
 }

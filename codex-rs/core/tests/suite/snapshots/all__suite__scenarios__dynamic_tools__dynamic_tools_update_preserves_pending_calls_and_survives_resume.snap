@@ -15,16 +15,16 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (10; hash=710927b546afcb36):
+  tools (10; hash=dcbe17de2739b746):
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=24f4b6739dd5d940
-    - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, reason, session_id, yield_time_ms]; hash=0e67b616348e15f8
+    - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, reason, session_id, yield_time_ms]; hash=32a672e1be78f620
     - function/request_user_input_async: Ask the user one or more questions during ongoing work. Use this tool only to request missing inf...; args=[questions]; hash=d6d74f33db330162
     - namespace/clock: Tools for reading and waiting on time.; hash=a75cfcd5d0905310
       - function/curr_time
       - function/sleep
     - custom/apply_patch: The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the pat...; hash=dea9f12b0111a4ba
     - function/view_image: View a local image file from the filesystem when visual inspection is needed. Use this for images...; args=[path]; hash=1908de9c0be7118a
-    - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
+    - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=9d2da9f5f3a50473
       - function/followup_task
       - function/interrupt_agent
       - function/list_agents
@@ -44,16 +44,18 @@ Settings:
         - message_user: Ask the user questions.
         </tools>
 02:message/developer:
-    <MULTI_AGENT_ROLE>
+    <current_agent role="root" model="gpt-6-astra"/>
 03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-04:message/user:
+05:message/user:
     Check the release and deployment.
-05:configuration_update:reasoning={"effort":"low"}
+06:configuration_update:reasoning={"effort":"low"}
 
 ## Window 2 (after request 1)
 Settings: relative to window 1
-  tools (10; hash=bbf544119795d46a):
+  tools (10; hash=c7b0d4cf4c4c7a7a):
     - removed function/release
     + function/deployment: Check deployment.; args=[]; hash=2e9a71e9a20e43ad
 -- request 2 (turn) --
@@ -66,27 +68,29 @@ Settings: relative to window 1
         - message_user: Ask the user questions.
         </tools>
 02:message/developer:
-    <MULTI_AGENT_ROLE>
+    <current_agent role="root" model="gpt-6-astra"/>
 03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-04:message/user:
+05:message/user:
     Check the release and deployment.
-05:configuration_update:reasoning={"effort":"low"}
-06:function_call/release:{}
-07:function_call_output:Release ready.
+06:configuration_update:reasoning={"effort":"low"}
+07:function_call/release:{}
+08:function_call_output:Release ready.
 -- request 3 (turn) --
-08:function_call/deployment:{}
-09:function_call_output:Deployment ready.
+09:function_call/deployment:{}
+10:function_call_output:Deployment ready.
 -- request 4 (turn) --
-10:message/assistant:
+11:message/assistant:
     Both checks passed.
-11:message/user:
+12:message/user:
     Which check is available now?
-12:configuration_update:reasoning={"effort":"low"}
+13:configuration_update:reasoning={"effort":"low"}
 
 ## Window 3 (after request 4)
 Settings: relative to window 2
-  tools (9; hash=0aa7d85d7d2c7a2e):
+  tools (9; hash=2d96c7affd31f5be):
     - removed function/deployment
 -- request 5 (turn) --
 00:message/developer:
@@ -98,23 +102,25 @@ Settings: relative to window 2
         - message_user: Ask the user questions.
         </tools>
 02:message/developer:
-    <MULTI_AGENT_ROLE>
+    <current_agent role="root" model="gpt-6-astra"/>
 03:message/developer:
+    <MULTI_AGENT_ROLE>
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-04:message/user:
+05:message/user:
     Check the release and deployment.
-05:configuration_update:reasoning={"effort":"low"}
-06:function_call/release:{}
-07:function_call_output:Release ready.
-08:function_call/deployment:{}
-09:function_call_output:Deployment ready.
-10:message/assistant:
+06:configuration_update:reasoning={"effort":"low"}
+07:function_call/release:{}
+08:function_call_output:Release ready.
+09:function_call/deployment:{}
+10:function_call_output:Deployment ready.
+11:message/assistant:
     Both checks passed.
-11:message/user:
+12:message/user:
     Which check is available now?
-12:configuration_update:reasoning={"effort":"low"}
-13:message/assistant:
+13:configuration_update:reasoning={"effort":"low"}
+14:message/assistant:
     The deployment tool is available.
-14:message/user:
+15:message/user:
     Summarize the checks.
-15:configuration_update:reasoning={"effort":"low"}
+16:configuration_update:reasoning={"effort":"low"}

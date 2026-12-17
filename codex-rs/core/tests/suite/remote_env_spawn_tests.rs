@@ -66,6 +66,9 @@ pub(crate) async fn pending_subagent_scenario(
         .with_config(move |config| {
             config.project_doc_max_bytes = 0;
             for (feature, enabled) in [
+                // This scenario calls the environment tools directly.
+                (Feature::CodeMode, false),
+                (Feature::CodeModeOnly, false),
                 (Feature::DeferredExecutor, true),
                 (Feature::Collab, true),
                 (Feature::DeferMailboxPreemption, true),

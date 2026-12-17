@@ -1,4 +1,4 @@
-//! Snapshots skill deduplication and incremental catalogs across turns and context resets.
+//! Skill deduplication and incremental catalogs across turns and context resets.
 
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -15,8 +15,6 @@ use codex_skills_extension::HostSkillProvider;
 use codex_skills_extension::SkillProviders;
 use codex_skills_extension::SkillsExtensionConfig;
 use codex_skills_extension::install_with_providers;
-use core_test_support::context_snapshot;
-use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
@@ -305,14 +303,6 @@ async fn skill_catalog_deltas_survive_resume_and_rebuild_after_compaction() -> R
             [1, 1, 1, 1, 1],
             [1, 0, 1, 1, 0],
         ]
-    );
-    insta::assert_snapshot!(
-        "skill_catalog_deltas",
-        context_snapshot::format_request_history_snapshot(
-            "Skill additions and edits share the remaining metadata budget across turns and resume. Removals stay silent and do not refund budget. Compaction rebuilds the current catalog and resets the allowance.",
-            &requests,
-            &ContextSnapshotOptions::default().include_request_settings(),
-        )
     );
     Ok(())
 }

@@ -16,6 +16,7 @@ use crate::context::world_state::AppsInstructionsState;
 use crate::context::world_state::CollaborationModeState;
 use crate::context::world_state::CompactPermissionsState;
 use crate::context::world_state::ContextWindowGuidanceState;
+use crate::context::world_state::CurrentAgentState;
 use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
@@ -602,7 +603,17 @@ impl Session {
             ));
         }
         let environments = step_context.environments.all_selections();
-        let previous_world_state = self.state.lock().await.history.world_state_checkpoint();
+        let previous_world_state = {
+            let state = self.state.lock().await;
+            if let Some(identity) = CurrentAgentState::for_session(
+                &turn_context.session_source,
+                state.session_configuration.thread_source.as_ref(),
+                &model_info.slug,
+            ) {
+                world_state.add_section(identity);
+            }
+            state.history.world_state_checkpoint()
+        };
         for contributor in self.services.extensions.context_contributors() {
             let started = std::time::Instant::now();
             let sections = contributor

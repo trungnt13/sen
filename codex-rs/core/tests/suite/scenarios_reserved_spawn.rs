@@ -29,6 +29,7 @@ use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::ThreadSource;
 use codex_thread_store::AddThreadAttachmentParams;
 use codex_thread_store::ListThreadAttachmentsParams;
 use core_test_support::responses;
@@ -241,6 +242,7 @@ async fn prepared_child_instructions_preserve_native_inheritance(
     options.config.base_instructions_provenance = prepared.base_instructions.provenance;
     options.config.developer_instructions = prepared.developer_instructions;
     options.config.model = Some(CHILD_MODEL.into());
+    options.thread_source = Some(ThreadSource::Subagent);
     options.environments = Some(prepared.environments);
     let child = test.thread_manager.start_thread(options).await?.thread;
     finish_spawn_tool(&server, &parent, &invocation).await?;

@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_incremental_tools.rs
-assertion_line: 120
 expression: "context_snapshot::format_request_history_snapshot(\"Request 1 starts the parent thread. Request 2 is the prediction child's only turn. Request 3 continues the original parent and verifies that it still has its MCP tools.\",\n&requests,\n&ContextSnapshotOptions::default().rewrite_known_segments().include_request_settings(),)"
 ---
 Scenario: Request 1 starts the parent thread. Request 2 is the prediction child's only turn. Request 3 continues the original parent and verifies that it still has its MCP tools.
@@ -17,8 +16,8 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=1e0f4a754f38fd20):
-        - namespace/functions; hash=54973ecdabb4a3bc
+00:additional_tools/developer (1; hash=b1e4d85e42c699ed):
+        - namespace/functions; hash=0e1898e3f7f2eb9f
           - custom/exec
           - function/wait
 01:message/developer:
@@ -29,25 +28,26 @@ Settings:
         Deferred tool namespaces:
         - mcp__deferred_echo: Use these tools to exercise the rmcp test server.
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/user:
+04:message/developer:
+    <current_agent role="root" model="gpt-5.4"/>
+05:message/user:
     Start with the echo service.
 -- request 2 (turn) --
-05:message/developer:
+06:message/developer:
     <mcp_tools>
     MCP tools are unavailable for this request.
     </mcp_tools>
-06:message/user:
+07:message/user:
     Predict the next message.
 
-## Window 2 (after request 2: input diverged at item 05)
+## Window 2 (after request 2: input diverged at item 06)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (1; hash=1e0f4a754f38fd20):
-        - namespace/functions; hash=54973ecdabb4a3bc
+00:additional_tools/developer (1; hash=b1e4d85e42c699ed):
+        - namespace/functions; hash=0e1898e3f7f2eb9f
           - custom/exec
           - function/wait
 01:message/developer:
@@ -58,11 +58,12 @@ Settings: same as window 1
         Deferred tool namespaces:
         - mcp__deferred_echo: Use these tools to exercise the rmcp test server.
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 03:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/user:
-    Start with the echo service.
+04:message/developer:
+    <current_agent role="root" model="gpt-5.4"/>
 05:message/user:
+    Start with the echo service.
+06:message/user:
     Continue using the echo service.

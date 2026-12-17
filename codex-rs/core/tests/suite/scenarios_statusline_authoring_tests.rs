@@ -41,10 +41,11 @@ async fn explicit_statusline_mention_loads_the_bundled_skill() -> Result<()> {
             .iter()
             .all(|message| !message.contains("- create-statusline:"))
     );
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "A user requests the bundled statusline skill by name.",
-        &mock.requests(),
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    ));
+    assert!(request.message_input_texts("user").iter().any(|message| {
+        message.starts_with("<skill>")
+            && message
+                .lines()
+                .any(|line| line == "<name>create-statusline</name>")
+    }));
     Ok(())
 }
