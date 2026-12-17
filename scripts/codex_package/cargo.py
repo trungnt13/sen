@@ -17,7 +17,7 @@ CODEX_RS_ROOT = REPO_ROOT / "codex-rs"
 @dataclass(frozen=True)
 class SourceBuildOutputs:
     entrypoint_bin: Path
-    code_mode_host_bin: Path
+    code_mode_host_bin: Path | None
     exec_server_bin: Path
     bwrap_bin: Path | None
     codex_command_runner_bin: Path | None
@@ -47,8 +47,8 @@ def build_source_binaries(
         spec,
         variant,
         build_entrypoint=entrypoint_bin is None,
-        build_code_mode_host=code_mode_host_bin is None,
-        build_exec_server=exec_server_bin is None,
+        build_code_mode_host=not variant.executor_only and code_mode_host_bin is None,
+        build_exec_server=not variant.executor_only and exec_server_bin is None,
         build_bwrap=spec.is_linux and bwrap_bin is None,
         build_codex_command_runner=spec.is_windows and codex_command_runner_bin is None,
         build_codex_windows_sandbox_setup=spec.is_windows
@@ -67,7 +67,7 @@ def build_source_binaries(
             cmd.extend(["--bin", binary])
 
         cargo_env = None
-        if (
+        if not variant.executor_only and (
             entrypoint_bin is None
             or code_mode_host_bin is None
             or exec_server_bin is None
@@ -85,17 +85,21 @@ def build_source_binaries(
         )
 
     output_dir = cargo_profile_output_dir(spec, profile)
+    entrypoint = (
+        entrypoint_bin.resolve()
+        if entrypoint_bin
+        else output_dir / variant.entrypoint_name(spec)
+    )
     outputs = SourceBuildOutputs(
-        entrypoint_bin=resolve_output_path(
-            entrypoint_bin,
-            output_dir / variant.entrypoint_name(spec),
+        entrypoint_bin=entrypoint,
+        code_mode_host_bin=None
+        if variant.executor_only
+        else resolve_output_path(
+            code_mode_host_bin, output_dir / f"codex-code-mode-host{spec.exe_suffix}"
         ),
-        code_mode_host_bin=(
-            code_mode_host_bin.resolve()
-            if code_mode_host_bin is not None
-            else output_dir / f"codex-code-mode-host{spec.exe_suffix}"
-        ),
-        exec_server_bin=(
+        exec_server_bin=entrypoint
+        if variant.executor_only
+        else (
             exec_server_bin.resolve()
             if exec_server_bin is not None
             else output_dir / f"codex-exec-server{spec.exe_suffix}"

@@ -42,7 +42,10 @@ artifacts; pass a GNU Linux target explicitly for native glibc local builds. If
 prints its path after the package is built.
 
 The `--variant` flag selects the package entrypoint. Supported variants are
-`codex` and `codex-app-server`. The `--package-version` flag sets the version in
+`codex`, `codex-app-server`, and `codex-exec-server`. The executor variant uses
+`bin/codex-exec-server` as its only entrypoint and omits the Code Mode host.
+It retains the manifest, ripgrep, and platform resources.
+The `--package-version` flag sets the version in
 `codex-package.json`; it defaults to `[workspace.package].version` in
 `codex-rs/Cargo.toml`.
 
@@ -53,8 +56,8 @@ grouped `cargo build` command per package when they are needed and no prebuilt
 override was provided:
 
 - all targets: the selected entrypoint, unless `--entrypoint-bin` is provided
-- all targets: `codex-code-mode-host`, unless `--code-mode-host-bin` is provided
-- all targets: `codex-exec-server`, unless `--exec-server-bin` is provided
+- CLI and app-server packages: `codex-code-mode-host`, unless `--code-mode-host-bin` is provided
+- CLI and app-server packages: `codex-exec-server`, unless `--exec-server-bin` is provided
 - Linux targets: `bwrap`, unless `--bwrap-bin` is provided
 - Windows targets: `codex-command-runner` and `codex-windows-sandbox-setup`,
   unless the corresponding prebuilt helper flags are provided
@@ -65,7 +68,7 @@ explicit target. Release jobs that already built and signed/notarized the
 entrypoint should pass `--entrypoint-bin` so the package contains that exact
 binary instead of rebuilding it.
 
-Release jobs should likewise pass `--code-mode-host-bin` and `--exec-server-bin`
+CLI and app-server release jobs should likewise pass `--code-mode-host-bin` and `--exec-server-bin`
 so the package preserves the signed host and executor beside the entrypoint.
 
 On Linux and macOS, the builder strips symbols from the **package copies** of

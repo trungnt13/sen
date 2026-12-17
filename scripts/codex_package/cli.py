@@ -252,11 +252,15 @@ def assemble_package(args: argparse.Namespace) -> Path:
     )
     prepare_package_dir(package_dir, force=args.force)
     build_package_dir(package_dir, args.package_version, variant, spec, inputs)
-    for filename, prebuilt in (
-        (variant.entrypoint_name(spec), args.entrypoint_bin),
-        (f"codex-code-mode-host{spec.exe_suffix}", args.code_mode_host_bin),
-        (f"codex-exec-server{spec.exe_suffix}", args.exec_server_bin),
-    ):
+    binaries = [(variant.entrypoint_name(spec), args.entrypoint_bin)]
+    if not variant.executor_only:
+        binaries.extend(
+            [
+                (f"codex-code-mode-host{spec.exe_suffix}", args.code_mode_host_bin),
+                (f"codex-exec-server{spec.exe_suffix}", args.exec_server_bin),
+            ]
+        )
+    for filename, prebuilt in binaries:
         if args.strip == "all" or (
             args.strip == "auto"
             and args.cargo_profile == "release"

@@ -48,7 +48,7 @@ def main():
             archives[prefix], args.target, variant, version, args.inspect_only
         ).items():
             if executable_hashes.setdefault(executable, digest) != digest:
-                raise SystemExit(f"{executable} differs between the two packages")
+                raise SystemExit(f"{executable} differs between packages")
     for prefix, (binary, member) in SINGLE_BINARIES.items():
         smoke_single(
             archives[prefix],
@@ -65,12 +65,9 @@ def smoke_package(archive_path, release_target, variant, version, inspect_only):
     target = release_target.removesuffix("-v3")
     spec = TARGET_SPECS[target]
     required_dirs = {"bin", "codex-resources", "codex-path"}
-    executables = {
-        f"bin/{variant}",
-        "bin/codex-code-mode-host",
-        "bin/codex-exec-server",
-        "codex-path/rg",
-    }
+    executables = {f"bin/{variant}", "codex-path/rg"}
+    if variant != "codex-exec-server":
+        executables.update({"bin/codex-code-mode-host", "bin/codex-exec-server"})
     if spec.is_linux:
         executables.add("codex-resources/bwrap")
     required_files = executables | {"codex-package.json"}
@@ -94,7 +91,7 @@ def smoke_package(archive_path, release_target, variant, version, inspect_only):
                 for member in members
             )
         ):
-            raise SystemExit(f"Invalid full package archive: {archive_path}")
+            raise SystemExit(f"Invalid package archive: {archive_path}")
         with tempfile.TemporaryDirectory() as temporary_dir:
             package = Path(temporary_dir)
             # Only exact regular files and directories above can reach extraction.
