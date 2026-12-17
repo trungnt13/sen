@@ -9,9 +9,9 @@ use crate::config_layer_source::status_line_provider_is_valid;
 use crate::config_toml::ConfigToml;
 use crate::diagnostics::ConfigDiagnosticSource;
 use crate::diagnostics::ConfigError;
+use crate::diagnostics::config_error_from_path;
 use crate::diagnostics::config_error_from_toml_for_source;
 use crate::diagnostics::default_range;
-use crate::diagnostics::span_for_config_path;
 use crate::diagnostics::span_for_toml_key_path;
 use crate::diagnostics::text_range_from_span;
 use crate::format_config_layer_source;
@@ -81,19 +81,7 @@ fn config_error_from_ignored_toml_value_fields_for_source<T: DeserializeOwned + 
         Ok(ignored_paths) => unknown_field_error_from_paths(source, contents, ignored_paths)
             .or_else(|| unknown_field_error_from_paths(source, contents, unknown_tui_paths))
             .or_else(|| unknown_field_error_from_paths(source, contents, unknown_feature_paths)),
-        Err(err) => {
-            let path_hint = err.path().clone();
-            let toml_err = err.into_inner();
-            let range = span_for_config_path(contents, &path_hint)
-                .or_else(|| toml_err.span())
-                .map(|span| text_range_from_span(contents, span))
-                .unwrap_or_else(default_range);
-            Some(ConfigError::new(
-                source.to_path_buf(),
-                range,
-                toml_err.message(),
-            ))
-        }
+        Err(err) => Some(config_error_from_path(source, contents, err)),
     }
 }
 
@@ -129,7 +117,7 @@ pub(crate) fn ignored_toml_value_fields<T: DeserializeOwned>(
 }
 
 // Share the generated deserializer for reads, strict checks, and diagnostics
-// based on owned TOML values. Text diagnostics still need source spans.
+// so each schema needs only one typed decoder, even for file diagnostics.
 #[inline(never)]
 pub(crate) fn deserialize_toml_value<T: DeserializeOwned>(
     value: TomlValue,
