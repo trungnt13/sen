@@ -5801,6 +5801,7 @@
         },
         "profile": {
           "default": null,
+          "description": "Select jev, decision_api, or a configured profile. Explicit profiles replace built-ins.",
           "type": "string"
         },
         "profiles": {
@@ -5863,6 +5864,7 @@
           "type": "boolean"
         },
         "model": {
+          "description": "Required for OpenAI. TypeSafe defaults to jev-1.16.0.",
           "type": "string"
         },
         "protocol": {
@@ -5871,7 +5873,6 @@
       },
       "required": [
         "api_key_env",
-        "model",
         "protocol"
       ],
       "type": "object"

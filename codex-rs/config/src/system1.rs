@@ -1,6 +1,7 @@
 //! Opt-in controls for choosing ordinary reasoning budgets without changing execution modes.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use codex_protocol::openai_models::ReasoningEffort;
 use schemars::JsonSchema;
@@ -34,8 +35,36 @@ pub enum System1Backend {
     Typesafe,
 }
 
+const JEV_MODEL: &str = "jev-1.16.0";
+
+static BUILTIN_PROFILES: LazyLock<BTreeMap<&str, System1Profile>> = LazyLock::new(|| {
+    [
+        ("jev", System1Backend::Typesafe, JEV_MODEL, "JEV_API_KEY"),
+        (
+            "decision_api",
+            System1Backend::Openai,
+            "gpt-6-luna",
+            "OPENAI_API_KEY",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, backend, model, key)| {
+        (
+            name,
+            System1Profile {
+                include_images: false,
+                backend,
+                endpoint: None,
+                model: model.to_string(),
+                api_key_env: key.to_string(),
+            },
+        )
+    })
+    .collect()
+});
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "System1ProfileToml", deny_unknown_fields)]
 pub struct System1Profile {
     /// Allow this endpoint to receive current-turn user images.
     #[serde(default)]
@@ -44,9 +73,44 @@ pub struct System1Profile {
     pub backend: System1Backend,
     #[serde(default)]
     pub endpoint: Option<String>,
+    /// Required for OpenAI. TypeSafe defaults to jev-1.16.0.
+    #[schemars(with = "Option<String>")]
     pub model: String,
     /// Environment variable name, never the credential itself.
     pub api_key_env: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct System1ProfileToml {
+    #[serde(default)]
+    include_images: bool,
+    #[serde(rename = "protocol", alias = "backend")]
+    backend: System1Backend,
+    endpoint: Option<String>,
+    model: Option<String>,
+    api_key_env: String,
+}
+
+impl TryFrom<System1ProfileToml> for System1Profile {
+    type Error = &'static str;
+
+    fn try_from(profile: System1ProfileToml) -> Result<Self, Self::Error> {
+        let model = match (profile.model, profile.backend) {
+            (Some(model), _) => model,
+            (None, System1Backend::Typesafe) => JEV_MODEL.to_string(),
+            (None, System1Backend::Openai) => {
+                return Err("System1 OpenAI profiles require a model");
+            }
+        };
+        Ok(Self {
+            include_images: profile.include_images,
+            backend: profile.backend,
+            endpoint: profile.endpoint,
+            model,
+            api_key_env: profile.api_key_env,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -68,6 +132,7 @@ pub struct System1Config {
     /// The first eligible step is due; failures do not restart the spacing.
     /// Each new turn starts without a previous accepted decision.
     pub decision_every_n_steps: System1StepCadence,
+    /// Select jev, decision_api, or a configured profile. Explicit profiles replace built-ins.
     pub profile: Option<String>,
     pub profiles: BTreeMap<String, System1Profile>,
     /// Overrides for canonical executing model IDs or families with one wildcard.
@@ -138,11 +203,12 @@ impl System1Config {
 
     pub fn selected_profile(&self) -> Result<(&str, &System1Profile), String> {
         let name = self.profile.as_deref().ok_or_else(|| {
-            "System1 requires system1.profile to select a named entry in system1.profiles"
+            "System1 requires system1.profile to select jev, decision_api, or a configured profile"
                 .to_string()
         })?;
         self.profiles
             .get(name)
+            .or_else(|| BUILTIN_PROFILES.get(name))
             .map(|profile| (name, profile))
             .ok_or_else(|| format!("system1.profile references unknown profile {name:?}"))
     }
