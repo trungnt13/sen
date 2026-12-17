@@ -1910,6 +1910,12 @@ class EncryptedContentFunctionCallOutputContentItem(BaseModel):
     ]
 
 
+class FunctionCallOutputKind(Enum):
+    tool_result = "toolResult"
+    delegation = "delegation"
+    automation = "automation"
+
+
 class FuzzyFileSearchMatchType(Enum):
     file = "file"
     directory = "directory"
@@ -13543,6 +13549,19 @@ class FunctionCallOutputThreadItem(BaseModel):
         ),
     ] = None
     id: str
+    is_steer: Annotated[
+        bool | None,
+        Field(
+            alias="isSteer",
+            description="A delivery to an active turn can be a prompt, but cannot open its summary.",
+        ),
+    ] = None
+    kind: Annotated[
+        FunctionCallOutputKind | None,
+        Field(
+            description="Sender-provided classification. Absent or null for unclassified outputs."
+        ),
+    ] = None
     name: str
     namespace: str | None = None
     output: FunctionCallOutputBody
@@ -13869,6 +13888,12 @@ class TurnToolOutput(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    kind: Annotated[
+        FunctionCallOutputKind | None,
+        Field(
+            description="Delegation and automation prompts require string output. Only an opening prompt can appear in a turn summary. Omit or pass null for legacy detection."
+        ),
+    ] = None
     name: str
     namespace: str | None = None
     output: FunctionCallOutputBody

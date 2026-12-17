@@ -74,7 +74,7 @@ pub(super) struct Search {
     editor: TextArea,
     folded_query: String,
     saved_position: Position,
-    saved_snapshot: Option<ViewSnapshot>,
+    pub(super) saved_snapshot: Option<ViewSnapshot>,
     saved_detailed: bool,
     current: Option<Match>,
     saved_select: Option<SavedSelectSearch>,
@@ -165,6 +165,9 @@ impl TranscriptView {
         self.disclosure.focused = None;
         self.search.saved_position = saved_position;
         self.search.saved_snapshot = saved_snapshot;
+        if let (Some(saved), Some(_)) = (&mut self.search.saved_snapshot, &self.aligned_cells) {
+            saved.aligned_y = Some(self.rows_area.y);
+        }
         self.search.saved_detailed = saved_detailed;
         self.search.progress = Progress::Restart;
     }
@@ -310,6 +313,7 @@ impl TranscriptView {
         self.search.live = None;
         self.search.live_key = None;
         self.position = position;
+        self.clamp_after_layout |= snapshot.as_ref().is_some_and(|s| s.aligned_y.is_some());
         self.held_reading = snapshot;
         self.rewrap_snapshot(self.area.width);
     }
@@ -511,6 +515,7 @@ impl TranscriptView {
         {
             anchor.row_bias = visible.layout.rewrap(width).header_row_bias();
         }
+        self.live_separated = None;
         self.rewrap_snapshot(width);
         if let Some(found) = &mut self.search.current {
             found.layout = Arc::new(found.layout.rewrap(width));
@@ -553,6 +558,7 @@ impl TranscriptView {
             self.position = self.search.saved_position;
             if self.search.editor.is_empty() {
                 self.held_reading = self.search.saved_snapshot.clone();
+                self.clamp_after_layout |= self.snapshot().is_some_and(|s| s.aligned_y.is_some());
                 self.rewrap_snapshot(self.area.width);
                 return false;
             }
@@ -608,7 +614,10 @@ impl TranscriptView {
         cells: &[Arc<dyn HistoryCell>],
         inserted: Range<usize>,
     ) {
+        // Ordinary insertions and pager updates do not extend the pre-Find revision.
+        let saved = self.search.saved_snapshot.take();
         self.history_page_loaded(cells, inserted, /*inserted_images*/ None);
+        self.search.saved_snapshot = saved;
     }
 
     pub(crate) fn history_page_loaded(
@@ -647,6 +656,7 @@ impl TranscriptView {
         if inserted.is_empty() {
             return;
         }
+        self.clamp_after_layout |= self.aligned_cells.is_some();
         let index = inserted.end - 1;
         let cursor = Cursor {
             anchor: Anchor {
@@ -693,7 +703,7 @@ impl TranscriptView {
             if visible.key == found.anchor.key {
                 let area = Rect::new(
                     self.area.x,
-                    self.area.y + y as u16,
+                    self.rows_area.y + y as u16,
                     self.area.width,
                     /*height*/ 1,
                 );

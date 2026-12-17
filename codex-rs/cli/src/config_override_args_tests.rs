@@ -3,6 +3,9 @@
 use super::try_parse_from;
 use crate::Subcommand;
 use crate::mcp_cmd::McpSubcommand;
+use codex_config::LoaderOverrides;
+use codex_core::config::ConfigBuilder;
+use codex_protocol::config_types::ForcedLoginMethod;
 use pretty_assertions::assert_eq;
 
 #[test]
@@ -74,6 +77,41 @@ fn preserves_scoped_overrides_and_forwarded_arguments() {
         add.transport_args.stdio.expect("stdio transport").command,
         ["program", "-c", "payload"],
     );
+}
+
+#[tokio::test]
+async fn app_server_sets_the_allowed_login_method_at_startup() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    for (method, expected) in [
+        ("api", ForcedLoginMethod::Api),
+        ("chatgpt", ForcedLoginMethod::Chatgpt),
+    ] {
+        let mut cli = try_parse_from(["codex", "app-server", "--forced-login-method", method])?;
+        let Some(Subcommand::AppServer(server)) = cli.subcommand else {
+            panic!("expected app-server");
+        };
+        server.server_startup.apply(&mut cli.config_overrides);
+        let config = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .fallback_cwd(Some(home.path().to_path_buf()))
+            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+            .cli_overrides(
+                cli.config_overrides
+                    .parse_overrides()
+                    .expect("parse overrides"),
+            )
+            .build()
+            .await?;
+        let auth = config.auth_config();
+        assert_eq!(
+            auth.managed_auth_policy.allowed_login_methods(
+                auth.forced_login_method,
+                auth.forced_chatgpt_workspace_id.as_deref(),
+            ),
+            [expected]
+        );
+    }
+    Ok(())
 }
 
 #[test]

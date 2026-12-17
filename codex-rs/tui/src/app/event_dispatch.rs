@@ -1333,10 +1333,16 @@ impl App {
                     && self.conversation_focus_available(tui)
                 {
                     let size = tui.prepare_draw_size()?;
-                    if side_pane::layout(self, tui, size.into()).is_some_and(|panes| panes.passive_thread == peer) {
+                    if let Some(panes) = side_pane::layout(self, tui, size.into()).filter(|panes| panes.passive_thread == peer) {
                         if let Some(cursor) = draft_cursor {
                             // The editor can reflow during the slide. Keep the original text position.
                             self.chat_widget.set_composer_cursor(cursor);
+                        } else if panes.focused == area && self.transcript_view.press_uses_painted_rows(press) {
+                            let current = self.thread_views.current_mut();
+                            if current.transcript_view.handle_selection_mouse(press, &current.transcript_cells, /*patch_approval*/ None).is_some() {
+                                tui.frame_requester().schedule_frame();
+                                return Ok(AppRunControl::Continue);
+                            }
                         }
                         self.refresh_owned_transcript(tui)?;
                         if draft_cursor.is_some() {

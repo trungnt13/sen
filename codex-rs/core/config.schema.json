@@ -1545,6 +1545,9 @@
             "rollout_budget": {
               "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
             },
+            "rollout_image_blobs": {
+              "type": "boolean"
+            },
             "runtime_agent_instances": {
               "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"
             },
@@ -9574,6 +9577,9 @@
         },
         "rollout_budget": {
           "$ref": "#/definitions/FeatureToml_for_RolloutBudgetConfigToml"
+        },
+        "rollout_image_blobs": {
+          "type": "boolean"
         },
         "runtime_agent_instances": {
           "$ref": "#/definitions/FeatureToml_for_RuntimeAgentInstancesConfigToml"

@@ -15,6 +15,7 @@ use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
 
 mod batch_items;
+mod images;
 mod page_segments;
 mod projection_batch;
 mod read;
@@ -26,6 +27,7 @@ mod turn_lookup;
 pub(super) mod turn_sources;
 
 pub(super) use batch_items::list_full_items_for_turns;
+pub use images::ImageHydration;
 pub(super) use projection_batch::FreshThreadTurnTracker;
 use projection_batch::ITEM_INSERT_BATCH_SIZE;
 use projection_batch::PendingItemInsert;
@@ -41,11 +43,12 @@ pub(super) use realtime_stream::load_realtime_session;
 pub(super) use realtime_stream::load_realtime_session_head;
 pub(super) use search::search_thread_occurrences;
 pub(super) use turn_lookup::find_materialized_turn;
-pub(super) use turn_lookup::first_user_preview;
+pub(super) use turn_lookup::first_message_preview;
 
 #[derive(Default)]
 pub(super) struct TurnReadOptions<'a> {
     pub include_sources: bool,
+    pub images: ImageHydration,
     pub turn_id: Option<&'a str>,
 }
 

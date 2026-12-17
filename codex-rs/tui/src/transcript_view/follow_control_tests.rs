@@ -327,6 +327,7 @@ fn hidden_control_does_not_consume_clicks_and_drag_out_cancels() {
         /*active*/ None,
         &[],
         /*collapse_turn_details*/ false,
+        /*inset*/ 0,
     );
     assert!(view.follow_control.area.is_none());
     assert!(

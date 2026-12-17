@@ -8,7 +8,7 @@ expression: "normalize_snapshot_paths([working, sleeping, idle].join(\"\\n\\n\")
 › Ask SEN to do anything
 
   55 per·/tmp/project
-  ? for shortcuts                                         ∞ Persistent (2m 15s)
+  ? for shortcuts                                           Persistent (2m 15s)
 
 • Working (2m 15s • esc to interrupt)
 

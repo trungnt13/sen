@@ -1,4 +1,5 @@
 use super::LocalThreadStore;
+use super::helpers::guard_rollout_image_mutation;
 use super::helpers::owned_rollout_paths_from_index;
 use super::helpers::restore_rollout_moves;
 use super::helpers::rollout_path_is_archived;
@@ -81,9 +82,6 @@ async fn archive_thread_with_paths(
         .config
         .codex_home
         .join(codex_rollout::ARCHIVED_SESSIONS_SUBDIR);
-    std::fs::create_dir_all(&archive_folder).map_err(|err| ThreadStoreError::Internal {
-        message: format!("failed to archive thread: {err}"),
-    })?;
     if !rollout_paths.contains(&selected_rollout_path) {
         rollout_paths.push(selected_rollout_path.clone());
     }
@@ -113,6 +111,19 @@ async fn archive_thread_with_paths(
     }
     let archived_path = archived_path.ok_or_else(|| ThreadStoreError::Internal {
         message: format!("failed to archive selected rollout for thread {thread_id}"),
+    })?;
+
+    let _image_guards = guard_rollout_image_mutation(
+        &store.config.codex_home,
+        thread_id,
+        rollout_moves
+            .iter()
+            .map(|(source, destination)| (source.as_path(), Some(destination.as_path())))
+            .collect(),
+    )
+    .await?;
+    std::fs::create_dir_all(&archive_folder).map_err(|err| ThreadStoreError::Internal {
+        message: format!("failed to archive thread: {err}"),
     })?;
 
     for (index, (source, destination)) in rollout_moves.iter().enumerate() {

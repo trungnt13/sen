@@ -7,6 +7,7 @@ use super::*;
 
 #[derive(Clone)]
 pub(super) struct ViewSnapshot {
+    pub(super) aligned_y: Option<u16>,
     pub(super) cells: Arc<[Arc<dyn HistoryCell>]>,
     pub(super) pinned: HashMap<EntryKey, Arc<TextLayout>>,
     pub(super) activities: HashMap<EntryKey, Arc<[String]>>,
@@ -95,6 +96,7 @@ impl TranscriptView {
             pinned.insert(anchor.key, base);
         }
         ViewSnapshot {
+            aligned_y: self.aligned_cells.as_ref().map(|_| self.rows_area.y),
             cells,
             pinned,
             activities,
@@ -115,6 +117,11 @@ impl TranscriptView {
     ) {
         if matches!(self.position, Position::Reading(_)) && self.snapshot().is_none() {
             self.held_reading = Some(self.capture_snapshot(parked));
+        } else if self.is_following()
+            && self.history.has_unloaded_history()
+            && self.aligned_cells.is_none()
+        {
+            self.visible.clear();
         }
         // Replaying the same commands creates new cell identities. Drop expired weak
         // entries here rather than letting every focus change grow the summary cache.
@@ -162,6 +169,13 @@ impl TranscriptView {
                 if !self.is_search_expanded(anchor.key) {
                     snapshot.pinned.insert(anchor.key, layout);
                 }
+                self.held_reading = Some(snapshot);
+            }
+        } else if self.aligned_cells.is_some() && !self.search.has_active_query() {
+            // Pause new output on scroll. Stable Find matches already retain their context.
+            if self.held_reading.is_none() {
+                let mut snapshot = self.capture_snapshot(cells);
+                snapshot.pinned.remove(&anchor.key);
                 self.held_reading = Some(snapshot);
             }
         } else if self.held_reading.is_some()

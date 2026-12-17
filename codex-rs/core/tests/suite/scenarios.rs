@@ -1736,7 +1736,7 @@ async fn async_compaction_reuses_pending_work(
         test.codex.start_or_steer_turn(TurnInputRequest::new(TurnInput::AnnotatedResponseItem(
             codex_protocol::turn_input::AnnotatedResponseItem {
                 item: serde_json::from_value(json!({"type": "function_call_output", "name": "send_message_to_thread", "namespace": "codex_app", "output": retained_output}))?,
-                annotations: codex_protocol::turn_input::ResponseItemAnnotations { retain: true },
+                annotations: codex_protocol::turn_input::ResponseItemAnnotations { retain: true, kind: None },
             },
         ))).await?;
     } else {

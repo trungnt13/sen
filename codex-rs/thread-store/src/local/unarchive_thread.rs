@@ -1,4 +1,5 @@
 use super::LocalThreadStore;
+use super::helpers::guard_rollout_image_mutation;
 use super::helpers::owned_rollout_paths_from_index;
 use super::helpers::restore_rollout_moves;
 use super::helpers::rollout_path_is_archived;
@@ -133,9 +134,6 @@ async fn unarchive_thread_with_index(
             .join(year)
             .join(month)
             .join(day);
-        std::fs::create_dir_all(&dest_dir).map_err(|err| ThreadStoreError::Internal {
-            message: format!("failed to unarchive thread: {err}"),
-        })?;
         let destination = dest_dir.join(&file_name);
         if rollout_path == selected_archived_path {
             restored_path = Some(destination.clone());
@@ -150,6 +148,23 @@ async fn unarchive_thread_with_index(
     let restored_path = restored_path.ok_or_else(|| ThreadStoreError::Internal {
         message: format!("failed to unarchive selected rollout for thread {thread_id}"),
     })?;
+
+    let _image_guards = guard_rollout_image_mutation(
+        &store.config.codex_home,
+        thread_id,
+        rollout_moves
+            .iter()
+            .map(|(source, destination)| (source.as_path(), Some(destination.as_path())))
+            .collect(),
+    )
+    .await?;
+    for (_, destination) in &rollout_moves {
+        if let Some(directory) = destination.parent() {
+            std::fs::create_dir_all(directory).map_err(|err| ThreadStoreError::Internal {
+                message: format!("failed to unarchive thread: {err}"),
+            })?;
+        }
+    }
 
     for (index, (source, destination)) in rollout_moves.iter().enumerate() {
         if let Err(err) = std::fs::rename(source, destination) {

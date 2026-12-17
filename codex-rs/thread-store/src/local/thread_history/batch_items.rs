@@ -9,7 +9,7 @@ use sqlx::Sqlite;
 use super::super::LocalThreadStore;
 use super::super::rollout_lineage::LineageWalk;
 use super::super::rollout_lineage::RolloutLineageSegment;
-use super::read::stored_thread_item;
+use super::read::stored_thread_item_row;
 use super::read::validate_thread_for_paginated_reads;
 use super::sqlite_integer;
 use super::thread_history_error;
@@ -74,7 +74,7 @@ pub(in crate::local) async fn list_full_items_for_turns(
         });
     }
 
-    let mut items_by_turn: HashMap<String, Vec<StoredThreadItem>> = HashMap::new();
+    let mut selected = Vec::new();
     for (depth, segment) in segments.iter().enumerate().rev() {
         let eligible: Vec<&str> = distinct_turn_ids
             .iter()
@@ -97,13 +97,28 @@ pub(in crate::local) async fn list_full_items_for_turns(
             query.push(" ORDER BY turn_id ASC, rollout_ordinal ASC");
             let mut rows = query.build().fetch(pool);
             while let Some(row) = rows.try_next().await.map_err(thread_history_error)? {
-                let item = stored_thread_item(row)?;
-                items_by_turn
-                    .entry(item.turn_id.clone())
-                    .or_default()
-                    .push(item);
+                selected.push(stored_thread_item_row(row)?);
             }
         }
+    }
+    super::images::hydrate_projected_payloads(
+        store,
+        &lineage.into_resolved_lineage(),
+        selected.iter_mut().map(|row| {
+            (
+                u64::try_from(row.position.rollout_ordinal).ok(),
+                &mut row.item.payload,
+            )
+        }),
+        super::ImageHydration::Eager,
+    )
+    .await?;
+    let mut items_by_turn: HashMap<String, Vec<StoredThreadItem>> = HashMap::new();
+    for row in selected {
+        items_by_turn
+            .entry(row.item.turn_id.clone())
+            .or_default()
+            .push(row.item);
     }
     Ok(items_by_turn)
 }

@@ -181,7 +181,7 @@ impl System1Evidence {
                 }
                 return;
             }
-            TurnInput::ResponseItem(_) | TurnInput::FunctionCallOutput(_) => return,
+            TurnInput::ResponseItem(_) | TurnInput::FunctionCallOutput { .. } => return,
         };
         if user && (!text.trim().is_empty() || self.image.is_some()) {
             self.encrypted_task_unavailable = false;

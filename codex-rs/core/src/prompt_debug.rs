@@ -19,7 +19,6 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::ThreadStoreBuilder;
-use crate::client_common::Prompt;
 use crate::config::Config;
 use crate::resolve_installation_id;
 use crate::responses_metadata::CodexResponsesRequestKind;
@@ -88,9 +87,9 @@ pub async fn build_prompt_input(
         .start_thread(StartThreadOptions::new(config))
         .await?;
 
-    let output = prepare_debug_prompt(&thread.thread.session, input)
+    let output = prepare_debug_input(&thread.thread.session, input)
         .await
-        .map(|(prompt, _, _)| prompt.input.into_iter().map(Arc::unwrap_or_clone).collect());
+        .map(|(input, _)| input.into_iter().map(Arc::unwrap_or_clone).collect());
     let shutdown = thread.thread.shutdown_and_wait().await;
     let _removed = thread_manager.remove_thread(&thread.thread_id).await;
 
@@ -120,7 +119,7 @@ pub async fn build_prompt_request_from_thread(
 ) -> CodexResult<PromptRequestAudit> {
     let input = crate::codex_thread::resolve_client_inputs(input).await?;
     let sess = &thread.session;
-    let (mut prompt, step_context, base_instructions) = prepare_debug_prompt(sess, input).await?;
+    let (prompt_input, step_context) = prepare_debug_input(sess, input).await?;
     use codex_model_provider_info::WireApi;
     let wire_api = step_context.turn.provider.info().wire_api;
     if wire_api != WireApi::Responses {
@@ -133,6 +132,17 @@ pub async fn build_prompt_request_from_thread(
         };
         return Err(CodexErr::UnsupportedOperation(message.into()));
     }
+    // The audit includes the effective instructions even when they are carried in history.
+    let base_instructions = sess.get_prompt_base_instructions().await;
+    let top_level_instructions = if sess
+        .current_window_uses_incremental_tools(&step_context)
+        .await
+    {
+        None
+    } else {
+        Some(base_instructions.clone())
+    };
+    let mut prompt = build_prompt(prompt_input, &step_context, top_level_instructions);
     prompt.output_schema = output_schema;
     let metadata = sess
         .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)
@@ -162,10 +172,10 @@ pub async fn build_prompt_request_from_thread(
 }
 
 #[tracing::instrument(skip_all)]
-async fn prepare_debug_prompt(
+async fn prepare_debug_input(
     sess: &Arc<Session>,
     input: Vec<ResolvedUserInput>,
-) -> CodexResult<(Prompt, Arc<StepContext>, BaseInstructions)> {
+) -> CodexResult<(Vec<Arc<ResponseItem>>, Arc<StepContext>)> {
     let turn_context = sess.new_default_turn().await;
     // Prompt debugging builds a standalone request without entering run_turn.
     turn_context
@@ -198,14 +208,5 @@ async fn prepare_debug_prompt(
             sess.services.image_store.as_ref(),
         )
         .await;
-    let base_instructions = sess.get_prompt_base_instructions().await;
-    let prompt = build_prompt(
-        prompt_input,
-        step_context.as_ref(),
-        base_instructions.clone(),
-        sess.current_window_uses_incremental_tools(&step_context)
-            .await,
-    );
-
-    Ok((prompt, step_context, base_instructions))
+    Ok((prompt_input, step_context))
 }
