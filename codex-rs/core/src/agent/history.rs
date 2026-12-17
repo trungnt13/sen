@@ -128,6 +128,8 @@ fn sanitize_forked_rollout_item(
         RolloutItem::WorldState(world_state)
             if version.uses_v2_runtime() || preserve_fork_prefix =>
         {
+            // Reassert identity after the child boundary even if the parent is also a subagent.
+            world_state.state.remove("current_agent");
             world_state.state.remove("multi_agent_usage_hint");
             true
         }

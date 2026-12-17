@@ -10,6 +10,14 @@ use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
 use crate::context::ModelInstructions;
 use crate::context::ModelSwitchInstructions;
+use crate::context::environment_context::push_xml_escaped_text;
+use codex_context_fragments::AnnotatedContent;
+use codex_context_fragments::RenderedFragment;
+use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
+use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentSource;
+use codex_protocol::protocol::ThreadSource;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -145,6 +153,53 @@ impl WorldStateSection for ModelInstructionsState {
         (
             Some(self.snapshot.clone()),
             WorldStateUpdate::optional_standalone_boxed_fragment(fragment),
+        )
+    }
+}
+
+/// Independent of model instructions: custom instructions can be identical across models.
+pub(crate) struct CurrentAgentState(String);
+
+impl CurrentAgentState {
+    pub(crate) fn for_session(
+        source: &SessionSource,
+        thread: Option<&ThreadSource>,
+        model: &str,
+    ) -> Option<Self> {
+        let role = match (source, thread) {
+            (SessionSource::Internal(_), _)
+            | (_, Some(ThreadSource::GuardianReview | ThreadSource::MemoryConsolidation)) => {
+                return None;
+            }
+            (SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }), _)
+            | (_, Some(ThreadSource::Subagent)) => "subagent",
+            (SessionSource::SubAgent(_), _) => return None,
+            (_, None | Some(ThreadSource::User | ThreadSource::Feature(_))) => "root",
+        };
+        let mut text = format!("<current_agent role=\"{role}\" model=\"");
+        push_xml_escaped_text(&mut text, model);
+        text.push_str("\"/>");
+        Some(Self(text))
+    }
+}
+
+impl WorldStateSection for CurrentAgentState {
+    const ID: &'static str = "current_agent";
+    type Snapshot = String;
+
+    fn render_diff(&self, previous: PreviousSectionState<'_, String>) -> SectionTransition<String> {
+        if matches!(previous, PreviousSectionState::Known(text) if text == &self.0) {
+            return (None, Vec::new());
+        }
+        let content = AnnotatedContent::text(
+            self.0.clone(),
+            ContentItemKind("current_agent.identity".to_owned()),
+            ContentItemMetadata::harness(),
+        );
+        let fragment = RenderedFragment::new("developer", content);
+        (
+            Some(self.0.clone()),
+            vec![WorldStateUpdate::item(fragment.into())],
         )
     }
 }

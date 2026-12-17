@@ -317,13 +317,6 @@ impl Session {
             world_state.add_section(top_level);
         }
         world_state.add_section(model_state);
-        if let Some(current_agent) = CurrentAgentState::for_session(
-            self.thread_id,
-            &turn_context.session_source,
-            &model_info.slug,
-        ) {
-            world_state.add_section(current_agent);
-        }
         let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
             && step_context
                 .settings
@@ -610,7 +603,17 @@ impl Session {
             ));
         }
         let environments = step_context.environments.all_selections();
-        let previous_world_state = self.state.lock().await.history.world_state_checkpoint();
+        let previous_world_state = {
+            let state = self.state.lock().await;
+            if let Some(identity) = CurrentAgentState::for_session(
+                &turn_context.session_source,
+                state.session_configuration.thread_source.as_ref(),
+                &model_info.slug,
+            ) {
+                world_state.add_section(identity);
+            }
+            state.history.world_state_checkpoint()
+        };
         for contributor in self.services.extensions.context_contributors() {
             let started = std::time::Instant::now();
             let sections = contributor
