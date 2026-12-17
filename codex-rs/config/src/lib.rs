@@ -1,7 +1,6 @@
 mod application_requirements;
 mod application_storage_requirements;
 mod auth_policy;
-mod auto_rename;
 mod browser_computer_use_requirements;
 mod browser_use;
 mod cloud_config_bundle;
@@ -72,9 +71,6 @@ pub use application_requirements::ApplicationNetworkRequirementsToml;
 pub use application_requirements::ApplicationRequirementsToml;
 pub use application_storage_requirements::ApplicationStorageRequirementsToml;
 pub use auth_policy::ManagedAuthPolicy;
-pub use auto_rename::AutoRenameConfig;
-pub use auto_rename::AutoRenameContext;
-pub use auto_rename::AutoRenameFirstTrigger;
 pub use browser_computer_use_requirements::AllowDenyRequirementToml;
 pub use browser_computer_use_requirements::BrowserUseAccessApprovalLifetimeToml;
 pub use browser_computer_use_requirements::BrowserUseExtensionRequirementsToml;

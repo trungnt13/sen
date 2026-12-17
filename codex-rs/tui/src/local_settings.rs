@@ -19,7 +19,6 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LocalSettings {
-    pub(crate) auto_rename: codex_config::AutoRenameConfig,
     pub(crate) tui: Tui,
     pub(crate) transcript_mode: TranscriptMode,
     pub(crate) history: History,
@@ -62,7 +61,6 @@ impl LocalSettings {
         tui.session_picker_view = Some(tui.session_picker_view.unwrap_or_default());
         tui.screen_reader_detection_done = None;
         let mut settings = Self {
-            auto_rename: config.auto_rename.clone().unwrap_or_default(),
             transcript_mode: TranscriptMode::resolve(
                 tui.fullscreen_transcript,
                 tui.alternate_screen != codex_config::types::AltScreenMode::Never,

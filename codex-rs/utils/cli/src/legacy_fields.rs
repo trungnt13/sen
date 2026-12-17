@@ -30,7 +30,7 @@ pub(super) fn fields(path: &str) -> &'static str {
             service_tier shell_environment_policy show_raw_agent_reasoning skills sqlite_home
             suppress_unstable_features_warning thread_unload_delay_secs tool_output_token_limit tool_suggest
             tools tui web_search windows
-            adaptive_reasoning app_context_filter auto_rename background_terminal_min_timeout continue_when_model_at_capacity diagnostic_log_capture
+            adaptive_reasoning app_context_filter background_terminal_min_timeout continue_when_model_at_capacity diagnostic_log_capture
             external_models handoff include_model_catalog_in_spawn_agent_list include_web_search_copyright_compliance
             max_child_fork_percent mcp_resource_tools_enabled model_picker_visibility native_runtimes
             require_spawn_agent_model side_prompt subagent_default_reasoning
@@ -39,8 +39,6 @@ pub(super) fn fields(path: &str) -> &'static str {
         "agents" => "* default_subagent_model default_subagent_reasoning_effort enabled interrupt_message
             job_max_runtime_seconds max_concurrent_threads_per_session max_depth max_threads",
         "agents.*" => "config_file description nickname_candidates fork_turns",
-        "auto_rename" => "additional_naming_guidance auto_update auto_update_interval_turns context enabled first_trigger
-            max_context_bytes max_title_chars max_title_words model reasoning_effort recent_message_limit",
         "external_models" | "model_picker_visibility" | "subagent_default_reasoning"
         | "subagent_model_context_windows" | "subagent_service_tiers" | "subagent_service_tiers.*"
         | "system1.profiles" | "adaptive_reasoning.profiles" => "*",

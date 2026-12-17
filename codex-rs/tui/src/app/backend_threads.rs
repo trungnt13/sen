@@ -186,7 +186,6 @@ pub(super) struct BackendThreads {
     >,
     pub(super) pending_thread_titles:
         HashMap<(ThreadId, ThreadTitleDestination), CancellationToken>,
-    pub(super) automatic_thread_titles: HashMap<ThreadId, auto_rename::AutoRenameState>,
     pub(super) turn_agent_counts: turn_agent_counts::TurnAgentCounts,
     pub(super) pending_app_server_requests: PendingAppServerRequests,
     pub(super) dynamic_tool_tasks: HashMap<

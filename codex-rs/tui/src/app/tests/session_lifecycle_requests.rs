@@ -519,8 +519,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                 app.ensure_thread_channel(id).store.lock().await.capacity = 4;
                 app.enqueue_thread_notification(id, completed_item(id, "saved", evicted.clone()))
                     .await?;
-                app.drain_outgoing_thread_events(&server, /*reattached*/ None)
-                    .await;
+                app.drain_outgoing_thread_events(/*reattached*/ None).await;
                 drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
             }
             let mut notifications = vec![
@@ -565,8 +564,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
             for notification in notifications {
                 app.enqueue_thread_notification(id, notification).await?;
             }
-            app.drain_outgoing_thread_events(&server, /*reattached*/ None)
-                .await;
+            app.drain_outgoing_thread_events(/*reattached*/ None).await;
             if interrupted {
                 drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
             } else {
@@ -829,8 +827,7 @@ async fn quiet_cloud_recovery_keeps_the_draft() -> Result<()> {
                     turn_completed_notification(id, "remote", TurnStatus::Completed),
                 )
                 .await?;
-                app.drain_outgoing_thread_events(&server, /*reattached*/ None)
-                    .await;
+                app.drain_outgoing_thread_events(/*reattached*/ None).await;
             }
             true
         } else {
@@ -1341,8 +1338,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                         backend_events.send(notification).unwrap();
                         let receipt = server.next_event().await.unwrap();
                         app.handle_app_server_event(&server, receipt.event).await;
-                        app.drain_outgoing_thread_events(&server, /*reattached*/ None)
-                            .await;
+                        app.drain_outgoing_thread_events(/*reattached*/ None).await;
                         assert!(!held(&mut app.chat_widget));
                         assert!(app.chat_widget.queued_user_message_texts().is_empty());
                     } else {
@@ -5249,17 +5245,6 @@ async fn check_dynamic_tool_requests(
         )),
     )
     .await;
-    let event = tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), events.recv())
-        .await?
-        .expect("manual title intent event");
-    let AppEvent::StopAutomaticThreadTitles {
-        thread_id: target, ..
-    } = &event
-    else {
-        panic!("expected a manual title intent event")
-    };
-    assert_eq!(target.to_string(), thread_id);
-    Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
     let AppEvent::DynamicToolCallCompleted { response, .. } =
         tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 5), events.recv())
             .await?

@@ -691,7 +691,7 @@ impl App {
     }
 
     pub(super) async fn discard_thread_local_state(&mut self, thread_id: ThreadId) {
-        self.stop_automatic_thread_titles(thread_id);
+        self.cancel_thread_title_generation(thread_id);
         self.threads
             .pending_app_server_requests
             .cancel_thread_verification(&thread_id.to_string());

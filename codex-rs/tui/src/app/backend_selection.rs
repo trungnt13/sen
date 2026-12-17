@@ -384,10 +384,7 @@ impl App {
             destination.thread_params_mode() == crate::ThreadParamsMode::Remote;
         let _handoff = if switching_backend {
             let handoff = self.chat_widget.pause_input_for_resume_handoff();
-            match self
-                .prepare_resume_handoff(tui, backends.session_at_mut(outgoing_slot), handoff)
-                .await
-            {
+            match self.prepare_resume_handoff(tui, handoff).await {
                 Ok(handoff) => Some(handoff),
                 Err(error) => {
                     if responsive_cloud_switch {
@@ -796,9 +793,7 @@ impl App {
                 Err(control) => return Ok(control),
             };
             let handoff = self.chat_widget.pause_input_for_resume_handoff();
-            let _handoff = self
-                .prepare_resume_handoff(tui, backends.session_at_mut(displayed_session), handoff)
-                .await?;
+            let _handoff = self.prepare_resume_handoff(tui, handoff).await?;
             self.switch_backend_context(
                 backends,
                 destination_slot,

@@ -73,8 +73,7 @@ async fn remote_mcp_startup_settles_when_attaching_mid_round() -> Result<()> {
                 AppServerEvent::ServerNotification(Box::new(notification)),
             )
             .await;
-            app.drain_active_thread_events(&mut tui, &mut app_server)
-                .await?;
+            app.drain_active_thread_events(&mut tui).await?;
             assert_eq!(
                 app.chat_widget.is_task_running_for_test(),
                 running,
@@ -174,8 +173,7 @@ async fn remote_mcp_startup_reports_terminal_only_failures_and_cancellations() -
             AppServerEvent::ServerNotification(Box::new(notification)),
         )
         .await;
-        app.drain_active_thread_events(&mut tui, &mut app_server)
-            .await?;
+        app.drain_active_thread_events(&mut tui).await?;
         let mut emitted = Vec::new();
         while let Ok(event) = events.try_recv() {
             if let AppEvent::InsertHistoryCell(cell) = event {

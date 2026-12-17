@@ -812,8 +812,7 @@ async fn early_input_and_real_work_consume_the_sparkle() -> Result<()> {
             )
             .await;
             let mut tui = crate::tui::test_support::make_test_tui()?;
-            app.drain_active_thread_events(&mut tui, &mut server)
-                .await?;
+            app.drain_active_thread_events(&mut tui).await?;
         } else if scenario == "review" {
             app.chat_widget.on_review_started();
         }

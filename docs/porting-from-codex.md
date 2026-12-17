@@ -490,35 +490,7 @@ A step is an ordinary model request, not a tool call. Turns 1, 1 + N, 1 + 2N, ..
 
 ### TUI automatic session names
 
-Keep `[auto_rename]` TUI-only. Preserve Desktop naming, conversation model/history, and `/rename` suggestions. Defaults: enabled, first user message, user-message context, initial naming only, 36 characters, 960-byte initial prompt.
-
-Use `gpt-6-luna`/low only for OpenAI with a ChatGPT account and an available catalog entry. Otherwise use the conversation model. Keep upstream model selection for manual `/rename`.
-
-- `enabled`: default true. `model`/`reasoning_effort` affect titles only; omission keeps defaults. Preserve explicit models server-side. Reject unavailable models without fallback. Custom-provider models need no catalog entry.
-- `first_trigger`: `first_user_message` (default) or `first_completed_turn`. Exclude failed/interrupted completions.
-- `context`: `user_message` (default) or `recent_conversation`. Recent context includes the initial request and substantive user/assistant messages, not commentary/tools.
-- `max_context_bytes`: 128–8192 source bytes, excluding added guidance. Omission keeps the original budget.
-- `recent_message_limit`: 1–32, default 8, counting the initial request. At 1, keep only the latest message. Under byte pressure, drop earlier messages and keep markup complete.
-- `max_title_chars`: 1–128, default 36. Optional positive integer `max_title_words` is prompt-only: request at most that many words. Never truncate by words. Omission keeps “under five words where possible.” Bind prompt and character limits to their request.
-- `additional_naming_guidance`: append at most 512 UTF-8 bytes without changing fixed rules/prompt. No `instructions` alias. Cap the complete prompt at 9500 bytes. **P0 manual review:** larger opt-in budgets can exceed 1000 tokens. Keep the 10K-token item limit.
-- `auto_update`: default false. Refresh requires `enabled` and `auto_update`. Include the captured previous title as bounded JSON-string data. Request changes only for meaningful task changes, preserving core subject and wording. Routine progress is insufficient. Keep initial/manual prompts unchanged and fit guidance without splitting markup.
-- Save each generated title in one client-local `CODEX_HOME` record scoped to the local/remote app server. Eligibility requires a record matching the saved name. Protect named sessions with missing, corrupt, or mismatched records. `/autorename` can opt in. Save initial automatic titles for resume even without updates. Retain counters across view switches. On resume, reset the interval; exclude completed turns.
-- `auto_update_interval_turns`: positive integer, default 5. Count successful displayed user-turn completions. Exclude duplicate/failed/interrupted/background/helper/replay events. Start at most one attempt per interval. Reset on attempt start, not success. Failure retains ownership and waits another interval. Count during pending requests but start none until settlement.
-- Track unnamed opt-in threads before initial requests. Require a successful save for ownership. Keep only the latest user-turn/item IDs, one ordering anchor, and at most 8192 UTF-8 user bytes. Preserve context through event-buffer eviction during long turns or pending initial naming. Count completion if first-user-message naming saved before turn completion. For completed-turn initial naming, count only later completions.
-
-`/autorename` immediately generates and applies one title using the same context/model/effort/budgets/limits/guidance. Only this action ignores `enabled`, `first_trigger`, `auto_update`, and interval. Later refresh obeys them.
-
-- Use the latest substantive user text or shared bounded recent collector. Allow replacement of existing/resumed names. Preserve `/rename` suggestions and supplied names.
-- Supersede pending background naming. Success restores persisted eligibility, even for identical titles. Failure preserves name and eligibility. Deduplicate and report explicit failures. Discard results for undisplayed threads or changed saved names. Reuse app-server APIs; do not change Desktop.
-
-Naming safety:
-
-- Preserve background requests, manual-name precedence, cancellation, and originating-thread checks. Before replacement, compare current server and captured names. Skip RPC for identical generated names.
-- Before RPC for `/rename`, dashboard naming, or explicit `set_thread_title`, remove eligibility even for same-name requests. Abort if removal fails. Later RPC failure can leave refresh disabled.
-- Generic cancellation clears only in-memory ownership. External name changes cancel automatic work.
-- Cap records at 512 UTF-8 bytes/128 characters. Validate reads and write atomically. Read only at attachment or recurring attempt/save, not streaming/rendering.
-- Recheck persisted eligibility before refresh to honor another TUI's opt-out. Fail closed on corrupt/unreadable records. Report persistence errors.
-- File/server writes are not jointly atomic. Same-name external renames and concurrent reads/writes remain best-effort. Do not add shared APIs, rollout records, or Desktop policy to solve these cases.
+Use upstream one-time naming from the first user message, manual `/rename` suggestions, and `set_thread_title`. Keep personal naming and refresh guidance in global `AGENTS.md`, not a TUI scheduler. Preserve native-runtime exclusions and Desktop behavior.
 
 ### Account-security setup reminder
 

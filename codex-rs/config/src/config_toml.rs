@@ -580,8 +580,6 @@ pub struct ConfigToml {
     /// Collection of settings that are specific to the TUI.
     pub tui: Option<Tui>,
 
-    /// Automatic naming in the TUI; Desktop naming is unaffected.
-    pub auto_rename: Option<crate::AutoRenameConfig>,
     #[serde(alias = "adaptive_reasoning")]
     pub system1: Option<crate::System1Config>,
 

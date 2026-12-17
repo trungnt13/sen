@@ -1144,9 +1144,8 @@ async fn active_thread_drain_yields_after_frame_deadline_without_dropping_events
         app.enqueue_thread_notification(thread_id, event).await?;
     }
 
-    let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    app.drain_active_thread_events_until(&mut tui, &mut app_server, Instant::now())
+    app.drain_active_thread_events_until(&mut tui, Instant::now())
         .await?;
     assert_eq!(
         app.chat_widget.token_usage(),
@@ -1168,8 +1167,7 @@ async fn active_thread_drain_yields_after_frame_deadline_without_dropping_events
         "ordinary notifications left by the frame deadline must not block terminal input"
     );
 
-    app.drain_active_thread_events(&mut tui, &mut app_server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     assert!(
         !app.has_queued_thread_events(),
         "the next foreground frame should deliver the preserved notification"
@@ -1186,7 +1184,6 @@ async fn active_thread_drain_yields_after_frame_deadline_without_dropping_events
         }
     );
 
-    app_server.shutdown().await?;
     Ok(())
 }
 
@@ -3041,7 +3038,7 @@ fn selected_and_resumed_threads_use_server_capability_for_v1_and_v2_children() -
                 .await?;
             // A queued close from the old runtime must not undo the new attachment.
             app.handle_backend_event(&app_server, closed).await;
-            app.drain_active_thread_events(&mut tui, &mut app_server).await?;
+            app.drain_active_thread_events(&mut tui).await?;
             assert_eq!(app.active_thread_id(), Some(child_thread_id));
             assert!(!matches!(
                 app_server.thread_read(child_thread_id, /*include_turns*/ false).await?.status,

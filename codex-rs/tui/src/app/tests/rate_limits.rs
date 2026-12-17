@@ -332,8 +332,7 @@ experimental_bearer_token = "fake-provider-token"
     let first = started.session.thread_id;
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
-    app.drain_active_thread_events(&mut tui, &mut server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     assert!(app.rate_limit_poll_deadline().unwrap() <= std::time::Instant::now());
     app.ensure_thread_channel(first).mark_replay_only();
     assert_eq!(app.rate_limit_poll_deadline(), None);
@@ -392,8 +391,7 @@ experimental_bearer_token = "fake-provider-token"
     )?;
     let resume = AppEvent::ResumeSessionByIdOrName(second.to_string());
     Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
-    app.drain_active_thread_events(&mut tui, &mut server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     assert_eq!(app.active_thread_id(), Some(second));
     assert_eq!(
         app.chat_widget.config_ref().model_providers["codex"],
@@ -487,8 +485,7 @@ experimental_bearer_token = "fake-provider-token"
         )?]).await?;
         let resume = AppEvent::ResumeSessionByIdOrName(id.to_string());
         Box::pin(app.handle_event(&mut tui, &mut server, resume)).await?;
-        app.drain_active_thread_events(&mut tui, &mut server)
-            .await?;
+        app.drain_active_thread_events(&mut tui).await?;
         assert_eq!(
             app.active_thread_id(),
             Some(id),
@@ -619,8 +616,7 @@ async fn accepted_rate_limit_read_updates_billing_after_its_status_card_is_gone(
         Vec::new(),
     )
     .await?;
-    app.drain_active_thread_events(&mut tui, &mut server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     while events.try_recv().is_ok() {}
 
     let quota = serde_json::from_value(serde_json::json!({"planType": "business"}))?;

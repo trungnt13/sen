@@ -80,8 +80,7 @@ async fn new_chat_without_a_chatgpt_account_rejects_stale_recovery() -> Result<(
         /*new_thread_name*/ None,
     ))
     .await;
-    app.drain_active_thread_events(&mut tui, &mut server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     assert_eq!(app.chat_widget.quota_provider_id(), provider);
     assert!(!app.chat_widget.has_chatgpt_account());
 

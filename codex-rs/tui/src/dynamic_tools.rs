@@ -810,16 +810,6 @@ async fn execute_inner(
                 return Err("title must not be empty".to_string());
             }
             let thread_id = arguments.thread_id.unwrap_or(params.thread_id);
-            if let Some(app_event_tx) = app_event_tx {
-                let thread_id = codex_protocol::ThreadId::from_string(&thread_id)
-                    .map_err(|error| error.to_string())?;
-                let (stopped, receiver) = tokio::sync::oneshot::channel();
-                app_event_tx.send(AppEvent::StopAutomaticThreadTitles { thread_id, stopped });
-                tokio::time::timeout(Duration::from_secs(/*secs*/ 30), receiver)
-                    .await
-                    .map_err(|_| "TUI did not acknowledge manual title update".to_string())?
-                    .map_err(|_| "TUI closed before manual title update".to_string())??;
-            }
             let title = arguments.title;
             let _: ThreadSetNameResponse =
                 request(&handle, |request_id| ClientRequest::ThreadSetName {
