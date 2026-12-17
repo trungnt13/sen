@@ -37,6 +37,10 @@ class PackageVariant:
     cargo_bin: str
     executable_stem: str
 
+    @property
+    def executor_only(self) -> bool:
+        return self.name == "codex-exec-server"
+
     def entrypoint_name(self, spec: TargetSpec) -> str:
         return f"{self.executable_stem}{spec.exe_suffix}"
 
@@ -44,7 +48,7 @@ class PackageVariant:
 @dataclass(frozen=True)
 class PackageInputs:
     entrypoint_bin: Path
-    code_mode_host_bin: Path
+    code_mode_host_bin: Path | None
     exec_server_bin: Path
     rg_bin: Path
     bwrap_bin: Path | None
@@ -57,6 +61,11 @@ PACKAGE_VARIANTS: dict[str, PackageVariant] = {
         name="codex",
         cargo_bin="codex",
         executable_stem="codex",
+    ),
+    "codex-exec-server": PackageVariant(
+        name="codex-exec-server",
+        cargo_bin="codex-exec-server",
+        executable_stem="codex-exec-server",
     ),
     "codex-app-server": PackageVariant(
         name="codex-app-server",

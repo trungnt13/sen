@@ -11,12 +11,12 @@ RELEASE_TARGETS = (MACOS_ARM64, LINUX_MUSL, LINUX_MUSL_V3)
 PACKAGE_PREFIXES = {
     "codex": "sen-package",
     "codex-app-server": "sen-app-server-package",
+    "codex-exec-server": "sen-exec-server",
 }
 SINGLE_BINARIES = {
     "sen": ("codex", "bin/codex"),
     "sen-app-server": ("codex-app-server", "codex-app-server"),
     "sen-code-mode-host": ("codex-code-mode-host", "codex-code-mode-host"),
-    "sen-exec-server": ("codex-exec-server", "codex-exec-server"),
 }
 
 

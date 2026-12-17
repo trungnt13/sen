@@ -89,7 +89,7 @@ Usage: install.sh [app-server | exec-server] [--release VERSION]
 
 By default, install the SEN CLI (sen and codex).
   app-server   Install sen-app-server with its headless runtime.
-  exec-server  Install only sen-exec-server.
+  exec-server  Install sen-exec-server with rg and, on Linux, bwrap.
 
 Server installs do not start a service or replace the CLI.
 
@@ -904,17 +904,14 @@ package_files_are_complete() {
   expected_version="$2"
   expected_target="$3"
 
-  if [ "$component" = exec-server ]; then
-    [ -f "$package_dir/$entrypoint" ] && [ ! -L "$package_dir/$entrypoint" ] &&
-      [ "$(version_from_binary "$package_dir/$entrypoint")" = "$expected_version" ]
-    return
-  fi
-
   for directory in bin codex-path codex-resources; do
     [ -d "$package_dir/$directory" ] &&
       [ ! -L "$package_dir/$directory" ] || return 1
   done
-  executable_paths="$entrypoint bin/codex-code-mode-host bin/codex-exec-server codex-path/rg"
+  executable_paths="bin/codex-exec-server codex-path/rg"
+  if [ "$component" != exec-server ]; then
+    executable_paths="$executable_paths $entrypoint bin/codex-code-mode-host"
+  fi
   linux_layout=legacy
   if [ "$os" = linux ]; then
     executable_paths="$executable_paths codex-resources/bwrap"
@@ -962,14 +959,7 @@ install_fork_release() {
   # otherwise be a link or device that writes outside the staging directory.
   tar -tzf "$archive_path" >"$tmp_dir/archive-members" || return 1
   tar -tvzf "$archive_path" >"$tmp_dir/archive-types" || return 1
-  if [ "$component" = exec-server ]; then
-    if ! printf '%s\n' "$entrypoint" | cmp -s - "$tmp_dir/archive-members" ||
-      ! LC_ALL=C awk 'END { exit NR != 1 || substr($1, 1, 1) != "-" }' "$tmp_dir/archive-types"; then
-      echo "SEN exec-server archive must contain only the standalone executable." >&2
-      return 1
-    fi
-    archive_layout=standalone
-  elif ! archive_layout=$(LC_ALL=C awk -v entry="$entrypoint" -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
+  if ! archive_layout=$(LC_ALL=C awk -v entry="$entrypoint" -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
     function member_type(name) {
       if (name in required) return required[name]
       if (name in legacy_voice) return legacy_voice[name]
@@ -981,8 +971,10 @@ install_fork_release() {
       required["codex-path/"] = "d"
       required["codex-resources/"] = "d"
       required["codex-package.json"] = "-"
-      required[entry] = "-"
-      required["bin/codex-code-mode-host"] = "-"
+      if (entry != "bin/codex-exec-server") {
+        required[entry] = "-"
+        required["bin/codex-code-mode-host"] = "-"
+      }
       required["bin/codex-exec-server"] = "-"
       required["codex-path/rg"] = "-"
       if (os == "linux") {
@@ -1005,6 +997,7 @@ install_fork_release() {
     END {
       for (name in required) if (members[name] != 1 || types[name] != 1) invalid = 1
       # Older Linux packages are accepted only with their complete voice bundle.
+      if (has_voice && entry == "bin/codex-exec-server") invalid = 1
       if (has_voice) {
         for (name in legacy_voice) if (members[name] != 1 || types[name] != 1) invalid = 1
       }
@@ -1054,9 +1047,17 @@ update_current_link() {
   replace_path_with_symlink "$CURRENT_LINK" "$release_dir" "$tmp_link"
 }
 
+# Earlier standalone installs linked directly to the single-file executor.
+is_legacy_executor_link() {
+  [ "$component" = exec-server ] &&
+    [ "$(readlink "$BIN_PATH" || true)" = "$CURRENT_LINK/codex-exec-server" ]
+}
+
 update_visible_commands() {
   mkdir -p "$BIN_DIR"
-  if [ ! -L "$BIN_PATH" ]; then
+  if is_legacy_executor_link; then
+    replace_path_with_symlink "$BIN_PATH" "$CURRENT_LINK/$entrypoint" "$BIN_DIR/.sen-exec-server.$$"
+  elif [ ! -L "$BIN_PATH" ]; then
     ln -s "$CURRENT_LINK/$entrypoint" "$BIN_PATH"
   fi
   if [ "$component" != cli ]; then
@@ -1089,20 +1090,17 @@ if [ "$component" = cli ]; then
   label="SEN CLI"
   archive_kind=package
   variant=codex
-  entrypoint="bin/$variant"
 else
   STANDALONE_ROOT="$INSTALL_ROOT/$component"
   command_name="sen-$component"
   label="SEN $component"
   variant="codex-$component"
+  archive_kind="$component"
   if [ "$component" = app-server ]; then
     archive_kind=app-server-package
-    entrypoint="bin/$variant"
-  else
-    archive_kind=exec-server
-    entrypoint="$variant"
   fi
 fi
+entrypoint="bin/$variant"
 BIN_PATH="$BIN_DIR/$command_name"
 RELEASES_DIR="$STANDALONE_ROOT/releases"
 CURRENT_LINK="$STANDALONE_ROOT/current"
@@ -1186,7 +1184,8 @@ cleanup_stale_install_artifacts
 
 # Refuse an unrelated sen command before changing the selected package.
 if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
-  [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ]; then
+  [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ] &&
+  ! is_legacy_executor_link; then
   echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
   exit 1
 fi
@@ -1239,8 +1238,10 @@ print_launch_instructions
 
 printf '%s %s installed successfully.\n' "$label" "$resolved_version"
 if [ "$component" != cli ]; then
-  if [ "$component" = exec-server ] && [ "$os" = linux ]; then
-    step "Sandbox operations that require Bubblewrap need a supported system bwrap."
+  if [ "$os" = linux ]; then
+    step "The package includes rg and bwrap."
+  else
+    step "The package includes rg."
   fi
   step "To update $label, rerun this installer with $component."
   exit 0

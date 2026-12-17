@@ -36,7 +36,7 @@ Keep fork/upstream release workflows separate. Use GitHub-hosted runners:
   | `sen-<target>.tar.gz` | `bin/codex` only |
   | `sen-app-server-<target>.tar.gz` | `codex-app-server` only |
   | `sen-code-mode-host-<target>.tar.gz` | `codex-code-mode-host` only |
-  | `sen-exec-server-<target>.tar.gz` | `codex-exec-server` only |
+  | `sen-exec-server-<target>.tar.gz` | Standalone executor package: `bin/codex-exec-server`, `codex-package.json`, `codex-path/rg`, and Linux `codex-resources/bwrap` |
 
 - Each `SHA256SUMS-<target>` covers exactly these six archives and the pinned [`install.sh`](../../../../scripts/install/install.sh). Do not publish aggregate `SHA256SUMS`, legacy archive aliases, source trees, or logs.
 - Pin builds, packaging, installer bytes, checks, and reuse to candidate SHA. Pin orchestration to dispatch SHA; save controls before checkout. Never fetch newer controls mid-run. Tag builds use the verified exact tagged SHA. Candidate packaging may precede tagging.
@@ -77,8 +77,8 @@ Before the GitHub rename, prepare `tngo-workflow/setup.py` to recognize the `sen
 ## Installer
 
 - Use only GitHub `v*` releases from the same fork repository before and after the GitHub rename. By default, install its complete `sen-package-<target>.tar.gz` (or `asm-package-<target>.tar.gz` for a historical ASM release). Require `SHA256SUMS-<target>` with the exact seven entries in that release's one namespace; verify GitHub digests for the manifest, selected archive, and pinned installer. Never fall back from invalid SEN assets or use an aggregate manifest.
-- Only on explicit selection, install `app-server` from the complete headless package or `exec-server` from its single-executable archive. Use the same target, digest and version checks. Keep separate `current` links under `packages/asm-standalone/<component>` and expose only `sen-<component>` for each. Do not start services or change CLI links.
-- Require a declared `execServer` and its exact regular executable in both full and headless packages on both platforms. Reject incomplete packages.
+- Only on explicit selection, install `app-server` from the complete headless package or `exec-server` from its standalone package. Reject legacy single-binary executor archives rather than silently relying on system helpers. Use the same target, digest and version checks. Keep separate `current` links under `packages/asm-standalone/<component>` and expose only `sen-<component>` for each. Do not start services or change CLI links.
+- Require a declared `execServer` and its exact regular executable in all three packages on both platforms. Reject incomplete packages.
 - Reject unsupported architectures. On Linux, select v3 when the glibc loader confirms full x86-64-v3 support and the v3 checksum manifest is uploaded. Otherwise require the portable musl archive and manifest. Portable Linux installs and runs without glibc. Preserve immutable assets, target-qualified package directories, and shared config/state. Do not fall back on missing or invalid assets for a selected v3 package.
 - Preserve `--release`, `CODEX_HOME`, `CODEX_INSTALL_DIR`, locking, and safe `current` selection. Store in `packages/asm-standalone`. For CLI installs, link both `sen` (primary) and `codex` (compatibility) to `current/bin/codex`. Preserve upstream packages/update markers and shared Codex config/state.
 - Only the owner installs externally. No OpenAI/CDN/legacy npm downloads, daemon-only installs, or `auto-update-version` writes. Do not port upstream standalone-release pruning. Preserve fork packages/layout.

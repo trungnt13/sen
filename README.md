@@ -25,9 +25,11 @@ curl -fsSL https://github.com/trungnt13/sen/releases/latest/download/install.sh 
 ```
 
 - `sen-app-server` runs the headless app-server with its bundled helpers and resources, without the TUI.
-- `sen-exec-server` runs the standalone executor. On Linux, sandbox operations that require Bubblewrap need a supported system `bwrap`.
+- `sen-exec-server` runs the standalone executor without the CLI, app-server, or Code Mode host.
 
-Rerun the same command to update that server, or append `--release VERSION` to select a release.
+Both packages include private copies of `rg` and, on Linux, `bwrap`. They do not install these tools on your shell’s PATH. Linux sandboxing still requires permission to create user namespaces.
+
+Rerun the same command to update that server, or append `--release VERSION` to select a compatible release. The executor installer requires a packaged release, not an older single-binary archive.
 
 ## Reference
 

@@ -28,15 +28,15 @@ smoke='
       directory=$(mktemp -d)
       tar -xzf "/dist/$1-$target.tar.gz" -C "$directory"
     }
-    for variant in codex codex-app-server; do
-      if [ "$variant" = codex ]; then
-        extract sen-package
-        check_binary "$directory/bin/codex" "$expected_version"
-      else
-        extract sen-app-server-package
-        check_binary "$directory/bin/codex-app-server" "codex-app-server $version"
+    for archive in sen-package sen-app-server-package sen-exec-server; do
+      extract "$archive"
+      case "$archive" in
+        sen-package) check_binary "$directory/bin/codex" "$expected_version" ;;
+        sen-app-server-package) check_binary "$directory/bin/codex-app-server" "codex-app-server $version" ;;
+      esac
+      if [ "$archive" != sen-exec-server ]; then
+        check_binary "$directory/bin/codex-code-mode-host"
       fi
-      check_binary "$directory/bin/codex-code-mode-host"
       check_binary "$directory/bin/codex-exec-server" "codex-exec-server $version"
       "$directory/codex-resources/bwrap" --help > "$directory/bwrap-help"
       for option in --argv0 --perms --as-pid-1; do
@@ -45,13 +45,12 @@ smoke='
       "$directory/codex-path/rg" --version
       rm -rf "$directory"
     done
-    for archive in sen sen-app-server sen-code-mode-host sen-exec-server; do
+    for archive in sen sen-app-server sen-code-mode-host; do
       extract "$archive"
       case "$archive" in
         sen) check_binary "$directory/bin/codex" "$expected_version" ;;
         sen-app-server) check_binary "$directory/codex-app-server" "codex-app-server $version" ;;
         sen-code-mode-host) check_binary "$directory/codex-code-mode-host" ;;
-        sen-exec-server) check_binary "$directory/codex-exec-server" "codex-exec-server $version" ;;
       esac
       rm -rf "$directory"
     done
