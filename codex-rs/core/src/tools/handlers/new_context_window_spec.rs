@@ -15,7 +15,7 @@ pub(super) fn create_new_context_window_tool(
             "Start a fresh context window. This discards the active conversation and any existing summary without making a new summary. Save important details in notes first. This does not change files."
         }
         ContextWindowAction::Summarize => {
-            "Replace the active conversation with a summary. Use this when the conversation is large and you can continue without every detail. Summarizing uses tokens and may delay the next step, but can make later requests faster and cheaper."
+            "Summarize earlier conversation to free space and continue the task. When context is low, finish without summarizing if the remaining work and final answer fit. Otherwise, summarize at a natural break before a long step or large tool result. This takes time and may omit details, so preserve critical facts first."
         }
     };
     let tool = ResponsesApiTool {
