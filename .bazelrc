@@ -202,6 +202,7 @@ common:ci-v8 --build_metadata=TAG_os=linux
 
 # Fork V8 builds use small hosted runners without a remote executor.
 common:fork-v8-local --jobs=2
+common:fork-v8-local --copt=-Os
 common:fork-v8-local --strategy=CcConfigureMakeRule=sandboxed,local
 
 # Native Windows MSVC builds use the registered LLVM toolchain and its SDK.
