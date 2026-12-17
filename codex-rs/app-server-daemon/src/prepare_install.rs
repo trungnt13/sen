@@ -15,6 +15,7 @@ use codex_install_context::InstallContext;
 use crate::Daemon;
 use crate::install_lock::acquire_install_lock;
 use crate::managed_install;
+use crate::managed_install::HEADLESS_ENTRYPOINT;
 use crate::settings::DaemonSettings;
 
 /// The complete CLI package offered for a daemon installation.
@@ -170,7 +171,14 @@ async fn prepare_from_package(
     let version = manifest.version.to_string();
     let target = platform_target()?;
     let mut metadata: serde_json::Value = serde_json::from_slice(&manifest_bytes)?;
-    let entrypoint = if cfg!(windows) {
+    let headless = cfg!(unix) && metadata["variant"] == "codex-app-server";
+    let entrypoint = if headless {
+        anyhow::ensure!(
+            headless_manifest(&metadata),
+            "invalid headless package manifest"
+        );
+        HEADLESS_ENTRYPOINT
+    } else if cfg!(windows) {
         "bin/codex.exe"
     } else {
         "bin/codex"
@@ -307,10 +315,10 @@ async fn prepare_from_package(
     let binary_version =
         managed_install::managed_codex_version(&stage.path().join(entrypoint)).await?;
     anyhow::ensure!(
-        !stable || version == binary_version,
+        (!headless && !stable) || version == binary_version,
         "the CLI package version does not match its executable"
     );
-    let mut name = if stable && mode == InstallMode::Missing {
+    let mut name = if !headless && stable && mode == InstallMode::Missing {
         format!("{version}-{target}")
     } else {
         format!("local-{digest}-{target}")
@@ -379,7 +387,7 @@ async fn prepare_from_package(
         );
     } else {
         #[cfg(unix)]
-        if !stage.path().join("codex").exists() {
+        if !headless && !stage.path().join("codex").exists() {
             std::os::unix::fs::symlink("bin/codex", stage.path().join("codex"))?;
         }
         #[cfg(windows)]
@@ -390,7 +398,8 @@ async fn prepare_from_package(
     let release = release.canonicalize()?;
     let standalone = home.join("packages/standalone");
     let canonical_source = source.canonicalize()?;
-    let follows_latest = mode == InstallMode::Missing
+    let follows_latest = !headless
+        && mode == InstallMode::Missing
         && stable
         && (standalone.join("current").canonicalize().ok().as_deref()
             != Some(canonical_source.as_path())
@@ -571,7 +580,16 @@ fn stable_version(value: &str) -> Option<semver::Version> {
         .then_some(version)
 }
 
-fn validate_package(root: &Path, entrypoint: &str) -> Result<()> {
+// A GNU CLI can manage an already selected static musl server. Only staging
+// the invoking package requires an exact match to the caller's target.
+pub(super) fn headless_manifest(metadata: &serde_json::Value) -> bool {
+    metadata["layoutVersion"] == 1
+        && metadata["variant"] == "codex-app-server"
+        && metadata["entrypoint"] == HEADLESS_ENTRYPOINT
+        && metadata["execServer"] == "bin/codex-exec-server"
+}
+
+pub(super) fn validate_package(root: &Path, entrypoint: &str) -> Result<()> {
     let code_mode_host = Path::new(entrypoint).with_file_name(if cfg!(windows) {
         "codex-code-mode-host.exe"
     } else {
@@ -595,6 +613,13 @@ fn validate_package(root: &Path, entrypoint: &str) -> Result<()> {
         ]);
     } else if cfg!(target_os = "linux") {
         names.push("codex-resources/bwrap");
+    }
+    if entrypoint == HEADLESS_ENTRYPOINT {
+        anyhow::ensure!(
+            !root.join("bin/codex").try_exists()?,
+            "ambiguous headless entrypoint"
+        );
+        names.push("bin/codex-exec-server");
     }
     for name in names {
         if !root.join(name).is_file() {

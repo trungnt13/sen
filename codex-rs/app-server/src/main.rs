@@ -1,11 +1,16 @@
 #![recursion_limit = "256"]
 
+use clap::CommandFactory;
 use clap::Parser;
 use codex_app_server::AppServerCodeModeHostArgs;
+use codex_app_server::AppServerProxyCommand;
 use codex_app_server::AppServerRuntimeOptions;
 use codex_app_server::AppServerTransport;
+use codex_app_server::DaemonAction;
+use codex_app_server::FeatureToggles;
 use codex_app_server::PluginMcpLaunchArgs;
 use codex_app_server::PluginStartupTasks;
+use codex_app_server::StartupConfigArgs;
 use codex_app_server::run_main_with_transport_options;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
@@ -37,9 +42,29 @@ static MALLOC_CONF: &u8 = &b"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcac
 const MANAGED_CONFIG_PATH_ENV_VAR: &str = "CODEX_APP_SERVER_MANAGED_CONFIG_PATH";
 const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
 
+#[derive(Debug, clap::Subcommand)]
+enum ServerCommand {
+    /// Manage the local app-server daemon.
+    #[command(subcommand)]
+    Daemon(DaemonAction),
+    /// Proxy stdio bytes to the running app-server control socket.
+    Proxy(AppServerProxyCommand),
+}
+
 #[derive(Debug, Parser)]
 #[command(version)]
 struct AppServerArgs {
+    #[command(subcommand)]
+    command: Option<ServerCommand>,
+    #[command(flatten)]
+    feature_toggles: FeatureToggles,
+    #[command(flatten)]
+    startup_config: StartupConfigArgs,
+    #[arg(long, conflicts_with = "listen")]
+    stdio: bool,
+    #[arg(long)]
+    analytics_default_enabled: bool,
+
     #[command(flatten)]
     server_startup: codex_utils_cli::ServerStartupOptions,
 
@@ -95,6 +120,13 @@ struct AppServerArgs {
     plugin_mcp_launch: PluginMcpLaunchArgs,
 }
 
+// Desktop and managed launches use the full CLI prefix. Keep direct stdio launches unchanged.
+fn server_args() -> impl Iterator<Item = std::ffi::OsString> {
+    std::env::args_os()
+        .enumerate()
+        .filter_map(|(index, arg)| (index != 1 || arg != "app-server").then_some(arg))
+}
+
 fn main() -> anyhow::Result<()> {
     if std::env::args_os().nth(/*n*/ 1).as_deref()
         == Some(std::ffi::OsStr::new("--asm-native-tools"))
@@ -102,7 +134,7 @@ fn main() -> anyhow::Result<()> {
         return codex_core::run_native_tool_cli();
     }
     #[cfg(target_os = "linux")]
-    if AppServerArgs::try_parse().is_ok() {
+    if AppServerArgs::try_parse_from(server_args()).is_ok() {
         codex_arg0::reexec_with_process_name("sen");
     }
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
@@ -112,6 +144,11 @@ fn main() -> anyhow::Result<()> {
             eprintln!("WARNING: could not set Linux process label: {error}");
         }
         let AppServerArgs {
+            command,
+            startup_config,
+            feature_toggles,
+            stdio,
+            analytics_default_enabled,
             server_startup,
             cloud_skills_snapshot,
             mut config_overrides,
@@ -125,9 +162,30 @@ fn main() -> anyhow::Result<()> {
             remote_control,
             managed_daemon,
             plugin_mcp_launch,
-        } = AppServerArgs::parse();
+        } = AppServerArgs::parse_from(server_args());
+        if command.is_some() {
+            anyhow::ensure!(
+                !strict_config
+                    && server_startup == codex_utils_cli::ServerStartupOptions::default()
+                    && !startup_config.print_startup_config
+                    && !startup_config.startup_oauth,
+                "server startup options require a direct app-server launch"
+            );
+            if !config_overrides.raw_overrides.is_empty() {
+                config_overrides = codex_utils_cli::collect_config_overrides(
+                    AppServerArgs::command(),
+                    server_args(),
+                )?;
+            }
+        }
         let log_dir_requested = server_startup.log_dir_requested();
-        config_overrides.legacy_keys().map_err(anyhow::Error::msg)?;
+        let validation = codex_app_server::validate_server_overrides(
+            command.is_none().then_some(&listen),
+            &config_overrides,
+        );
+        config_overrides
+            .raw_overrides
+            .extend(feature_toggles.to_overrides()?);
         let legacy_option_warnings = server_startup.apply(&mut config_overrides);
         let loader_overrides = if disable_managed_config_from_debug_env() {
             LoaderOverrides::without_managed_config_for_tests()
@@ -136,7 +194,34 @@ fn main() -> anyhow::Result<()> {
                 .map(LoaderOverrides::with_managed_config_path_for_tests)
                 .unwrap_or_default()
         };
-        let transport = listen;
+        if startup_config.print_startup_config || startup_config.startup_oauth {
+            codex_app_server::print_startup_config(
+                arg0_paths,
+                validation.map(|()| config_overrides),
+                loader_overrides,
+                strict_config,
+                startup_config,
+            )
+            .await?;
+            return Ok(());
+        }
+        validation.map_err(anyhow::Error::msg)?;
+        match command {
+            Some(ServerCommand::Daemon(action)) => {
+                println!("{}", action.run(&config_overrides).await?);
+                return Ok(());
+            }
+            Some(ServerCommand::Proxy(proxy)) => return proxy.run().await,
+            None => {}
+        }
+        let transport = if stdio {
+            AppServerTransport::Stdio
+        } else {
+            listen
+        };
+        if managed_daemon && matches!(transport, AppServerTransport::UnixSocket { .. }) {
+            let _ = codex_app_server_daemon::maintain_stderr_log();
+        }
         let auth = auth.try_into_settings()?;
         let mut runtime_options = AppServerRuntimeOptions {
             log_dir_requested,
@@ -163,7 +248,7 @@ fn main() -> anyhow::Result<()> {
             config_overrides,
             loader_overrides,
             strict_config,
-            /*default_analytics_enabled*/ false,
+            analytics_default_enabled,
             transport,
             session_source,
             auth,

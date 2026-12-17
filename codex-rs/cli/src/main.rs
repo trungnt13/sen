@@ -5,9 +5,9 @@ use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::Shell;
 use clap_complete::generate;
-use codex_app_server_daemon::BootstrapOptions as AppServerBootstrapOptions;
-use codex_app_server_daemon::LifecycleCommand as AppServerLifecycleCommand;
-use codex_app_server_daemon::RemoteControlMode as AppServerRemoteControlMode;
+use codex_app_server::AppServerProxyCommand;
+use codex_app_server::DaemonAction;
+use codex_app_server::FeatureToggles;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
 use codex_cli::cloud_config;
@@ -57,7 +57,6 @@ static MALLOC_CONF: &u8 = &b"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcac
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod app_cmd;
-mod app_server_proxy;
 mod config_override_args;
 mod daemon_install;
 mod daemon_telemetry;
@@ -104,7 +103,6 @@ use codex_core::config::find_codex_home;
 use codex_core::config::resolve_profile_v2_config_path;
 use codex_features::FEATURES;
 use codex_features::Stage;
-use codex_features::is_known_feature_key;
 use codex_home::CodexHomeUserInstructionsProvider;
 use codex_login::AuthManager;
 use codex_login::is_workload_identity_selected;
@@ -691,14 +689,8 @@ struct AppServerDaemonCommand {
 
 #[derive(Debug, clap::Subcommand)]
 enum AppServerDaemonSubcommand {
-    /// Install durable local app-server management for SSH-driven use.
-    Bootstrap(AppServerBootstrapCommand),
-
-    /// Start the local app server daemon if it is not already running.
-    Start,
-
-    /// Restart the local app server daemon.
-    Restart,
+    #[command(flatten)]
+    Lifecycle(DaemonAction),
 
     /// Update the daemon package (may interrupt running work).
     Update {
@@ -710,18 +702,6 @@ enum AppServerDaemonSubcommand {
         yes: bool,
     },
 
-    /// Enable remote control for future starts and a currently running managed daemon.
-    EnableRemoteControl,
-
-    /// Disable remote control for future starts and a currently running managed daemon.
-    DisableRemoteControl,
-
-    /// Stop the local app server daemon.
-    Stop,
-
-    /// Print local CLI and running app-server versions as JSON.
-    Version,
-
     /// [internal] Run the detached pid-backed standalone updater loop.
     #[clap(hide = true)]
     PidUpdateLoop {
@@ -732,20 +712,6 @@ enum AppServerDaemonSubcommand {
         #[arg(long, hide = true)]
         restore_release: Option<String>,
     },
-}
-
-#[derive(Debug, Args)]
-struct AppServerProxyCommand {
-    /// Path to the app-server Unix domain socket to connect to.
-    #[arg(long = "sock", value_name = "SOCKET_PATH", value_parser = parse_socket_path)]
-    socket_path: Option<AbsolutePathBuf>,
-}
-
-#[derive(Debug, Args)]
-struct AppServerBootstrapCommand {
-    /// Launch the managed app-server with remote control enabled.
-    #[arg(long = "remote-control")]
-    remote_control: bool,
 }
 
 #[derive(Debug, Args)]
@@ -779,11 +745,6 @@ struct GenerateInternalJsonSchemaCommand {
     /// Output directory where internal JSON Schema artifacts will be written
     #[arg(short = 'o', long = "out", value_name = "DIR")]
     out_dir: PathBuf,
-}
-
-fn parse_socket_path(raw: &str) -> Result<AbsolutePathBuf, String> {
-    AbsolutePathBuf::relative_to_current_dir(raw)
-        .map_err(|err| format!("failed to resolve socket path `{raw}`: {err}"))
 }
 
 /// Handle the app exit and print the results. Optionally run the update action.
@@ -978,17 +939,6 @@ fn delete_action(target: &str, force: bool) -> anyhow::Result<codex_tui::Session
 }
 
 #[derive(Debug, Default, Parser, Clone)]
-struct FeatureToggles {
-    /// Enable a feature (repeatable).
-    #[arg(long = "enable", value_name = "FEATURE", action = clap::ArgAction::Append, global = true)]
-    enable: Vec<String>,
-
-    /// Disable a feature (repeatable).
-    #[arg(long = "disable", value_name = "FEATURE", action = clap::ArgAction::Append, global = true)]
-    disable: Vec<String>,
-}
-
-#[derive(Debug, Default, Parser, Clone)]
 struct InteractiveRemoteOptions {
     /// Connect the TUI to a remote app server endpoint.
     ///
@@ -1000,29 +950,6 @@ struct InteractiveRemoteOptions {
     /// a remote app server websocket.
     #[arg(long = "remote-auth-token-env", value_name = "ENV_VAR")]
     remote_auth_token_env: Option<String>,
-}
-
-impl FeatureToggles {
-    fn to_overrides(&self) -> anyhow::Result<Vec<String>> {
-        let mut v = Vec::new();
-        for feature in &self.enable {
-            Self::validate_feature(feature)?;
-            v.push(format!("features.{feature}=true"));
-        }
-        for feature in &self.disable {
-            Self::validate_feature(feature)?;
-            v.push(format!("features.{feature}=false"));
-        }
-        Ok(v)
-    }
-
-    fn validate_feature(feature: &str) -> anyhow::Result<()> {
-        if is_known_feature_key(feature) {
-            Ok(())
-        } else {
-            anyhow::bail!("Unknown feature flag: {feature}")
-        }
-    }
 }
 
 #[derive(Debug, Parser)]
@@ -1455,62 +1382,8 @@ async fn dispatch_cli(
                     }
                 }
                 Some(AppServerSubcommand::Daemon(daemon_cli)) => match daemon_cli.subcommand {
-                    AppServerDaemonSubcommand::Bootstrap(bootstrap_cli) => {
-                        let output =
-                            codex_app_server_daemon::bootstrap(AppServerBootstrapOptions {
-                                remote_control_enabled: bootstrap_cli.remote_control,
-                            })
-                            .await?;
-                        println!("{}", serde_json::to_string(&output)?);
-                    }
-                    command @ (AppServerDaemonSubcommand::Start
-                    | AppServerDaemonSubcommand::Restart) => {
-                        let start = matches!(command, AppServerDaemonSubcommand::Start);
-                        let action = if start { "start" } else { "restart" };
-                        let overrides = root_config_overrides
-                            .parse_overrides()
-                            .map_err(anyhow::Error::msg)?;
-                        let layer = codex_config::build_cli_overrides_layer(&overrides);
-                        let features = layer
-                            .get("features")
-                            .and_then(toml::Value::as_table)
-                            .into_iter()
-                            .flatten()
-                            .map(|(name, value)| (name.as_str(), value))
-                            .collect::<std::collections::BTreeMap<_, _>>();
-                        let mut feature_overrides = std::collections::BTreeMap::new();
-                        // Match Features::apply_map's alias precedence.
-                        for (&name, &value) in &features {
-                            if name == "imagegenext" && features.contains_key("image_generation") {
-                                continue;
-                            }
-                            let value = if let Some(table) = value.as_table() {
-                                let Some(enabled) =
-                                    table.get(codex_features::feature_toggle_field(name))
-                                else {
-                                    continue;
-                                };
-                                enabled
-                            } else {
-                                value
-                            };
-                            let feature =
-                                codex_features::feature_for_key(name).ok_or_else(|| {
-                                    anyhow::anyhow!(
-                                        "daemon {action} requires a boolean feature toggle: {name}"
-                                    )
-                                })?;
-                            let enabled = value.as_bool().ok_or_else(|| {
-                                anyhow::anyhow!("daemon {action} requires a boolean enablement for features.{name}")
-                            })?;
-                            feature_overrides.insert(feature.key().to_string(), enabled);
-                        }
-                        let command = if start {
-                            AppServerLifecycleCommand::Start { feature_overrides }
-                        } else {
-                            AppServerLifecycleCommand::Restart { feature_overrides }
-                        };
-                        print_app_server_daemon_output(command).await?;
+                    AppServerDaemonSubcommand::Lifecycle(action) => {
+                        println!("{}", action.run(&root_config_overrides).await?);
                     }
                     AppServerDaemonSubcommand::Update {
                         from_cli: true,
@@ -1530,22 +1403,6 @@ async fn dispatch_cli(
                         if let Some(output) = result? {
                             println!("{}", serde_json::to_string(&output)?);
                         }
-                    }
-                    AppServerDaemonSubcommand::EnableRemoteControl => {
-                        print_app_server_remote_control_output(AppServerRemoteControlMode::Enabled)
-                            .await?;
-                    }
-                    AppServerDaemonSubcommand::DisableRemoteControl => {
-                        print_app_server_remote_control_output(
-                            AppServerRemoteControlMode::Disabled,
-                        )
-                        .await?;
-                    }
-                    AppServerDaemonSubcommand::Stop => {
-                        print_app_server_daemon_output(AppServerLifecycleCommand::Stop).await?;
-                    }
-                    AppServerDaemonSubcommand::Version => {
-                        print_app_server_daemon_output(AppServerLifecycleCommand::Version).await?;
                     }
                     AppServerDaemonSubcommand::PidUpdateLoop {
                         check_package_ownership: true,
@@ -1599,16 +1456,7 @@ async fn dispatch_cli(
                         }
                     }
                 },
-                Some(AppServerSubcommand::Proxy(proxy_cli)) => {
-                    let socket_path = match proxy_cli.socket_path {
-                        Some(socket_path) => socket_path,
-                        None => {
-                            let codex_home = find_codex_home()?;
-                            codex_app_server::app_server_control_socket_path(&codex_home)?
-                        }
-                    };
-                    app_server_proxy::run(socket_path.as_path()).await?;
-                }
+                Some(AppServerSubcommand::Proxy(proxy_cli)) => proxy_cli.run().await?,
                 Some(AppServerSubcommand::GenerateTs(gen_cli)) => {
                     let options = codex_app_server_protocol::GenerateTsOptions {
                         experimental_api: gen_cli.experimental,
@@ -2578,18 +2426,24 @@ fn app_server_subcommand_name(subcommand: Option<&AppServerSubcommand>) -> &'sta
     match subcommand {
         None => "app-server",
         Some(AppServerSubcommand::Daemon(daemon)) => match daemon.subcommand {
-            AppServerDaemonSubcommand::Bootstrap(_) => "app-server daemon bootstrap",
-            AppServerDaemonSubcommand::Start => "app-server daemon start",
-            AppServerDaemonSubcommand::Restart => "app-server daemon restart",
+            AppServerDaemonSubcommand::Lifecycle(DaemonAction::Bootstrap { .. }) => {
+                "app-server daemon bootstrap"
+            }
+            AppServerDaemonSubcommand::Lifecycle(DaemonAction::Start) => "app-server daemon start",
+            AppServerDaemonSubcommand::Lifecycle(DaemonAction::Restart) => {
+                "app-server daemon restart"
+            }
             AppServerDaemonSubcommand::Update { .. } => "app-server daemon update",
-            AppServerDaemonSubcommand::EnableRemoteControl => {
+            AppServerDaemonSubcommand::Lifecycle(DaemonAction::EnableRemoteControl) => {
                 "app-server daemon enable-remote-control"
             }
-            AppServerDaemonSubcommand::DisableRemoteControl => {
+            AppServerDaemonSubcommand::Lifecycle(DaemonAction::DisableRemoteControl) => {
                 "app-server daemon disable-remote-control"
             }
-            AppServerDaemonSubcommand::Stop => "app-server daemon stop",
-            AppServerDaemonSubcommand::Version => "app-server daemon version",
+            AppServerDaemonSubcommand::Lifecycle(DaemonAction::Stop) => "app-server daemon stop",
+            AppServerDaemonSubcommand::Lifecycle(DaemonAction::Version) => {
+                "app-server daemon version"
+            }
             AppServerDaemonSubcommand::PidUpdateLoop { .. } => "app-server daemon pid-update-loop",
         },
         Some(AppServerSubcommand::Proxy(_)) => "app-server proxy",
@@ -2601,26 +2455,12 @@ fn app_server_subcommand_name(subcommand: Option<&AppServerSubcommand>) -> &'sta
     }
 }
 
-async fn print_app_server_daemon_output(command: AppServerLifecycleCommand) -> anyhow::Result<()> {
-    let output = codex_app_server_daemon::run(command).await?;
-    println!("{}", serde_json::to_string(&output)?);
-    Ok(())
-}
-
 fn updater_http_client_factory(
     config: anyhow::Result<codex_core::config::Config>,
 ) -> anyhow::Result<codex_http_client::HttpClientFactory> {
     let mut config = config?;
     codex_app_server::in_process::EmbeddedNetworkPolicy::default().activate(&mut config);
     Ok(config.http_client_factory())
-}
-
-async fn print_app_server_remote_control_output(
-    mode: AppServerRemoteControlMode,
-) -> anyhow::Result<()> {
-    let output = codex_app_server_daemon::set_remote_control(mode).await?;
-    println!("{}", serde_json::to_string(&output)?);
-    Ok(())
 }
 
 async fn run_interactive_tui(
@@ -4810,7 +4650,7 @@ enabled = true
             )
             .subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::Bootstrap(AppServerBootstrapCommand {
+                subcommand: AppServerDaemonSubcommand::Lifecycle(DaemonAction::Bootstrap {
                     remote_control: true
                 })
             }))
@@ -4818,13 +4658,13 @@ enabled = true
         assert!(matches!(
             app_server_from_args(["codex", "app-server", "daemon", "start"].as_ref()).subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::Start
+                subcommand: AppServerDaemonSubcommand::Lifecycle(DaemonAction::Start)
             }))
         ));
         assert!(matches!(
             app_server_from_args(["codex", "app-server", "daemon", "restart"].as_ref()).subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::Restart
+                subcommand: AppServerDaemonSubcommand::Lifecycle(DaemonAction::Restart)
             }))
         ));
         assert!(matches!(
@@ -4833,7 +4673,7 @@ enabled = true
             )
             .subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::EnableRemoteControl
+                subcommand: AppServerDaemonSubcommand::Lifecycle(DaemonAction::EnableRemoteControl)
             }))
         ));
         assert!(matches!(
@@ -4842,19 +4682,21 @@ enabled = true
             )
             .subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::DisableRemoteControl
+                subcommand: AppServerDaemonSubcommand::Lifecycle(
+                    DaemonAction::DisableRemoteControl
+                )
             }))
         ));
         assert!(matches!(
             app_server_from_args(["codex", "app-server", "daemon", "stop"].as_ref()).subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::Stop
+                subcommand: AppServerDaemonSubcommand::Lifecycle(DaemonAction::Stop)
             }))
         ));
         assert!(matches!(
             app_server_from_args(["codex", "app-server", "daemon", "version"].as_ref()).subcommand,
             Some(AppServerSubcommand::Daemon(AppServerDaemonCommand {
-                subcommand: AppServerDaemonSubcommand::Version
+                subcommand: AppServerDaemonSubcommand::Lifecycle(DaemonAction::Version)
             }))
         ));
     }
@@ -4890,7 +4732,7 @@ enabled = true
     #[test]
     fn reject_remote_auth_token_env_for_app_server_version() {
         let subcommand = AppServerSubcommand::Daemon(AppServerDaemonCommand {
-            subcommand: AppServerDaemonSubcommand::Version,
+            subcommand: AppServerDaemonSubcommand::Lifecycle(DaemonAction::Version),
         });
         let err = reject_remote_mode_for_app_server_subcommand(
             /*remote*/ None,
