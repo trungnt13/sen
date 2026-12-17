@@ -15,7 +15,7 @@ Harbor starts fresh containers. First use downloads tasks and images.
 
 # Same binary from PATH; compare two isolated configs, e.g. System1 off vs on.
 ./run --configs /path/off.toml /path/on.toml \
-  --env CODEX_API_KEY --env DECISION_API_KEY --tasks quick
+  --env CODEX_API_KEY --env OPENAI_API_KEY --tasks quick
 ```
 
 - Supply a Linux CLI with its matching `codex-code-mode-host` beside it. Use
@@ -100,7 +100,7 @@ changed. The runner checks hashes, not semantic equivalence.
 ```sh
 ./run --candidate /path/codex --models MODEL \
   --configs previous.toml proposed.toml fixed-high.toml \
-  --env CODEX_API_KEY --env DECISION_API_KEY --tasks quick --repeats 3
+  --env CODEX_API_KEY --env OPENAI_API_KEY --tasks quick --repeats 3
 ```
 
 This costs 27 trials. The first variant is the reference. For a five-way

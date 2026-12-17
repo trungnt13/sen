@@ -344,7 +344,7 @@ Accept former `[adaptive_reasoning]` config, including deny-only roles, and form
 | `system1.profile` | Protocol | Model | Key variable |
 | --- | --- | --- | --- |
 | `jev` | `typesafe` | `jev-1.16.0` | `JEV_API_KEY` |
-| `decision_api` | `openai` | `gpt-6-luna` | `DECISION_API_KEY` |
+| `decision_api` | `openai` | `gpt-6-luna` | `OPENAI_API_KEY` |
 
 An explicit profile replaces the same-named built-in in full. Never infer its protocol from the name, endpoint, or credentials. Accept `backend` as a `protocol` alias, not alongside it. Validate every profile. Reject unknown profiles or protocols without fallback. When disabled, selection is optional. Never infer a connection at startup or runtime activation.
 
@@ -352,7 +352,7 @@ Resolve the connection once per session, on first use, including failed credenti
 
 Without `endpoint`, use the protocol's official HTTPS endpoint. Overrides specify full destinations, not formats. Append no path. Require HTTPS except for loopback HTTP. Reject URL credentials and fragments. Reject blank endpoints at config validation. Reject other invalid URLs at client construction without exposing them in errors.
 
-Choose custom endpoints deliberately: they need not belong to OpenAI or TypeSafe, and receive bounded conversation evidence and credentials. Read only the profile's `api_key_env`, separate from main-model authentication. Never provision credentials or fall back to `OPENAI_API_KEY`. Sanitize diagnostics; never log keys or evidence. Do not route Decisions through Guardian.
+Choose custom endpoints deliberately: they need not belong to OpenAI or TypeSafe, and receive bounded conversation evidence and credentials. Read only the selected profile's `api_key_env`. Never provision credentials or fall back to another variable or main-model authentication. Sanitize diagnostics; never log keys or evidence. Do not route Decisions through Guardian.
 
 **Choices.** Adapt ordinary roots and spawned subagents, not internal workers. Use the selected backend to choose supported effort within bounds. Keep Ultra/Persistent, models, service tiers, execution modes, permissions, and saved defaults unchanged. With fewer than two efforts, retain current effort and skip Decisions and warmup.
 

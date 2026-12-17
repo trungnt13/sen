@@ -44,7 +44,7 @@ static BUILTIN_PROFILES: LazyLock<BTreeMap<&str, System1Profile>> = LazyLock::ne
             "decision_api",
             System1Backend::Openai,
             "gpt-6-luna",
-            "DECISION_API_KEY",
+            "OPENAI_API_KEY",
         ),
     ]
     .into_iter()
