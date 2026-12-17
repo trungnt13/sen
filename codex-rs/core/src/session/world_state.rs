@@ -16,6 +16,7 @@ use crate::context::world_state::AppsInstructionsState;
 use crate::context::world_state::CollaborationModeState;
 use crate::context::world_state::CompactPermissionsState;
 use crate::context::world_state::ContextWindowGuidanceState;
+use crate::context::world_state::CurrentAgentState;
 use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
@@ -316,6 +317,13 @@ impl Session {
             world_state.add_section(top_level);
         }
         world_state.add_section(model_state);
+        if let Some(current_agent) = CurrentAgentState::for_session(
+            self.thread_id,
+            &turn_context.session_source,
+            &model_info.slug,
+        ) {
+            world_state.add_section(current_agent);
+        }
         let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
             && step_context
                 .settings

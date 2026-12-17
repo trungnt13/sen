@@ -827,6 +827,12 @@ Keep Tokio’s test clock and JWT PEM fixtures in dev-dependencies, including th
 
 Keep `codex-ollama`'s `wiremock` in `[dev-dependencies]` while only tests need it. This removes the test-server chain from production builds, not necessarily the linked binary. Drop the change if upstream adopts it. Restore the dependency if production needs it.
 
+### Current agent identity
+
+Tell root agents and spawned subagents their own role and effective SEN model ID in developer context, independently of the list of models available for delegation. Use the latest identity, not an ancestor's identity in forked history. This identifies the selected model, not a provider's private routing.
+
+Append the identity on first use and when it changes. Restore it for a fresh context window or a resumed thread without identity state. Do not rewrite earlier messages or repeat unchanged identity on every step. Switching models can still miss the provider's cache.
+
 ### Advertised subagent models
 
 Optional top-level `subagent_model_list` selects model IDs in user order for spawn descriptions and `<model_catalog>`. Omit it for automatic picker-visible selection. `[]` advertises none. Explicit IDs can select hidden loaded models. Deduplicate and advertise the first five. Keep the 1,000-byte context limit. Before truncation, validate every ID against the loaded catalog and spawning backend. Reject invalid IDs without fallback. Do not restrict spawning or change the picker.
