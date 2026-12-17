@@ -88,10 +88,6 @@ impl App {
                 .or_else(|| overview.search_matches.get(&thread_id))
                 .and_then(|thread| thread.name.clone())
         };
-        if let Err(error) = self.forget_automatic_thread_title(thread_id) {
-            self.settle_rename(key, origin, confirmed, Some((name, error.to_string())));
-            return;
-        }
         let (source, edits) = self.threads.renames.entry(key).or_insert_with(|| {
             let previous = server.retire_automatic_name(thread_id);
             (origin, Edits::new(confirmed, frames, previous))

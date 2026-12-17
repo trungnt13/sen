@@ -187,8 +187,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::Semaphore;
@@ -440,7 +438,7 @@ pub(crate) struct AppServerSession {
     request_handle: AppServerRequestHandle,
     request_id_namespace: Option<Uuid>,
     next_request_id: i64,
-    automatic_name_writes: Mutex<HashMap<ThreadId, Arc<Semaphore>>>,
+    automatic_name_writes: HashMap<ThreadId, Arc<Semaphore>>,
     /// Inherited names displayed as unnamed until a side chat is directly named.
     pub(crate) side_chat_fork_names: HashMap<ThreadId, Option<String>>,
     /// The newest docked replay refresh on this connection.
@@ -485,8 +483,7 @@ pub(crate) struct AutomaticThreadName {
 }
 
 impl AutomaticThreadName {
-    #[tracing::instrument(skip_all)]
-    pub(crate) async fn save(mut self, title: String, cancellation: &CancellationToken) -> bool {
+    pub(crate) async fn save(mut self, title: String, cancellation: &CancellationToken) {
         let read = async {
             if let AppServerRequestHandle::Cloud(handle) = &self.session.request_handle
                 && let Some(result) = handle
@@ -502,16 +499,16 @@ impl AutomaticThreadName {
             Ok::<_, color_eyre::Report>(thread.name)
         };
         let Some(Ok(saved_name)) = cancellation.run_until_cancelled(read).await else {
-            return false;
+            return;
         };
         if saved_name != self.expected_name {
-            return false;
+            return;
         }
         let Ok(_permit) = self.gate.acquire().await else {
-            return false;
+            return;
         };
         if cancellation.is_cancelled() {
-            return false;
+            return;
         }
         let result = if let AppServerRequestHandle::Cloud(handle) = &self.session.request_handle
             && let Some(result) = handle
@@ -527,9 +524,7 @@ impl AutomaticThreadName {
         };
         if let Err(error) = result {
             tracing::debug!(%error, "failed to apply generated thread title");
-            return false;
         }
-        true
     }
 }
 
@@ -750,7 +745,7 @@ impl AppServerSession {
             request_handle,
             request_id_namespace: None,
             next_request_id: 1,
-            automatic_name_writes: Mutex::default(),
+            automatic_name_writes: HashMap::new(),
             side_chat_fork_names: HashMap::new(),
             pending_side_skills_refresh: None,
             attachment_subscribed: None,
@@ -1330,12 +1325,7 @@ impl AppServerSession {
                 codex_app_server_protocol::ServerNotification::ThreadNameUpdated(change) => {
                     if let Ok(id) = ThreadId::from_string(&change.thread_id) {
                         self.side_chat_fork_names.remove(&id);
-                        if let Some(gate) = self
-                            .automatic_name_writes
-                            .get_mut()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .remove(&id)
-                        {
+                        if let Some(gate) = self.automatic_name_writes.remove(&id) {
                             gate.close();
                         }
                     }
@@ -2646,26 +2636,21 @@ impl AppServerSession {
     }
 
     pub(crate) fn automatic_thread_name_writer(
-        &self,
+        &mut self,
         thread_id: ThreadId,
         expected_name: Option<String>,
     ) -> AutomaticThreadName {
-        let gate = {
-            let mut writes = self
-                .automatic_name_writes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            writes.retain(|_, gate| Arc::strong_count(gate) > 1);
-            Arc::clone(
-                writes
-                    .entry(thread_id)
-                    .or_insert_with(|| Arc::new(Semaphore::new(/*permits*/ 1))),
-            )
-        };
+        self.automatic_name_writes
+            .retain(|_, gate| Arc::strong_count(gate) > 1);
+        let session = self.request_view();
+        let gate = self
+            .automatic_name_writes
+            .entry(thread_id)
+            .or_insert_with(|| Arc::new(Semaphore::new(/*permits*/ 1)));
         AutomaticThreadName {
-            session: self.request_view(),
+            session,
             thread_id,
-            gate,
+            gate: Arc::clone(gate),
             expected_name,
         }
     }
@@ -2675,11 +2660,7 @@ impl AppServerSession {
         &mut self,
         thread_id: ThreadId,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let gate = self
-            .automatic_name_writes
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&thread_id)?;
+        let gate = self.automatic_name_writes.remove(&thread_id)?;
         Some(tokio::spawn(async move {
             let _permit = gate.acquire().await.ok();
             gate.close();
@@ -2691,12 +2672,7 @@ impl AppServerSession {
         thread_id: ThreadId,
         name: String,
     ) -> Result<()> {
-        let gate = self
-            .automatic_name_writes
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&thread_id)
-            .cloned();
+        let gate = self.automatic_name_writes.get(&thread_id).cloned();
         let _permit = match &gate {
             // The UI awaits manual renames. Never hold it up behind a native Cloud RPC.
             Some(gate) if matches!(&self.request_handle, AppServerRequestHandle::Cloud(_)) => {
@@ -2722,10 +2698,7 @@ impl AppServerSession {
         self.side_chat_fork_names.remove(&thread_id);
         if let Some(gate) = gate.as_ref() {
             gate.close();
-            self.automatic_name_writes
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&thread_id);
+            self.automatic_name_writes.remove(&thread_id);
         }
         Ok(())
     }

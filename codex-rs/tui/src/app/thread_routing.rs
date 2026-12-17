@@ -181,19 +181,6 @@ impl App {
         if self.active_thread_id().is_some() {
             return;
         }
-        let name = if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
-            channel
-                .store
-                .lock()
-                .await
-                .session
-                .as_ref()
-                .and_then(|session| session.thread_name.clone())
-        } else {
-            None
-        };
-        self.restore_automatic_thread_title(thread_id, name.as_deref())
-            .await;
         if let Some(startup_pane) = self.threads.sidebars.remove(&None)
             && let std::collections::hash_map::Entry::Vacant(entry) =
                 self.threads.sidebars.entry(Some(thread_id))
@@ -2100,30 +2087,21 @@ impl App {
         snapshot.turns = turns;
     }
 
-    /// Opens the `/subagents` picker after refreshing cached labels for known threads.
-    ///
-    /// The picker state is derived from long-lived thread channels plus best-effort metadata
-    /// refreshes from the backend. Refresh failures are treated as "thread is only inspectable by
-    /// historical id now" and converted into closed picker entries instead of deleting them, so
-    /// the stable traversal order remains intact for review and keyboard navigation.
-    pub(super) async fn drain_active_thread_events(
-        &mut self,
-        tui: &mut tui::Tui,
-        app_server: &mut AppServerSession,
-    ) -> Result<()> {
+    /// Apply queued events up to the next frame deadline.
+    pub(super) async fn drain_active_thread_events(&mut self, tui: &mut tui::Tui) -> Result<()> {
         let frame_deadline = Instant::now() + tui::TARGET_FRAME_INTERVAL;
-        self.drain_active_thread_events_until(tui, app_server, frame_deadline)
+        self.drain_active_thread_events_until(tui, frame_deadline)
             .await
     }
 
     pub(super) async fn drain_active_thread_events_until(
         &mut self,
         tui: &mut tui::Tui,
-        app_server: &mut AppServerSession,
         frame_deadline: Instant,
     ) -> Result<()> {
         while let Some(event) = self.pop_active_thread_event() {
-            self.handle_live_thread_event(app_server, event).await;
+            self.handle_thread_event_now_recovering_file_changes(event)
+                .await;
             if Instant::now() >= frame_deadline {
                 break;
             }
@@ -2552,8 +2530,38 @@ impl App {
             // thread, so unrelated shutdowns cannot consume this marker.
             self.pending_shutdown_exit_thread_id = None;
         }
+        // Attached side chats generate a title from their first direct submission.
+        let attached_side_chat = self
+            .active_thread_id()
+            .and_then(|id| self.threads.side_threads.get(&id))
+            .is_some_and(|side| {
+                side.storage == crate::app_server_session::SideChatStorage::Attached
+            });
+        let automatic_title_user_message = if self.chat_widget.thread_name().is_none()
+            && !attached_side_chat
+            && !(self.side_retention_enabled(tui) && self.active_side_parent_thread_id().is_some())
+            && let ThreadBufferedEvent::Notification(notification) = &event
+            && let ServerNotification::ItemCompleted(notification) = notification.as_ref()
+            && let ThreadItemPayload::UserMessage { content, .. } = &notification.item.payload
+        {
+            super::thread_title::user_message_text(content)
+        } else {
+            None
+        };
         let had_active_modal = self.chat_widget.has_active_modal();
-        self.handle_live_thread_event(app_server, event).await;
+        self.handle_thread_event_now_recovering_file_changes(event)
+            .await;
+        if let Some(user_message) = automatic_title_user_message
+            && let Some(thread_id) = self.active_thread_id()
+        {
+            self.generate_thread_title(
+                app_server,
+                thread_id,
+                ThreadTitleDestination::Automatic,
+                &user_message,
+                /*expected_name*/ None,
+            );
+        }
         if !had_active_modal
             && self.chat_widget.has_active_modal()
             && self.startup_protected_input_boundary

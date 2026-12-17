@@ -278,19 +278,11 @@ pub(crate) enum TranscriptExportDestination {
     ReplaceFile(crate::app::ExportConflict),
 }
 
-/// Capture the saved name that a generated title may replace.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct AutoRenameRequest {
-    pub(crate) expected_name: Option<String>,
-}
-
-/// Route a title to background naming, an explicit command, or an editable suggestion.
+/// Deliver a generated title to its originating automatic rename or editable prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ThreadTitleDestination {
-    /// Apply a title only while the initiating client's naming ownership is unchanged.
+    /// Name the thread only if no newer name has been saved.
     Automatic,
-    /// Apply one configured title after an explicit user command.
-    ExplicitAutoRename,
     /// Prefill only the still-active rename prompt with the matching request ID.
     RenameSuggestion { request_id: Uuid },
 }
@@ -517,32 +509,21 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         request_id: Uuid,
     },
-    /// Generate and save one configured title for the displayed thread.
-    AutoRenameThread {
-        thread_id: ThreadId,
-    },
-    StopAutomaticThreadTitles {
-        thread_id: ThreadId,
-        stopped: tokio::sync::oneshot::Sender<Result<(), String>>,
-    },
     /// Register a hidden title-generation thread started in the background.
     ThreadTitleStarted {
-        auto_rename: AutoRenameRequest,
-        max_title_chars: usize,
         backend_id: BackendId,
         origin: OriginRequestHandle,
         cancellation: CancellationToken,
         thread_id: ThreadId,
         destination: ThreadTitleDestination,
         prompt: String,
+        expected_name: Option<String>,
         fallback_title: Option<String>,
         effort: Option<ReasoningEffort>,
         result: Result<String, String>,
     },
     /// Route a hidden title result to its captured naming destination.
     GeneratedThreadTitle {
-        auto_rename: AutoRenameRequest,
-        max_title_chars: usize,
         backend_id: BackendId,
         cancellation: CancellationToken,
         thread_id: ThreadId,

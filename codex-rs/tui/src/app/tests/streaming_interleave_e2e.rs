@@ -173,7 +173,7 @@ async fn command_start_before_message_completion_does_not_duplicate_preamble() -
                         }
                     }
                     app.handle_backend_event(&app_server, event).await;
-                    app.drain_active_thread_events(&mut tui, &mut app_server).await?;
+                    app.drain_active_thread_events(&mut tui).await?;
                     if capture_preview {
                         let lines = app.chat_widget.active_cell_transcript_lines(/*width*/ 80)
                             .expect("opening reply should already be visible");

@@ -3571,9 +3571,6 @@ impl App {
             AppEvent::ThreadNameSaved { key, saved } => {
                 self.finish_thread_rename(app_server, key, saved).await;
             }
-            AppEvent::AutoRenameThread { thread_id } => {
-                Box::pin(self.autorename_thread(app_server, thread_id)).await;
-            }
             AppEvent::ToggleAgentsOverviewPin { thread_id, pinned } => {
                 self.toggle_agents_overview_pin(app_server, thread_id, pinned);
             }
@@ -3595,21 +3592,14 @@ impl App {
                 self.suggest_thread_name(app_server, thread_id, request_id)
                     .await;
             }
-            AppEvent::StopAutomaticThreadTitles { thread_id, stopped } => {
-                self.stop_automatic_thread_titles(thread_id);
-                let result = self.forget_automatic_thread_title(thread_id).map_err(|error| error.to_string());
-                if let Err(error) = &result { self.chat_widget.add_error_message(error.clone()); }
-                let _ = stopped.send(result);
-            }
             AppEvent::ThreadTitleStarted {
-                auto_rename,
-                max_title_chars,
                 backend_id: _,
                 origin,
                 cancellation,
                 thread_id,
                 destination,
                 prompt,
+                expected_name,
                 fallback_title,
                 effort,
                 result,
@@ -3620,17 +3610,14 @@ impl App {
                     thread_id,
                     destination,
                     prompt,
-                        fallback_title,
+                    expected_name,
+                    fallback_title,
                     effort,
-                    max_title_chars,
-                    auto_rename,
                     result,
                     cancellation,
-                ).await;
+                );
             }
             AppEvent::GeneratedThreadTitle {
-                auto_rename,
-                max_title_chars,
                 backend_id: _,
                 cancellation,
                 thread_id,
@@ -3646,36 +3633,12 @@ impl App {
                     return Ok(AppRunControl::Continue);
                 }
                 self.finish_thread_title_generation(thread_id, destination);
-                match destination {
-                    ThreadTitleDestination::Automatic => {
-                        // Cloud generation already saved through its guarded writer.
-                        if temporary_thread_id.is_none() {
-                            return Ok(AppRunControl::Continue);
-                        }
-                        if let Ok(response) = result
-                            && let Some(title) = super::thread_title::parse_thread_title(
-                                &response, max_title_chars,
-                            )
-                        {
-                            self.save_automatic_thread_title(app_server, thread_id, title, auto_rename).await;
-                        }
-                    }
-                    ThreadTitleDestination::ExplicitAutoRename => {
-                        Box::pin(self.apply_autorename_result(app_server, thread_id, result, max_title_chars, auto_rename)).await;
-                    }
-                    ThreadTitleDestination::RenameSuggestion { request_id } => {
-                        let suggestion = result
-                            .ok()
-                            .and_then(|response| super::thread_title::parse_thread_title(
-                                &response, max_title_chars,
-                            ));
-
-                        self.chat_widget.apply_thread_name_suggestion(
-                            thread_id,
-                            request_id,
-                            suggestion.as_deref(),
-                        );
-                    }
+                if let ThreadTitleDestination::RenameSuggestion { request_id } = destination {
+                    let suggestion = result.ok()
+                        .and_then(|response| super::thread_title::parse_thread_title(&response));
+                    self.chat_widget.apply_thread_name_suggestion(
+                        thread_id, request_id, suggestion.as_deref(),
+                    );
                 }
             }
             AppEvent::HideAgentsOverviewThread { thread_id } => {

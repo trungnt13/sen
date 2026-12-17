@@ -347,12 +347,11 @@ impl App {
         let removed = match notification {
             ServerNotification::ThreadArchived(_) | ServerNotification::ThreadDeleted(_) => true,
             ServerNotification::ThreadUnarchived(_) => false,
-            ServerNotification::ThreadNameUpdated(update) => {
-                if !displayed
-                    && self.threads.side_threads.contains_key(&target)
-                    && self.backend_registry.owner(target) == Some(backend_id)
+            ServerNotification::ThreadNameUpdated(_) => {
+                if self.threads.side_threads.contains_key(&target)
+                    && (displayed || self.backend_registry.owner(target) == Some(backend_id))
                 {
-                    self.observe_automatic_thread_name(target, update.thread_name.as_deref());
+                    self.cancel_thread_title_generation(target);
                 }
                 return false;
             }

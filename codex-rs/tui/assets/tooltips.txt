@@ -17,7 +17,7 @@ Use `/btw` as an alternative to `/side`.
 Use `/init` to create an `AGENTS.md` with project-specific guidance.
 Use `/mcp` to list configured Model Context Protocol tools.
 Use `/rename <name>` to rename your thread for easy finding later.
-Use `/autorename` to generate a name for the current thread.
+Use `/rename` with no arguments to get a suggested name for the current thread.
 Run `sen mcp add openaiDeveloperDocs --url https://developers.openai.com/mcp` to enable the OpenAI documentation MCP in SEN.
 Visit the [OpenAI Developer Community](https://community.openai.com/c/codex/37) to share ideas with other Codex users.
 In a local conversation, you can run shell commands by starting your turn with `!` (e.g. `!ls`).

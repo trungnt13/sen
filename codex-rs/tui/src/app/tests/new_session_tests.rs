@@ -212,8 +212,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             /*new_thread_name*/ None,
         ))
         .await;
-        app.drain_active_thread_events(&mut tui, &mut server)
-            .await?;
+        app.drain_active_thread_events(&mut tui).await?;
         if provider == "alt" {
             assert!(
                 app.rate_limit_refresh_state
@@ -278,8 +277,7 @@ async fn new_and_resumed_sessions_use_quota_for_the_active_provider() -> Result<
             .expect("seed saved chat history");
             let resume = AppEvent::ResumeSessionByIdOrName(id.clone());
             crate::boxed_future!(app.handle_event(&mut tui, &mut server, resume)).await?;
-            app.drain_active_thread_events(&mut tui, &mut server)
-                .await?;
+            app.drain_active_thread_events(&mut tui).await?;
             assert_eq!(app.chat_widget.quota_provider_id(), provider);
             // The server account read describes only its default provider.
             let has_matching_account = chatgpt && provider == default_provider;
@@ -483,8 +481,7 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
         /*new_thread_name*/ None,
     ))
     .await;
-    app.drain_active_thread_events(&mut tui, &mut server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     assert!(app.chat_widget.has_chatgpt_account());
     let mut snapshot = super::rate_limits::rate_limit_snapshot(
         /*used_percent*/ 41, /*rate_limit_reached_type*/ None,
@@ -516,8 +513,7 @@ async fn new_session_on_same_provider_preserves_quota_and_pending_recovery() -> 
             /*new_thread_name*/ None,
         ))
         .await;
-        app.drain_active_thread_events(&mut tui, &mut server)
-            .await?;
+        app.drain_active_thread_events(&mut tui).await?;
         assert_ne!(
             app.active_thread_id().expect("/new opened a thread"),
             previous
@@ -568,8 +564,7 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
     let parent = started.session.thread_id;
     app.enqueue_primary_thread_session(started.session, started.turns)
         .await?;
-    app.drain_active_thread_events(&mut tui, &mut server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     set_chatgpt_auth(&mut app.chat_widget);
     assert_eq!(app.rate_limit_source(), Some(RateLimitSource::Account));
     let quota = super::rate_limits::rate_limit_snapshot(

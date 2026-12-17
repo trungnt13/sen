@@ -484,8 +484,7 @@ impl App {
         {
             // A new live attachment supersedes the old stream's close notification.
             let _handoff = self.chat_widget.pause_input_for_resume_handoff();
-            self.drain_outgoing_thread_events(app_server, Some(thread_id))
-                .await;
+            self.drain_outgoing_thread_events(Some(thread_id)).await;
             self.save_active_thread_state().await;
         }
         let live = self
@@ -772,8 +771,7 @@ impl App {
         // A live same-thread replacement already drained its old queue. On failed
         // reattachment leave a queued close to the normal shutdown/failover handler.
         if previous_thread_id != Some(thread_id) {
-            self.drain_outgoing_thread_events(app_server, /*reattached*/ None)
-                .await;
+            self.drain_outgoing_thread_events(/*reattached*/ None).await;
         }
         self.save_active_thread_state().await;
         drop(handoff);
@@ -902,8 +900,6 @@ impl App {
         if adopt_settings {
             self.adopt_attached_permissions(thread_id);
         }
-        self.restore_automatic_thread_title(thread_id, self.chat_widget.thread_name().as_deref())
-            .await;
         Ok(Some(mode))
     }
 
@@ -1720,11 +1716,7 @@ impl App {
         .await
     }
 
-    pub(super) async fn drain_outgoing_thread_events(
-        &mut self,
-        app_server: &AppServerSession,
-        reattached: Option<ThreadId>,
-    ) {
+    pub(super) async fn drain_outgoing_thread_events(&mut self, reattached: Option<ThreadId>) {
         // Keep queued follow-ups with the departing widget.
         self.chat_widget.set_thread_switch_pending(/*pending*/ true);
         while let Some(event) = self.pop_active_thread_event() {
@@ -1735,7 +1727,8 @@ impl App {
             {
                 continue;
             }
-            self.handle_live_thread_event(app_server, event).await;
+            self.handle_thread_event_now_recovering_file_changes(event)
+                .await;
         }
         self.chat_widget
             .set_thread_switch_pending(/*pending*/ false);
@@ -1773,8 +1766,7 @@ impl App {
             presentation,
             ThreadAttachPresentation::SessionLineageAfterClear
         ) {
-            self.drain_outgoing_thread_events(app_server, /*reattached*/ None)
-                .await;
+            self.drain_outgoing_thread_events(/*reattached*/ None).await;
         }
         if let Some(thread_id) = source_thread
             && (self
@@ -2050,22 +2042,6 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         if self.ignore_same_thread_resume(&target_session) {
-            let previous = self
-                .threads
-                .automatic_thread_titles
-                .remove(&target_session.thread_id);
-            self.stop_automatic_thread_titles(target_session.thread_id);
-            let name = self.chat_widget.thread_name();
-            self.restore_automatic_thread_title(target_session.thread_id, name.as_deref())
-                .await;
-            if let Some(previous) = previous
-                && let Some(restored) = self
-                    .threads
-                    .automatic_thread_titles
-                    .get_mut(&target_session.thread_id)
-            {
-                restored.completed_turns.extend(previous.completed_turns);
-            }
             self.threads
                 .overview
                 .hidden_threads
@@ -2141,9 +2117,7 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         let handoff = self.chat_widget.pause_input_for_resume_handoff();
-        let _handoff = self
-            .prepare_resume_handoff(tui, app_server, handoff)
-            .await?;
+        let _handoff = self.prepare_resume_handoff(tui, handoff).await?;
         crate::boxed_future!(
             self.activate_prepared_session_after_clear(tui, app_server, prepared, origin)
         )
@@ -2153,11 +2127,9 @@ impl App {
     pub(super) async fn prepare_resume_handoff(
         &mut self,
         tui: &mut tui::Tui,
-        app_server: &mut AppServerSession,
         handoff: std::sync::Arc<()>,
     ) -> Result<std::sync::Arc<()>> {
-        self.drain_outgoing_thread_events(app_server, /*reattached*/ None)
-            .await;
+        self.drain_outgoing_thread_events(/*reattached*/ None).await;
         // A docked open keeps the outgoing frame until the synchronized destination draw.
         if !self.docked_task_opening(tui)
             && let Err(error) = tui.clear_for_thread_switch()
@@ -2187,7 +2159,6 @@ impl App {
         } = prepared;
         debug_assert_eq!(backend_id, app_server.backend_id());
         let resumed_thread_id = resumed.session.thread_id;
-        self.stop_automatic_thread_titles(resumed_thread_id);
         self.backend_registry.observe(backend_id, resumed_thread_id);
         let has_resumed_mode = resumed.session.collaboration_mode.is_some();
         let was_reconnecting = !switched_backend && self.chat_widget.thread_stream_disconnected;

@@ -731,8 +731,6 @@ impl App {
                 }
                 return Err(err);
             }
-            self.restore_automatic_thread_title(id, self.chat_widget.thread_name().as_deref())
-                .await;
             self.config = self.chat_widget.config_ref().clone();
             if !self.thread_unavailable(id) && !self.chat_widget.is_read_only_view() {
                 self.adopt_attached_permissions(id);

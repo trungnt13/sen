@@ -179,8 +179,7 @@ impl App {
                         return;
                     }
                     channel.history_may_be_incomplete = !channel.recovered_cloud_history;
-                    self.drain_outgoing_thread_events(app_server_client, /*reattached*/ None)
-                        .await;
+                    self.drain_outgoing_thread_events(/*reattached*/ None).await;
                     self.chat_widget.review_recovered_question_answers();
                     self.chat_widget.thread_stream_disconnected = false;
                     if self.active_turn_id_for_thread(id).await.is_none() {
@@ -204,8 +203,7 @@ impl App {
                     && let AppServerRequestHandle::Cloud(_) = app_server_client.request_handle()
                 {
                     self.chat_widget.thread_stream_disconnected = true;
-                    self.drain_outgoing_thread_events(app_server_client, /*reattached*/ None)
-                        .await;
+                    self.drain_outgoing_thread_events(/*reattached*/ None).await;
                     if error.will_retry && !self.chat_widget.is_user_turn_pending_or_running() {
                         self.start_cloud_resume(app_server_client);
                         return;
@@ -366,11 +364,6 @@ impl App {
             }
 
             return;
-        }
-        if let ServerNotification::ThreadNameUpdated(name) = &notification
-            && let Ok(thread_id) = ThreadId::from_string(&name.thread_id)
-        {
-            self.observe_automatic_thread_name(thread_id, name.thread_name.as_deref());
         }
         self.cancel_stale_tools(app_server_client.backend_id(), &notification);
         self.handle_agent_picker_visibility_notification(app_server_client, &notification);

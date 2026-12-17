@@ -154,8 +154,7 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
             AppServerEvent::ServerRequest(Box::new(approval.clone())),
         )
         .await;
-        app.drain_active_thread_events(&mut tui, &mut server)
-            .await?;
+        app.drain_active_thread_events(&mut tui).await?;
         vec![approval]
     } else {
         Vec::new()
@@ -207,8 +206,7 @@ async fn check_fork_dispatch(mode: ThreadParamsMode) -> Result<()> {
     );
     assert!(!app.chat_widget.has_active_view());
     Box::pin(app.select_agents_overview_thread(&mut tui, &mut server, source_thread_id)).await?;
-    app.drain_active_thread_events(&mut tui, &mut server)
-        .await?;
+    app.drain_active_thread_events(&mut tui).await?;
     assert!(
         app.threads
             .pending_app_server_requests
