@@ -1960,11 +1960,7 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
     let (_config_server, test) = async_compaction_test(
         test_codex(),
         streaming.uri(),
-        vec![
-            Feature::IncrementalTools,
-            Feature::IncrementalExecTools,
-            Feature::ViewImage,
-        ],
+        vec![Feature::IncrementalTools, Feature::ViewImage],
         test_env().await?,
         move |config| {
             config

@@ -3848,11 +3848,11 @@ async fn manual_local_compaction_retries_only_when_the_error_allows_it() -> Resu
 
 #[test_case::test_case(openai_model_provider, false; "remote")]
 #[test_case::test_case(local_compaction_provider, false; "local")]
-#[test_case::test_case(openai_model_provider, true; "async compaction with async submit hook")]
+#[test_case::test_case(openai_model_provider, true; "async compaction")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupt_during_pre_turn_compaction_network_wait_preserves_prompt(
     provider: fn(&MockServer) -> ModelProviderInfo,
-    with_async_hook: bool,
+    with_async_compaction: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -3865,23 +3865,13 @@ async fn interrupt_during_pre_turn_compaction_network_wait_preserves_prompt(
     provider.request_max_retries = Some(0);
     provider.stream_max_retries = Some(0);
     let mut builder = test_codex();
-    if with_async_hook {
-        builder = builder
-            .with_pre_build_hook(|home| {
-                let hooks = json!({"hooks": {
-                    "UserPromptSubmit": [{"hooks": [{
-                        "type": "command", "command": "exit 0", "async": true
-                    }]}]
-                }});
-                fs::write(home.join("hooks.json"), hooks.to_string()).expect("write hooks.json");
-            })
-            .with_config(|config| {
-                config
-                    .features
-                    .enable(Feature::AsyncCompaction)
-                    .expect("enable async compaction");
-                trust_discovered_hooks(config);
-            });
+    if with_async_compaction {
+        builder = builder.with_config(|config| {
+            config
+                .features
+                .enable(Feature::AsyncCompaction)
+                .expect("enable async compaction");
+        });
     }
     let test = builder
         .with_config(move |config| {
@@ -6280,7 +6270,7 @@ async fn snapshot_request_shape_pre_turn_compaction_including_incoming_user_mess
         .start_or_steer_turn(TurnInputRequest::user_input(vec![
             UserInput::Image {
                 image: ImageReference::Inline {
-                    image_url: image_url.clone(),
+                    image_url: Arc::from(image_url.as_str()),
                 },
                 detail: None,
             },

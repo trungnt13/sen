@@ -167,10 +167,9 @@ impl BackendSessions {
     }
 
     pub(super) fn picker_views(&self) -> Vec<AppServerSession> {
-        let displayed_owner = self.displayed_owner();
         self.entries
             .iter()
-            .filter(|entry| entry.listening || entry.session.backend_id() == displayed_owner)
+            .filter(|entry| entry.listening)
             .map(|entry| entry.session.request_view())
             .collect()
     }

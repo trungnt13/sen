@@ -95,6 +95,7 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::sync::oneshot;
@@ -253,7 +254,7 @@ async fn turn_start_omits_notification_media_without_changing_model_input() -> R
                     },
                     V2UserInput::Image {
                         image: V2ImageReference::Inline {
-                            url: TINY_PNG_DATA_URL.to_string(),
+                            url: Arc::from(TINY_PNG_DATA_URL),
                         },
                         detail: None,
                     },

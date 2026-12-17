@@ -1324,13 +1324,13 @@ mod tests {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,abc".to_string(),
+                        image_url: Arc::from("data:image/png;base64,abc"),
                     },
                     detail: None,
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,def".to_string(),
+                        image_url: Arc::from("data:image/png;base64,def"),
                     },
                     detail: None,
                 },
@@ -1400,7 +1400,7 @@ mod tests {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,abc".to_string(),
+                        image_url: Arc::from("data:image/png;base64,abc"),
                     },
                     detail: None,
                 },
@@ -1414,7 +1414,7 @@ mod tests {
                 },
                 ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: "data:image/png;base64,def".to_string(),
+                        image_url: Arc::from("data:image/png;base64,def"),
                     },
                     detail: None,
                 },
@@ -1475,7 +1475,7 @@ mod tests {
                     },
                     ContentItem::InputImage {
                         image: ImageReference::Inline {
-                            image_url: "data:image/png;base64,abc".to_string()
+                            image_url: Arc::from("data:image/png;base64,abc")
                         },
                         detail: None,
                     },
@@ -1486,7 +1486,7 @@ mod tests {
                     },
                     ContentItem::InputImage {
                         image: ImageReference::Inline {
-                            image_url: "data:image/png;base64,def".to_string()
+                            image_url: Arc::from("data:image/png;base64,def")
                         },
                         detail: None,
                     },
@@ -1518,7 +1518,7 @@ mod tests {
             role: "user".to_string(),
             content: vec![ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,abc".to_string(),
+                    image_url: Arc::from("data:image/png;base64,abc"),
                 },
                 detail: None,
             }]
@@ -1547,7 +1547,7 @@ mod tests {
             role: "user".to_string(),
             content: vec![ContentItem::InputImage {
                 image: ImageReference::Inline {
-                    image_url: "data:image/png;base64,abc".to_string(),
+                    image_url: Arc::from("data:image/png;base64,abc"),
                 },
                 detail: None,
             }]

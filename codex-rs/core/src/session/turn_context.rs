@@ -375,7 +375,8 @@ pub(crate) struct NewTurnContextOptions {
     pub(crate) final_output_json_schema: Option<Value>,
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
     pub(crate) cyber_access_program: Option<CyberAccessProgram>,
-    pub(crate) helper_admission: Option<crate::agent::helper_daybreak::turn::HelperTurnAdmission>,
+    pub(crate) daybreak_admission:
+        Option<Arc<crate::agent::helper_daybreak::turn::DaybreakTurnAdmission>>,
     pub(crate) goal_daybreak: Option<crate::GoalDaybreakSnapshot>,
 }
 
@@ -1658,7 +1659,7 @@ impl Session {
         if let Some(program) = ContinuationCyberAccessProgram::capture(self, &turn_context) {
             turn_context.extension_data.insert(program);
         }
-        if let Some(admission) = options.helper_admission {
+        if let Some(admission) = options.daybreak_admission {
             admission.capture_intent(self, &mut turn_context).await;
         }
         if let Some(snapshot) = options.goal_daybreak {

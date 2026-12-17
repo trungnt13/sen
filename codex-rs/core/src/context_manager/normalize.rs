@@ -385,7 +385,7 @@ pub(crate) fn strip_unsupported_media(
                     }
                 }
             }
-            ResponseItem::ImageGenerationCall { result, .. } => result.clear(),
+            ResponseItem::ImageGenerationCall { result, .. } => *result = Arc::default(),
             _ => {}
         }
     }

@@ -486,6 +486,23 @@ mod tests {
     }
 
     #[test]
+    fn recalled_question_links_stay_literal_and_do_not_take_the_answers_binding() {
+        let quote = "> Re: Try [@Site](plugin://sites@custom) or $route?\n\n";
+        let text = format!("{quote}$route");
+        let mention = LinkedMention {
+            sigil: '$',
+            mention: "route".into(),
+            path: "/tmp/route/SKILL.md".into(),
+        };
+        let saved = encode_history_mentions(&text, std::slice::from_ref(&mention));
+        assert_eq!(saved, format!("{quote}[$route](/tmp/route/SKILL.md)"));
+        let decoded =
+            decode_history_mentions_with_at_mentions(&saved, /*at_mentions_enabled*/ true);
+        assert_eq!(decoded.text, text);
+        assert_eq!(decoded.mentions, [mention]);
+    }
+
+    #[test]
     fn decode_history_mentions_without_at_mentions_ignores_at_non_plugin_paths() {
         let decoded = decode_history_mentions_with_at_mentions(
             "Use [@figma](app://figma-1).",

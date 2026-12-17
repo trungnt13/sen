@@ -1251,7 +1251,7 @@ async fn resume_replays_legacy_js_repl_image_rollout_shapes() {
                 role: "user".to_string(),
                 content: vec![ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: legacy_image_url.to_string(),
+                        image_url: Arc::from(legacy_image_url),
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 }]
@@ -1396,7 +1396,7 @@ async fn resume_replays_image_tool_outputs_with_detail() {
                 output: FunctionCallOutputPayload::from_content_items(vec![
                     FunctionCallOutputContentItem::InputImage {
                         image: ImageReference::Inline {
-                            image_url: image_url.to_string(),
+                            image_url: Arc::from(image_url),
                         },
                         detail: Some(ImageDetail::Original),
                     },
@@ -1428,7 +1428,7 @@ async fn resume_replays_image_tool_outputs_with_detail() {
                 output: FunctionCallOutputPayload::from_content_items(vec![
                     FunctionCallOutputContentItem::InputImage {
                         image: ImageReference::Inline {
-                            image_url: image_url.to_string(),
+                            image_url: Arc::from(image_url),
                         },
                         detail: Some(ImageDetail::Original),
                     },

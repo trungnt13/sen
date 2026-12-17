@@ -24,7 +24,8 @@ use super::turn_context::NewTurnContextOptions;
 use super::turn_context::TurnContext;
 use crate::WithTurnExtensionData;
 use crate::agent::helper_daybreak::goal::GoalDaybreakAdmission;
-use crate::agent::helper_daybreak::turn::HelperTurnAdmission;
+use crate::agent::helper_daybreak::turn::DaybreakTurnAdmission;
+use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use crate::context::world_state::AdditionalContextState;
 use crate::state::ActiveTurn;
 use crate::state::TurnState;
@@ -107,6 +108,7 @@ struct PreparedTurnInputSettings {
     thread_settings_update: Option<SessionSettingsUpdate>,
     start_options: TurnStartOptions,
     goal_daybreak: Option<Arc<GoalDaybreakAdmission>>,
+    queued_daybreak: Option<Arc<DaybreakTurnAdmission>>,
 }
 
 impl PreparedTurnInputSettings {
@@ -138,6 +140,7 @@ impl PreparedTurnInputSettings {
             thread_settings_update,
             start_options,
             goal_daybreak: None,
+            queued_daybreak: None,
         })
     }
 
@@ -168,12 +171,13 @@ impl PreparedTurnInputSettings {
             cyber_access_program,
             inherited_client_metadata,
         } = self.start_options;
-        let helper_admission =
-            if kind == TurnStartKind::User && turn_trigger.as_deref() != Some("queue") {
-                HelperTurnAdmission::capture(session)
-            } else {
-                None
-            };
+        // Child turns may inherit the queue trigger, but never the queue attachment.
+        let queued_input = self.queued_daybreak.is_some();
+        let daybreak_admission = if kind == TurnStartKind::User && !queued_input {
+            DaybreakTurnAdmission::for_helper(session).map(Arc::new)
+        } else {
+            self.queued_daybreak
+        };
         let emit_thread_settings_applied = self.thread_settings_update.is_some();
         let _settings_guard = if emit_thread_settings_applied {
             Some(thread_settings::acquire_persistence_lock(session).await)
@@ -189,7 +193,7 @@ impl PreparedTurnInputSettings {
             final_output_json_schema,
             prompt_cache_ttl,
             cyber_access_program,
-            helper_admission,
+            daybreak_admission,
             goal_daybreak: self.goal_daybreak.map(|admission| admission.0.clone()),
         };
         let turn_context = match kind {
@@ -212,6 +216,13 @@ impl PreparedTurnInputSettings {
         let Some((turn_context, settings_snapshot)) = turn_context else {
             return Ok(None);
         };
+        // Both queue dispatchers remove the item on Started. Reject it before
+        // recording any input so the user can retry it with a compatible model.
+        if queued_input
+            && let Some(saved) = turn_context.extension_data.get::<SavedProgramResolution>()
+        {
+            saved.validate()?;
+        }
         if kind == TurnStartKind::Recovery {
             // Recovered prompts are already in model history, but their live provenance
             // cannot be renewed. A later steer must not reinterpret the recovered input.
@@ -645,8 +656,15 @@ async fn start_if_idle(
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
-        turn_extension_init,
+        mut turn_extension_init,
     } = request;
+    let queued_daybreak = turn_extension_init
+        .as_mut()
+        .and_then(codex_extension_api::ExtensionDataInit::remove::<DaybreakTurnAdmission>);
+    if queued_daybreak.is_some() {
+        // The queue attaches only a one-shot preference, not new thread defaults.
+        turn_extension_init = None;
+    }
     let input_metadata = user_input_metadata(&mut request, realtime_admission);
     let TurnInputRequest {
         input,
@@ -747,6 +765,7 @@ async fn start_if_idle(
         }
     };
     settings.goal_daybreak = goal_daybreak;
+    settings.queued_daybreak = queued_daybreak.filter(|_| kind == TurnStartKind::User);
     let turn_context = match settings
         .apply_started(session, submission_id.clone(), kind)
         .await

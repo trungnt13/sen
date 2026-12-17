@@ -182,7 +182,7 @@ pub(super) fn prepare_input(input: &mut Vec<TurnInput>) -> anyhow::Result<usize>
                     };
                     *part = ResolvedUserInput::Image {
                         image: ImageReference::Inline {
-                            image_url: encoded.into_data_url(),
+                            image_url: encoded.into_data_url().into(),
                         }
                         .into(),
                         detail,

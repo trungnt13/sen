@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
@@ -24,7 +25,7 @@ pub(super) struct AttachmentState {
     pub(super) attachment_scroll: std::cell::Cell<usize>,
     pub(super) attachment_area: std::cell::Cell<ratatui::layout::Rect>,
     pub(super) local_images: Vec<LocalImageAttachment>,
-    pub(super) remote_image_urls: Vec<String>,
+    pub(super) remote_image_urls: Vec<Arc<str>>,
     pub(super) selected_remote_image_index: Option<usize>,
 }
 
@@ -40,17 +41,17 @@ impl AttachmentState {
             .collect()
     }
 
-    pub(super) fn set_remote_image_urls(&mut self, urls: Vec<String>, textarea: &mut TextArea) {
+    pub(super) fn set_remote_image_urls(&mut self, urls: Vec<Arc<str>>, textarea: &mut TextArea) {
         self.remote_image_urls = urls;
         self.selected_remote_image_index = None;
         self.relabel_local_images(textarea);
     }
 
-    pub(super) fn remote_image_urls(&self) -> Vec<String> {
+    pub(super) fn remote_image_urls(&self) -> Vec<Arc<str>> {
         self.remote_image_urls.clone()
     }
 
-    pub(super) fn take_remote_image_urls(&mut self, textarea: &mut TextArea) -> Vec<String> {
+    pub(super) fn take_remote_image_urls(&mut self, textarea: &mut TextArea) -> Vec<Arc<str>> {
         let urls = std::mem::take(&mut self.remote_image_urls);
         self.selected_remote_image_index = None;
         self.relabel_local_images(textarea);

@@ -5,7 +5,7 @@ use super::eligible_owner;
 use super::saved_choice;
 use super::turn::SavedProgramContext;
 use super::turn::SavedProgramResolution;
-use super::turn::explicit_program_for_spawn;
+use super::turn::explicit_program_for_agent;
 use super::turn::select_program;
 use crate::config::Config;
 use crate::session::session::Session;
@@ -47,7 +47,7 @@ impl GoalDaybreakSnapshot {
 
     pub(crate) fn from_turn(turn: &TurnContext) -> Option<Self> {
         // An explicit choice is governed only by the explicit continuation path.
-        if explicit_program_for_spawn(turn).is_some() {
+        if explicit_program_for_agent(turn).is_some() {
             return None;
         }
         if let Some(snapshot) = turn.extension_data.get::<Self>() {

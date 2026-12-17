@@ -173,7 +173,7 @@ fn extract_image_url(item: &ResponseItem) -> Option<String> {
             ContentItem::InputImage {
                 image: ImageReference::Inline { image_url },
                 ..
-            } => Some(image_url.clone()),
+            } => Some(image_url.to_string()),
             _ => None,
         }),
         _ => None,
@@ -284,7 +284,9 @@ async fn copy_paste_local_image_persists_rollout_request_shape() -> anyhow::Resu
                 ),
             },
             ContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(ImageDetail::Original),
             },
             ContentItem::InputText {
@@ -336,7 +338,7 @@ async fn drag_drop_image_persists_rollout_request_shape() -> anyhow::Result<()> 
             TurnInputRequest::user_input(vec![
                 UserInput::Image {
                     image: ImageReference::Inline {
-                        image_url: image_url.clone(),
+                        image_url: Arc::from(image_url.as_str()),
                     },
                     detail: None,
                 },
@@ -380,7 +382,9 @@ async fn drag_drop_image_persists_rollout_request_shape() -> anyhow::Result<()> 
         role: "user".to_string(),
         content: vec![
             ContentItem::InputImage {
-                image: ImageReference::Inline { image_url },
+                image: ImageReference::Inline {
+                    image_url: Arc::from(image_url),
+                },
                 detail: Some(ImageDetail::Original),
             },
             ContentItem::InputText {
@@ -506,7 +510,7 @@ async fn uploaded_images_preserve_user_message_display_history() -> anyhow::Resu
         },
         UserInput::Image {
             image: ImageReference::Inline {
-                image_url: "data:image/png;base64,bm90IGFuIGltYWdl".to_string(),
+                image_url: Arc::from("data:image/png;base64,bm90IGFuIGltYWdl"),
             },
             detail: None,
         },
@@ -516,7 +520,7 @@ async fn uploaded_images_preserve_user_message_display_history() -> anyhow::Resu
         },
         UserInput::Image {
             image: ImageReference::Inline {
-                image_url: image_url.clone(),
+                image_url: Arc::from(image_url.as_str()),
             },
             detail: None,
         },
@@ -531,7 +535,9 @@ async fn uploaded_images_preserve_user_message_display_history() -> anyhow::Resu
             detail: Some(ImageDetail::Original),
         },
         UserInput::Image {
-            image: ImageReference::Inline { image_url },
+            image: ImageReference::Inline {
+                image_url: Arc::from(image_url),
+            },
             detail: None,
         },
     ];
@@ -698,7 +704,7 @@ async fn resumed_history_only_emits_resize_notices_for_new_images() -> anyhow::R
         /*index*/ 0,
         ContentItem::InputImage {
             image: ImageReference::Inline {
-                image_url: original_image_url.clone(),
+                image_url: Arc::from(original_image_url.as_str()),
             },
             detail: Some(ImageDetail::High),
         },
@@ -735,7 +741,7 @@ async fn resumed_history_only_emits_resize_notices_for_new_images() -> anyhow::R
         .codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Image {
             image: ImageReference::Inline {
-                image_url: original_image_url.clone(),
+                image_url: Arc::from(original_image_url.as_str()),
             },
             detail: Some(ImageDetail::High),
         }]))
@@ -884,7 +890,7 @@ async fn resumed_history_only_emits_resize_notices_for_new_images() -> anyhow::R
                 role: "user".to_string(),
                 content: vec![ContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: original_image_url,
+                        image_url: Arc::from(original_image_url),
                     },
                     detail: Some(ImageDetail::High),
                 }],
