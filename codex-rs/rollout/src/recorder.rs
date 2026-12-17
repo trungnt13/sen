@@ -1458,9 +1458,7 @@ fn rollout_image_home_blocking(
                 // A configured root may link to another home's sessions. Both homes must
                 // resolve that rollout to the same database. Other symlink targets still
                 // use the configured home because they have no physical session layout.
-                let home = source_home
-                    .filter(|home| root.parent() == Some(home.as_path()))
-                    .unwrap_or(canonical_home);
+                let home = source_home.unwrap_or(canonical_home);
                 return Ok((canonical_path, home));
             }
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
