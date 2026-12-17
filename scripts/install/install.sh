@@ -15,7 +15,8 @@ licenses/proxy-libintl.txt licenses/sljit.txt licenses/zlib.txt"
 package_layout_receipt=".asm-package-layout"
 
 BIN_DIR="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
-BIN_PATH="$BIN_DIR/codex"
+BIN_PATH="$BIN_DIR/sen"
+COMPAT_BIN_PATH="$BIN_DIR/codex"
 CODE_MODE_HOST_BIN_PATH="$BIN_DIR/codex-code-mode-host"
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
 STANDALONE_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
@@ -61,7 +62,7 @@ validate_version() {
   fi
 
   if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)(\.[0-9]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
-    echo "Invalid Codex release version: $version. Expected latest or x.y.z[-alpha|-beta], with optional .N numeric parts and +build metadata." >&2
+    echo "Invalid SEN release version: $version. Expected latest or x.y.z[-alpha|-beta], with optional .N numeric parts and +build metadata." >&2
     return 1
   fi
 }
@@ -87,7 +88,7 @@ Environment:
   CODEX_RELEASE          Version to install; overridden by --release.
   CODEX_NON_INTERACTIVE  Set to 1, true, or yes to skip prompts.
   CODEX_HOME             Root for SEN's standalone package state.
-  CODEX_INSTALL_DIR      Directory for the codex and helper command links.
+  CODEX_INSTALL_DIR      Directory for sen, codex (compatibility), and the helper.
 EOF
         exit 0
         ;;
@@ -243,7 +244,7 @@ parse_downloaded_release_metadata() {
   requested_release="$1"
   source_name="$2"
   if ! release_metadata="$(printf '%s\n' "$release_json" | parse_release_metadata)"; then
-    echo "Could not parse $source_name release metadata for Codex $requested_release." >&2
+    echo "Could not parse $source_name release metadata for SEN $requested_release." >&2
     return 1
   fi
 }
@@ -255,7 +256,7 @@ resolve_metadata_version() {
     *) metadata_version="" ;;
   esac
   if [ -z "$metadata_version" ]; then
-    echo "Failed to resolve the latest Codex release version." >&2
+    echo "Failed to resolve the latest SEN release version." >&2
     return 1
   fi
   validate_version "$metadata_version"
@@ -273,7 +274,7 @@ resolve_release_from_github() {
   fi
 
   if ! release_json="$(download_text "$metadata_url")"; then
-    echo "Could not fetch GitHub release metadata for Codex $requested_release. GitHub API may be unavailable or rate limited." >&2
+    echo "Could not fetch GitHub release metadata for SEN $requested_release. GitHub API may be unavailable or rate limited." >&2
     exit 1
   fi
 
@@ -431,7 +432,7 @@ file_sha256() {
     return
   fi
 
-  echo "sha256sum, shasum, or openssl is required to verify the Codex download." >&2
+  echo "sha256sum, shasum, or openssl is required to verify the SEN download." >&2
   exit 1
 }
 
@@ -456,7 +457,7 @@ linux_x86_64_v3_supported() {
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
-    echo "$1 is required to install Codex." >&2
+    echo "$1 is required to install SEN." >&2
     exit 1
   fi
 }
@@ -489,7 +490,7 @@ add_to_path() {
 
   case ":$PATH:" in
     *":$BIN_DIR:"*)
-      if [ -z "$conflict_manager" ]; then
+      if [ -z "$conflict_manager" ] && [ "$(command -v sen || true)" = "$BIN_PATH" ]; then
         return
       fi
       ;;
@@ -497,8 +498,13 @@ add_to_path() {
 
   profile="$(pick_profile)"
   path_profile="$profile"
-  begin_marker="# >>> Codex installer >>>"
-  end_marker="# <<< Codex installer <<<"
+  begin_marker="# >>> SEN installer >>>"
+  end_marker="# <<< SEN installer <<<"
+  # Recognize the PATH block written by older installers.
+  if [ -f "$profile" ] && ! grep -Fxq "$begin_marker" "$profile" && grep -Fxq "# >>> Codex installer >>>" "$profile"; then
+    begin_marker="# >>> Codex installer >>>"
+    end_marker="# <<< Codex installer <<<"
+  fi
   # Escape the directory for double quotes. Quote ! separately for interactive shells.
   path_prefix=$(printf '%s:\n' "$BIN_DIR" | LC_ALL=C sed 's/[\\"$`]/\\&/g; s/!/"\\!"/g')
   path_line="export PATH=\"$path_prefix\$PATH\""
@@ -690,7 +696,7 @@ resolve_existing_codex() {
 classify_existing_codex() {
   existing_path="$1"
 
-  if [ -z "$existing_path" ] || [ "$existing_path" = "$BIN_PATH" ]; then
+  if [ -z "$existing_path" ] || [ "$existing_path" = "$COMPAT_BIN_PATH" ]; then
     return 1
   fi
 
@@ -756,11 +762,11 @@ prompt_yes_no() {
 print_launch_instructions() {
   if [ "$path_action" = "already" ]; then
     step "$BIN_DIR is already on PATH"
-    step "Current terminal: codex"
+    step "Current terminal: sen"
   else
-    step "Current terminal: $path_line && codex"
+    step "Current terminal: $path_line && sen"
   fi
-  step "Future terminals: open a new terminal and run: codex"
+  step "Future terminals: open a new terminal and run: sen"
 
   case "$path_action" in
     added) step "PATH was added to $path_profile" ;;
@@ -769,9 +775,9 @@ print_launch_instructions() {
   esac
 }
 
-maybe_launch_codex_now() {
-  if prompt_yes_no "Start Codex now?"; then
-    step "Launching Codex"
+maybe_launch_sen_now() {
+  if prompt_yes_no "Start SEN now?"; then
+    step "Launching SEN"
     if [ -t 0 ]; then
       "$BIN_PATH"
     elif [ "$os" = "darwin" ]; then
@@ -793,8 +799,8 @@ detect_conflicting_install() {
   fi
 
   conflict_manager="$manager"
-  step "Detected existing $manager-managed Codex at $existing_path"
-  warn "Multiple managed Codex installs can be ambiguous because PATH order decides which one runs."
+  step "Detected an existing $manager-managed codex command at $existing_path"
+  warn "PATH order determines which codex command runs. Use sen to start SEN."
 }
 
 handle_conflicting_install() {
@@ -814,13 +820,13 @@ handle_conflicting_install() {
       ;;
   esac
 
-  if prompt_yes_no "Uninstall the existing $conflict_manager-managed Codex now?"; then
+  if prompt_yes_no "Remove the existing $conflict_manager-managed package with $uninstall_cmd?"; then
     step "Running: $uninstall_cmd"
     if ! sh -c "$uninstall_cmd"; then
-      warn "Failed to uninstall the existing $conflict_manager-managed Codex. Continuing with the standalone install."
+      warn "Could not remove the $conflict_manager-managed package. Continuing with the SEN install."
     fi
   else
-    warn "Leaving the existing $conflict_manager-managed Codex installed. PATH order will determine which codex runs."
+    warn "Keeping the $conflict_manager-managed package. Use sen to start SEN."
   fi
 }
 
@@ -1024,11 +1030,14 @@ update_current_link() {
   replace_path_with_symlink "$CURRENT_LINK" "$release_dir" "$tmp_link"
 }
 
-update_visible_command() {
+update_visible_commands() {
   mkdir -p "$BIN_DIR"
+  if [ ! -L "$BIN_PATH" ]; then
+    ln -s "$CURRENT_LINK/bin/codex" "$BIN_PATH"
+  fi
   tmp_link="$BIN_DIR/.codex.$$"
 
-  replace_path_with_symlink "$BIN_PATH" "$CURRENT_LINK/bin/codex" "$tmp_link"
+  replace_path_with_symlink "$COMPAT_BIN_PATH" "$CURRENT_LINK/bin/codex" "$tmp_link"
 
   replace_path_with_symlink \
     "$CODE_MODE_HOST_BIN_PATH" \
@@ -1036,8 +1045,10 @@ update_visible_command() {
     "$BIN_DIR/.codex-code-mode-host.$$"
 }
 
-verify_visible_command() {
+verify_visible_commands() {
+  [ "$(readlink "$BIN_PATH")" = "$CURRENT_LINK/bin/codex" ]
   "$BIN_PATH" --version >/dev/null
+  [ -x "$COMPAT_BIN_PATH" ]
   [ -x "$CODE_MODE_HOST_BIN_PATH" ]
 }
 
@@ -1091,11 +1102,11 @@ release_dir="$RELEASES_DIR/$release_name"
 current_version="$(current_installed_version)"
 
 if [ -n "$current_version" ] && [ "$current_version" != "$resolved_version" ]; then
-  step "Updating Codex CLI from $current_version to $resolved_version"
+  step "Updating SEN CLI from $current_version to $resolved_version"
 elif [ -n "$current_version" ]; then
-  step "Updating Codex CLI"
+  step "Updating SEN CLI"
 else
-  step "Installing Codex CLI"
+  step "Installing SEN CLI"
 fi
 step "Detected platform: $platform_label"
 step "Resolved version: $resolved_version"
@@ -1116,6 +1127,13 @@ trap 'exit 143' TERM
 
 acquire_install_lock
 cleanup_stale_install_artifacts
+
+# Refuse an unrelated sen command before changing the selected package.
+if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
+  [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/bin/codex" ]; then
+  echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
+  exit 1
+fi
 
 if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$asset_target"; then
   if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
@@ -1151,22 +1169,22 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   install_fork_release "$release_dir" "$archive_path"
 fi
 if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$asset_target"; then
-  echo "Installed Codex command did not report expected version $resolved_version." >&2
+  echo "Installed SEN command did not report expected version $resolved_version." >&2
   exit 1
 fi
 update_current_link "$release_dir"
 # Do not create auto-update-version: inherited runtime updaters target OpenAI.
-update_visible_command
+update_visible_commands
 add_to_path
-verify_visible_command
+verify_visible_commands
 release_install_lock
 handle_conflicting_install
 print_launch_instructions
 
 printf 'SEN CLI %s installed successfully.\n' "$resolved_version"
-step "Use this SEN installer for manual updates; the inherited in-app updater targets OpenAI."
+step "To update SEN, rerun this installer."
 step "The package includes rg and required platform resources; use a system shell."
 if [ "$os" = linux ] && [ -d "$release_dir/$voice_root" ]; then
   step "Voice requires glibc 2.35+ and host audio support; the core CLI does not require glibc."
 fi
-maybe_launch_codex_now
+maybe_launch_sen_now
