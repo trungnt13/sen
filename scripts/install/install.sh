@@ -15,15 +15,13 @@ licenses/proxy-libintl.txt licenses/sljit.txt licenses/zlib.txt"
 package_layout_receipt=".asm-package-layout"
 
 BIN_DIR="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
-BIN_PATH="$BIN_DIR/sen"
+component=cli
 COMPAT_BIN_PATH="$BIN_DIR/codex"
 CODE_MODE_HOST_BIN_PATH="$BIN_DIR/codex-code-mode-host"
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
-STANDALONE_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
-RELEASES_DIR="$STANDALONE_ROOT/releases"
-CURRENT_LINK="$STANDALONE_ROOT/current"
-LOCK_FILE="$STANDALONE_ROOT/install.lock"
-LOCK_DIR="$STANDALONE_ROOT/install.lock.d"
+INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
+LOCK_FILE="$INSTALL_ROOT/install.lock"
+LOCK_DIR="$INSTALL_ROOT/install.lock.d"
 LOCK_STALE_AFTER_SECS=600
 
 path_action="already"
@@ -70,6 +68,13 @@ validate_version() {
 parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      app-server | exec-server)
+        if [ "$component" != cli ]; then
+          echo "Select only one SEN server per install." >&2
+          exit 1
+        fi
+        component="$1"
+        ;;
       --release)
         if [ "$#" -lt 2 ]; then
           echo "--release requires a value." >&2
@@ -80,7 +85,13 @@ parse_args() {
         ;;
       --help | -h)
         cat <<EOF
-Usage: install.sh [--release VERSION]
+Usage: install.sh [app-server | exec-server] [--release VERSION]
+
+By default, install the SEN CLI (sen and codex).
+  app-server   Install sen-app-server with its headless runtime.
+  exec-server  Install only sen-exec-server.
+
+Server installs do not start a service or replace the CLI.
 
 On Linux, the selected release must provide a musl package.
 
@@ -88,7 +99,7 @@ Environment:
   CODEX_RELEASE          Version to install; overridden by --release.
   CODEX_NON_INTERACTIVE  Set to 1, true, or yes to skip prompts.
   CODEX_HOME             Root for SEN's standalone package state.
-  CODEX_INSTALL_DIR      Directory for sen, codex (compatibility), and the helper.
+  CODEX_INSTALL_DIR      Directory for the selected command links.
 EOF
         exit 0
         ;;
@@ -362,7 +373,7 @@ select_release_assets() {
     asset_target="$vendor_target-v3"
   fi
 
-  package_asset="$archive_prefix-package-$asset_target.tar.gz"
+  package_asset="$archive_prefix-$archive_kind-$asset_target.tar.gz"
   checksum_asset="SHA256SUMS-$asset_target"
   if ! release_asset_exists "$package_asset" uploaded || ! release_asset_exists "$checksum_asset" uploaded; then
     if [ "$os" = linux ] && [ "$asset_target" = "$vendor_target" ]; then
@@ -490,7 +501,7 @@ add_to_path() {
 
   case ":$PATH:" in
     *":$BIN_DIR:"*)
-      if [ -z "$conflict_manager" ] && [ "$(command -v sen || true)" = "$BIN_PATH" ]; then
+      if [ -z "$conflict_manager" ] && [ "$(command -v "$command_name" || true)" = "$BIN_PATH" ]; then
         return
       fi
       ;;
@@ -604,7 +615,7 @@ mkdir_lock_is_stale() {
 }
 
 acquire_install_lock() {
-  mkdir -p "$STANDALONE_ROOT"
+  mkdir -p "$INSTALL_ROOT"
 
   if [ "$os" = "darwin" ] && command -v lockf >/dev/null 2>&1; then
     : >>"$LOCK_FILE"
@@ -650,7 +661,7 @@ cleanup_stale_install_artifacts() {
   find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -name '.staging.*' -exec rm -rf {} +
   find "$STANDALONE_ROOT" -mindepth 1 -maxdepth 1 -name '.current.*' -exec rm -f {} +
 
-  if [ -d "$BIN_DIR" ]; then
+  if [ "$component" = cli ] && [ -d "$BIN_DIR" ]; then
     find "$BIN_DIR" -mindepth 1 -maxdepth 1 -name '.codex.*' -exec rm -f {} +
   fi
 }
@@ -686,7 +697,7 @@ version_from_binary() {
 }
 
 current_installed_version() {
-  version_from_binary "$CURRENT_LINK/bin/codex" || true
+  version_from_binary "$CURRENT_LINK/$entrypoint" || true
 }
 
 resolve_existing_codex() {
@@ -762,11 +773,11 @@ prompt_yes_no() {
 print_launch_instructions() {
   if [ "$path_action" = "already" ]; then
     step "$BIN_DIR is already on PATH"
-    step "Current terminal: sen"
+    step "Current terminal: $command_name"
   else
-    step "Current terminal: $path_line && sen"
+    step "Current terminal: $path_line && $command_name"
   fi
-  step "Future terminals: open a new terminal and run: sen"
+  step "Future terminals: open a new terminal and run: $command_name"
 
   case "$path_action" in
     added) step "PATH was added to $path_profile" ;;
@@ -839,7 +850,7 @@ validate_package_manifest() {
     [ "$(wc -c <"$manifest_path")" -le 4096 ] || return 1
   # The canonical manifest is a small flat object with literal names/values.
   # Parse its grammar rather than accepting matching fields in malformed JSON.
-  LC_ALL=C awk -v version="$expected_version" -v target="$expected_target" '
+  LC_ALL=C awk -v version="$expected_version" -v target="$expected_target" -v variant="$variant" '
     function skip_space() { sub(/^[ \t\r\n]*/, "", rest) }
     function take_string( token) {
       skip_space()
@@ -852,8 +863,8 @@ validate_package_manifest() {
     END {
       expected["version"] = version
       expected["target"] = target
-      expected["variant"] = "codex"
-      expected["entrypoint"] = "bin/codex"
+      expected["variant"] = variant
+      expected["entrypoint"] = "bin/" variant
       expected["resourcesDir"] = "codex-resources"
       expected["pathDir"] = "codex-path"
       expected["execServer"] = "bin/codex-exec-server"
@@ -893,11 +904,17 @@ package_files_are_complete() {
   expected_version="$2"
   expected_target="$3"
 
+  if [ "$component" = exec-server ]; then
+    [ -f "$package_dir/$entrypoint" ] && [ ! -L "$package_dir/$entrypoint" ] &&
+      [ "$(version_from_binary "$package_dir/$entrypoint")" = "$expected_version" ]
+    return
+  fi
+
   for directory in bin codex-path codex-resources; do
     [ -d "$package_dir/$directory" ] &&
       [ ! -L "$package_dir/$directory" ] || return 1
   done
-  executable_paths="bin/codex bin/codex-code-mode-host bin/codex-exec-server codex-path/rg"
+  executable_paths="$entrypoint bin/codex-code-mode-host bin/codex-exec-server codex-path/rg"
   linux_layout=legacy
   if [ "$os" = linux ]; then
     executable_paths="$executable_paths codex-resources/bwrap"
@@ -933,7 +950,7 @@ package_files_are_complete() {
       [ -x "$package_dir/$executable" ] || return 1
   done
   validate_package_manifest "$package_dir/codex-package.json" "$expected_version" "$expected_target" || return 1
-  [ "$(version_from_binary "$package_dir/bin/codex")" = "$expected_version" ]
+  [ "$(version_from_binary "$package_dir/$entrypoint")" = "$expected_version" ]
 }
 
 install_fork_release() {
@@ -945,7 +962,14 @@ install_fork_release() {
   # otherwise be a link or device that writes outside the staging directory.
   tar -tzf "$archive_path" >"$tmp_dir/archive-members" || return 1
   tar -tvzf "$archive_path" >"$tmp_dir/archive-types" || return 1
-  if ! archive_layout=$(LC_ALL=C awk -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
+  if [ "$component" = exec-server ]; then
+    if ! printf '%s\n' "$entrypoint" | cmp -s - "$tmp_dir/archive-members" ||
+      ! LC_ALL=C awk 'END { exit NR != 1 || substr($1, 1, 1) != "-" }' "$tmp_dir/archive-types"; then
+      echo "SEN exec-server archive must contain only the standalone executable." >&2
+      return 1
+    fi
+    archive_layout=standalone
+  elif ! archive_layout=$(LC_ALL=C awk -v entry="$entrypoint" -v os="$os" -v voice="$voice_root" -v voice_dirs="$voice_dirs" -v voice_files="$voice_files" '
     function member_type(name) {
       if (name in required) return required[name]
       if (name in legacy_voice) return legacy_voice[name]
@@ -957,7 +981,7 @@ install_fork_release() {
       required["codex-path/"] = "d"
       required["codex-resources/"] = "d"
       required["codex-package.json"] = "-"
-      required["bin/codex"] = "-"
+      required[entry] = "-"
       required["bin/codex-code-mode-host"] = "-"
       required["bin/codex-exec-server"] = "-"
       required["codex-path/rg"] = "-"
@@ -1033,11 +1057,14 @@ update_current_link() {
 update_visible_commands() {
   mkdir -p "$BIN_DIR"
   if [ ! -L "$BIN_PATH" ]; then
-    ln -s "$CURRENT_LINK/bin/codex" "$BIN_PATH"
+    ln -s "$CURRENT_LINK/$entrypoint" "$BIN_PATH"
+  fi
+  if [ "$component" != cli ]; then
+    return
   fi
   tmp_link="$BIN_DIR/.codex.$$"
 
-  replace_path_with_symlink "$COMPAT_BIN_PATH" "$CURRENT_LINK/bin/codex" "$tmp_link"
+  replace_path_with_symlink "$COMPAT_BIN_PATH" "$CURRENT_LINK/$entrypoint" "$tmp_link"
 
   replace_path_with_symlink \
     "$CODE_MODE_HOST_BIN_PATH" \
@@ -1046,13 +1073,40 @@ update_visible_commands() {
 }
 
 verify_visible_commands() {
-  [ "$(readlink "$BIN_PATH")" = "$CURRENT_LINK/bin/codex" ]
+  [ "$(readlink "$BIN_PATH")" = "$CURRENT_LINK/$entrypoint" ]
   "$BIN_PATH" --version >/dev/null
-  [ -x "$COMPAT_BIN_PATH" ]
-  [ -x "$CODE_MODE_HOST_BIN_PATH" ]
+  if [ "$component" = cli ]; then
+    [ -x "$COMPAT_BIN_PATH" ]
+    [ -x "$CODE_MODE_HOST_BIN_PATH" ]
+  fi
 }
 
 parse_args "$@"
+# Share the installer lock for PATH edits, but select each release independently.
+if [ "$component" = cli ]; then
+  STANDALONE_ROOT="$INSTALL_ROOT"
+  command_name=sen
+  label="SEN CLI"
+  archive_kind=package
+  variant=codex
+  entrypoint="bin/$variant"
+else
+  STANDALONE_ROOT="$INSTALL_ROOT/$component"
+  command_name="sen-$component"
+  label="SEN $component"
+  variant="codex-$component"
+  if [ "$component" = app-server ]; then
+    archive_kind=app-server-package
+    entrypoint="bin/$variant"
+  else
+    archive_kind=exec-server
+    entrypoint="$variant"
+  fi
+fi
+BIN_PATH="$BIN_DIR/$command_name"
+RELEASES_DIR="$STANDALONE_ROOT/releases"
+CURRENT_LINK="$STANDALONE_ROOT/current"
+
 if [ "$DAEMON_ONLY" = "1" ] || [ "${CODEX_INSTALL_DEFER_SELECTION:-0}" = "1" ] ||
   [ "${CODEX_INSTALL_IF_LATEST:-0}" = "1" ] || [ "${CODEX_INSTALL_IF_CURRENT:-0}" = "1" ]; then
   echo "SEN installer does not support daemon-only or automatic updater modes." >&2
@@ -1102,17 +1156,19 @@ release_dir="$RELEASES_DIR/$release_name"
 current_version="$(current_installed_version)"
 
 if [ -n "$current_version" ] && [ "$current_version" != "$resolved_version" ]; then
-  step "Updating SEN CLI from $current_version to $resolved_version"
+  step "Updating $label from $current_version to $resolved_version"
 elif [ -n "$current_version" ]; then
-  step "Updating SEN CLI"
+  step "Updating $label"
 else
-  step "Installing SEN CLI"
+  step "Installing $label"
 fi
 step "Detected platform: $platform_label"
 step "Resolved version: $resolved_version"
 step "Selected package: $package_asset"
 
-detect_conflicting_install
+if [ "$component" = cli ]; then
+  detect_conflicting_install
+fi
 
 tmp_dir="$(mktemp -d)"
 cleanup() {
@@ -1130,7 +1186,7 @@ cleanup_stale_install_artifacts
 
 # Refuse an unrelated sen command before changing the selected package.
 if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
-  [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/bin/codex" ]; then
+  [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ]; then
   echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
   exit 1
 fi
@@ -1143,7 +1199,7 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   archive_path="$tmp_dir/$package_asset"
   checksum_path="$tmp_dir/$checksum_asset"
 
-  step "Downloading complete SEN package"
+  step "Downloading $label archive"
   checksum_digest="$(release_asset_digest "$checksum_asset")"
   download_file "$checksum_url" "$checksum_path"
   verify_archive_digest "$checksum_path" "$checksum_digest"
@@ -1165,7 +1221,7 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   download_file "$download_url" "$archive_path"
   verify_archive_digest "$archive_path" "$expected_digest"
 
-  step "Installing SEN package to $release_dir"
+  step "Installing $label to $release_dir"
   install_fork_release "$release_dir" "$archive_path"
 fi
 if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$asset_target"; then
@@ -1181,7 +1237,14 @@ release_install_lock
 handle_conflicting_install
 print_launch_instructions
 
-printf 'SEN CLI %s installed successfully.\n' "$resolved_version"
+printf '%s %s installed successfully.\n' "$label" "$resolved_version"
+if [ "$component" != cli ]; then
+  if [ "$component" = exec-server ] && [ "$os" = linux ]; then
+    step "Sandbox operations that require Bubblewrap need a supported system bwrap."
+  fi
+  step "To update $label, rerun this installer with $component."
+  exit 0
+fi
 step "To update SEN, rerun this installer."
 step "The package includes rg and required platform resources; use a system shell."
 if [ "$os" = linux ] && [ -d "$release_dir/$voice_root" ]; then

@@ -15,6 +15,20 @@ The installer verifies the complete target package (`sen-package-<target>.tar.gz
 
 `sen` and `codex` point to the same executable. Desktop and existing scripts can keep using `codex`. Older installers, including 0.180.1-alpha.3, provide only `codex`.
 
+### Standalone servers
+
+Run either command independently. Neither requires the CLI, changes its command links, or starts a service. Installers through 0.180.1-alpha.3 do not support these subcommands.
+
+```sh
+curl -fsSL https://github.com/trungnt13/sen/releases/latest/download/install.sh | sh -s -- app-server
+curl -fsSL https://github.com/trungnt13/sen/releases/latest/download/install.sh | sh -s -- exec-server
+```
+
+- `sen-app-server` runs the headless app-server with its bundled helpers and resources, without the TUI.
+- `sen-exec-server` runs the standalone executor. On Linux, sandbox operations that require Bubblewrap need a supported system `bwrap`.
+
+Rerun the same command to update that server, or append `--release VERSION` to select a release.
+
 ## Reference
 
 - [SEN releases](https://github.com/trungnt13/sen/releases)
