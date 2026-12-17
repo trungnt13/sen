@@ -52,6 +52,24 @@ pub(super) fn validate_user_input_image_urls(
     Ok(())
 }
 
+pub(super) fn parse_injected_items(
+    values: Vec<serde_json::Value>,
+) -> Result<Vec<InjectedResponseItem>, JSONRPCErrorError> {
+    let items = values
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            serde_json::from_value::<InjectedResponseItem>(value)
+                .map_err(|err| format!("items[{index}] is not a valid response item: {err}"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(invalid_request)?;
+    for item in &items {
+        validate_response_item_image_urls(std::slice::from_ref(&item.item))?;
+    }
+    Ok(items)
+}
+
 fn validate_response_item_image_urls(items: &[ResponseItem]) -> Result<(), JSONRPCErrorError> {
     if items.iter().any(|item| match item {
         ResponseItem::Message { content, .. } => content.iter().any(|item| {
@@ -1290,16 +1308,7 @@ impl TurnRequestProcessor {
         params: ThreadInjectItemsParams,
     ) -> Result<ThreadInjectItemsResponse, JSONRPCErrorError> {
         let (_, thread) = self.load_thread(&params.thread_id).await?;
-        let items = params
-            .items
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| {
-                serde_json::from_value::<InjectedResponseItem>(value)
-                    .map_err(|err| format!("items[{index}] is not a valid response item: {err}"))
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(invalid_request);
+        let items = parse_injected_items(params.items);
         // Only native children need the mailbox exception. Roots keep their existing
         // history injection path, which persists idle input before acknowledging it.
         let config_snapshot = thread.config_snapshot().await;
@@ -1324,9 +1333,6 @@ impl TurnRequestProcessor {
                 .await?;
         }
         let mut items = items?;
-        for item in &items {
-            validate_response_item_image_urls(std::slice::from_ref(&item.item))?;
-        }
 
         let side_boundary = !agent_mail
             && config_snapshot

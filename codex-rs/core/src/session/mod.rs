@@ -136,6 +136,7 @@ use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::items::EnteredReviewModeItem;
+use codex_protocol::items::MessageFileEnvironment;
 use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::UserMessageItem;
@@ -487,9 +488,9 @@ pub(crate) enum NetworkApprovalTurn {
     AnyActive,
 }
 
-enum RealtimeRecord<'a> {
-    Handoff(&'a crate::realtime_history::handoff::PreparedRealtimeInput),
-    Chunk,
+enum DurableRecord<'a> {
+    RealtimeHandoff(&'a crate::realtime_history::handoff::PreparedRealtimeInput),
+    RealtimeChunk,
 }
 
 /// Queue and lifecycle endpoints for a running [`Session`].
@@ -4840,7 +4841,7 @@ impl Session {
             model_info,
             items,
             image_preparations,
-            /*realtime*/ None,
+            /*durable*/ None,
             /*origin*/ None,
         )
         .await
@@ -4857,7 +4858,7 @@ impl Session {
         model_info: &ModelInfo,
         mut items: Vec<ResponseItemEnvelope>,
         image_preparations: Vec<ImagePreparationMetadata>,
-        realtime: Option<RealtimeRecord<'_>>,
+        durable: Option<DurableRecord<'_>>,
         origin: Option<InputOrigin>,
     ) -> std::io::Result<u64> {
         // Save the originating history budget for replay.
@@ -4880,7 +4881,7 @@ impl Session {
             .iter()
             .any(|envelope| crate::context_manager::is_user_turn_boundary(&envelope.item));
         // Persist initial settings alongside the realtime input before accepting it.
-        let prepare_before_recording = realtime.is_some();
+        let prepare_before_recording = durable.is_some();
         let early_guard = if prepare_before_recording
             && has_user_turn_boundary
             && self.reference_context_item().await.is_none()
@@ -4937,7 +4938,7 @@ impl Session {
                         });
                 }
             }
-            if let Some(RealtimeRecord::Handoff(prepared)) = realtime {
+            if let Some(DurableRecord::RealtimeHandoff(prepared)) = durable {
                 let envelope = if let Some(cached) = &prepared.cached_envelope {
                     cached.clone()
                 } else {
@@ -4961,7 +4962,7 @@ impl Session {
                 pending_handoff = Some((prepared, guard));
                 response_items = vec![envelope.item.clone()];
                 items = vec![envelope];
-            } else if matches!(&realtime, Some(RealtimeRecord::Chunk)) {
+            } else if matches!(&durable, Some(DurableRecord::RealtimeChunk)) {
                 let [envelope] = items.as_slice() else {
                     return Err(std::io::Error::other(
                         "realtime chunk must contain one input",
@@ -5019,7 +5020,7 @@ impl Session {
         if let Some((prepared, guard)) = pending_handoff {
             self.finish_realtime_handoff(prepared, &items[0], guard)
                 .await;
-        } else if !matches!(&realtime, Some(RealtimeRecord::Chunk)) {
+        } else if !matches!(&durable, Some(DurableRecord::RealtimeChunk)) {
             let settings_guard = if !prepare_before_recording
                 && has_user_turn_boundary
                 && self.reference_context_item().await.is_none()
@@ -7154,6 +7155,7 @@ impl Session {
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         mut response_item: ResponseItem,
+        file_environment: Option<MessageFileEnvironment>,
     ) {
         self.assign_missing_response_item_id(&mut response_item);
         // Add to conversation history and persist response item to rollout.
@@ -7165,7 +7167,10 @@ impl Session {
         .await;
 
         // Derive a turn item and emit lifecycle events if applicable.
-        if let Some(item) = parse_turn_item(&response_item) {
+        if let Some(mut item) = parse_turn_item(&response_item) {
+            if let TurnItem::AgentMessage(message) = &mut item {
+                message.file_environment = file_environment;
+            }
             self.emit_turn_item_started(turn_context, &item).await;
             self.emit_turn_item_completed(turn_context, item).await;
         }
@@ -7250,7 +7255,7 @@ impl Session {
                     model_info,
                     prepared_items,
                     image_preparations,
-                    realtime.as_ref().map(RealtimeRecord::Handoff),
+                    realtime.as_ref().map(DurableRecord::RealtimeHandoff),
                     (!input.is_empty())
                         .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
                 )

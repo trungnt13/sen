@@ -84,7 +84,8 @@ fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<OsString>) -> Result<(), Stri
     let mut argument_index = 0;
 
     while argument_index < command_separator {
-        if argv[argument_index] != "--ro-bind-fd" {
+        let writable = argv[argument_index] == "--bind-fd";
+        if !writable && argv[argument_index] != "--ro-bind-fd" {
             argument_index += 1;
             continue;
         }
@@ -123,7 +124,7 @@ fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<OsString>) -> Result<(), Stri
         verification_args.push("--verify-fd-mount".into());
         verification_args.push(OsString::from(format!("{fd}:{destination}")));
         verified_fds.push(fd);
-        argv[argument_index] = "--ro-bind".into();
+        argv[argument_index] = if writable { "--bind" } else { "--ro-bind" }.into();
         argv[argument_index + 1] = format!("/proc/self/fd/{fd}").into();
         argument_index += 3;
     }

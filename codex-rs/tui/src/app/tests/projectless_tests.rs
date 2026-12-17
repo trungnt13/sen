@@ -34,7 +34,7 @@ async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result
     assert_ne!(app.chat_widget.thread_id().expect("fresh thread"), previous);
     assert_eq!(
         app.chat_widget.config_ref().approvals_reviewer,
-        ApprovalsReviewer::User
+        ApprovalsReviewer::AutoReview
     );
     server.shutdown().await?;
     Ok(())

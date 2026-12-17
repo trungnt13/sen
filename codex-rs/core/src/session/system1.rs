@@ -735,7 +735,7 @@ impl Session {
             let Ok(state) = self.state.try_lock() else {
                 return None;
             };
-            if state.shutting_down
+            if self.shutting_down.is_cancelled()
                 || !ordinary_agent_session(
                     &turn.session_source,
                     state.session_configuration.thread_source.as_ref(),

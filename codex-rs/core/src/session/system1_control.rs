@@ -70,7 +70,7 @@ impl Session {
             let (config, source, thread_source, model, effort) = {
                 let state = self.state.lock().await;
                 let configuration = &state.session_configuration;
-                if state.shutting_down {
+                if self.shutting_down.is_cancelled() {
                     return Err(CodexErr::InvalidRequest(
                         "thread is shutting down".to_string(),
                     ));

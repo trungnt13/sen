@@ -451,7 +451,8 @@ impl ChatWidget {
                 }
             }
         }
-        self.on_interrupted_turn_with_id(reason, Some(turn_id));
+        let has_outstanding_input = !later.is_empty() || !unconfirmed.is_empty();
+        self.on_interrupted_turn_with_id(reason, Some(turn_id), has_outstanding_input);
         self.input_queue.pending_steers.extend(later);
         for (message, record) in unconfirmed {
             self.input_queue.queued_user_messages.push_back(message);
@@ -466,10 +467,17 @@ impl ChatWidget {
 
     #[cfg(test)]
     pub(super) fn on_interrupted_turn(&mut self, reason: TurnAbortReason) {
-        self.on_interrupted_turn_with_id(reason, /*turn_id*/ None);
+        self.on_interrupted_turn_with_id(
+            reason, /*turn_id*/ None, /*has_outstanding_input*/ false,
+        );
     }
 
-    fn on_interrupted_turn_with_id(&mut self, reason: TurnAbortReason, turn_id: Option<&str>) {
+    fn on_interrupted_turn_with_id(
+        &mut self,
+        reason: TurnAbortReason,
+        turn_id: Option<&str>,
+        has_outstanding_input: bool,
+    ) {
         self.requeue_image_submission();
         // Finalize, log a gentle prompt, and clear running state.
         self.finalize_turn();
@@ -478,18 +486,30 @@ impl ChatWidget {
             self.status_state.program_status_after_turn =
                 crate::terminal_program_status::ProgramStatus::Idle;
         }
-        let send_pending_steers_immediately =
-            self.input_queue.submit_pending_steers_after_interrupt;
-        self.input_queue.submit_pending_steers_after_interrupt = false;
-        if send_pending_steers_immediately && self.is_archived_view() {
+        let retry_requested =
+            std::mem::take(&mut self.input_queue.submit_pending_steers_after_interrupt);
+        if retry_requested && self.is_archived_view() {
             // Keep the original steer records for recovery instead of retrying in read-only mode.
             self.request_redraw();
             return;
         }
+        // A receipt can arrive between Esc and the interruption.
+        let retry = retry_requested && !self.input_queue.pending_steers.is_empty();
         if self.interrupted_turn_notice_mode != InterruptedTurnNoticeMode::Suppress {
-            if send_pending_steers_immediately && !self.thread_stream_disconnected {
+            let steer_notice = if retry {
+                Some("Model interrupted to submit steer instructions.")
+            } else if !retry_requested || reason == TurnAbortReason::BudgetLimited {
+                None
+            } else if has_outstanding_input || self.turn_lifecycle.admitted_turn_id.is_some() {
+                Some("Interrupted.")
+            } else {
+                Some("Interrupted. Send a follow-up to continue.")
+            };
+            if let Some(message) = steer_notice
+                && !self.thread_stream_disconnected
+            {
                 self.add_to_history(history_cell::new_info_event(
-                    "Model interrupted to submit steer instructions.".to_owned(),
+                    message.to_owned(),
                     /*hint*/ None,
                 ));
             } else {
@@ -527,7 +547,7 @@ impl ChatWidget {
                     .collect();
                 self.restore_user_message_to_composer(merge_user_messages(interrupted));
             }
-        } else if send_pending_steers_immediately {
+        } else if retry {
             let resume_handoff = self.input_queue.resume_handoff.strong_count() > 0;
             let pending_steers = self
                 .input_queue
@@ -562,7 +582,7 @@ impl ChatWidget {
                         source,
                     );
                 }
-            } else if !pending_steers.is_empty() {
+            } else {
                 let (user_message, history_record) = merge_user_messages_with_history_record(
                     pending_steers
                         .into_iter()
@@ -585,8 +605,6 @@ impl ChatWidget {
                         UserMessageSource::Prompt,
                     );
                 }
-            } else if let Some(combined) = self.drain_pending_messages_for_restore() {
-                self.restore_composer_state(combined);
             }
         } else if let Some(combined) = self.drain_pending_messages_for_restore() {
             self.restore_composer_state(combined);

@@ -210,6 +210,7 @@ pub(super) async fn complete_message(
     )?;
     let finalized = finalize_non_tool_response_item(
         session,
+        &turn.initial_environments,
         TurnItemContributorPolicy::Skip,
         &item,
         /*plan_mode*/ false,
@@ -247,6 +248,7 @@ pub(super) async fn emit_message_started(session: &Session, turn: &TurnContext, 
                 moderation: None,
                 delivery: None,
                 questions: None,
+                file_environment: turn.initial_environments.message_file_environment(),
             }),
         )
         .await;
