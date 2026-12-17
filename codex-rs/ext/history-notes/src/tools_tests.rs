@@ -1,7 +1,3 @@
-use codex_http_client::HttpClientFactory;
-use codex_http_client::OutboundProxyPolicy;
-use codex_model_provider::create_model_provider;
-use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageDetail;
@@ -15,38 +11,10 @@ use std::sync::Arc;
 
 use super::HistoryNotesToolOutput;
 use super::history_notes_tools;
-use crate::backend::HttpBackend;
-use crate::backend::HttpContext;
-
-#[test]
-fn preserves_encrypted_history_output() {
-    let result = HistoryNotesToolOutput::new(json!({"encrypted_output": "enc_payload"}))
-        .expect("valid output")
-        .to_response_item(
-            "call-1",
-            &ToolPayload::Function {
-                arguments: "{}".to_string(),
-            },
-        );
-
-    let ResponseInputItem::FunctionCallOutput { output, .. } = result else {
-        panic!("expected function-call output");
-    };
-    assert_eq!(
-        output.content_items(),
-        Some(
-            [FunctionCallOutputContentItem::EncryptedContent {
-                encrypted_content: "enc_payload".to_string(),
-            }]
-            .as_slice()
-        )
-    );
-}
-
 #[test]
 fn preserves_images_as_separate_output_items_without_logging_bytes() {
     let output = HistoryNotesToolOutput::new(json!({
-        "encrypted_output": "enc_payload",
+        "text": "history",
         "images": [
             {"data": "cG5n", "mime_type": "image/png", "detail": "original"},
             {"data": "anBlZw==", "mime_type": "image/jpeg", "detail": "low"},
@@ -55,10 +23,7 @@ fn preserves_images_as_separate_output_items_without_logging_bytes() {
         ]
     }))
     .expect("valid image output");
-    assert_eq!(
-        output.log_output(),
-        json!({"encrypted_output": "enc_payload"}).to_string()
-    );
+    assert_eq!(output.log_output(), json!({"text": "history"}).to_string());
     assert_eq!(
         output.to_response_item(
             "call-1",
@@ -69,8 +34,8 @@ fn preserves_images_as_separate_output_items_without_logging_bytes() {
         ResponseInputItem::FunctionCallOutput {
             call_id: "call-1".to_string(),
             output: FunctionCallOutputPayload::from_content_items(vec![
-                FunctionCallOutputContentItem::EncryptedContent {
-                    encrypted_content: "enc_payload".to_string()
+                FunctionCallOutputContentItem::InputText {
+                    text: json!({"text":"history"}).to_string()
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
@@ -105,12 +70,8 @@ fn preserves_images_as_separate_output_items_without_logging_bytes() {
 fn accepts_empty_attachments_and_legacy_plaintext_results() {
     for (result, expected) in [
         (
-            json!({"encrypted_output": "enc_payload", "images": []}),
-            FunctionCallOutputPayload::from_content_items(vec![
-                FunctionCallOutputContentItem::EncryptedContent {
-                    encrypted_content: "enc_payload".to_string(),
-                },
-            ]),
+            json!({"text": "history", "images": []}),
+            FunctionCallOutputPayload::from_text(json!({"text":"history"}).to_string()),
         ),
         (
             json!({"text": "legacy result"}),
@@ -143,9 +104,7 @@ fn rejects_malformed_attachments_instead_of_silently_dropping_them() {
         json!([{"data": "private-image-bytes"}]),
         json!([{"data": "private-image-bytes", "mime_type": "image/png", "detail": "invalid"}]),
     ] {
-        let result = HistoryNotesToolOutput::new(
-            json!({"encrypted_output": "enc_payload", "images": images}),
-        );
+        let result = HistoryNotesToolOutput::new(json!({"text": "history", "images": images}));
         let Err(codex_extension_api::FunctionCallError::RespondToModel(message)) = result else {
             panic!("expected a model-facing image error");
         };
@@ -182,19 +141,22 @@ fn sparse_catalog_messages_preserve_defaults_and_explicit_empty_descriptions() {
     );
 }
 
-#[test]
-fn bundled_tool_contracts() {
-    let backend = HttpBackend::new(
-        create_model_provider(
-            ModelProviderInfo::create_openai_provider(/*base_url*/ None),
-            /*auth_manager*/ None,
+#[tokio::test]
+async fn bundled_tool_contracts() {
+    let sqlite =
+        codex_state::SqliteConfig::new_for_testing(std::env::temp_dir().try_into().unwrap());
+    let thread = codex_protocol::ThreadId::new();
+    let backend = crate::backend::LocalBackend {
+        manager: std::sync::Weak::new(),
+        notes: Arc::new(
+            crate::notes::Notes::open(&sqlite, /*ephemeral*/ true)
+                .await
+                .unwrap(),
         ),
-        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
-        Arc::new(HttpContext {
-            session_id: "session-123".to_owned(),
-            current_agent_name: "/root".to_owned(),
-        }),
-    );
+        session: thread.into(),
+        thread,
+        agent: codex_protocol::AgentPath::root(),
+    };
     let specs: Vec<_> = history_notes_tools(Some(&backend), /*step*/ None)
         .iter()
         .map(|tool| tool.spec())

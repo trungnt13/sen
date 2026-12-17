@@ -158,7 +158,7 @@ pub(super) async fn read(
 }
 
 /// Find the last complete record boundary without scanning the earlier history.
-fn complete_end(file: &mut (impl Read + Seek)) -> io::Result<u64> {
+pub(super) fn complete_end(file: &mut (impl Read + Seek)) -> io::Result<u64> {
     let mut end = file.seek(SeekFrom::End(0))?;
     let mut bytes = [0; 8192];
     while end > 0 {

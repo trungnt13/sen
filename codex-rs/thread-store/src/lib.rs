@@ -39,6 +39,7 @@ pub use live_thread::LiveThreadInitGuard;
 pub use local::ImageHydration;
 pub use local::LocalThreadStore;
 pub use local::LocalThreadStoreConfig;
+pub use local::MementoHistoryRecord;
 pub use local::RolloutMigrationFailureReason;
 pub use local::RolloutMigrationMode;
 pub use local::RolloutMigrationOptions;

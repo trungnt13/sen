@@ -395,12 +395,6 @@ impl SessionState {
         self.auto_compact_window.take_new_context_window_request()
     }
 
-    pub(crate) fn start_new_context_window(&mut self) -> (u64, AutoCompactWindowIds) {
-        let window = self.advance_auto_compact_window();
-        self.auto_compact_window.clear_prefill();
-        window
-    }
-
     pub(crate) fn token_info(&self) -> Option<TokenUsageInfo> {
         self.history.token_info()
     }

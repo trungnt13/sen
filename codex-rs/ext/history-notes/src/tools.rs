@@ -138,7 +138,16 @@ fn tool_spec<R: Request, S: ToolResponse>(
         output_schema: S::output_schema(),
         defer_loading: None,
     };
-    let tool = S::with_catalog_message(tool, message);
+    let mut tool = S::with_catalog_message(tool, message);
+    // Catalog overrides can reintroduce the remote transport's encryption markers.
+    for property in tool
+        .parameters
+        .properties
+        .iter_mut()
+        .flat_map(|p| p.values_mut())
+    {
+        property.encrypted = None;
+    }
     ToolSpec::Namespace(ResponsesApiNamespace {
         name: R::NAMESPACE.name.to_string(),
         description: namespace_description
@@ -230,15 +239,7 @@ impl HistoryNotesToolOutput {
     fn new(mut result: Value) -> Result<Self, FunctionCallError> {
         // Separate attachments before serializing any text or retaining log output.
         let images = result.as_object_mut().and_then(|map| map.remove("images"));
-        // The server applies the requested output budget before encryption.
-        let mut output = match result.get("encrypted_output").and_then(Value::as_str) {
-            Some(encrypted_content) => FunctionCallOutputPayload::from_content_items(vec![
-                FunctionCallOutputContentItem::EncryptedContent {
-                    encrypted_content: encrypted_content.to_string(),
-                },
-            ]),
-            None => FunctionCallOutputPayload::from_text(result.to_string()),
-        };
+        let mut output = FunctionCallOutputPayload::from_text(result.to_string());
         if let Some(images) = images {
             let invalid_image = || {
                 FunctionCallError::RespondToModel(
