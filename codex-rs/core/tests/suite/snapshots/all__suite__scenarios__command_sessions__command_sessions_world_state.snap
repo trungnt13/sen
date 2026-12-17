@@ -6,34 +6,28 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=01e930a9dc37fa49):
-        - namespace/functions; hash=bbd0938788e4a2de
+00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
+        - namespace/functions; hash=b09cacce00aba09a
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
-04:message/user:
-    <ENVIRONMENT_CONTEXT>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+05:message/user:
+    <ENVIRONMENT_CONTEXT>
 06:message/user:
     Start the command and print only its output.
 07:configuration_update:reasoning={"effort":"low"}
@@ -53,34 +47,28 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=01e930a9dc37fa49):
-        - namespace/functions; hash=bbd0938788e4a2de
+00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
+        - namespace/functions; hash=b09cacce00aba09a
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
 03:message/developer:
     <MULTI_AGENT_ROLE>
-04:message/user:
-    <ENVIRONMENT_CONTEXT>
-05:message/developer:
+04:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+05:message/user:
+    <ENVIRONMENT_CONTEXT>
 06:message/user:
     Start the command and print only its output.
 07:configuration_update:reasoning={"effort":"low"}
@@ -113,20 +101,13 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (3; hash=d91112b96272a65c):
-        - namespace/functions; hash=b77a7021d1439605
+00:additional_tools/developer (2; hash=41bca319b7259e9a):
+        - namespace/functions; hash=1a58f15ae326f28d
           - custom/exec
           - function/wait
           - function/request_user_input_async
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=f106bb7fbb574489
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/user:
@@ -138,14 +119,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     [02] <PERMISSIONS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
+        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
 05:message/developer:
     <MULTI_AGENT_ROLE>
-06:message/user:
-    <ENVIRONMENT_CONTEXT>
-07:message/developer:
+06:message/developer:
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+07:message/user:
+    <ENVIRONMENT_CONTEXT>
 08:message/user:
     Check the command while polling is unavailable.
 09:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
@@ -160,11 +142,11 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
     exec tool declaration:
     ```ts
-    <OMITTED 58 LINES; ~631 TOKENS; hash=4bcd0b4fff624dc6>
-      // Command output text, possibly truncated.
-      output: string;
+    <OMITTED 64 LINES; ~740 TOKENS; hash=4edad219d55c3317>
       // Session identifier to pass to write_stdin when the process is still running.
       session_id?: number;
+      // Pending-work context, separate from command output.
+      wait_reminder?: string;
       // Elapsed wall time spent waiting for output in seconds.
       wall_time_seconds: number;
     }>; };
