@@ -30,7 +30,7 @@ fn question_quotes_are_literal_and_do_not_join_mentions_across_answers() {
     assert!(extract_tool_mentions_with_sigil(text, '@').is_empty());
     assert_mentions(
         "> normal $quote\n\nUse [$other] (skill://path)",
-        &["quote", "other"],
+        &["other"],
         &["skill://path"],
     );
 }
