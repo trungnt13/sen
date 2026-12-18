@@ -99,20 +99,12 @@ fn trace_id(id: &str) -> Option<&str> {
     (!id.is_empty() && id.len() <= MAX_TRACE_ID_BYTES).then_some(id)
 }
 
-/// Time left to collect a silent command while its initial Code Mode cell is observed.
-#[derive(Clone)]
-pub(crate) struct SilentWait {
-    pub until: tokio::time::Instant,
-    pub ended: CancellationToken,
-}
-
 #[derive(Clone)]
 pub(crate) struct UnifiedExecContext {
     pub session: Arc<Session>,
     pub step_context: Arc<StepContext>,
     pub cancellation_token: CancellationToken,
     pub call_id: String,
-    pub silent_wait: Option<SilentWait>,
     pub terminal_wait_cell: Option<String>,
 }
 
@@ -138,7 +130,6 @@ impl UnifiedExecContext {
             step_context,
             cancellation_token,
             call_id,
-            silent_wait: None,
             terminal_wait_cell: None,
         }
     }

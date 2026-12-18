@@ -137,9 +137,7 @@ async fn detached_code_mode_callback_keeps_thread_id_on_dispatch_span() -> anyho
         /*executed_tool_calls*/ Default::default(),
     ));
     let cell_id = CellId::new("audit-cell".to_string());
-    let _starting = broker.mark_cell_ready_for_dispatch(
-        &cell_id, /*originating_call*/ None, /*silent_wait*/ None,
-    );
+    let _starting = broker.mark_cell_ready_for_dispatch(&cell_id, /*originating_call*/ None);
     let records = DispatchRecords::default();
     let router_parents = RouterParents::default();
     let subscriber = tracing_subscriber::registry().with(DispatchCapture {
@@ -250,9 +248,7 @@ async fn dropped_tool_callbacks_release_the_origin_before_dispatch() {
     };
     *queued_response = response_tx;
     broker.dispatch_tx.send(message).await.unwrap();
-    let _starting = broker.mark_cell_ready_for_dispatch(
-        &cell_id, /*originating_call*/ None, /*silent_wait*/ None,
-    );
+    let _starting = broker.mark_cell_ready_for_dispatch(&cell_id, /*originating_call*/ None);
     let _worker = broker.start_turn_worker(
         Arc::clone(&session),
         StepContext::for_test(Arc::clone(&turn)),
@@ -287,9 +283,7 @@ async fn closing_before_a_buffered_yield_balances_timing_without_reopening_dispa
     let session = Arc::new(session);
     let broker = &session.services.code_mode_service.dispatch_broker;
     let id = CellId::new("1".to_string());
-    let start = broker.mark_cell_ready_for_dispatch(
-        &id, /*originating_call*/ None, /*silent_wait*/ None,
-    );
+    let start = broker.mark_cell_ready_for_dispatch(&id, /*originating_call*/ None);
     broker.close_cell(&id);
     start.record_yield(&session, "exec");
     assert!(broker.active_cell_ids().is_empty());
@@ -302,9 +296,7 @@ async fn closing_before_a_buffered_yield_balances_timing_without_reopening_dispa
     ));
 
     let next = CellId::new("g2:1".to_string());
-    let pending = broker.mark_cell_ready_for_dispatch(
-        &next, /*originating_call*/ None, /*silent_wait*/ None,
-    );
+    let pending = broker.mark_cell_ready_for_dispatch(&next, /*originating_call*/ None);
     broker.close_cell(&id);
     assert_eq!(broker.active_cell_ids(), vec![next.clone()]);
     drop(pending);

@@ -766,7 +766,12 @@ impl UnifiedExecProcessManager {
         } else if let Some(output) = tokio::select! {
             biased;
             _ = context.cancellation_token.cancelled() => None,
-            output = Self::collect_initial_output(&process, context, delivery, deadline) => Some(output),
+            output = Self::collect_output_until_deadline(
+                process.output_handles(),
+                delivery,
+                deadline,
+                /*preempt*/ None,
+            ) => Some(output),
         } {
             output
         } else if process_stored {
@@ -1659,57 +1664,6 @@ impl UnifiedExecProcessManager {
         };
         tracing::Span::current().record("outcome", outcome);
         result
-    }
-
-    async fn collect_initial_output(
-        process: &UnifiedExecProcess,
-        context: &UnifiedExecContext,
-        delivery: Option<watch::Receiver<bool>>,
-        deadline: Instant,
-    ) -> HeadTailBuffer<UNIFIED_EXEC_OUTPUT_MAX_BYTES> {
-        let output = process.output_handles();
-        let collected =
-            Self::collect_output_until_deadline(output, delivery, deadline, /*preempt*/ None).await;
-        let Some(wait) = &context.silent_wait else {
-            return collected;
-        };
-        let until = wait.until.min(deadline + Duration::from_secs(5));
-        if collected.total_bytes() != 0
-            || process.exit_reported()
-            || output.output_closed.is_cancelled()
-            || wait.ended.is_cancelled()
-            || Instant::now() >= until
-        {
-            return collected;
-        }
-
-        // A final write can race process exit. Give it a short drain window, but
-        // never extend the borrowed time for delivery holds or past the first yield.
-        let notified = output.output_notify.notified();
-        tokio::select! {
-            biased;
-            _ = wait.ended.cancelled() => {},
-            _ = tokio::time::sleep_until(until) => {},
-            _ = async {
-                // A remote process may exit while descendants still hold its pipes.
-                if output.output_buffer.lock().await.pending.total_bytes() == 0 {
-                    tokio::select! {
-                        _ = notified => {},
-                        _ = process.wait_for_exit() => {},
-                        _ = output.output_closed.cancelled() => {},
-                    }
-                }
-                tokio::select! {
-                    _ = async {
-                        process.wait_for_exit().await;
-                        output.output_closed.cancelled().await;
-                    } => {},
-                    _ = tokio::time::sleep(POST_EXIT_CLOSE_WAIT_CAP) => {},
-                }
-            } => {},
-        }
-        // Snapshot now. The outer exec/wait handler gates delivery on elicitations.
-        std::mem::take(&mut output.output_buffer.lock().await.pending)
     }
 
     #[tracing::instrument(

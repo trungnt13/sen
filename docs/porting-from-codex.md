@@ -627,8 +627,6 @@ Explain early return on exit in terminal tool descriptions. Encourage independen
 
 When an implicit Code Mode `exec` or `wait` timer yields without output during an explicit non-TTY resumable `exec_command` wait or any empty `write_stdin` poll, keep the same tool call pending. Observe the same cell through the latest active terminal deadline, allowing time to deliver the result. Do not restart the command or poll, extend the terminal deadline, or make unrelated background work block turn completion. Preserve partial output, early yields, interruption, cancellation and native bridge limits. Check both productive overlap and final result delivery, not only model request counts.
 
-For a resumable non-TTY `exec_command` in the initial Code Mode cell observation, allow up to five extra seconds after a silent 10-second default wait. Leave one second for the cell to process results. Stop the extension on output (allow a brief exit drain), exit, interruption or yield. Do not extend explicit command or cell waits, direct calls, later observations or terminal polls.
-
 Benchmark round trips offline from existing session rollouts. Count `token_usage_record` entries per turn as responses with reported usage, not transport attempts. Use tool calls, results and timestamps to distinguish model-driven polling from waits inside a Code Mode cell.
 
 ### Automatic memory

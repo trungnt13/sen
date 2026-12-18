@@ -169,13 +169,10 @@ impl ExecCommandHandler {
         .await;
         if matches!(self.lifetime, ExecCommandLifetime::Interactive)
             && !parsed.args.tty
+            && parsed.args.yield_time_ms.is_some()
             && let ToolCallSource::CodeMode { cell_id, .. } = &invocation.source
         {
-            if parsed.args.yield_time_ms.is_some() {
-                context.terminal_wait_cell = Some(cell_id.clone());
-            } else {
-                context.silent_wait = session.services.code_mode_service.silent_wait(cell_id);
-            }
+            context.terminal_wait_cell = Some(cell_id.clone());
         }
         let prepared = parsed.prepare(self.lifetime)?;
         let max_output_tokens = prepared.max_output_tokens;
