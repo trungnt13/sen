@@ -6,8 +6,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=49590353cf6a9465):
-        - namespace/functions; hash=f1bdff0a2d20373c
+00:additional_tools/developer (2; hash=f8c7e30e2381eb0b):
+        - namespace/functions; hash=b71a46a1bdd21fa6
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -49,8 +49,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=49590353cf6a9465):
-        - namespace/functions; hash=f1bdff0a2d20373c
+00:additional_tools/developer (2; hash=f8c7e30e2381eb0b):
+        - namespace/functions; hash=b71a46a1bdd21fa6
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -146,11 +146,11 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
     ## Namespace: functions
     ### `exec_command`
-    Runs a command in a PTY, returning output or a session ID for ongoing interaction. Start independent com...er work, interaction or progress that needs judgment. [hash=c73f42061ce67fae]
-    If only completion matters, collect in the launch cell, not a separate call to exec:
-    const r = await tools.exec_command({cmd});
-    text(r.session_id ? [r.output, await tools.write_stdin({session_id:r.session_id, chars:"", reason:"Collect final result"})] : r);
-    <OMITTED 67 LINES; ~787 TOKENS; hash=848b8dff61720d4c>
+    Runs a command in a PTY, returning output or a session ID for ongoing interaction.
+
+    exec tool declaration:
+    ```ts
+    <OMITTED 64 LINES; ~779 TOKENS; hash=4c8fa6e55923d0aa>
       // Session identifier to pass to write_stdin when the process is still running.
       session_id?: number;
       // Pending-work context, separate from command output.
