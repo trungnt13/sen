@@ -341,7 +341,18 @@ fn one_shot_exec_command_spec(spec: ToolSpec) -> ToolSpec {
 
 impl CoreToolRuntime for ExecCommandHandler {
     fn code_mode_spec(&self) -> Option<ToolSpec> {
-        Some(self.spec_for(ShellToolContext::CodeMode))
+        let mut spec = self.spec_for(ShellToolContext::CodeMode);
+        if matches!(self.lifetime, ExecCommandLifetime::Interactive)
+            && let ToolSpec::Function(tool) = &mut spec
+        {
+            tool.description.push_str(
+                r#" Start independent commands together (Promise.all). Report order does not imply execution order. Yield early for other work, interaction or progress that needs judgment.
+If only completion matters, collect in the launch cell, not a separate call to exec:
+const r = await tools.exec_command({cmd});
+text(r.session_id ? [r.output, await tools.write_stdin({session_id:r.session_id, chars:"", reason:"Collect final result"})] : r);"#,
+            );
+        }
+        Some(spec)
     }
 
     fn telemetry_tags(&self, invocation: &ToolInvocation) -> ToolTelemetryTags {
