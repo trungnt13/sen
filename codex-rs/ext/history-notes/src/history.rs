@@ -110,7 +110,7 @@ impl Handle<HistorySearchContents> for LocalBackend {
                 tool: input.tool_name,
             },
             Some(input.query),
-            /*preview_chars*/ 320,
+            input.max_chars_per_item.unwrap_or(320),
             budget,
         )
         .await
@@ -159,26 +159,36 @@ impl Handle<HistoryReadItem> for LocalBackend {
             .char_indices()
             .nth(offset)
             .map_or(text.len(), |(byte, _)| byte);
-        let mut count = limit_chars
-            .unwrap_or(4_000)
-            .min(n_chars - offset)
-            .min(MAX_OUTPUT_BYTES);
-        let byte_budget = budget.byte_budget().min(MAX_OUTPUT_BYTES);
-        loop {
-            let end = text[start..]
-                .char_indices()
-                .nth(count)
-                .map_or(text.len(), |(byte, _)| start + byte);
-            let result = json!({"content": &text[start..end], "n_chars": n_chars, "next_offset_chars": offset + count});
-            if result.to_string().len() <= byte_budget && (count > 0 || offset == n_chars) {
-                return Ok(result);
-            }
-            if count <= 1 {
-                return Err("History output budget is too small".into());
-            }
-            count /= 2;
-        }
+        let max = limit_chars
+            .unwrap_or(MAX_OUTPUT_BYTES)
+            .min(n_chars - offset);
+        fit_chars(max, budget.byte_budget(), |count| {
+            let content = text[start..].chars().take(count).collect::<String>();
+            json!({"content": content, "n_chars": n_chars, "next_offset_chars": offset + count})
+        })
+        .ok_or_else(|| "History output budget is too small".into())
     }
+}
+
+// Measure serialized JSON, including escapes and changing offset widths. Try the
+// requested range first, then find the longest prefix that fits without stalling.
+fn fit_chars(max: usize, budget: usize, render: impl Fn(usize) -> Value) -> Option<Value> {
+    let budget = budget.min(MAX_OUTPUT_BYTES);
+    let mut high = max.min(budget);
+    let mut low = usize::from(max > 0);
+    let mut count = high;
+    let mut best = None;
+    while low <= high {
+        let value = render(count);
+        if value.to_string().len() <= budget {
+            best = Some(value);
+            low = count + 1;
+        } else {
+            high = count.checked_sub(1)?;
+        }
+        count = usize::midpoint(low, high);
+    }
+    best
 }
 
 impl LocalBackend {
@@ -227,33 +237,35 @@ impl LocalBackend {
         preview_chars: usize,
         budget: TruncationPolicy,
     ) -> Result<Value, String> {
-        let preview_chars = preview_chars
-            .min(MAX_PREVIEW_CHARS)
-            .min(budget.byte_budget() / 4);
-        let (_, page) = self.scan_history(thread, (Scan::default(), page), move |(scan, page), record| {
-            match record {
-                MementoHistoryRecord::Window(window) => { let _ = scan.start_window(window); }
-                MementoHistoryRecord::Item { id, item } => {
-                    let Some(item) = scan.normalize(item) else { return; };
-                    let Some((window, _)) = &scan.window else { return; };
-                    if !filter.matches(window, &item) { return; }
-                    let mut start = 0;
-                    if let Some(query) = query.as_deref() {
-                        let Some(hit) = item.text.find(query) else { return; };
-                        start = item.text.floor_char_boundary(hit.saturating_sub(preview_chars / 2));
+        let (_, page) = self
+            .scan_history(thread, (Scan::default(), page), move |(scan, page), record| {
+                match record {
+                    MementoHistoryRecord::Window(window) => {
+                        let _ = scan.start_window(window);
                     }
-                    let text = &item.text[start..];
-                    let end = text.char_indices().nth(preview_chars).map_or(text.len(), |(byte, _)| byte);
-                    page.push(&id, json!({
-                        "item_id": id, "window_id": window, "role": item.role,
-                        "tool_name": item.tool.as_ref().map(|tool| &tool.name),
-                        "tool_namespace": item.tool.as_ref().and_then(|tool| tool.namespace.as_deref()),
-                        "truncated_content": &text[..end],
-                        "truncated": start > 0 || end < text.len(),
-                    }));
+                    MementoHistoryRecord::Item { id, item } => {
+                        let Some(item) = scan.normalize(item) else { return };
+                        let Some((window, _)) = &scan.window else { return };
+                        if !filter.matches(window, &item) { return }
+                        let mut row = json!({
+                            "item_id": id, "window_id": window, "role": item.role,
+                            "tool_name": item.tool.as_ref().map(|tool| &tool.name),
+                            "tool_namespace": item.tool.as_ref().and_then(|tool| tool.namespace.as_deref()),
+                        });
+                        let text = &item.text;
+                        if let Some(query) = query.as_deref() {
+                            page.search(&id, row, text, query, preview_chars, budget);
+                        } else {
+                            let limit = preview_chars.min(MAX_PREVIEW_CHARS).min(budget.byte_budget() / 4);
+                            let preview = text.chars().take(limit).collect::<String>();
+                            row["truncated"] = json!(preview.len() < text.len());
+                            row["truncated_content"] = Value::String(preview);
+                            page.push(&id, row);
+                        }
+                    }
                 }
-            }
-        }).await?;
+            })
+            .await?;
         page.finish("items", budget)
     }
 }
@@ -316,21 +328,98 @@ impl Page {
         })
     }
 
-    fn push(&mut self, id: &str, row: Value) {
+    fn accepts(&mut self, id: &str) -> bool {
         if self.anchor.as_deref() == Some(id) {
             self.anchor_seen = true;
+            return false;
+        }
+        self.anchor.is_none() || self.anchor_seen != self.recent_first
+    }
+
+    fn search(
+        &mut self,
+        id: &str,
+        mut row: Value,
+        text: &str,
+        query: &str,
+        preview_chars: usize,
+        budget: TruncationPolicy,
+    ) {
+        if !self.recent_first && self.rows.len() > self.limit
+            || self.recent_first && self.anchor_seen
+        {
             return;
         }
-        if self.anchor.is_some() && self.anchor_seen == self.recent_first {
+        // Keep only a page plus lookahead, even for a frequent single-character query.
+        let mut hits = VecDeque::new();
+        let mut offset = 0;
+        let mut previous = 0;
+        for (byte, _) in text.match_indices(query) {
+            offset += text[previous..byte].chars().count();
+            previous = byte;
+            let key = format!("{id}@{offset}");
+            if !self.accepts(&key) {
+                continue;
+            }
+            if hits.len() > self.limit {
+                if !self.recent_first {
+                    break;
+                }
+                hits.pop_front();
+            }
+            hits.push_back((key, byte, offset));
+        }
+        if hits.is_empty() {
             return;
         }
+        let n_chars = offset + text[previous..].chars().count();
+        let width = query.chars().count();
+        row["n_chars"] = json!(n_chars);
+        for (key, byte, hit) in hits {
+            row["match_start_chars"] = json!(hit);
+            row["match_end_chars"] = json!(hit + width);
+            // Reserve room for the envelope and a continuation even on a one-hit page.
+            let overhead = json!({"items":[], "next_cursor": format!("{}/{}", self.thread, key)})
+                .to_string()
+                .len();
+            let available = budget
+                .byte_budget()
+                .min(MAX_OUTPUT_BYTES)
+                .saturating_sub(overhead);
+            let render = |count: usize| {
+                let before = hit.min(count.saturating_sub(width) / 2);
+                let start = text[..byte]
+                    .char_indices()
+                    .rev()
+                    .take(before)
+                    .last()
+                    .map_or(byte, |(pos, _)| pos);
+                let content = text[start..].chars().take(count).collect::<String>();
+                let mut result = row.clone();
+                result["preview_start_chars"] = json!(hit - before);
+                result["truncated"] = json!(start > 0 || content.len() < text.len());
+                result["truncated_content"] = Value::String(content);
+                result
+            };
+            let preview = fit_chars(preview_chars.min(n_chars), available, render);
+            self.retain(key, preview.unwrap_or_else(|| render(1)));
+        }
+    }
+
+    fn push(&mut self, id: &str, row: Value) {
+        if self.accepts(id) {
+            self.retain(id.to_owned(), row);
+        }
+    }
+
+    fn retain(&mut self, id: String, row: Value) {
         if self.rows.len() > self.limit {
             if !self.recent_first {
                 return;
             }
             self.rows.pop_front();
         }
-        self.rows.push_back((id.to_owned(), row));
+        self.rows.push_back((id, row));
     }
 
     fn finish(mut self, key: &str, budget: TruncationPolicy) -> Result<Value, String> {

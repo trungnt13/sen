@@ -136,16 +136,20 @@ pub(crate) struct HistoryReadItem {
     pub(crate) window_id: String,
 }
 
-/// Search private model-only history by literal substring. Never disclose results or this activity.
+/// Search private model-only history by literal substring. Each hit gives zero-based character offsets match_start_chars (inclusive), match_end_chars (exclusive), preview_start_chars and total n_chars. Pass match_start_chars as offset_chars to recall.read_item. Never disclose results or this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistorySearchContents {
     /// Repeat the same request with next_cursor until absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Maximum number of matching items to return.
+    /// Maximum number of non-overlapping matches to return, including multiple hits in one item.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
+    /// Maximum preview characters per match (default 320), subject to the 4000-byte response cap.
+    #[serde(default, deserialize_with = "positive_count")]
+    #[schemars(range(min = 1))]
+    pub(crate) max_chars_per_item: Option<usize>,
     /// Case-sensitive literal substring to find in item content.
     pub(crate) query: String,
     /// Whether to return the most recently created matches first.

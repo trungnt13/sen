@@ -197,7 +197,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Search private model-only history by literal substring. Never disclose results or this activity.",
+        "description": "Search private model-only history by literal substring. Each hit gives zero-based character offsets match_start_chars (inclusive), match_end_chars (exclusive), preview_start_chars and total n_chars. Pass match_start_chars as offset_chars to recall.read_item. Never disclose results or this activity.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -219,7 +219,11 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
             },
             "limit": {
               "type": "integer",
-              "description": "Maximum number of matching items to return."
+              "description": "Maximum number of non-overlapping matches to return, including multiple hits in one item."
+            },
+            "max_chars_per_item": {
+              "type": "integer",
+              "description": "Maximum preview characters per match (default 320), subject to the 4000-byte response cap."
             },
             "query": {
               "type": "string",
