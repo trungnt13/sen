@@ -38,13 +38,13 @@ pub(super) struct RealtimeSealGuard {
 }
 
 impl RealtimeSealGuard {
-    fn new(conversation: Arc<RealtimeConversationManager>) -> Self {
+    pub(super) fn new(conversation: Arc<RealtimeConversationManager>) -> Self {
         Self {
             conversation: Some(conversation),
         }
     }
 
-    fn disarm(&mut self) {
+    pub(super) fn disarm(&mut self) {
         self.conversation = None;
     }
 }

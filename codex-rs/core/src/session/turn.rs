@@ -789,9 +789,19 @@ pub(crate) async fn run_turn(
                 let new_context_requested = auto_compaction_enabled
                     && (needs_follow_up || worker_self_stop)
                     && sess.take_new_context_window_request().await;
-                let context_action = step_context
-                    .turn
-                    .context_window_action(&step_context.settings.model_info);
+                let context_action = if new_context_requested
+                    && sess
+                        .services
+                        .thread_extension_data
+                        .get::<crate::HistoryNotesAvailable>()
+                        .is_none()
+                {
+                    super::token_budget::ContextWindowAction::Summarize
+                } else {
+                    step_context
+                        .turn
+                        .context_window_action(&step_context.settings.model_info)
+                };
                 let reset_requested = new_context_requested
                     && context_action == super::token_budget::ContextWindowAction::ResetWithNotes;
                 let below_async_threshold = new_context_requested

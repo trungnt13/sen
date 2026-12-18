@@ -25,13 +25,23 @@ pub(super) enum Access {
 }
 
 /// Keep this guard with the database pool to prevent directory replacement on Windows.
-pub(super) struct PrivateDbPath {
+pub struct PrivateDbPath {
     path: PathBuf,
     #[cfg(windows)]
     _directory: std::os::windows::io::OwnedHandle,
 }
 
 impl PrivateDbPath {
+    /// Open an owner-only database and retain the path guard for the lifetime of the pool.
+    pub async fn create(
+        sqlite: &SqliteConfig,
+        path: PathBuf,
+    ) -> anyhow::Result<(SqlitePool, Self)> {
+        let guard = Self::open(path, /*create*/ true)?;
+        let pool = guard.open_pool(sqlite, Access::Create).await?;
+        Ok((pool, guard))
+    }
+
     /// Checks the database and any existing journals, optionally creating a private directory
     /// and empty database file. Existing permissions are never changed.
     pub(super) fn open(path: PathBuf, create: bool) -> io::Result<Self> {

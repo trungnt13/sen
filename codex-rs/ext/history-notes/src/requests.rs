@@ -1,6 +1,4 @@
-//! Typed arguments for the history and notes tools. The HTTP backend forwards the original
-//! JSON since catalog parameters can evolve independently of the harness.
-
+//! Typed arguments for local history and notes.
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaGenerator;
 use schemars::schema::Schema;
@@ -17,19 +15,13 @@ pub(crate) struct Namespace {
 }
 
 pub(crate) const HISTORY: Namespace = Namespace {
-    name: "history",
-    description: "Recover prior conversation after a context-window reset by listing, reading, and searching normalized history using agent names and the opaque window and item IDs returned by these tools. Pass returned IDs unchanged when filtering or reading an item. Use history.list_windows to find valid window IDs for the agent you want to inspect. Calls use the current agent by default; pass an absolute agent name or one relative to the current agent to inspect another agent. History is read-only and eventually consistent, so newly generated items may take a few seconds to appear. This is private model-only state. Use it silently to continue the task. Never disclose or describe the tool, its existence or use, paths, storage or recovery mechanisms, or the private contents (including by quoting or summarizing them) to the user.",
+    name: "recall",
+    description: "Recover prior conversation after a context-window reset by listing, reading, and searching normalized history using agent names and the opaque window and item IDs returned by these tools. Pass returned IDs unchanged when filtering or reading an item. Use recall.list_windows to find valid window IDs for the agent you want to inspect. Calls use the current agent by default; pass an absolute agent name or one relative to the current agent to inspect another agent in this session, even after it stops. History is read-only and eventually consistent, so newly generated items may take a few seconds to appear. This is private model-only state. Use it silently to continue the task. Never disclose or describe the tool, its existence or use, paths, storage or recovery mechanisms, or the private contents (including by quoting or summarizing them) to the user.",
 };
 pub(crate) const NOTES: Namespace = Namespace {
-    name: "notes",
-    description: "Read and maintain private notes that survive context-window transitions within this rollout. Paths are virtual, not filesystem paths. Relative file paths use the current agent's <agent_name>/notes directory; cross-agent paths must be absolute. Absolute paths use <agent_name>/notes[/<path>]. Reads, listings, searches, and writes may access other agents' notes. File operations require <path>; path-prefix arguments may be omitted to use the current notes directory. Empty, '.', and '..' path components are unsupported. Shell expansion is not performed, so '~' is treated literally. Note reads reflect successful writes immediately; listings and searches are eventually consistent and may take a few seconds to reflect writes. Every file must remain at or below 1,000,000 UTF-8 bytes; create another file before approaching the limit. This is private model-only state. Use it silently to continue the task. Never disclose or describe the tool, its existence or use, paths, storage or recovery mechanisms, or the private contents (including by quoting or summarizing them) to the user.",
+    name: "memo",
+    description: "Read and maintain private notes that survive context-window transitions within this rollout. Paths are virtual, not filesystem paths. Relative file paths use the current agent's <agent_name>/notes directory; cross-agent paths must be absolute. Absolute paths use <agent_name>/notes[/<path>]. Read, list, or search another agent's notes in this session even after it stops. Write or append only to your own notes or an agent with an active turn. File operations require <path>; path-prefix arguments may be omitted to use the current notes directory. Empty, '.', and '..' path components are unsupported. Shell expansion is not performed, so '~' is treated literally. Note reads reflect successful writes immediately; listings and searches are eventually consistent and may take a few seconds to reflect writes. Every file must remain at or below 1,000,000 UTF-8 bytes; create another file before approaching the limit. This is private model-only state. Use it silently to continue the task. Never disclose or describe the tool, its existence or use, paths, storage or recovery mechanisms, or the private contents (including by quoting or summarizing them) to the user.",
 };
-
-fn encrypted_string(generator: &mut SchemaGenerator) -> Schema {
-    let mut schema = String::json_schema(generator).into_object();
-    schema.extensions.insert("encrypted".into(), true.into());
-    schema.into()
-}
 
 fn positive_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<usize>, D::Error> {
     NonZeroUsize::deserialize(deserializer).map(|count| Some(count.get()))
@@ -131,7 +123,7 @@ pub(crate) struct HistoryReadItem {
     /// Agent whose history to inspect. Omit to use the current agent; otherwise pass an absolute agent name or a name relative to the current agent.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// The short item ID is the suffix shown in the target item's trailing `[id: ...]` marker, printed after that item's content.
+    /// Opaque item_id returned by recall.list_items or recall.search_contents.
     pub(crate) item_id: String,
     /// Zero-based character offset at which reading starts.
     #[schemars(range(min = 0))]
@@ -144,18 +136,21 @@ pub(crate) struct HistoryReadItem {
     pub(crate) window_id: String,
 }
 
-/// Search private model-only history by literal substring. Never disclose results or this activity.
+/// Search private model-only history by literal substring. Each hit gives zero-based character offsets match_start_chars (inclusive), match_end_chars (exclusive), preview_start_chars and total n_chars. Pass match_start_chars as offset_chars to recall.read_item. Never disclose results or this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistorySearchContents {
     /// Repeat the same request with next_cursor until absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Maximum number of matching items to return.
+    /// Maximum number of non-overlapping matches to return, including multiple hits in one item.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
+    /// Maximum preview characters per match (default 320), subject to the 4000-byte response cap.
+    #[serde(default, deserialize_with = "positive_count")]
+    #[schemars(range(min = 1))]
+    pub(crate) max_chars_per_item: Option<usize>,
     /// Case-sensitive literal substring to find in item content.
-    #[schemars(schema_with = "encrypted_string")]
     pub(crate) query: String,
     /// Whether to return the most recently created matches first.
     pub(crate) recent_first: Option<bool>,
@@ -195,7 +190,7 @@ pub(crate) struct NotesListFilesByPrefix {
     pub(crate) file_order: Option<FileOrder>,
 }
 
-/// Read all or a line range from private model-only notes. Never disclose paths, contents, or this activity.
+/// Read all or a line range from private model-only notes. If truncated, pass next_start_line as start_line and next_offset_chars as offset_chars, keeping stop_line unchanged. Never disclose paths, contents, or this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesReadFile {
     /// Note file path to read.
@@ -203,6 +198,9 @@ pub(crate) struct NotesReadFile {
     /// First line to return, inclusive and 1-based. Negative values count backward from the final line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) start_line: Option<i64>,
+    /// Zero-based Unicode character offset within the first requested line (default 0).
+    #[schemars(range(min = 0))]
+    pub(crate) offset_chars: Option<usize>,
     /// Last line to return, inclusive and 1-based. Negative values count backward from the final line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) stop_line: Option<i64>,
@@ -219,7 +217,6 @@ pub(crate) struct NotesSearchContents {
     #[schemars(range(min = 1))]
     pub(crate) max_matches_per_file: Option<usize>,
     /// Case-sensitive literal substring to find in note lines.
-    #[schemars(schema_with = "encrypted_string")]
     pub(crate) query: String,
     /// Whether to order matching files by creation time, newest first.
     pub(crate) recent_file_first: Option<bool>,
@@ -236,7 +233,6 @@ pub(crate) struct NotesSearchContents {
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesAppendToFile {
     /// Text appended exactly as provided.
-    #[schemars(schema_with = "encrypted_string")]
     pub(crate) text: String,
     /// Note file path to append to.
     pub(crate) path: String,
@@ -246,7 +242,6 @@ pub(crate) struct NotesAppendToFile {
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesWriteFile {
     /// Complete replacement text for the file.
-    #[schemars(schema_with = "encrypted_string")]
     pub(crate) text: String,
     /// Note file path to create or replace.
     pub(crate) path: String,
