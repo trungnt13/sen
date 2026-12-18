@@ -705,7 +705,7 @@
       "additionalProperties": false,
       "properties": {
         "default_exec_yield_time_ms": {
-          "description": "Default yield timeout for code-mode exec calls, in milliseconds.",
+          "description": "Default yield timeout for code-mode exec and wait calls, in milliseconds.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"

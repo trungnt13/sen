@@ -619,6 +619,8 @@ On Linux, display `sen` as argv[0] for normal CLI and standalone app-server comm
 
 ### Background terminal waits
 
+Code Mode `exec` and `wait` share `features.code_mode.default_exec_yield_time_ms` (30 seconds by default). Keep explicit per-call limits, native bridge caps and terminal tool defaults separate.
+
 Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Default empty `write_stdin` polls to 120 seconds when `yield_time_ms` is omitted. Clamp both default and explicit waits to the configured bounds. Show bounds in descriptions and finish early on exit. Keep nonempty writes and explicit Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
 
 Explain early return on exit in terminal tool descriptions. Encourage independent work before one long completion wait, reserving short polls for interaction or decisions that depend on progress. Include this guidance in changed command-session context only when polling is available and a running session is not in use. Keep the model's choice of timeout and existing bounds.

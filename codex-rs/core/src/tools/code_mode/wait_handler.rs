@@ -12,7 +12,6 @@ use codex_extension_api::CodeModeCellTiming;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 
-use super::DEFAULT_WAIT_YIELD_TIME_MS;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
@@ -65,11 +64,16 @@ impl ToolExecutor<ToolInvocation> for CodeModeWaitHandler {
 
 impl CodeModeWaitHandler {
     pub(crate) fn new(
+        default_yield_time_ms: u64,
         description_override: Option<&str>,
         parameters_override: Option<&str>,
     ) -> Self {
         Self {
-            spec: create_wait_tool(description_override, parameters_override),
+            spec: create_wait_tool(
+                default_yield_time_ms,
+                description_override,
+                parameters_override,
+            ),
         }
     }
 
@@ -141,7 +145,8 @@ impl CodeModeWaitHandler {
                                 cell_id: cell_id.clone(),
                                 yield_time_ms: super::native_yield_time_ms(
                                     &step_context.settings.model_info,
-                                    args.yield_time_ms.unwrap_or(DEFAULT_WAIT_YIELD_TIME_MS),
+                                    args.yield_time_ms
+                                        .unwrap_or(code_mode.default_exec_yield_time_ms),
                                 ),
                                 max_output_tokens: args.max_tokens,
                             },

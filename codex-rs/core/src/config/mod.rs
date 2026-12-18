@@ -1389,8 +1389,6 @@ pub struct ToolRegistryConfig {
     pub turn_metadata_includes_tool_info: bool,
 }
 
-const DEFAULT_CODE_MODE_EXEC_YIELD_TIME_MS: u64 = 30_000;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CodeModeConfig {
     pub default_exec_yield_time_ms: u64,
@@ -1409,7 +1407,7 @@ pub struct CodeModeConfig {
 impl Default for CodeModeConfig {
     fn default() -> Self {
         Self {
-            default_exec_yield_time_ms: DEFAULT_CODE_MODE_EXEC_YIELD_TIME_MS,
+            default_exec_yield_time_ms: codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS,
             experimental_show_cell_overhead: false,
             tool_input_schema_max_bytes: None,
             excluded_tool_namespaces: Vec::new(),
@@ -3128,7 +3126,7 @@ fn resolve_code_mode_config(config_toml: &ConfigToml) -> CodeModeConfig {
     CodeModeConfig {
         default_exec_yield_time_ms: base
             .and_then(|config| config.default_exec_yield_time_ms)
-            .unwrap_or(DEFAULT_CODE_MODE_EXEC_YIELD_TIME_MS),
+            .unwrap_or(codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS),
         experimental_show_cell_overhead: base
             .and_then(|config| config.experimental_show_cell_overhead)
             .unwrap_or_default(),

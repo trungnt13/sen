@@ -223,7 +223,9 @@ async fn wait_handler_rejects_invalid_cell_id() -> anyhow::Result<()> {
     );
 
     let registry = ToolRegistry::with_handler_for_test(Arc::new(CodeModeWaitHandler::new(
-        /*description_override*/ None, /*parameters_override*/ None,
+        turn.config.code_mode.default_exec_yield_time_ms,
+        /*description_override*/ None,
+        /*parameters_override*/ None,
     )));
     let session = Arc::new(session);
     let turn = Arc::new(turn);
@@ -240,10 +242,22 @@ async fn wait_handler_rejects_invalid_cell_id() -> anyhow::Result<()> {
         invocation.tool_name = invocation.tool_name.with_default_namespace();
         registry.dispatch_any_with_state(invocation, /*call_state*/ None)
     };
-    dispatch("live-wait", r#"{"cell_id":"live"}"#).await?;
-    dispatch("missing-wait", r#"{"cell_id":"noop","terminate":true}"#).await?;
+    dispatch(
+        "live-wait",
+        r#"{"reason":"Collect cell result","cell_id":"live"}"#,
+    )
+    .await?;
+    dispatch(
+        "missing-wait",
+        r#"{"reason":"Collect cell result","cell_id":"noop","terminate":true}"#,
+    )
+    .await?;
     assert!(matches!(
-        dispatch("invalid-wait", r#"{"cell_id":5}"#).await,
+        dispatch(
+            "invalid-wait",
+            r#"{"reason":"Collect cell result","cell_id":5}"#
+        )
+        .await,
         Err(FunctionCallError::RespondToModel(_))
     ));
 
