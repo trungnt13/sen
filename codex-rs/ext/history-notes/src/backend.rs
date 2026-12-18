@@ -54,30 +54,14 @@ impl Backend for LocalBackend {
 }
 
 impl LocalBackend {
-    pub(crate) async fn resolve(&self, agent: &str) -> Result<ThreadId, String> {
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(crate) async fn resolve(&self, agent: &str) -> Result<Option<ThreadId>, String> {
         let path = self.agent.resolve(agent)?;
-        if path == self.agent {
-            return Ok(self.thread);
-        }
-        let manager = self.manager.upgrade().ok_or("Session has closed")?;
-        let caller = manager
-            .get_thread(self.thread)
+        self.manager
+            .upgrade()
+            .ok_or("Session has closed")?
+            .resolve_session_agent(self.session, &path)
             .await
-            .map_err(|e| e.to_string())?;
-        let target = caller
-            .resolve_agent_reference(path.as_str())
-            .await
-            .map_err(|e| e.to_string())?;
-        let root = ThreadId::from(self.session);
-        if target != root
-            && !manager
-                .list_agent_subtree_thread_ids(root)
-                .await
-                .map_err(|e| e.to_string())?
-                .contains(&target)
-        {
-            return Err("Agent is outside this session".into());
-        }
-        Ok(target)
+            .map_err(|error| error.to_string())
     }
 }

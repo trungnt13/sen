@@ -7,8 +7,10 @@ use crate::agent::types::AgentMetadata;
 use crate::config::Config;
 use crate::session::session::Session;
 use crate::session_prefix::format_subagent_context_line;
+use crate::thread_manager::ThreadManager;
 use crate::thread_manager::ThreadManagerState;
 use codex_models_manager::manager::SharedModelsManager;
+use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
 use codex_protocol::error::AgentErrorContext;
@@ -21,6 +23,70 @@ use codex_thread_store::ThreadStoreError;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
+
+impl ThreadManager {
+    /// Resolve a named session member without starting or resuming it. A saved
+    /// child can share a path with a later spawn, so a live hit is not definitive.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub async fn resolve_session_agent(
+        &self,
+        session: SessionId,
+        path: &AgentPath,
+    ) -> CodexResult<Option<ThreadId>> {
+        let root = ThreadId::from(session);
+        let control = self.agent_control();
+        if path.is_root() {
+            return Ok((control
+                .resolve_agent_session_id(root, /*resumed_meta*/ None)
+                .await?
+                == Some(session))
+            .then_some(root));
+        }
+
+        let store = self.thread_store();
+        let mut matched = None;
+        for id in self.list_agent_subtree_thread_ids(root).await? {
+            if id == root {
+                continue;
+            }
+            if let Ok(thread) = self.get_thread(id).await {
+                if thread.session.session_id() != session
+                    || thread.session_source().get_agent_path().as_ref() != Some(path)
+                {
+                    continue;
+                }
+            } else {
+                let meta = match store
+                    .read_session_meta(LoadThreadHistoryParams {
+                        thread_id: id,
+                        include_archived: true,
+                    })
+                    .await
+                {
+                    Ok(meta) => meta,
+                    Err(ThreadStoreError::ThreadNotFound { .. }) => continue,
+                    Err(_) => return Err(CodexErr::ThreadNotFound(id)),
+                };
+                let source_path = meta.source.get_agent_path();
+                let saved_path = meta
+                    .agent_path
+                    .as_deref()
+                    .or_else(|| source_path.as_ref().map(AgentPath::as_str));
+                if saved_path != Some(path.as_str())
+                    || control.resolve_agent_session_id(id, Some(&meta)).await? != Some(session)
+                {
+                    continue;
+                }
+            }
+            if matched.replace(id).is_some() {
+                return Err(CodexErr::InvalidRequest(
+                    "Ambiguous agent path in this session".into(),
+                ));
+            }
+        }
+        Ok(matched)
+    }
+}
 
 impl LocalAgentControl {
     /// Look up an agent's owning session, following parents for legacy self-ID metadata.

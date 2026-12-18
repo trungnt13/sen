@@ -184,7 +184,10 @@ impl Handle<HistoryReadItem> for LocalBackend {
 impl LocalBackend {
     async fn history_target(&self, agent_name: Option<&str>) -> Result<ThreadId, String> {
         match agent_name {
-            Some(agent_name) => self.resolve(agent_name).await,
+            Some(agent_name) => self
+                .resolve(agent_name)
+                .await?
+                .ok_or_else(|| "No such agent in this session".into()),
             None => Ok(self.thread),
         }
     }

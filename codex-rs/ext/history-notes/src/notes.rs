@@ -166,7 +166,8 @@ impl LocalBackend {
                 relative: path,
             });
         }
-        // An agent may itself be named "notes". Prefer the longest resolvable agent path.
+        // "notes" can be both an agent name and a virtual directory.
+        let mut matched = None;
         for (separator, _) in path.rmatch_indices("/notes") {
             let agent = &path[..separator];
             let suffix = &path[separator + "/notes".len()..];
@@ -176,27 +177,24 @@ impl LocalBackend {
             else {
                 continue;
             };
-            let thread = if agent == self.agent.as_str() {
-                self.thread
-            } else {
-                if AgentPath::try_from(agent).is_err() {
-                    continue;
-                }
-                let Ok(thread) = self.resolve(agent).await else {
-                    continue;
-                };
-                thread
+            if AgentPath::try_from(agent).is_err() {
+                continue;
+            }
+            let Some(thread) = self.resolve(agent).await? else {
+                continue;
             };
-            return Ok(NotePath {
+            if matched.is_some() {
+                return Err("Ambiguous absolute note path.".into());
+            }
+            matched = Some(NotePath {
                 thread,
                 agent,
                 relative,
             });
         }
-        Err(
-            "Absolute note paths must name an agent in this session and its notes directory."
-                .into(),
-        )
+        matched.ok_or_else(|| {
+            "Absolute note paths must name an agent in this session and its notes directory.".into()
+        })
     }
 
     async fn write_note(
@@ -232,6 +230,18 @@ impl LocalBackend {
                 .map_err(storage_error)?;
         if deleted {
             return Err("A deleted thread cannot write notes.".into());
+        }
+        // Completed turns can leave a registered runtime. Check at write admission.
+        if path.thread != self.thread {
+            let manager = self.manager.upgrade().ok_or("Session has closed")?;
+            let peer = manager
+                .get_thread_with_extension::<Self>(path.thread, |peer| {
+                    peer.session == self.session && peer.agent.as_str() == path.agent
+                })
+                .await;
+            if !matches!(peer, Ok(ref thread) if thread.has_active_turn().await) {
+                return Err("Notes of inactive agents are read-only.".into());
+            }
         }
         let now =
             i64::try_from(UNIX_EPOCH.elapsed().unwrap_or_default().as_micros()).unwrap_or(i64::MAX);
