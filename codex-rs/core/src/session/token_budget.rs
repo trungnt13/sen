@@ -111,32 +111,25 @@ pub(super) fn resolve_token_budget(
     Some(budget)
 }
 
-/// Route collaboration only when the final tool plan exposes both native surfaces.
+/// Use local reset support and the native Board post tool as the routing signals.
 /// Keep this in the window guidance so a reset restores it without replaying posts.
 pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
     let guidance = step.token_budget.as_ref()?.guidance_message.as_deref()?;
     let turn = &step.turn;
-    let available = |name: ToolName| {
-        step.tool_router
-            .registered_tool(&name)
-            .is_some_and(|tool| !tool.runtime.is_third_party_tool())
-            && step.tool_router.exposes_tool(&name)
-    };
     if turn.context_window_action(&step.settings.model_info) != ContextWindowAction::ResetWithNotes
         || turn
             .config
             .subagent_collaboration_disabled(&turn.session_source)
-        || !["post", "read_post", "read_thread"]
-            .into_iter()
-            .all(|name| {
-                available(ToolName::new(
-                    turn.config.multi_agent_v2.tool_namespace.clone(),
-                    name,
-                ))
-            })
-        || !["write_file", "read_file", "search_contents"]
-            .into_iter()
-            .all(|name| available(ToolName::namespaced("memo", name)))
+    {
+        return Some(Cow::Borrowed(guidance));
+    }
+
+    let post = ToolName::new(turn.config.multi_agent_v2.tool_namespace.clone(), "post");
+    if !step
+        .tool_router
+        .registered_tool(&post)
+        .is_some_and(|tool| !tool.runtime.is_third_party_tool())
+        || !step.tool_router.exposes_tool(&post)
     {
         return Some(Cow::Borrowed(guidance));
     }
