@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 
 use codex_protocol::ThreadId;
+use codex_protocol::ToolName;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::function_call_output_content_items_to_text;
@@ -450,26 +451,19 @@ impl Page {
 #[derive(Default)]
 struct Scan {
     window: Option<(String, usize)>,
-    pending_tools: HashMap<String, Tool>,
-}
-
-#[derive(Clone)]
-struct Tool {
-    namespace: Option<String>,
-    name: String,
+    pending_tools: HashMap<String, ToolName>,
 }
 
 struct Item {
     role: HistoryRole,
     text: String,
-    tool: Option<Tool>,
+    tool: Option<ToolName>,
 }
 
-fn is_recovery_call(namespace: Option<&str>, name: &str) -> bool {
-    // Native context transitions are recorded without a namespace.
-    let Some(namespace) = namespace else {
-        return matches!(name, "new_context" | "summarize_context");
-    };
+fn is_recovery_call(tool: &ToolName) -> bool {
+    if tool.is_default_namespace() {
+        return matches!(tool.name.as_str(), "new_context" | "summarize_context");
+    }
     // Older rollouts can contain provider or pre-rename local recovery calls.
     [
         crate::requests::HISTORY.name,
@@ -480,7 +474,7 @@ fn is_recovery_call(namespace: Option<&str>, name: &str) -> bool {
         "local_history",
         "local_notes",
     ]
-    .contains(&namespace)
+    .contains(&tool.namespace.as_deref().unwrap_or_default())
 }
 
 impl Scan {
@@ -539,10 +533,10 @@ impl Scan {
                 encrypted_function_args,
                 ..
             } => {
-                if is_recovery_call(namespace.as_deref(), &name) {
+                let called = ToolName::new(namespace, name);
+                if is_recovery_call(&called) {
                     return None;
                 }
-                let called = Tool { namespace, name };
                 self.pending_tools.insert(call_id, called.clone());
                 tool = Some(called);
                 (
@@ -578,10 +572,10 @@ impl Scan {
                 encrypted_content,
                 ..
             } => {
-                if is_recovery_call(namespace.as_deref(), &name) {
+                let called = ToolName::new(namespace, name);
+                if is_recovery_call(&called) {
                     return None;
                 }
-                let called = Tool { namespace, name };
                 self.pending_tools.insert(call_id, called.clone());
                 tool = Some(called);
                 (

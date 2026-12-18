@@ -94,13 +94,14 @@ impl LocalThreadStore {
                     continue;
                 }
                 let paginated = meta.meta.history_mode == ThreadHistoryMode::Paginated;
-                if !paginated
-                    && meta.meta.source.is_non_root_agent()
-                    && meta.meta.forked_from_id.is_some()
+                // Copied forks can retain source windows under the destination
+                // header, even after a legacy rollout is migrated to paginated.
+                if meta.meta.forked_from_id.is_some()
+                    && (!paginated
+                        || (meta.meta.history_base.is_none()
+                            && meta.meta.subagent_history_start_ordinal.is_none()))
                 {
-                    return Err(io::Error::other(
-                        "legacy child has no owned history boundary",
-                    ));
+                    return Err(io::Error::other("fork has no owned history boundary"));
                 }
                 let first = meta
                     .meta
