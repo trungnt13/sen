@@ -814,12 +814,7 @@ impl Session {
         } else {
             None
         };
-        self.with_window_and_fork_metadata(
-            &step_context.turn,
-            responses_metadata,
-            window_number,
-            context_window_id,
-        )
+        self.with_window_and_fork_metadata(responses_metadata, window_number, context_window_id)
     }
 
     // TODO(CDXENT-454): Build the compaction request and metadata from the captured execution.
@@ -850,17 +845,11 @@ impl Session {
             CodexResponsesRequestKind::Compaction(compaction_metadata),
         );
         responses_metadata.request_country = step_context.settings.request_country().clone();
-        self.with_window_and_fork_metadata(
-            turn_context,
-            responses_metadata,
-            window_number,
-            context_window_id,
-        )
+        self.with_window_and_fork_metadata(responses_metadata, window_number, context_window_id)
     }
 
     pub(crate) fn with_window_and_fork_metadata(
         &self,
-        turn_context: &TurnContext,
         responses_metadata: CodexResponsesMetadata,
         window_number: u64,
         context_window_id: ContextWindowId,
@@ -870,12 +859,7 @@ impl Session {
             window_number: Some(window_number),
             context_window_id: Some(context_window_id),
             analytics_enabled: Some(self.services.analytics_events_client.consent_enabled()),
-            history_ingest_requested: turn_context
-                .config
-                .token_budget
-                .as_ref()
-                .is_some_and(|config| config.use_history_notes_extension)
-                .then_some(true),
+            history_ingest_requested: None,
             forked_from_ordinal_exclusive: self
                 .forked_from_ordinal_exclusive
                 .filter(|_| responses_metadata.forked_from_thread_id.is_some()),

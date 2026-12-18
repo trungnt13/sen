@@ -46,18 +46,51 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 ));
             }
 
-            invocation.session.request_new_context_window().await;
-
             let message = match invocation
                 .step_context
                 .turn
                 .context_window_action(&invocation.step_context.settings.model_info)
             {
                 ContextWindowAction::ResetWithNotes => {
-                    "A new context window will start without summarizing conversation history."
+                    let Some(store) = invocation
+                        .session
+                        .services
+                        .thread_store
+                        .as_any()
+                        .downcast_ref::<codex_thread_store::LocalThreadStore>()
+                    else {
+                        return Err(FunctionCallError::RespondToModel(
+                            "Local history unavailable; keeping current window.".into(),
+                        ));
+                    };
+                    let readable = store
+                        .scan_memento_history(
+                            invocation.session.thread_id(),
+                            /*output*/ false,
+                            |seen, record| {
+                                if matches!(
+                                    record,
+                                    codex_thread_store::MementoHistoryRecord::Item { .. }
+                                ) {
+                                    *seen = true;
+                                }
+                            },
+                        )
+                        .await;
+                    if matches!(readable, Ok(true)) {
+                        "A new context window will start without summarizing conversation history."
+                    } else {
+                        invocation
+                            .session
+                            .services
+                            .thread_extension_data
+                            .remove::<crate::HistoryNotesAvailable>();
+                        "Local history unavailable. Requested summary compaction instead."
+                    }
                 }
                 ContextWindowAction::Summarize => "Context compaction requested to keep a summary.",
             };
+            invocation.session.request_new_context_window().await;
             Ok(boxed_tool_output(FunctionToolOutput::from_text(
                 message.to_string(),
                 Some(true),

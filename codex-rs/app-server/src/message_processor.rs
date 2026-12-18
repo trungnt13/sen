@@ -363,6 +363,9 @@ impl MessageProcessor {
             .with_additional_cleanup(move |thread_ids| {
                 let sqlite = sqlite.clone();
                 Box::pin(async move {
+                    codex_history_notes_extension::delete(&sqlite, &thread_ids)
+                        .await
+                        .map_err(|message| ThreadStoreError::Internal { message })?;
                     crate::delete_agent_message_boards(&sqlite, &thread_ids).await?;
                     if guardian_v3_enabled {
                         let boards = thread_ids.into_iter().map(Into::into).collect::<Vec<_>>();

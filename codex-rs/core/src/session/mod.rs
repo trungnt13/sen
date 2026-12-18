@@ -1416,7 +1416,6 @@ impl Session {
         {
             return Err(CodexErr::InvalidRequest("The destination model cannot receive handoff images".into()));
         }
-        let auth = auth_manager.auth_cached();
         // Forked subagents keep their parent's activation with the copied history.
         // Fresh children restore configured preferences before applying startup defaults.
         let inherits_token_budget = matches!(&conversation_history, InitialHistory::Forked(_))
@@ -1426,11 +1425,7 @@ impl Session {
                 .prepare_token_budget_for_startup()
                 .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
             // Resolve activation for this runtime, including when resuming saved history.
-            token_budget::apply_experimental_context(
-                Arc::make_mut(&mut config),
-                auth.as_ref(),
-                &model_info,
-            )?;
+            token_budget::apply_experimental_context(Arc::make_mut(&mut config), &model_info)?;
             token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         }
         let configured_config = Arc::clone(&config);
@@ -5870,6 +5865,10 @@ impl Session {
         state.replace_history(items, reference_context_item);
     }
 
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "a local reset must persist its checkpoint before releasing the history writer lock"
+    )]
     pub(crate) async fn replace_compacted_history<'a>(
         &self,
         mut items: Vec<ResponseItemEnvelope>,
@@ -5879,7 +5878,7 @@ impl Session {
         installation: impl Into<CompactedHistoryInstallation<'a>>,
     ) -> bool {
         let installation = installation.into();
-        let (compaction_model_hash, trace) = match &installation {
+        let (compaction_model_hash, local_reset) = match &installation {
             CompactedHistoryInstallation::Complete(metadata, trace) => {
                 (Some(&metadata.compaction_model_hash), *trace)
             }
@@ -5908,6 +5907,11 @@ impl Session {
         let observation_clock_floor_ms = match &self.realtime_history {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
+        };
+        let reset_settings = if local_reset.is_some() {
+            Some(thread_settings::applied_event(self).await)
+        } else {
+            None
         };
         let (compacted_item, world_state_baseline, started_item) = {
             let mut state = self.state.lock().await;
@@ -5978,7 +5982,11 @@ impl Session {
                     {
                         return false;
                     }
-                    state.advance_auto_compact_window_to(ids.window_id)
+                    if local_reset.is_some() {
+                        (state.auto_compact_window_number().saturating_add(1), ids)
+                    } else {
+                        state.advance_auto_compact_window_to(ids.window_id)
+                    }
                 }
             };
             // History assigns sequences on append and on legacy replay. Only newly
@@ -6021,17 +6029,6 @@ impl Session {
             state
                 .history
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);
-            state.replace_annotated_history(
-                items,
-                Some(reference_context_item.clone()),
-                HistoryReplacement::Compaction {
-                    reviewer_compaction_hash: metadata.reviewer_compaction_hash,
-                },
-            );
-            state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
-            state
-                .history
-                .set_world_state_baseline(world_state_baseline.clone());
             let resume_metadata = CompactionResumeMetadata {
                 observation_clock_floor_ms,
                 ..self.compaction_resume_metadata(&state)
@@ -6045,23 +6042,58 @@ impl Session {
                 window_number: Some(window_number),
                 first_window_id: Some(window_ids.first_window_id),
                 previous_window_id: window_ids.previous_window_id,
-                window_id: Some(window_ids.window_id),
+                window_id: Some(window_ids.window_id.clone()),
                 compaction_response_id: metadata.compaction_response_id,
                 latest_token_usage_record: state.latest_token_usage_record.clone(),
                 resume_metadata: Some(resume_metadata),
             };
+            // Serialize publication with other history writers. A failed reset must
+            // leave the active window and its identifiers unchanged.
+            if let Some(settings) = reset_settings {
+                let checkpoint = [
+                    RolloutItem::Compacted(Box::new(compacted_item.clone())),
+                    RolloutItem::WorldState(WorldStateItem::full(
+                        world_state_baseline.clone().into_object(),
+                    )),
+                    RolloutItem::TurnContext(reference_context_item.clone()),
+                    RolloutItem::EventMsg(settings),
+                ];
+                // A failed flush (or cancellation) can leave a committed checkpoint
+                // behind. Block further turns until resume resolves the saved window.
+                let mut seal =
+                    realtime_handoff::RealtimeSealGuard::new(Arc::clone(&self.conversation));
+                if !self.persist_rollout_items(&checkpoint).await
+                    || self.flush_rollout().await.is_err()
+                {
+                    return false;
+                }
+                state.advance_auto_compact_window_to(window_ids.window_id);
+                seal.disarm();
+            }
+            state.replace_annotated_history(
+                items,
+                Some(reference_context_item.clone()),
+                HistoryReplacement::Compaction {
+                    reviewer_compaction_hash: metadata.reviewer_compaction_hash,
+                },
+            );
+            state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
+            state
+                .history
+                .set_world_state_baseline(world_state_baseline.clone());
             (compacted_item, world_state_baseline, started_item)
         };
 
         // Use the replacement captured under the state lock, including goal edits retained
         // by the installer. A later edit or token recomputation cannot change this checkpoint.
-        if let Some((trace, input)) = trace
+        if let Some((trace, input)) = local_reset
             && let Some(replacement) = &compacted_item.replacement_history
         {
             trace.record_local_install(
                 input.raw_items(),
                 replacement.iter().map(|entry| entry.item.as_ref()),
             );
+            return true;
         }
 
         if let Some((turn_context, item)) = started_item {
@@ -6582,7 +6614,9 @@ impl Session {
         step_context: &StepContext,
         world_state: Arc<WorldState>,
         trace: &CompactionTraceContext,
-    ) {
+    ) -> std::io::Result<()> {
+        // Never retire the only copy of a window if its rollout cannot be flushed.
+        self.flush_rollout().await?;
         let turn_context = step_context.turn.as_ref();
         let history = self.clone_history().await;
         let input_goal_ids = crate::context::UserGoalUpdate::message_ids(history.raw_items());
@@ -6596,9 +6630,9 @@ impl Session {
             .retain(history.annotated_items(), &mut retained_client_items);
         // Resolve the roster before allocating a new context window.
         let rendered = world_state.render_full_with_host_roster().await;
-        let (window_number, window_ids) = self.state.lock().await.start_new_context_window();
+        let window_ids = self.plan_compaction_window_ids().await;
         let (context_updates, world_state_snapshot) = self
-            .assemble_initial_context(step_context, rendered, /*window_ids*/ None)
+            .assemble_initial_context(step_context, rendered, Some(window_ids.clone()))
             .await;
         let context_items =
             crate::context_manager::updates::merge_world_state_updates(context_updates)
@@ -6607,29 +6641,33 @@ impl Session {
                 .chain(retained_client_items.into_values())
                 .collect();
         let turn_context_item = step_context.to_turn_context_item();
-        self.replace_compacted_history(
-            context_items,
-            turn_context_item,
-            world_state_snapshot,
-            /*rejected_audio_file_ids*/ Default::default(),
-            CompactedHistoryInstallation::Complete(
-                CompactedHistoryMetadata {
-                    input_goal_ids,
-                    message: String::new(),
-                    window: CompactionWindow::Advanced {
-                        number: window_number,
-                        ids: window_ids,
+        let installed = self
+            .replace_compacted_history(
+                context_items,
+                turn_context_item,
+                world_state_snapshot,
+                /*rejected_audio_file_ids*/ Default::default(),
+                CompactedHistoryInstallation::Complete(
+                    CompactedHistoryMetadata {
+                        input_goal_ids,
+                        message: String::new(),
+                        window: CompactionWindow::Planned(window_ids),
+                        compaction_response_id: None,
+                        compaction_model_hash: None,
+                        reviewer_compaction_hash: None,
                     },
-                    compaction_response_id: None,
-                    compaction_model_hash: None,
-                    reviewer_compaction_hash: None,
-                },
-                Some((trace, &history)),
-            ),
-        )
-        .await;
+                    Some((trace, &history)),
+                ),
+            )
+            .await;
+        if !installed {
+            return Err(std::io::Error::other(
+                "Could not confirm local context checkpoint. Reopen the thread to recover.",
+            ));
+        }
         drop(history);
         self.recompute_token_usage(turn_context).await;
+        Ok(())
     }
 
     pub(crate) async fn reference_context_item(&self) -> Option<TurnContextItem> {

@@ -191,9 +191,9 @@ async fn token_budget_context_is_only_emitted_with_full_context() -> Result<()> 
 
 #[test_case("OpenAI", "/backend-api/codex", None, true, true; "codex_backend")]
 #[test_case("OpenAI", "/backend-api/codex", None, false, false; "unsupported_model")]
-#[test_case("OpenAI", "/backend-api/codex", Some("test-provider-token"), true, false; "provider_credentials")]
+#[test_case("OpenAI", "/backend-api/codex", Some("test-provider-token"), true, true; "provider_credentials")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn experimental_context_requires_capable_model_and_codex_backend(
+async fn experimental_context_without_local_notes_keeps_summary_compaction(
     provider_name: &'static str,
     base_path: &'static str,
     bearer_token: Option<&'static str>,
@@ -235,7 +235,7 @@ async fn experimental_context_requires_capable_model_and_codex_backend(
         tool_names(&request)
             .iter()
             .any(|name| name == "new_context"),
-        expected_enabled
+        false
     );
     assert_eq!(
         !token_budget_contexts(&request).is_empty(),
@@ -326,10 +326,7 @@ async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
                 .header("x-codex-turn-metadata")
                 .expect("request should include turn metadata"),
         )?;
-        assert_eq!(
-            turn_metadata["history_ingest_requested"].as_bool(),
-            use_history_notes.then_some(true)
-        );
+        assert!(turn_metadata.get("history_ingest_requested").is_none());
     }
     Ok(())
 }

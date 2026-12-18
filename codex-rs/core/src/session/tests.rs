@@ -3629,7 +3629,8 @@ async fn start_new_context_window_persists_checkpoint_state(clear_tools: bool) {
             world_state,
             &codex_rollout_trace::CompactionTraceContext::disabled(),
         )
-        .await;
+        .await
+        .expect("persist window");
 
     let live_history = session.clone_history().await;
     assert_eq!(

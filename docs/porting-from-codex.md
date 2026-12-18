@@ -710,7 +710,11 @@ Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct chi
 
 ### Context budget and compaction
 
-`token_budget` adds a read-only counter and reminders. Keep summary compaction. When official Context Management and native notes tools are active, use catalog notes instructions and allow `new_context` without a summary. Otherwise, expose `summarize_context` instead to request summary compaction. Reuse or await eligible background work. Below the async threshold, compact in the foreground.
+`token_budget` adds a read-only counter and reminders. Keep summary compaction. With explicit `[features.token_budget]` settings `enabled = true` and `use_history_notes_extension = true`, use local plaintext Memento tools only. Use `memo` for notes and `recall` for history. The Responses API requires encrypted queries for `history.search_contents`. Do not request provider history ingestion, remote notes, or MCP hints in this mode. Notes and retrieved text can appear in inference requests and saved rollouts. Do not enable plaintext storage from catalog defaults.
+
+Store virtual checkpoint files in `asm_notes/asm_notes_1.sqlite` under the host SQLite home by root session and owning thread. Keep ephemeral notes in memory. Keep the board and automatic memory independent. Read owned original text from rollouts, not transcript projections. Exclude encrypted reasoning and recovery calls. Allow explicit reads of named peers’ saved notes and history within the same session, including after shutdown or cold resume, without waking them. Reject ambiguous peer paths. Cross-agent writes and appends require an active target turn. Keep independent forks isolated and remove notes on permanent thread deletion.
+
+With `[features.context_management]` set to `experimental_mode = true`, allow `new_context` without a summary for a known window with persistent local recovery. Use summary compaction on unreadable history. Require resume if the reset write outcome is uncertain. Otherwise expose `summarize_context` for summary compaction. Reuse or await eligible background work. Below the async threshold, compact in the foreground.
 
 Set top-level `subagent_post_turn_compact_threshold_percent` (0–100% of usable context, 0 disables) and `subagent_async_compact_threshold_percent` (1–100% of the full window) independently for spawned subagents. Omit either to inherit its model threshold. Keep root and internal workers unchanged. The async override does not enable background compaction or bypass `async_compaction_root_only`.
 

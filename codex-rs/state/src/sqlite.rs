@@ -40,6 +40,7 @@ mod busy_retry;
 mod connection;
 mod nfs;
 mod private;
+pub use private::PrivateDbPath;
 pub mod rollout_images;
 mod validation;
 

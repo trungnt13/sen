@@ -5,6 +5,7 @@ mod helpers;
 mod history_revision;
 mod list_threads;
 mod live_writer;
+mod memento_history;
 mod model_context;
 mod move_thread_to_section;
 mod original_history;
@@ -30,6 +31,7 @@ mod thread_sections;
 mod unarchive_thread;
 mod update_thread_metadata;
 
+pub use memento_history::MementoHistoryRecord;
 pub use thread_history::ImageHydration;
 pub use thread_history::turn_sources::TurnChange;
 
