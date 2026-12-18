@@ -465,8 +465,12 @@ struct Item {
     tool: Option<Tool>,
 }
 
-// Older rollouts can contain provider or pre-rename local recovery calls.
-fn is_recovery_namespace(namespace: &str) -> bool {
+fn is_recovery_call(namespace: Option<&str>, name: &str) -> bool {
+    // Native context transitions are recorded without a namespace.
+    let Some(namespace) = namespace else {
+        return matches!(name, "new_context" | "summarize_context");
+    };
+    // Older rollouts can contain provider or pre-rename local recovery calls.
     [
         crate::requests::HISTORY.name,
         crate::requests::NOTES.name,
@@ -535,7 +539,7 @@ impl Scan {
                 encrypted_function_args,
                 ..
             } => {
-                if namespace.as_deref().is_some_and(is_recovery_namespace) {
+                if is_recovery_call(namespace.as_deref(), &name) {
                     return None;
                 }
                 let called = Tool { namespace, name };
@@ -574,7 +578,7 @@ impl Scan {
                 encrypted_content,
                 ..
             } => {
-                if namespace.as_deref().is_some_and(is_recovery_namespace) {
+                if is_recovery_call(namespace.as_deref(), &name) {
                     return None;
                 }
                 let called = Tool { namespace, name };
