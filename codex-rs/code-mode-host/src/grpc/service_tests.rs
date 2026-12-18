@@ -239,7 +239,9 @@ async fn execute_stream_starts_immediately_and_wait_preserves_missing_cells() {
                         })),
                     }],
                     outcome: Some(proto::execution_outcome::Outcome::Yielded(
-                        proto::ExecutionYielded {},
+                        proto::ExecutionYielded {
+                            timer_elapsed: false
+                        },
                     )),
                 }
             )),
@@ -247,6 +249,7 @@ async fn execute_stream_starts_immediately_and_wait_preserves_missing_cells() {
     );
     let completed = host
         .wait(Request::new(proto::WaitRequest {
+            continue_observation: false,
             session_id: session_id.clone(),
             cell_id: cell_id.clone(),
             wait_id: "wait-1".to_string(),
@@ -291,6 +294,7 @@ async fn execute_stream_starts_immediately_and_wait_preserves_missing_cells() {
 
     let missing = host
         .wait(Request::new(proto::WaitRequest {
+            continue_observation: false,
             session_id,
             cell_id: "missing-cell".to_string(),
             wait_id: "wait-missing".to_string(),
@@ -489,6 +493,7 @@ async fn cancellation_before_wait_admission_is_preserved() {
     .expect("record cancellation before wait admission");
     let cancelled = host
         .wait(Request::new(proto::WaitRequest {
+            continue_observation: false,
             session_id: session_id.clone(),
             cell_id: cell_id.clone(),
             wait_id: "pre-cancelled".to_string(),
@@ -659,6 +664,7 @@ async fn server_output_budgets_follow_exec_wait_and_terminate_over_grpc() {
 
         let response = if execution_id == "failed" {
             host.wait(Request::new(proto::WaitRequest {
+                continue_observation: false,
                 session_id: opened.session_id,
                 cell_id: cell_id.clone(),
                 wait_id: "wait-after-yield".to_string(),

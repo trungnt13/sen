@@ -82,6 +82,7 @@ impl codex_code_mode::CodeModeSession for WaitTestSession {
             return Box::pin(async move {
                 Ok(codex_code_mode::WaitOutcome::LiveCell(
                     codex_code_mode::RuntimeResponse::Yielded {
+                        timer_elapsed: false,
                         cell_id: request.cell_id,
                         content_items: Vec::new(),
                         code_mode_host_duration: None,

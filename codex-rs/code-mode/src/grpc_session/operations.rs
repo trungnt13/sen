@@ -402,6 +402,7 @@ impl SessionInner {
         let runtime_timeout =
             Duration::from_millis(request.yield_time_ms).saturating_add(Duration::from_secs(1));
         let request = grpc::WaitRequest {
+            continue_observation: request.continue_observation,
             session_id: self.id.clone(),
             cell_id: expected_cell_id.as_str().to_string(),
             wait_id: wait_id.clone(),

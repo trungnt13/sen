@@ -4,6 +4,7 @@ pub(crate) mod execute_spec;
 mod output;
 mod response_adapter;
 mod telemetry;
+mod terminal_wait;
 mod tool_definitions;
 mod wait_handler;
 pub(crate) mod wait_spec;

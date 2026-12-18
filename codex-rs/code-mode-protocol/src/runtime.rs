@@ -37,6 +37,9 @@ pub struct SharedExecuteRequest {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WaitRequest {
+    /// Continue the timer-expired observation, including script yields during handoff.
+    #[serde(default)]
+    pub continue_observation: bool,
     pub cell_id: CellId,
     pub yield_time_ms: u64,
     /// Limit for this observation in Server mode; ignored in Client mode.
@@ -140,6 +143,9 @@ impl From<WaitOutcome> for RuntimeResponse {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum RuntimeResponse {
     Yielded {
+        /// Only a timer yield may be transparently observed again.
+        #[serde(default)]
+        timer_elapsed: bool,
         cell_id: CellId,
         content_items: Vec<FunctionCallOutputContentItem>,
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -130,6 +130,10 @@ async fn run_cell<H: CellHost>(
     let callback_cancellation_token = cancellation_token.child_token();
     let mut pending_tool_call_ids = Vec::new();
     let mut pending_frontier_ready = false;
+    // A caller can reattach after a timer expires with a nested tool in
+    // flight. Coalesce script yields in that gap without pausing JavaScript
+    // or displacing a completed result.
+    let mut pending_script_yield = false;
     let mut yield_signal = Some(initial_observer.observation.yield_signal.clone());
     let mut termination = false;
     let mut runtime_closed = false;
@@ -210,6 +214,13 @@ async fn run_cell<H: CellHost>(
                     let _ = response_tx.send(Err(CellError::Busy));
                     continue;
                 }
+                if std::mem::take(&mut pending_script_yield)
+                    && observation.continue_observation
+                    && matches!(mode, ObserveMode::YieldAfter(_))
+                {
+                    send_yield(&mut output, response_tx, /*timer_elapsed*/ false);
+                    continue;
+                }
                 if matches!(mode, ObserveMode::PendingFrontier) && pending_frontier_ready {
                     pending_frontier_ready =
                         !send_pending(&mut output, response_tx, &mut pending_tool_call_ids);
@@ -229,7 +240,7 @@ async fn run_cell<H: CellHost>(
                     &runtime_control_tx,
                 );
             }
-            _ = async {
+            timer_elapsed = async {
                 tokio::select! {
                     _ = async {
                         if let Some(yield_timer) = yield_timer.as_mut() {
@@ -237,20 +248,20 @@ async fn run_cell<H: CellHost>(
                         } else {
                             std::future::pending::<()>().await;
                         }
-                    } => {}
+                    } => true,
                     _ = async {
                         if let Some(yield_signal) = yield_signal.as_ref() {
                             yield_signal.cancelled().await;
                         } else {
                             std::future::pending::<()>().await;
                         }
-                    } => {}
+                    } => false,
                 }
             } => {
                 yield_timer = None;
                 yield_signal = None;
                 if let Some(observer) = observer.take() {
-                    send_yield(&mut output, observer.response_tx);
+                    send_yield(&mut output, observer.response_tx, timer_elapsed);
                 }
             }
             maybe_event = async {
@@ -359,7 +370,9 @@ async fn run_cell<H: CellHost>(
                         }) {
                             yield_timer = None;
                             yield_signal = None;
-                            send_yield(&mut output, observer.response_tx);
+                            send_yield(&mut output, observer.response_tx, /*timer_elapsed*/ false);
+                        } else if observer.is_none() {
+                            pending_script_yield = true;
                         }
                     }
                     RuntimeEvent::Notify { call_id, text } => {
@@ -509,10 +522,18 @@ fn send_cell_event(
 fn send_yield(
     output: &mut OutputCollector,
     response_tx: oneshot::Sender<Result<CellEvent, CellError>>,
+    timer_elapsed: bool,
 ) {
     output.try_deliver(|content_items| {
-        send_cell_event(response_tx, CellEvent::Yielded { content_items }).map_err(|event| {
-            let CellEvent::Yielded { content_items } = event else {
+        send_cell_event(
+            response_tx,
+            CellEvent::Yielded {
+                timer_elapsed,
+                content_items,
+            },
+        )
+        .map_err(|event| {
+            let CellEvent::Yielded { content_items, .. } = event else {
                 unreachable!("yield delivery returned a different event");
             };
             content_items

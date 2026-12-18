@@ -112,9 +112,20 @@ pub(crate) struct UnifiedExecContext {
     pub cancellation_token: CancellationToken,
     pub call_id: String,
     pub silent_wait: Option<SilentWait>,
+    pub terminal_wait_cell: Option<String>,
 }
 
 impl UnifiedExecContext {
+    fn track_terminal_wait(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Option<tokio_util::sync::DropGuard> {
+        self.session
+            .services
+            .code_mode_service
+            .track_terminal_wait(self.terminal_wait_cell.as_deref()?, deadline)
+    }
+
     pub fn new(
         session: Arc<Session>,
         step_context: Arc<StepContext>,
@@ -127,6 +138,7 @@ impl UnifiedExecContext {
             cancellation_token,
             call_id,
             silent_wait: None,
+            terminal_wait_cell: None,
         }
     }
 }

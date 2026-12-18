@@ -224,6 +224,7 @@ async fn yielded_cells_retain_their_own_delegate_until_closed() {
     let actual = service
         .wait(
             WaitRequest {
+                continue_observation: false,
                 max_output_tokens: None,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
@@ -285,6 +286,7 @@ async fn yields_and_resumes() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: vec![FunctionCallOutputContentItem::InputText {
@@ -295,6 +297,7 @@ async fn yields_and_resumes() {
     let actual = service
         .wait(
             WaitRequest {
+                continue_observation: false,
                 max_output_tokens: None,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
@@ -385,6 +388,7 @@ async fn observed_natural_completion_wins_over_termination() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -458,6 +462,7 @@ async fn termination_cancels_pending_callbacks_before_responding() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -536,6 +541,7 @@ async fn repeated_termination_is_rejected_while_callback_cleanup_is_pending() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -586,6 +592,7 @@ async fn second_observer_is_rejected_without_displacing_the_first() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -595,6 +602,7 @@ async fn second_observer_is_rejected_without_displacing_the_first() {
     let first_observer = service
         .begin_wait(
             WaitRequest {
+                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -606,6 +614,7 @@ async fn second_observer_is_rejected_without_displacing_the_first() {
         service
             .wait(
                 WaitRequest {
+                    continue_observation: false,
                     cell_id: cell_id("1"),
                     yield_time_ms: 60_000,
                     max_output_tokens: None,

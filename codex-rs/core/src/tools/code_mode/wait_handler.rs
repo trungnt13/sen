@@ -29,16 +29,15 @@ pub struct CodeModeWaitHandler {
 struct ExecWaitArgs {
     reason: String,
     cell_id: String,
-    #[serde(default = "default_wait_yield_time_ms")]
-    yield_time_ms: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::handlers::unified_exec::explicit_yield_time_ms"
+    )]
+    yield_time_ms: Option<u64>,
     #[serde(default)]
     max_tokens: Option<usize>,
     #[serde(default)]
     terminate: bool,
-}
-
-fn default_wait_yield_time_ms() -> u64 {
-    DEFAULT_WAIT_YIELD_TIME_MS
 }
 
 fn parse_arguments<T>(arguments: &str) -> Result<T, FunctionCallError>
@@ -138,10 +137,11 @@ impl CodeModeWaitHandler {
                     code_mode
                         .wait(
                             codex_code_mode::WaitRequest {
+                                continue_observation: false,
                                 cell_id: cell_id.clone(),
                                 yield_time_ms: super::native_yield_time_ms(
                                     &step_context.settings.model_info,
-                                    args.yield_time_ms,
+                                    args.yield_time_ms.unwrap_or(DEFAULT_WAIT_YIELD_TIME_MS),
                                 ),
                                 max_output_tokens: args.max_tokens,
                             },
@@ -153,6 +153,19 @@ impl CodeModeWaitHandler {
                     telemetry.finish(/*success*/ false);
                     FunctionCallError::RespondToModel(error)
                 })?;
+                let wait_response = if args.terminate {
+                    wait_response
+                } else {
+                    code_mode
+                        .observe_terminal_wait(
+                            wait_response,
+                            args.yield_time_ms,
+                            args.max_tokens,
+                            &step_context,
+                            started_at,
+                        )
+                        .await
+                };
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     // Dispatch already records failed waits. Re-parsing {"cell_id": 5} during
                     // replay used to abort the whole trace, and even a valid string can name

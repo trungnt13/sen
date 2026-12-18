@@ -619,7 +619,9 @@ On Linux, display `sen` as argv[0] for normal CLI and standalone app-server comm
 
 ### Background terminal waits
 
-Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep nonempty waits and Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
+Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep nonempty writes and explicit Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
+
+When an implicit Code Mode `exec` or `wait` timer yields without output during an explicit non-TTY resumable `exec_command` wait or empty `write_stdin` poll, keep the same tool call pending. Observe the same cell through the latest active terminal deadline, allowing time to deliver the result. Do not restart the command or poll, extend the terminal deadline, or make unrelated background work block turn completion. Preserve partial output, early yields, interruption, cancellation and native bridge limits. Check both productive overlap and final result delivery, not only model request counts.
 
 For a resumable non-TTY `exec_command` in the initial Code Mode cell observation, allow up to five extra seconds after a silent 10-second default wait. Leave one second for the cell to process results. Stop the extension on output (allow a brief exit drain), exit, interruption or yield. Do not extend explicit command or cell waits, direct calls, later observations or terminal polls.
 

@@ -83,6 +83,7 @@ async fn interrupt_yields_execute_and_wait_without_stopping_the_cell() {
     assert_eq!(
         response.await.unwrap().unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -97,6 +98,7 @@ async fn interrupt_yields_execute_and_wait_without_stopping_the_cell() {
             service
                 .wait(
                     WaitRequest {
+                        continue_observation: false,
                         cell_id: cell_id("1"),
                         yield_time_ms: 60_000,
                         max_output_tokens: None,
@@ -112,6 +114,7 @@ async fn interrupt_yields_execute_and_wait_without_stopping_the_cell() {
     assert_eq!(
         response.await.unwrap().unwrap(),
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -125,6 +128,7 @@ async fn interrupt_yields_execute_and_wait_without_stopping_the_cell() {
             service
                 .wait(
                     WaitRequest {
+                        continue_observation: false,
                         cell_id: cell_id("1"),
                         yield_time_ms: 60_000,
                         max_output_tokens: None,
@@ -213,6 +217,7 @@ async fn execute_and_wait_clamp_yield_grace_without_stopping_the_cell() {
     assert_eq!(
         initial_response.await.unwrap().unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -222,6 +227,7 @@ async fn execute_and_wait_clamp_yield_grace_without_stopping_the_cell() {
     let wait_response = service
         .begin_wait(
             WaitRequest {
+                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 10_000,
                 max_output_tokens: None,
@@ -235,6 +241,7 @@ async fn execute_and_wait_clamp_yield_grace_without_stopping_the_cell() {
     assert_eq!(
         wait_response.await.unwrap().unwrap(),
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -245,6 +252,7 @@ async fn execute_and_wait_clamp_yield_grace_without_stopping_the_cell() {
     let completion = service
         .begin_wait(
             WaitRequest {
+                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 10_000,
                 max_output_tokens: None,
@@ -294,6 +302,7 @@ async fn wait_waits_for_nested_tool_during_yield_grace() {
     let response = service
         .begin_wait(
             WaitRequest {
+                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 10_000,
                 max_output_tokens: None,
@@ -361,6 +370,7 @@ async fn zero_yield_limit_is_immediate_and_scoped_to_its_session() {
     assert_eq!(
         zero_response.await.unwrap().unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -370,6 +380,7 @@ async fn zero_yield_limit_is_immediate_and_scoped_to_its_session() {
     let zero_wait = zero_session
         .begin_wait(
             WaitRequest {
+                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -381,6 +392,7 @@ async fn zero_yield_limit_is_immediate_and_scoped_to_its_session() {
     assert_eq!(
         zero_wait.await.unwrap().unwrap(),
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -391,6 +403,7 @@ async fn zero_yield_limit_is_immediate_and_scoped_to_its_session() {
     assert_eq!(
         limited_response.await.unwrap().unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -800,6 +813,7 @@ text("after exit");
     assert_eq!(
         response.await.unwrap().unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: vec![FunctionCallOutputContentItem::InputText {
@@ -811,6 +825,7 @@ text("after exit");
     let actual = service
         .wait(
             WaitRequest {
+                continue_observation: false,
                 max_output_tokens: None,
                 cell_id: cell_id("1"),
                 yield_time_ms: 30_000,
@@ -1082,6 +1097,7 @@ async fn shutdown_interrupts_cpu_bound_cells() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -2513,6 +2529,7 @@ async fn wait_reports_missing_cell_separately_from_runtime_results() {
     let response = service
         .wait(
             WaitRequest {
+                continue_observation: false,
                 cell_id: cell_id("missing"),
                 yield_time_ms: 1,
                 max_output_tokens: None,

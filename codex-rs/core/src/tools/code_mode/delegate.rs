@@ -137,9 +137,50 @@ struct CellDispatchGate {
     // waits, even if the best-effort item lookup found no ID.
     originating_call: Option<ToolCallOrigin>,
     silent_wait: Option<SilentWait>,
+    terminal_waits: Vec<(tokio::time::Instant, CancellationToken)>,
 }
 
 impl super::CodeModeService {
+    // Register the actual clamped collection deadline, not command startup or
+    // approval time. Dropping the collector retires the wait on every exit path.
+    pub(crate) fn track_terminal_wait(
+        &self,
+        cell_id: &str,
+        deadline: tokio::time::Instant,
+    ) -> Option<tokio_util::sync::DropGuard> {
+        let mut gates = self
+            .dispatch_broker
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gate = gates.get_mut(&CellId::new(cell_id.to_owned()))?;
+        gate.terminal_waits.retain(|(_, done)| !done.is_cancelled());
+        let done = CancellationToken::new();
+        gate.terminal_waits.push((deadline, done.clone()));
+        Some(done.drop_guard())
+    }
+
+    pub(super) fn terminal_waits(
+        &self,
+        cell_id: &CellId,
+    ) -> Vec<(tokio::time::Instant, CancellationToken)> {
+        let gates = self
+            .dispatch_broker
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        gates
+            .get(cell_id)
+            .map(|gate| {
+                gate.terminal_waits
+                    .iter()
+                    .filter(|(_, done)| !done.is_cancelled())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn silent_wait(&self, cell_id: &str) -> Option<SilentWait> {
         self.dispatch_broker
             .dispatch_gates
@@ -190,6 +231,7 @@ impl CodeModeDispatchBroker {
                 yielded: None,
                 originating_call: None,
                 silent_wait: None,
+                terminal_waits: Vec::new(),
             });
         gate.originating_call = originating_call;
         gate.silent_wait = silent_wait;
@@ -403,6 +445,7 @@ fn dispatch_gate(
             yielded: None,
             originating_call: None,
             silent_wait: None,
+            terminal_waits: Vec::new(),
         })
         .ready
         .clone()

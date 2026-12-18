@@ -107,13 +107,11 @@ impl ExecCommandWorkdirArgs {
     }
 }
 
-// Distinguish omission from an explicit 10 s wait without accepting null.
-fn explicit_yield_time_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+// Distinguish omission from an explicit wait without accepting null.
+pub(crate) fn explicit_yield_time_ms<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u64>, D::Error> {
     u64::deserialize(d).map(Some)
-}
-
-fn default_write_stdin_yield_time_ms() -> u64 {
-    250
 }
 
 fn default_tty() -> bool {

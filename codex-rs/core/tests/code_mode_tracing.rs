@@ -176,6 +176,7 @@ async fn stdio_callbacks_preserve_context_across_overlapping_yielded_cells() {
         }) = session
             .wait(
                 WaitRequest {
+                    continue_observation: false,
                     cell_id,
                     yield_time_ms: 5_000,
                     max_output_tokens: None,

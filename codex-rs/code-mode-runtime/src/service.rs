@@ -244,19 +244,20 @@ impl InProcessCodeModeSession {
         preempt: Option<CancellationToken>,
     ) -> CodeModeSessionResultFuture<'static, WaitOutcome> {
         let WaitRequest {
+            continue_observation,
             cell_id,
             yield_time_ms,
             max_output_tokens,
         } = request;
         let output_truncation = self.options.output_truncation;
         let runtime_cell_id = runtime_cell_id(&cell_id);
+        let mut observation =
+            runtime::ObserveMode::YieldAfter(self.resolve_yield_timeout(yield_time_ms))
+                .with_yield_signal(preempt.unwrap_or_default());
+        observation.continue_observation = continue_observation;
         match self
             .runtime
-            .begin_observe(
-                &runtime_cell_id,
-                runtime::ObserveMode::YieldAfter(self.resolve_yield_timeout(yield_time_ms))
-                    .with_yield_signal(preempt.unwrap_or_default()),
-            )
+            .begin_observe(&runtime_cell_id, observation)
             .await
         {
             Ok(pending_event) => Box::pin(async move {
@@ -526,7 +527,11 @@ fn runtime_response(
     max_output_tokens: Option<usize>,
 ) -> Result<RuntimeResponse, String> {
     match event {
-        runtime::CellEvent::Yielded { content_items } => Ok(RuntimeResponse::Yielded {
+        runtime::CellEvent::Yielded {
+            timer_elapsed,
+            content_items,
+        } => Ok(RuntimeResponse::Yielded {
+            timer_elapsed,
             cell_id: cell_id.clone(),
             content_items: rendered_items(content_items, output_truncation, max_output_tokens),
             code_mode_host_duration: None,

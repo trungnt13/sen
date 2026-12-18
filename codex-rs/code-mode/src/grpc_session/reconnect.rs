@@ -114,6 +114,7 @@ impl CodeModeSession for ReconnectableSession {
         Box::pin(async move {
             let binding = self.inner.binding_for_request(generation).await?;
             let request = WaitRequest {
+                continue_observation: request.continue_observation,
                 max_output_tokens: request.max_output_tokens,
                 cell_id: generation::remote_cell_id(binding.generation, &request.cell_id)?,
                 yield_time_ms: request.yield_time_ms,

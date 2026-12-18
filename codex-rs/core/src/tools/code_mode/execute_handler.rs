@@ -155,6 +155,16 @@ impl CodeModeExecuteHandler {
             .await
             .map_err(FunctionCallError::RespondToModel)?;
         drop(observation);
+        let response: codex_code_mode::RuntimeResponse = code_mode_service
+            .observe_terminal_wait(
+                codex_code_mode::WaitOutcome::LiveCell(response),
+                args.yield_time_ms,
+                args.max_output_tokens,
+                &step_context,
+                started_at,
+            )
+            .await
+            .into();
         if let Some(code_mode_host_duration) = response.code_mode_host_duration() {
             telemetry.record_code_mode_host_duration(code_mode_host_duration);
         }
