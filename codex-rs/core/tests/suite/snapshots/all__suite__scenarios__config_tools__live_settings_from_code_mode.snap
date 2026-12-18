@@ -6,8 +6,8 @@ Scenario: One approval changes both settings for this turn and later turns in th
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
-        - namespace/functions; hash=b09cacce00aba09a
+00:additional_tools/developer (2; hash=610b08531a121c69):
+        - namespace/functions; hash=cb2b0c6d7ae9cbe4
           - custom/exec
           - function/wait
           - function/request_user_input_async

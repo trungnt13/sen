@@ -6,8 +6,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
-        - namespace/functions; hash=b09cacce00aba09a
+00:additional_tools/developer (2; hash=610b08531a121c69):
+        - namespace/functions; hash=cb2b0c6d7ae9cbe4
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -42,15 +42,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 11:message/developer:
-    <command_sessions>running 1000</command_sessions>
+    <command_sessions>running 1000 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=902cadedaa13200f]
 -- request 3 (turn) --
 12:message/user:
     Keep the command running.
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
-        - namespace/functions; hash=b09cacce00aba09a
+00:additional_tools/developer (2; hash=610b08531a121c69):
+        - namespace/functions; hash=cb2b0c6d7ae9cbe4
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -84,7 +84,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 11:message/developer:
-    <command_sessions>running 1000</command_sessions>
+    <command_sessions>running 1000 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=902cadedaa13200f]
 12:message/user:
     Keep the command running.
 13:message/developer:
@@ -140,7 +140,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Check the command while polling is unavailable.
 10:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
 11:message/developer:
-    <command_sessions>running 1000</command_sessions>
+    <command_sessions>running 1000 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=902cadedaa13200f]
 12:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
@@ -150,7 +150,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
     exec tool declaration:
     ```ts
-    <OMITTED 64 LINES; ~740 TOKENS; hash=4edad219d55c3317>
+    <OMITTED 64 LINES; ~778 TOKENS; hash=c862d9cd6ce93e2c>
       // Session identifier to pass to write_stdin when the process is still running.
       session_id?: number;
       // Pending-work context, separate from command output.
@@ -195,7 +195,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 25:message/developer:
-    <command_sessions>running 1001</command_sessions>
+    <command_sessions>running 1001 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=b4360475c1559f24]
 -- request 12 (turn) --
 26:message/developer:
     <command_sessions>none</command_sessions>

@@ -325,12 +325,12 @@ fn portable_tool_schema_keeps_non_platform_changes_visible() {
         "description": "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
         "parameters": { "properties": {
             "cmd": { "description": "Shell command to execute." },
-            "yield_time_ms": { "description": "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms." }
+            "yield_time_ms": { "description": "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact." }
         } }
     });
     let mut windows = unix.clone();
     windows["parameters"]["properties"]["yield_time_ms"]["description"] = json!(
-        "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms."
+        "Maximum wait; returns early on exit. Default 10000 ms, range 10000-30000 ms on Windows. Launch independent commands together. Use short yields only to do other work or interact."
     );
     assert_eq!(portable_tool_schema(&unix), portable_tool_schema(&windows));
 
@@ -367,17 +367,17 @@ fn portable_tool_schema_normalizes_embedded_code_mode_shell_guidance() {
     };
     let unix = nested(description(
         base.to_string(),
-        "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.",
+        "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact.",
     ));
     let windows = nested(description(
         format!("{base}\n\n{windows_guidance}"),
-        "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms.",
+        "Maximum wait; returns early on exit. Default 10000 ms, range 10000-30000 ms on Windows. Launch independent commands together. Use short yields only to do other work or interact.",
     ));
     assert_eq!(portable_tool_schema(&unix), portable_tool_schema(&windows));
 
     let changed = nested(description(
         format!("{base}\n\n{windows_guidance}\nA new restriction."),
-        "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms.",
+        "Maximum wait; returns early on exit. Default 10000 ms, range 10000-30000 ms on Windows. Launch independent commands together. Use short yields only to do other work or interact.",
     ));
     assert_ne!(portable_tool_schema(&unix), portable_tool_schema(&changed));
 }
