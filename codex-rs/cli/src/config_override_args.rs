@@ -36,6 +36,12 @@ pub(super) fn try_parse_from(
     }
     let mut matches = command.try_get_matches_from_mut(&args)?;
     crate::queue_cmd::validate_options(&command, &matches)?;
+    if supplied(&matches, "approvals_reviewer") && supplied(&matches, "auto_review") {
+        return Err(command.error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--approvals-reviewer cannot be combined with --approve-for-me",
+        ));
+    }
     let mut cli = MultitoolCli::from_arg_matches_mut(&mut matches)
         .map_err(|error| error.format(&mut command))?;
     if cli.subcommand.is_none() || cli.config_overrides.raw_overrides.is_empty() {
@@ -55,6 +61,15 @@ pub(super) fn validate_server_overrides(
         server.subcommand.is_none().then_some(&server.listen),
         overrides,
     )
+}
+
+// Shared launch options can be supplied on either side of a subcommand.
+fn supplied(scope: &clap::ArgMatches, id: &str) -> bool {
+    (scope.ids().any(|arg| arg.as_str() == id)
+        && scope.value_source(id) == Some(clap::parser::ValueSource::CommandLine))
+        || scope
+            .subcommand()
+            .is_some_and(|(_, child)| supplied(child, id))
 }
 
 /// Before expansion, the root contains every explicit `-c` exactly once.

@@ -39,13 +39,15 @@ pub(super) struct RuntimeOverrides {
 #[derive(Clone, Copy)]
 pub(super) enum ResumeSource<'a> {
     Active,
+    /// A direct switch may proceed only if it does not take over the terminal.
+    DuringTurn,
     Backend(&'a BackendSettings),
 }
 
 impl ResumeSource<'_> {
     pub(super) fn runtime_overrides(self, app: &App) -> RuntimeOverrides {
         match self {
-            Self::Active => app.runtime_overrides(),
+            Self::Active | Self::DuringTurn => app.runtime_overrides(),
             Self::Backend(settings) => settings.runtime.clone(),
         }
     }

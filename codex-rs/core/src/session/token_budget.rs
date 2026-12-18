@@ -109,31 +109,22 @@ pub(super) fn resolve_token_budget(
     Some(budget)
 }
 
-/// Applies model activation defaults before thread extensions are initialized.
 pub(super) fn apply_model_defaults(config: &mut Config, model_info: &ModelInfo) {
-    let Some(model_defaults) = model_info
+    let enabled_by_catalog = model_info
         .model_messages
         .as_ref()
         .and_then(|messages| messages.token_budget.as_ref())
-    else {
-        return;
-    };
-    if !model_defaults.enabled {
-        return;
-    }
-
-    let has_explicit_config = config.token_budget.is_some()
+        .is_some_and(|budget| budget.enabled);
+    if !enabled_by_catalog
+        || config.token_budget.is_some()
         || config
             .config_layer_stack
             .effective_config()
             .get("features")
             .and_then(|features| features.get("token_budget"))
-            .is_some();
-    if has_explicit_config {
-        return;
-    }
-
-    if config.features.enable(Feature::TokenBudget).is_err() {
+            .is_some()
+        || config.features.enable(Feature::TokenBudget).is_err()
+    {
         return;
     }
     // Managed requirements can pin the feature off even when enable() succeeds.

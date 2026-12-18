@@ -44,7 +44,6 @@ use std::time::Instant;
 use crate::app::app_server_requests::ResolvedAppServerRequest;
 use crate::app_command::AppCommand;
 use crate::app_event::HistoryLookupResponse;
-use crate::app_server_approval_conversions::file_update_changes_to_display;
 use crate::approval_events::ApplyPatchApprovalRequestEvent;
 use crate::approval_events::ExecApprovalRequestEvent;
 use crate::backend_id::BackendId;
@@ -54,7 +53,6 @@ use crate::bottom_pane::StatusSurfacePreviewData;
 use crate::bottom_pane::StatusSurfacePreviewItem;
 use crate::bottom_pane::TerminalTitleItem;
 use crate::bottom_pane::UserInputRequest;
-use crate::diff_model::FileChange;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::legacy_core::config::Config;
 use crate::legacy_core::config::PermissionProfileSnapshot;
@@ -91,6 +89,7 @@ use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
 use codex_app_server_protocol::CreditsSnapshot;
 use codex_app_server_protocol::ErrorNotification;
 use codex_app_server_protocol::FileChangeRequestApprovalParams;
+use codex_app_server_protocol::FileUpdateChange;
 use codex_app_server_protocol::GuardianApprovalReviewAction;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
@@ -221,17 +220,17 @@ use crate::bottom_pane::SelectionViewParams;
 use crate::bottom_pane::custom_prompt_view::CustomPromptView;
 use crate::bottom_pane::popup_consts::standard_popup_hint_line;
 use crate::collaboration_modes;
-use crate::diff_render::display_path_for;
+use crate::diff_render::compact_change_label;
 use crate::exec_cell::ExecCell;
 use crate::exec_cell::new_active_exec_command;
 use crate::exec_command::split_command_string;
 use crate::exec_command::strip_bash_lc_and_escape;
 use crate::history_cell;
+use crate::history_cell::ActiveMcpCalls;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::HistoryRenderMode;
 use crate::history_cell::HookCell;
 use crate::history_cell::McpInvocation;
-use crate::history_cell::McpToolCallCell;
 use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::WebSearchCell;
 use crate::key_hint;
@@ -952,7 +951,7 @@ fn patch_approval_request_from_params(
     ApplyPatchApprovalRequestEvent {
         call_id: params.item_id,
         turn_id: params.turn_id,
-        changes: HashMap::new(),
+        changes: Vec::new(),
         reason: params.reason,
         grant_root: params.grant_root,
     }
@@ -1224,6 +1223,10 @@ impl ChatWidget {
         self.schedule_hook_timer_if_needed();
         self.tick_rate_limit_recovery_prompt(Instant::now());
         self.bottom_pane.pre_draw_tick();
+        // A settings save can close its picker between keypresses.
+        if self.input_queue.wait_for_picker && !self.has_active_modal() {
+            self.maybe_send_next_queued_input();
+        }
         self.flush_realtime_transcript_history();
         self.refresh_goal_status_indicator_for_time_tick();
         if self.terminal_title_shows_action_required() != self.last_terminal_title_requires_action {
@@ -1261,6 +1264,7 @@ impl ChatWidget {
             cell.as_any()
                 .downcast_ref::<ExecCell>()
                 .is_some_and(|cell| !cell.is_active())
+                || (cell.as_any().is::<ActiveMcpCalls>() && !cell.is_pending_tool())
                 || cell
                     .as_any()
                     .downcast_ref::<history_cell::ComputerActivityCell>()
@@ -1511,8 +1515,6 @@ impl ChatWidget {
             // Insert finalized cell into history and keep grouping consistent.
             if let Some(exec) = cell.as_any_mut().downcast_mut::<ExecCell>() {
                 exec.mark_failed();
-            } else if let Some(tool) = cell.as_any_mut().downcast_mut::<McpToolCallCell>() {
-                tool.mark_failed();
             } else if let Some(computer) = cell
                 .as_any_mut()
                 .downcast_mut::<history_cell::ComputerActivityCell>()

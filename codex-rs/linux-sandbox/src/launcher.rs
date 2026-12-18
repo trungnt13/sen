@@ -1,7 +1,6 @@
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsString;
-use std::fs::File;
 use std::os::raw::c_char;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -39,11 +38,10 @@ struct SystemBwrapCapabilities {
 
 static LAUNCHER: OnceLock<BubblewrapLauncher> = OnceLock::new();
 
-pub(crate) fn exec_bwrap(
-    mut argv: Vec<OsString>,
-    preserved_files: Vec<File>,
-    transparent_tcp: bool,
-) -> ! {
+pub(crate) fn exec_bwrap(plan: crate::bwrap::BwrapArgs, transparent_tcp: bool) -> ! {
+    let (mut argv, preserved_files) = plan
+        .render_argv()
+        .unwrap_or_else(|err| crate::linux_run_main::exit_with_bwrap_build_error(err.into()));
     if argv
         .iter()
         .take_while(|arg| *arg != "--")
@@ -74,7 +72,7 @@ pub(crate) fn exec_bwrap(
     }
 }
 
-fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<OsString>) -> Result<(), String> {
+pub(super) fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<OsString>) -> Result<(), String> {
     let command_separator = argv
         .iter()
         .position(|argument| argument == "--")
@@ -111,18 +109,16 @@ fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<OsString>) -> Result<(), Stri
             .get(argument_index + 2)
             .filter(|_| argument_index + 2 < command_separator)
             .ok_or_else(|| "--ro-bind-fd is missing its mount destination".to_string())?;
-        // The legacy verification marker is parsed as text by the inner helper.
-        let destination = destination
-            .to_str()
-            .ok_or_else(|| "legacy bwrap fd-mount destinations must be valid UTF-8".to_string())?;
         if !Path::new(destination).is_absolute() {
             return Err(format!(
-                "--ro-bind-fd mount destination must be absolute: {destination}"
+                "--ro-bind-fd mount destination must be absolute: {destination:?}"
             ));
         }
 
         verification_args.push("--verify-fd-mount".into());
-        verification_args.push(OsString::from(format!("{fd}:{destination}")));
+        let mut marker = OsString::from(format!("{fd}:"));
+        marker.push(destination);
+        verification_args.push(marker);
         verified_fds.push(fd);
         argv[argument_index] = if writable { "--bind" } else { "--ro-bind" }.into();
         argv[argument_index + 1] = format!("/proc/self/fd/{fd}").into();

@@ -20,7 +20,13 @@ impl ChatWidget {
     pub(super) fn fold_turn_activity(&mut self, turn_id: &str) {
         self.flush_answer_and_plan_streams();
         self.flush_interrupt_activity();
-        self.finish_dynamic_activity();
+        for (id, cell) in self.transcript.native_calls.drain() {
+            cell.mark_failed();
+            self.transcript.mcp_calls.remove(&id);
+        }
+        for (_, cell) in self.transcript.dynamic_calls.drain() {
+            cell.mark_interrupted();
+        }
         self.prepare_assistant_message();
         self.app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
             history_cell::TurnActivityBoundary::FinalAnswer {
@@ -990,6 +996,15 @@ impl ChatWidget {
                 .is_some_and(|active| active == &cell)
             {
                 return false;
+            }
+            // A tool may have started between plan deltas. Retain its row for completion.
+            if self
+                .transcript
+                .active_cell
+                .as_ref()
+                .is_some_and(|cell| cell.as_any().is::<ActiveMcpCalls>())
+            {
+                self.flush_active_cell();
             }
             self.transcript.active_cell = Some(Box::new(cell));
             self.bump_active_cell_revision();

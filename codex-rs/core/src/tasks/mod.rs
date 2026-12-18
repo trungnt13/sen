@@ -478,6 +478,7 @@ impl Session {
         };
         // Native admission is synchronous, including unrestricted turns that have no guard.
         turn.admitted = host_admission.is_none();
+        self.publish_root_turn_cost(&turn_context);
         let done_clone = Arc::clone(&done);
         let session = Arc::clone(self);
         let ctx = Arc::clone(&turn_context);
@@ -791,11 +792,11 @@ impl Session {
 
     pub(crate) async fn abort_turn_if_active(
         self: &Arc<Self>,
-        turn_id: &str,
+        expected: &TurnContext,
         reason: TurnAbortReason,
         error: Option<ErrorEvent>,
     ) -> bool {
-        self.abort_turn_if_active_with_publication(turn_id, reason, error, std::future::ready(()))
+        self.abort_turn_if_active_with_publication(expected, reason, error, std::future::ready(()))
             .await
     }
 
@@ -803,12 +804,12 @@ impl Session {
     /// Publish the item even if its turn has already finished.
     pub(crate) async fn abort_turn_if_active_with_publication(
         self: &Arc<Self>,
-        turn_id: &str,
+        expected: &TurnContext,
         reason: TurnAbortReason,
         error: Option<ErrorEvent>,
         publication: impl Future<Output = ()>,
     ) -> bool {
-        let active_turn = self.take_named_active_turn(turn_id, &reason).await;
+        let active_turn = self.take_targeted_active_turn(expected, &reason).await;
         let Some(active_turn) = active_turn else {
             publication.await;
             return false;
@@ -825,14 +826,14 @@ impl Session {
         true
     }
 
-    async fn take_named_active_turn(
+    async fn take_targeted_active_turn(
         &self,
-        turn_id: &str,
+        expected: &TurnContext,
         reason: &TurnAbortReason,
     ) -> Option<ActiveTurn> {
         let mut active = self.active_turn.lock().await;
         let turn = &active.as_ref()?.task.as_ref()?.turn_context;
-        if turn.sub_id != turn_id {
+        if !turn.same_execution(expected) {
             return None;
         }
         if matches!(

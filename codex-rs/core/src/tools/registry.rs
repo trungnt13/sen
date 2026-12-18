@@ -727,7 +727,7 @@ impl ToolRegistry {
         if matches!(start_denial, Ok(None)) {
             invocation_guard = reservation.activate(&invocation);
             if tool.mcp_server_name().is_none() {
-                notify_tool_start(&invocation, /*mcp_tool*/ None)
+                let _ = notify_tool_start(&invocation, /*mcp_tool*/ None)
                     .or_cancel_tool(&cancellation_token)
                     .await?;
             }
