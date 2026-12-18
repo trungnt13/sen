@@ -137,7 +137,7 @@ impl ContextualUserFragment for CommandSessionsState {
             .values()
             .any(|session| session.status == CommandSessionStatus::Running && !session.in_use)
         {
-            parts.push("Do independent work before waiting. If you need the result and nothing else can proceed, call write_stdin with empty chars, a reason and a long yield_time_ms (e.g. 60000). It returns on exit. Use short polls only when progress could change your next action.".to_string());
+            parts.push(format!("Do independent work before waiting. If you need the result and nothing else can proceed, call write_stdin with empty chars, a reason and a long yield_time_ms (e.g. {}). It returns on exit. Use short polls only when progress could change your next action.", crate::unified_exec::DEFAULT_EMPTY_YIELD_TIME_MS));
         }
         input_text(parts.join(" | "))
     }
