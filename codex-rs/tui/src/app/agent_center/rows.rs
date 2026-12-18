@@ -53,7 +53,7 @@ fn model_label(thread: &Thread) -> Option<String> {
     let provider = middle_label(provider, MAX_PROVIDER_WIDTH);
     let model = match model {
         "gemini-4-hydrogen" => "hyd4".to_owned(),
-        "deepseek-v4p1-flash-1017" | "DeepSeek-V4.1-Flash-1017" => "ds41f".to_owned(),
+        "deepseek-v4p1-flash-1214" | "DeepSeek-V4.1-Flash-1214" => "ds41f".to_owned(),
         "GLM-5.3-Flash" => "glm53f".to_owned(),
         "gpt-daybreak-blue-latest" => "blue".to_owned(),
         "gpt-daybreak-red-latest" => "red".to_owned(),
