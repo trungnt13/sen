@@ -39,6 +39,7 @@ impl ExecCell {
                     let wrap_width = width.max(/*other*/ 1) as usize;
                     let wrap_opts = RtOptions::new(wrap_width);
                     for unwrapped in output
+                        .text()
                         .transcript_lines()
                         .map(|line| ansi_escape_line(line.as_ref()))
                     {

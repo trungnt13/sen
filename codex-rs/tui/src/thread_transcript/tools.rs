@@ -69,7 +69,7 @@ pub(crate) fn historical_tool_fallback(
                 status_line.dim().into(),
             ];
             if let Some(output) = aggregated_output {
-                lines.extend(output.lines().map(|raw| {
+                lines.extend(output.text().lines().map(|raw| {
                     let text = plain_output_text(command_output_line(raw).into_owned());
                     vec!["  ".dim(), text.dim()].into()
                 }));

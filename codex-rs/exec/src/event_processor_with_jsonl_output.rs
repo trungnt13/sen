@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use codex_app_server_protocol::CollabAgentTool;
 use codex_app_server_protocol::CollabAgentToolCallStatus;
+use codex_app_server_protocol::CommandExecutionOutput;
 use codex_app_server_protocol::CommandExecutionStatus;
 use codex_app_server_protocol::McpToolCallStatus;
 use codex_app_server_protocol::PatchApplyStatus;
@@ -185,7 +186,7 @@ impl EventProcessorWithJsonOutput {
                 id: make_id(),
                 details: ThreadItemDetails::CommandExecution(CommandExecutionItem {
                     command,
-                    aggregated_output: aggregated_output.map(std::sync::Arc::unwrap_or_clone).unwrap_or_default(),
+                    aggregated_output: aggregated_output.map(CommandExecutionOutput::into_string).unwrap_or_default(),
                     exit_code,
                     status: match status {
                         CommandExecutionStatus::InProgress => ExecCommandExecutionStatus::InProgress,

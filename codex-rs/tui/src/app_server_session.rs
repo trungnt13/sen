@@ -1310,9 +1310,14 @@ impl AppServerSession {
     }
 
     pub(crate) async fn next_event(&mut self) -> Option<AppServerSessionEvent> {
-        let event = self.connection_owner.as_mut()?.next_event().await?;
-        if let codex_app_server_client::AppServerEvent::ServerNotification(notification) = &event {
-            match notification.as_ref() {
+        let mut event = self.connection_owner.as_mut()?.next_event().await?;
+        if let codex_app_server_client::AppServerEvent::ServerNotification(notification) =
+            &mut event
+        {
+            match notification.as_mut() {
+                codex_app_server_protocol::ServerNotification::ItemCompleted(event) => {
+                    history::compress_command_output(&mut event.item.payload);
+                }
                 codex_app_server_protocol::ServerNotification::AccountUpdated(_) => {
                     self.default_model = None;
                     self.available_models.clear();
@@ -2169,18 +2174,18 @@ impl AppServerSession {
             );
         }
         let mut response = response;
-        if presentation == ForkPresentation::Regular
-            && !response.thread.ephemeral
-            && let Err(error) = self
-                .hydrate_initial_thread_history(
-                    &mut response.thread,
-                    /*turn_cursor*/ None,
-                    /*item_cursor*/ None,
-                    Some(&config),
-                    Some(local_settings),
-                    HistoryHydrationScope::Initial,
-                )
-                .await
+        if presentation != ForkPresentation::Regular || response.thread.ephemeral {
+            history::compress_turn_outputs(&mut response.thread.turns);
+        } else if let Err(error) = self
+            .hydrate_initial_thread_history(
+                &mut response.thread,
+                /*turn_cursor*/ None,
+                /*item_cursor*/ None,
+                Some(&config),
+                Some(local_settings),
+                HistoryHydrationScope::Initial,
+            )
+            .await
         {
             tracing::warn!(
                 thread_id = %response.thread.id,
@@ -2333,7 +2338,7 @@ impl AppServerSession {
             /*item_cursor*/ None,
             /*config*/ None,
             /*local_settings*/ None,
-            HistoryHydrationScope::Initial,
+            HistoryHydrationScope::TransientRead,
         )
         .await?;
         Ok(response.thread)

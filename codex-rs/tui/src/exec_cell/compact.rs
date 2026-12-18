@@ -27,6 +27,7 @@ impl ExecCell {
         {
             let retained = output.line_counts().1;
             let clipped = output
+                .text()
                 .lines()
                 .rev()
                 .take(DETAIL_PREVIEW_LINES)
@@ -58,7 +59,7 @@ impl ExecCell {
             .as_ref()
             .is_some_and(|output| {
                 output.line_counts().1 > DETAIL_PREVIEW_LINES
-                    || output.transcript_lines().any(|line| {
+                    || output.text().transcript_lines().any(|line| {
                         ansi_escape_line(line.as_ref()).width() + 4 > usize::from(width)
                     })
             })
@@ -72,7 +73,7 @@ impl ExecCell {
         if call.is_unified_exec_interaction()
             && !self.is_active()
             && call.output.as_ref().is_some_and(|output| {
-                output.exit_code == 0 && output.lines().all(|line| line.trim().is_empty())
+                output.exit_code == 0 && output.text().lines().all(|line| line.trim().is_empty())
             })
         {
             return Vec::new();
@@ -111,7 +112,8 @@ impl ExecCell {
         }
         let mut lines = vec![clipped_line(header, width)];
         if let Some(output) = &call.output {
-            let tail: Vec<_> = output.lines().rev().take(DETAIL_PREVIEW_LINES).collect();
+            let text = output.text();
+            let tail: Vec<_> = text.lines().rev().take(DETAIL_PREVIEW_LINES).collect();
             for (index, raw) in tail.into_iter().rev().enumerate() {
                 let mut line = ansi_escape_line(raw.as_ref());
                 line.spans.insert(

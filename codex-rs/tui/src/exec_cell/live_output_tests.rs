@@ -180,7 +180,8 @@ fn overwritten_colors_do_not_consume_the_preview_budget() {
     let completed = crate::exec_cell::CommandOutput::new(/*exit_code*/ 0, raw);
 
     assert_eq!(ps, "Done!");
-    for row in [live.lines().next(), completed.lines().next()] {
+    let completed_text = completed.text();
+    for row in [live.lines().next(), completed_text.lines().next()] {
         let line = ansi_escape_line(&row.expect("progress row"));
         let base = ratatui::style::Style::reset();
         assert_eq!(line.to_string(), "Done!");
