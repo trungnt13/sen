@@ -644,7 +644,7 @@ fn require_supported_login_provider(config: &Config) {
 }
 
 fn safe_format_key(key: &str) -> String {
-    if key.len() <= 13 {
+    if key.len() <= 13 || !key.is_ascii() {
         return "***".to_string();
     }
     let prefix = &key[..8];

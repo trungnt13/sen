@@ -145,9 +145,14 @@ pub(crate) struct PendingApproval {
     pub(crate) kind: codex_protocol::approvals::ExecApprovalKind,
     // A yielded cell can emit a prompt for its original turn while a later turn services it.
     pub(crate) turn_id: String,
+    pub(crate) execution: Weak<codex_extension_api::ExtensionData>,
 }
 
 impl PendingApproval {
+    pub(crate) fn requested_by(&self, turn: &TurnContext) -> bool {
+        self.execution.as_ptr() == Arc::as_ptr(&turn.extension_data)
+    }
+
     pub(crate) fn reply(self, decision: ReviewDecision) {
         let _ = self.sender.send((decision, self.command));
     }

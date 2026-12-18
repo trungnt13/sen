@@ -694,6 +694,8 @@ impl StepPreparationTiming {
 
 pub(crate) const INITIAL_SUBMIT_ID: &str = "";
 pub(crate) const SUBMISSION_CHANNEL_CAPACITY: usize = 512;
+// Allow short bursts, but avoid queuing a large status on every poll for a stalled client.
+const MCP_PROGRESS_BACKLOG_LIMIT: usize = 8;
 const CYBER_VERIFY_URL: &str = "https://chatgpt.com/cyber";
 const CYBER_SAFETY_URL: &str = "https://developers.openai.com/codex/concepts/cyber-safety";
 
@@ -1416,18 +1418,14 @@ impl Session {
         {
             return Err(CodexErr::InvalidRequest("The destination model cannot receive handoff images".into()));
         }
-        // Forked subagents keep their parent's activation with the copied history.
-        // Fresh children restore configured preferences before applying startup defaults.
-        let inherits_token_budget = matches!(&conversation_history, InitialHistory::Forked(_))
-            && config.token_budget_startup_config.is_some();
-        if !inherits_token_budget {
-            Arc::make_mut(&mut config)
-                .prepare_token_budget_for_startup()
-                .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
-            // Resolve activation for this runtime, including when resuming saved history.
-            token_budget::apply_experimental_context(Arc::make_mut(&mut config), &model_info)?;
-            token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
-        }
+        let startup_config = Arc::make_mut(&mut config);
+        startup_config
+            .prepare_token_budget_for_startup()
+            .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
+        token_budget::apply_experimental_context(startup_config, &model_info)?;
+        // Catalog activation is applied again from the selected model on each turn.
+        let turn_defaults = Arc::clone(&config);
+        token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         let configured_config = Arc::clone(&config);
         // The feature selects the shared runtime. A fresh root's first turn selects
         // its tool version, which may differ from the startup model's preference.
@@ -1557,7 +1555,7 @@ impl Session {
             codex_home: config.codex_home.clone(),
             thread_name: None,
             disabled_plugin_ids,
-            original_config_do_not_use: Arc::clone(&config),
+            original_config_do_not_use: turn_defaults,
             metrics_service_name,
             app_server_client_name: None,
             app_server_client_version: None,
@@ -3394,8 +3392,22 @@ impl Session {
             .await;
     }
 
-    /// Persist the event to rollout and send it to clients.
+    /// Persist durable events to rollout and send events to clients.
     pub(crate) async fn send_event(&self, turn_context: &TurnContext, mut msg: EventMsg) {
+        if let EventMsg::McpToolCallProgress(mut progress) = msg {
+            if self.tx_event.len() >= MCP_PROGRESS_BACKLOG_LIMIT {
+                return;
+            }
+            // Progress is transient. Polling must not wait on history writes.
+            // Inline review forwards the delegate's tool items under the parent turn.
+            progress.turn_id.clone_from(&turn_context.sub_id);
+            self.deliver_event_raw(Event {
+                id: turn_context.sub_id.clone(),
+                msg: EventMsg::McpToolCallProgress(progress),
+            })
+            .await;
+            return;
+        }
         if let EventMsg::Error(error) = &mut msg
             && let Some(info) = &error.codex_error_info
         {
@@ -4220,7 +4232,7 @@ impl Session {
                     .and_then(|turn| turn.task.as_ref())
                     .is_none_or(|task| {
                         binding == NetworkApprovalTurn::Originating
-                            && task.turn_context.sub_id != turn_context.sub_id
+                            && !task.turn_context.same_execution(turn_context)
                     })
             {
                 return ReviewDecision::Abort;
@@ -4238,6 +4250,7 @@ impl Session {
                             sender: tx_approve,
                             kind,
                             turn_id: turn_context.sub_id.clone(),
+                            execution: Arc::downgrade(&turn_context.extension_data),
                             command,
                         },
                         proposing_command.then(pause_timeouts),
@@ -4301,6 +4314,7 @@ impl Session {
                             sender: tx_approve,
                             kind: ExecApprovalKind::Command,
                             turn_id: turn_context.sub_id.clone(),
+                            execution: Arc::downgrade(&turn_context.extension_data),
                             command: Default::default(),
                         },
                         /*timeout_pause*/ None,
@@ -4314,6 +4328,7 @@ impl Session {
         }
 
         let event = EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
+            environment_cwd: None,
             call_id,
             turn_id: turn_context.sub_id.clone(),
             started_at_ms: now_unix_timestamp_ms(),
@@ -4664,15 +4679,18 @@ impl Session {
         &self,
         approval_id: &str,
         expected_turn_id: Option<&str>,
-    ) -> Option<(PendingApproval, Option<String>)> {
+    ) -> Option<(PendingApproval, Option<Arc<TurnContext>>)> {
         let active = self.active_turn.lock().await;
         let turn = active.as_ref()?;
-        // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
-        let turn_id = turn.task.as_ref().map(|task| &task.turn_context.sub_id);
         let pending = turn
             .take_pending_approval(approval_id, expected_turn_id)
             .await?;
-        Some((pending, turn_id.cloned()))
+        // The turn servicing a yielded prompt can differ from its origin.
+        let serving = turn
+            .task
+            .as_ref()
+            .map(|task| Arc::clone(&task.turn_context));
+        Some((pending, serving))
     }
 
     pub async fn notify_approval(&self, approval_id: &str, decision: ReviewDecision) {
@@ -5410,6 +5428,7 @@ impl Session {
                 session_telemetry.clone(),
             ));
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
+            extension_data.insert_arc(Arc::clone(&turn_context.config));
             extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
@@ -6324,11 +6343,7 @@ impl Session {
         {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.
-            if !turn_context
-                .config
-                .token_budget
-                .as_ref()
-                .is_some_and(|config| config.use_history_notes_extension)
+            if !turn_context.config.history_notes_enabled()
                 && let Some((text, source_tool_namespace)) = self
                     .services
                     .mcp_runtime
@@ -6597,16 +6612,6 @@ impl Session {
             .thread_extension_data
             .get::<compact::AutoCompactionDisabled>()
             .is_none()
-    }
-
-    pub(crate) async fn request_new_context_window(&self) {
-        let mut state = self.state.lock().await;
-        state.request_new_context_window();
-    }
-
-    pub(crate) async fn take_new_context_window_request(&self) -> bool {
-        let mut state = self.state.lock().await;
-        state.take_new_context_window_request()
     }
 
     pub(crate) async fn start_new_context_window(
@@ -6987,6 +6992,7 @@ impl Session {
         let Some(usage) = usage else {
             return;
         };
+        time_reminder::record_cost_usage(turn_context, sampling_settings, usage);
         let record = self.state.lock().await.record_token_usage(
             self.thread_id,
             turn_context,

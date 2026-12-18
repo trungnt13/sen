@@ -3,6 +3,7 @@ use crate::config_requirements::ConfigRequirements;
 use crate::config_requirements::ConfigRequirementsToml;
 use crate::format_config_layer_source;
 use crate::mcp_header_helper::validate_http_headers_helper_grants;
+use crate::types::MemoriesToml;
 
 use super::fingerprint::record_origins;
 use super::fingerprint::version_for_toml;
@@ -59,6 +60,7 @@ pub struct LoaderOverrides {
     /// Remote app servers own their authentication policy independently.
     pub ignore_login_requirements: bool,
     pub ignore_user_config: bool,
+    pub use_memories: Option<bool>,
     /// Skip project-root discovery and all project configuration layers.
     pub ignore_project_config: bool,
     pub ignore_user_and_project_exec_policy_rules: bool,
@@ -88,6 +90,7 @@ impl LoaderOverrides {
             ignore_managed_requirements: false,
             ignore_login_requirements: false,
             ignore_user_config: false,
+            use_memories: None,
             ignore_project_config: false,
             ignore_user_and_project_exec_policy_rules: false,
             #[cfg(target_os = "macos")]
@@ -715,6 +718,61 @@ impl ConfigLayerStack {
         // Editing an existing session layer must enforce the same helper grants as inserting one.
         validate_enabled_config_layers(updated.all_layers_low_to_high())?;
         Ok(updated)
+    }
+
+    pub(crate) fn with_memory_preference(mut self, use_memories: bool) -> std::io::Result<Self> {
+        // A positional memory struct needs its siblings when overlaid with a table.
+        let effective = self.effective_config();
+        let mut memories = match effective.get("memories") {
+            Some(value) if !value.is_table() => value
+                .clone()
+                .try_into::<MemoriesToml>()
+                .map_err(std::io::Error::other)?,
+            _ => MemoriesToml::default(),
+        };
+        memories.use_memories = Some(use_memories);
+        let value = TomlValue::try_from(memories).map_err(std::io::Error::other)?;
+        let preference = TomlValue::Table([("memories".to_owned(), value)].into_iter().collect());
+        // Permission selection inspects the highest session layer for explicit CLI choices.
+        if let Some(layer) = self
+            .layers
+            .iter_mut()
+            .rfind(|layer| layer.name == ConfigLayerSource::SessionFlags && !layer.is_disabled())
+        {
+            // Converting a masked value into a table would expose lower layers' settings.
+            if layer
+                .config
+                .get("memories")
+                .is_some_and(|value| !value.is_table())
+                && effective.get("memories").is_some_and(TomlValue::is_table)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "a higher-priority config layer replaces the memories CLI override. Write that override as a table before adding --read-memories or --no-read-memories",
+                ));
+            }
+            let mut config = layer.config.clone();
+            merge_toml_values(&mut config, &preference);
+            *layer = Arc::new(ConfigLayerEntry::new(
+                ConfigLayerSource::SessionFlags,
+                config,
+            ));
+        } else {
+            self = self.with_session_config(preference)?;
+        }
+        if !use_memories {
+            let memories = self.effective_config()["memories"]
+                .clone()
+                .try_into::<MemoriesToml>()
+                .map_err(std::io::Error::other)?;
+            if memories.use_memories != Some(false) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "managed configuration requires memory reads and prevents --no-read-memories",
+                ));
+            }
+        }
+        Ok(self)
     }
 
     pub fn with_session_plugins(self, plugins: TomlValue) -> std::io::Result<Self> {

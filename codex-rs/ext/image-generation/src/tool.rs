@@ -159,6 +159,7 @@ fn legacy_end_event(item: &ImageGenerationItem) -> EventMsg {
         transparent_background: item.transparent_background,
         failure: item.failure.clone(),
         saved_path: item.saved_path.clone(),
+        saved_path_uri: item.saved_path_uri.clone(),
         input_images: item.input_images.clone(),
         generation_id: item.generation_id.clone(),
         image_metadata: item.image_metadata.clone(),
@@ -260,6 +261,8 @@ impl ImageGenerationTool {
                     transparent_background: None,
                     failure: None,
                     saved_path: None,
+                    saved_path_display: None,
+                    saved_path_uri: None,
                     input_images: Vec::new(),
                     imagegen_request_id: None,
                     generation_id: None,
@@ -317,6 +320,8 @@ impl ImageGenerationTool {
                     transparent_background: None,
                     failure,
                     saved_path: None,
+                    saved_path_display: None,
+                    saved_path_uri: None,
                     input_images: Vec::new(),
                     imagegen_request_id,
                     generation_id: None,
@@ -388,7 +393,12 @@ impl ImageGenerationTool {
             image,
             transparent_background,
             failure: None,
-            saved_path: saved_path.clone(),
+            saved_path: saved_path
+                .as_ref()
+                .and_then(|path| path.to_str())
+                .map(LegacyAppPathString::from_string),
+            saved_path_display: None,
+            saved_path_uri: None,
             input_images,
             imagegen_request_id,
             generation_id: data.generation_id,
@@ -400,7 +410,7 @@ impl ImageGenerationTool {
             .await;
         let output_hint = saved_path.as_ref().and_then(|output_path| {
             let output_dir = output_path.parent()?;
-            image_generation_output_hint(output_dir.display(), output_path.display())
+            image_generation_output_hint(output_dir.to_str()?, output_path.to_str()?)
         });
         Ok(Box::new(GeneratedImageOutput {
             result,
@@ -768,6 +778,7 @@ async fn load_input_image(
         },
         identity: ImageGenerationInputImage {
             path: path_uri.into(),
+            path_uri: None,
             sha256,
         },
     })

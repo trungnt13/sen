@@ -34,6 +34,10 @@ const HISTORY_TURN_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as usize;
 
+#[derive(Debug, thiserror::Error)]
+#[error("some messages may be missing. Try /export again.")]
+pub(crate) struct IncompleteExport;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HistoryHydrationScope<'a> {
     Initial,
@@ -41,6 +45,8 @@ pub(crate) enum HistoryHydrationScope<'a> {
     PreparedCloud,
     CloudRecovery(Option<&'a str>),
     Complete,
+    /// Load all items and reject known gaps before exporting the conversation.
+    Export,
     /// Include older turns that have no items.
     FullTranscript,
     ThroughTurn(&'a str),
@@ -78,7 +84,13 @@ impl HistoryLoadBudget {
             .and_then(|settings| resize_reflow_max_rows(settings.terminal_resize_reflow()));
         let items = match (scope, local_settings, rows) {
             (HistoryHydrationScope::Complete | HistoryHydrationScope::FullTranscript, _, _)
-            | (HistoryHydrationScope::ThroughTurn(_) | CloudRecovery(_), _, _)
+            | (
+                HistoryHydrationScope::Export
+                | HistoryHydrationScope::ThroughTurn(_)
+                | CloudRecovery(_),
+                _,
+                _,
+            )
             | (Initial | PreparedCloud, Some(_), None) => None,
             (Initial | PreparedCloud, Some(_), Some(max_rows)) => {
                 Some(max_rows.saturating_add(HISTORY_ITEM_SCAN_LIMIT))
@@ -588,6 +600,13 @@ impl AppServerSession {
             next_item_cursor: item_cursor,
             ..ThreadHistoryPagination::default()
         };
+        let page_error = |error: color_eyre::eyre::Report, started| {
+            if scope == HistoryHydrationScope::Export && started {
+                error.wrap_err(IncompleteExport)
+            } else {
+                error
+            }
+        };
         while let Some(limit) = budget.next_page_size(rendered_rows, scanned_items) {
             if anchored && state.next_item_cursor.is_none() {
                 break;
@@ -602,10 +621,12 @@ impl AppServerSession {
                         state.next_item_cursor.clone(),
                         limit,
                     )
-                    .await?
+                    .await
+                    .map_err(|error| page_error(error, state.next_item_cursor.is_some()))?
                 }
             };
-            if page.data.is_empty() {
+            // Export checks every page for broken cursors, including empty pages.
+            if page.data.is_empty() && scope != HistoryHydrationScope::Export {
                 state.next_item_cursor = recovery_cursor(
                     state.next_item_cursor.as_deref(),
                     page.next_cursor,
@@ -626,7 +647,11 @@ impl AppServerSession {
             scanned_items = scanned_items.saturating_add(page.data.len());
             let items = self
                 .merge_thread_item_page(thread_id, page, &mut state, &mut thread.turns, max_pages)
-                .await?;
+                .await
+                .map_err(|error| page_error(error, /*started*/ true))?;
+            if scope == HistoryHydrationScope::Export && state.incomplete {
+                return Err(IncompleteExport.into());
+            }
             // Finish the anchor turn so prompt editing can detect earlier steers,
             // but do not scan history older than the displayed transcript.
             if let HistoryHydrationScope::ThroughTurn(anchor) = scope

@@ -1,6 +1,7 @@
 use super::Submission;
 use super::sampling_interrupt::SamplingInterrupt;
 use super::submission::SubmissionOp;
+use super::turn_context::TurnContext;
 use crate::McpRefreshReason;
 use crate::WithTurnExtensionData;
 use crate::agent_communication::AgentCommunicationKind;
@@ -100,7 +101,7 @@ impl PendingDeclines {
     async fn publish_with_interrupt(
         mut self,
         session: &Arc<Session>,
-        active_turn_id: &str,
+        expected: &TurnContext,
         mut submissions: SubmissionQueue<'_>,
     ) {
         loop {
@@ -123,7 +124,7 @@ impl PendingDeclines {
                     let Some(turn) = active.as_ref().filter(|turn| {
                         turn.task
                             .as_ref()
-                            .is_some_and(|task| task.turn_context.sub_id == active_turn_id)
+                            .is_some_and(|task| task.turn_context.same_execution(expected))
                     }) else {
                         break;
                     };
@@ -137,7 +138,7 @@ impl PendingDeclines {
                 Some(Op::Interrupt) => {
                     if session
                         .abort_turn_if_active_with_publication(
-                            active_turn_id,
+                            expected,
                             TurnAbortReason::Interrupted,
                             /*error*/ None,
                             self.publish(),
@@ -283,7 +284,7 @@ impl Session {
         decision: ReviewDecision,
         submissions: Option<SubmissionQueue<'_>>,
     ) {
-        let Some((mut pending, active_turn_id)) = self
+        let Some((mut pending, serving)) = self
             .take_pending_approval(&approval_id, turn_id.as_deref())
             .await
         else {
@@ -291,32 +292,29 @@ impl Session {
         };
         let decision = pending.validate(decision);
         if matches!(decision, ReviewDecision::Denied { .. })
-            && let Some(active_turn_id) = active_turn_id.as_ref()
+            && let Some(turn) = serving.as_ref()
             && let Some(submissions) = submissions
         {
             let mut declines = PendingDeclines::default();
             declines.push(pending, decision, tracing::Span::current());
             return declines
-                .publish_with_interrupt(self, active_turn_id, submissions)
+                .publish_with_interrupt(self, turn, submissions)
                 .await;
         }
-        if decision == ReviewDecision::Abort {
-            let turn_id = if pending.kind == ExecApprovalKind::HumanCommand {
-                Some(pending.turn_id.clone())
-            } else {
-                active_turn_id
-            };
-            if let Some(turn_id) = turn_id {
-                self.abort_turn_if_active_with_publication(
-                    &turn_id,
-                    TurnAbortReason::Interrupted,
-                    /*error*/ None,
-                    pending.resolve_command(&decision),
-                )
-                .await;
-                pending.reply(decision);
-                return;
-            }
+        if decision == ReviewDecision::Abort
+            && let Some(turn) = serving.filter(|turn| {
+                pending.kind != ExecApprovalKind::HumanCommand || pending.requested_by(turn)
+            })
+        {
+            self.abort_turn_if_active_with_publication(
+                &turn,
+                TurnAbortReason::Interrupted,
+                /*error*/ None,
+                pending.resolve_command(&decision),
+            )
+            .await;
+            pending.reply(decision);
+            return;
         }
         pending.resolve_command(&decision).await;
         if let ReviewDecision::ApprovedExecpolicyAmendment {
@@ -339,15 +337,13 @@ impl Session {
 }
 
 async fn cancel_patch_approval(sess: &Arc<Session>, id: &str, expected_turn_id: Option<&str>) {
-    let Some((pending, _)) = sess.take_pending_approval(id, expected_turn_id).await else {
+    let Some((pending, serving)) = sess.take_pending_approval(id, expected_turn_id).await else {
         return;
     };
-    sess.abort_turn_if_active(
-        &pending.turn_id,
-        TurnAbortReason::Interrupted,
-        /*error*/ None,
-    )
-    .await;
+    if let Some(turn) = serving.filter(|turn| pending.requested_by(turn)) {
+        sess.abort_turn_if_active(&turn, TurnAbortReason::Interrupted, /*error*/ None)
+            .await;
+    }
     pending.reply(ReviewDecision::Abort);
 }
 
@@ -401,12 +397,9 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         .await;
         return;
     }
-    let local_reset = sess.enabled(Feature::TokenBudget);
     // Reject invalid settings before interrupting. Ordinary turn construction
     // validates again after teardown, when a Guardian refresh may have landed.
-    let admission = if local_reset {
-        Ok(())
-    } else {
+    let admission = {
         let state = sess.state.lock().await;
         let configuration = &state.session_configuration;
         configuration.validate(&configuration.environments)
@@ -438,17 +431,11 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     }
     // Stop the old turn before the compact task picks up the next turn's environments.
     sess.abort_all_tasks(TurnAbortReason::Replaced).await;
-    let turn_context = if local_reset {
-        sess.new_turn_with_default_settings(sub_id, Default::default())
-            .await
-    } else {
-        let Ok((turn_context, _)) = sess
-            .new_turn_with_sub_id(sub_id, Default::default(), Default::default())
-            .await
-        else {
-            return;
-        };
-        turn_context
+    let Ok((turn_context, _)) = sess
+        .new_turn_with_sub_id(sub_id, Default::default(), Default::default())
+        .await
+    else {
+        return;
     };
 
     turn_context.extension_data.insert(StandaloneCompaction);

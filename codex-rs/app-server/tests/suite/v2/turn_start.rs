@@ -3723,6 +3723,7 @@ async fn turn_start_file_change_approval_v2() -> Result<()> {
     pretty_assertions::assert_eq!(
         started_changes,
         vec![codex_app_server_protocol::FileUpdateChange {
+            path_uri: None,
             path: expected_readme_path.clone(),
             kind: PatchChangeKind::Add,
             diff: "new line\n".to_string(),
@@ -4551,6 +4552,7 @@ async fn run_turn_start_file_change_approval_rejection_v2(
     pretty_assertions::assert_eq!(
         started_changes,
         vec![codex_app_server_protocol::FileUpdateChange {
+            path_uri: None,
             path: expected_readme_path_str.clone(),
             kind: PatchChangeKind::Add,
             diff: "new line\n".to_string(),

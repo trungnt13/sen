@@ -8,6 +8,7 @@ use crate::compact::CompactedHistoryMetadata;
 use crate::compact::CompactionWindow;
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
+use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::state::AutoCompactWindowIds;
 use crate::state::SessionState;
@@ -123,6 +124,10 @@ impl<'a> PrefixCompactionInstallation<'a> {
         for section_id in self.reset_world_state_sections {
             world_state_baseline.remove_section(section_id);
         }
+        TopLevelToolsState::prune_withdrawals(
+            &mut world_state_baseline,
+            items.iter().map(|entry| entry.item.as_ref()),
+        );
         // Prefix replacement already retains all edits in the live suffix.
         let input_goal_ids = Default::default();
         let (window_number, window_ids) = match self.window_ids {

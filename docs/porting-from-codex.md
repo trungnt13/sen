@@ -237,7 +237,7 @@ For every upstream rebase or sync, fetch the live authenticated backend catalog.
 
 Fork (`origin`): [`trungnt13/sen`](https://github.com/trungnt13/sen). Parent (`upstream`): [`openai/codex`](https://github.com/openai/codex).
 
-Last incorporated commit: `29a1a148fef00906e43747a08e71151323f58cfc`, 2026-12-17. Subject: Render right-to-left Markdown tables in the TUI (#68908).
+Last incorporated commit: `04911284af94f29d67cf0ae7d80896159b82b794`, 2026-12-18. Subject: Pin directories between nested writable mounts in the Linux sandbox (#69252).
 
 Before fetching, verify the upstream URL. Sync on a task branch and submit a PR. Use the requested method. Otherwise, merge to preserve published history. Rebase only unpublished branches. Follow push permissions for authorized rewrites. For targeted ports, use `git cherry-pick -x`.
 

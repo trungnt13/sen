@@ -61,6 +61,8 @@ fn inserts_bwrap_argv0_before_command_separator() {
         },
     )
     .expect("build bwrap argv")
+    .render()
+    .unwrap()
     .args;
     apply_inner_command_argv0_for_launcher(
         &mut argv,
@@ -89,6 +91,8 @@ fn rewrites_inner_command_path_when_bwrap_lacks_argv0() {
         },
     )
     .expect("build bwrap argv")
+    .render()
+    .unwrap()
     .args;
     apply_inner_command_argv0_for_launcher(
         &mut argv,
@@ -158,6 +162,8 @@ fn inserts_unshare_net_when_network_isolation_requested() {
         },
     )
     .expect("build bwrap argv")
+    .render()
+    .unwrap()
     .args;
     assert!(argv.iter().any(|arg| arg == "--unshare-net"));
 }
@@ -177,6 +183,8 @@ fn inserts_unshare_net_when_proxy_only_network_mode_requested() {
         },
     )
     .expect("build bwrap argv")
+    .render()
+    .unwrap()
     .args;
     assert!(argv.iter().any(|arg| arg == "--unshare-net"));
 }
@@ -195,6 +203,8 @@ fn masks_wsl_interop_with_full_network_and_restricted_filesystem() {
         },
     )
     .expect("build bwrap argv")
+    .render()
+    .unwrap()
     .args;
 
     assert!(argv.windows(2).any(|args| args == ["--tmpfs", "/run/WSL"]));
@@ -216,6 +226,8 @@ fn masks_inherited_procfs_when_wsl_interop_is_masked_without_fresh_proc() {
         },
     )
     .expect("build bwrap argv")
+    .render()
+    .unwrap()
     .args;
 
     assert!(argv.windows(2).any(|args| args == ["--tmpfs", "/run/WSL"]));
@@ -297,6 +309,8 @@ fn managed_proxy_preflight_argv_unshares_network() {
         ..Default::default()
     })
     .expect("build preflight argv")
+    .render()
+    .unwrap()
     .args;
     assert!(argv.iter().any(|arg| arg == "--"));
     assert!(argv.iter().any(|arg| arg == "--unshare-net"));
@@ -306,6 +320,8 @@ fn managed_proxy_preflight_argv_unshares_network() {
 fn proc_mount_preflight_does_not_bind_the_full_filesystem() {
     let argv = build_preflight_bwrap_argv(BwrapOptions::default())
         .expect("build preflight argv")
+        .render()
+        .unwrap()
         .args;
 
     assert!(argv.windows(2).any(|window| window == ["--tmpfs", "/"]));
@@ -326,6 +342,8 @@ fn proc_mount_preflight_preserves_wsl_masks() {
         ..Default::default()
     })
     .expect("build WSL preflight argv")
+    .render()
+    .unwrap()
     .args;
 
     assert!(argv.windows(2).any(|window| window == ["--proc", "/proc"]));
