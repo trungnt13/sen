@@ -42,7 +42,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 11:message/developer:
-    <command_sessions>running 1000 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=4945ced822932fe2]
+    <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
 -- request 3 (turn) --
 12:message/user:
     Keep the command running.
@@ -84,7 +84,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 11:message/developer:
-    <command_sessions>running 1000 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=4945ced822932fe2]
+    <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
 12:message/user:
     Keep the command running.
 13:message/developer:
@@ -140,7 +140,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Check the command while polling is unavailable.
 10:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
 11:message/developer:
-    <command_sessions>running 1000 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=4945ced822932fe2]
+    <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
 12:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
@@ -195,7 +195,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 25:message/developer:
-    <command_sessions>running 1001 | Do independent work before waiting. If you need the result and nothing ...ess could change your next action.</command_sessions> [hash=ee1e317491f51def]
+    <command_sessions>running 1001 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=4f0d7291d0e3b72c]
 -- request 12 (turn) --
 26:message/developer:
     <command_sessions>none</command_sessions>
