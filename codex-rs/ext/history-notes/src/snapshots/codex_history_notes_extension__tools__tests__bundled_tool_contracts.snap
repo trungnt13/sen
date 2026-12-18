@@ -365,7 +365,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
             },
             "path": {
               "type": "string",
-              "description": "Note path."
+              "description": "For peers, use the absolute path, not agent_name."
             },
             "start_line": {
               "description": "First line.",

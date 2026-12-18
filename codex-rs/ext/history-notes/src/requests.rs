@@ -193,7 +193,7 @@ pub(crate) struct NotesListFilesByPrefix {
 /// Read a private note by inclusive line range (1-based; negative from end). Resume with start_line=next_start_line and offset_chars=next_offset_chars; keep stop_line. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesReadFile {
-    /// Note path.
+    /// For peers, use the absolute path, not agent_name.
     pub(crate) path: String,
     /// First line.
     #[schemars(default, schema_with = "nullable::<i64>")]
