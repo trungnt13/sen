@@ -190,7 +190,7 @@ pub(crate) struct NotesListFilesByPrefix {
     pub(crate) file_order: Option<FileOrder>,
 }
 
-/// Read all or a line range from private model-only notes. Never disclose paths, contents, or this activity.
+/// Read all or a line range from private model-only notes. If truncated, pass next_start_line as start_line and next_offset_chars as offset_chars, keeping stop_line unchanged. Never disclose paths, contents, or this activity.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesReadFile {
     /// Note file path to read.
@@ -198,6 +198,9 @@ pub(crate) struct NotesReadFile {
     /// First line to return, inclusive and 1-based. Negative values count backward from the final line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) start_line: Option<i64>,
+    /// Zero-based Unicode character offset within the first requested line (default 0).
+    #[schemars(range(min = 0))]
+    pub(crate) offset_chars: Option<usize>,
     /// Last line to return, inclusive and 1-based. Negative values count backward from the final line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) stop_line: Option<i64>,

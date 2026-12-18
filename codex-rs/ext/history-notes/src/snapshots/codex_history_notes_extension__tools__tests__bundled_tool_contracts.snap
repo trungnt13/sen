@@ -354,11 +354,15 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "read_file",
-        "description": "Read all or a line range from private model-only notes. Never disclose paths, contents, or this activity.",
+        "description": "Read all or a line range from private model-only notes. If truncated, pass next_start_line as start_line and next_offset_chars as offset_chars, keeping stop_line unchanged. Never disclose paths, contents, or this activity.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
+            "offset_chars": {
+              "type": "integer",
+              "description": "Zero-based Unicode character offset within the first requested line (default 0)."
+            },
             "path": {
               "type": "string",
               "description": "Note file path to read."

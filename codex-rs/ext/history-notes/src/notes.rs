@@ -331,27 +331,37 @@ impl Handle<NotesReadFile> for LocalBackend {
         let mut result = json!({
             "path": path.display(path.relative), "text": "", "total_lines": total,
             "start_line": start, "stop_line": stop, "truncated": false,
-            "next_start_line": null,
+            "next_start_line": null, "next_offset_chars": null,
         });
         let mut remaining = capacity(budget, result.to_string().len() + 16)?;
         let mut text = String::new();
         let skip = usize::try_from(start - 1).unwrap_or(usize::MAX);
+        let mut offset = input.offset_chars.unwrap_or_default();
         for (line, content) in (start..=stop).zip(lines.skip(skip)) {
+            let (byte, _) = content
+                .char_indices()
+                .nth(offset)
+                .ok_or("Character offset outside the starting line.")?;
+            let content = &content[byte..];
             let (preview, used) = clip_json_string(content, remaining);
             if preview.len() < content.len() {
                 result["truncated"] = json!(true);
+                result["next_start_line"] = json!(line);
                 if text.is_empty() {
-                    // A long single line cannot be paged by line number.
+                    if preview.is_empty() {
+                        return Err(OUTPUT_TOO_SMALL.into());
+                    }
                     text.push_str(preview);
-                    result["next_start_line"] = json!((line < stop).then_some(line + 1));
+                    result["next_offset_chars"] = json!(offset + preview.chars().count());
                     result["stop_line"] = json!(line);
                 } else {
-                    result["next_start_line"] = json!(line);
+                    result["next_offset_chars"] = json!(0);
                     result["stop_line"] = json!(line - 1);
                 }
                 break;
             }
             text.push_str(content);
+            offset = 0;
             remaining -= used;
         }
         result["text"] = json!(text);
