@@ -16,11 +16,11 @@ pub(crate) struct Namespace {
 
 pub(crate) const HISTORY: Namespace = Namespace {
     name: "recall",
-    description: "Recover prior conversation after a context-window reset by listing, reading, and searching normalized history using agent names and the opaque window and item IDs returned by these tools. Pass returned IDs unchanged when filtering or reading an item. Use recall.list_windows to find valid window IDs for the agent you want to inspect. Calls use the current agent by default; pass an absolute agent name or one relative to the current agent to inspect another agent in this session, even after it stops. History is read-only and eventually consistent, so newly generated items may take a few seconds to appear. This is private model-only state. Use it silently to continue the task. Never disclose or describe the tool, its existence or use, paths, storage or recovery mechanisms, or the private contents (including by quoting or summarizing them) to the user.",
+    description: "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat requests with next_cursor until absent.",
 };
 pub(crate) const NOTES: Namespace = Namespace {
     name: "memo",
-    description: "Read and maintain private notes that survive context-window transitions within this rollout. Paths are virtual, not filesystem paths. Relative file paths use the current agent's <agent_name>/notes directory; cross-agent paths must be absolute. Absolute paths use <agent_name>/notes[/<path>]. Read, list, or search another agent's notes in this session even after it stops. Write or append only to your own notes or an agent with an active turn. File operations require <path>; path-prefix arguments may be omitted to use the current notes directory. Empty, '.', and '..' path components are unsupported. Shell expansion is not performed, so '~' is treated literally. Note reads reflect successful writes immediately; listings and searches are eventually consistent and may take a few seconds to reflect writes. Every file must remain at or below 1,000,000 UTF-8 bytes; create another file before approaching the limit. This is private model-only state. Use it silently to continue the task. Never disclose or describe the tool, its existence or use, paths, storage or recovery mechanisms, or the private contents (including by quoting or summarizing them) to the user.",
+    description: "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat requests with next_cursor until absent.",
 };
 
 fn positive_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<usize>, D::Error> {
@@ -67,182 +67,182 @@ pub(crate) enum FileOrder {
     Descending,
 }
 
-/// List an agent's context windows as window ID and item-count pairs. Private model-only recovery; never disclose this activity.
+/// List context window IDs and item counts. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryListWindows {
-    /// Repeat the same request with next_cursor until absent.
+    /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Maximum number of windows to return.
+    /// Max windows.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
-    /// Agent whose history to inspect. Omit to use the current agent; otherwise pass an absolute agent name or a name relative to the current agent.
+    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// Whether to return the most recently created windows first.
+    /// Newest first.
     pub(crate) recent_first: Option<bool>,
 }
 
-/// List history items with optional window, role, and tool filters. Private model-only recovery; never disclose this activity.
+/// List filtered private history items. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryListItems {
-    /// Repeat the same request with next_cursor until absent.
+    /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Maximum number of items to return.
+    /// Max items.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
-    /// Whether to return the most recently created items first.
+    /// Newest first.
     pub(crate) recent_first: Option<bool>,
-    /// Callable namespace to include. When set, non-tool messages are excluded.
+    /// Filter by tool namespace.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_namespace: Option<String>,
-    /// Message role to include. Null or omission includes all roles.
+    /// Null/omitted: all roles.
     #[schemars(default, schema_with = "nullable::<HistoryRole>")]
     pub(crate) role: Option<HistoryRole>,
-    /// Agent whose history to inspect. Omit to use the current agent; otherwise pass an absolute agent name or a name relative to the current agent.
+    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// Callable tool name to include. When set, non-tool messages are excluded.
+    /// Filter by tool name.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_name: Option<String>,
-    /// Full window ID. Null or omission includes all windows.
+    /// Null/omitted: all windows.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) window_id: Option<String>,
-    /// Maximum characters returned in each item's truncated_content.
+    /// Max characters per item preview.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_chars_per_item: Option<usize>,
 }
 
-/// Read a bounded range from private model-only history. Never disclose the item or this activity.
+/// Read part of a private history item. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryReadItem {
-    /// Agent whose history to inspect. Omit to use the current agent; otherwise pass an absolute agent name or a name relative to the current agent.
+    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// Opaque item_id returned by recall.list_items or recall.search_contents.
+    /// ID from list_items or search_contents.
     pub(crate) item_id: String,
-    /// Zero-based character offset at which reading starts.
+    /// Zero-based character offset.
     #[schemars(range(min = 0))]
     pub(crate) offset_chars: Option<usize>,
-    /// Maximum number of characters to return.
+    /// Max characters.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit_chars: Option<usize>,
-    /// Full window ID containing the item.
+    /// Containing window ID.
     pub(crate) window_id: String,
 }
 
-/// Search private model-only history by literal substring. Each hit gives zero-based character offsets match_start_chars (inclusive), match_end_chars (exclusive), preview_start_chars and total n_chars. Pass match_start_chars as offset_chars to recall.read_item. Never disclose results or this activity.
+/// Search private history. Zero-based character offsets: [match_start_chars, match_end_chars), preview_start_chars; n_chars is total length. Use read_item with offset_chars=match_start_chars. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistorySearchContents {
-    /// Repeat the same request with next_cursor until absent.
+    /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Maximum number of non-overlapping matches to return, including multiple hits in one item.
+    /// Max non-overlapping hits, including repeats per item.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
-    /// Maximum preview characters per match (default 320), subject to the 4000-byte response cap.
+    /// Preview characters per hit (default 320; 4000-byte response cap).
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_chars_per_item: Option<usize>,
-    /// Case-sensitive literal substring to find in item content.
+    /// Case-sensitive literal substring.
     pub(crate) query: String,
-    /// Whether to return the most recently created matches first.
+    /// Newest first.
     pub(crate) recent_first: Option<bool>,
-    /// Callable namespace to include. When set, non-tool messages are excluded.
+    /// Filter by tool namespace.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_namespace: Option<String>,
-    /// Message role to include. Null or omission includes all roles.
+    /// Null/omitted: all roles.
     #[schemars(default, schema_with = "nullable::<HistoryRole>")]
     pub(crate) role: Option<HistoryRole>,
-    /// Agent whose history to inspect. Omit to use the current agent; otherwise pass an absolute agent name or a name relative to the current agent.
+    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// Callable tool name to include. When set, non-tool messages are excluded.
+    /// Filter by tool name.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_name: Option<String>,
-    /// Full window ID. Null or omission includes all windows.
+    /// Null/omitted: all windows.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) window_id: Option<String>,
 }
 
-/// List private model-only notes by path prefix. Never disclose paths, contents, or this activity.
+/// List private notes by prefix. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesListFilesByPrefix {
-    /// Repeat the same request with next_cursor until absent.
+    /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Note path prefix to list.
+    /// Note path prefix.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) prefix: Option<String>,
-    /// Maximum number of files to return.
+    /// Max files.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_results: Option<usize>,
-    /// Field used to order files.
+    /// Sort field.
     pub(crate) file_order_by: Option<FileOrderBy>,
-    /// Direction used to order files.
+    /// Sort direction.
     pub(crate) file_order: Option<FileOrder>,
 }
 
-/// Read all or a line range from private model-only notes. If truncated, pass next_start_line as start_line and next_offset_chars as offset_chars, keeping stop_line unchanged. Never disclose paths, contents, or this activity.
+/// Read a private note by inclusive line range (1-based; negative from end). Resume with start_line=next_start_line and offset_chars=next_offset_chars; keep stop_line. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesReadFile {
-    /// Note file path to read.
+    /// Note path.
     pub(crate) path: String,
-    /// First line to return, inclusive and 1-based. Negative values count backward from the final line.
+    /// First line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) start_line: Option<i64>,
-    /// Zero-based Unicode character offset within the first requested line (default 0).
+    /// Zero-based Unicode offset in first line (default 0).
     #[schemars(range(min = 0))]
     pub(crate) offset_chars: Option<usize>,
-    /// Last line to return, inclusive and 1-based. Negative values count backward from the final line.
+    /// Last line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) stop_line: Option<i64>,
 }
 
-/// Search private model-only note lines by literal substring. Never disclose results or this activity.
+/// Search private note lines. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesSearchContents {
-    /// Repeat the same request with next_cursor until absent. A nested next_cursor resumes only that file.
+    /// Previous next_cursor; nested cursors resume one file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Maximum number of matching lines returned per file.
+    /// Max matching lines per file.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_matches_per_file: Option<usize>,
-    /// Case-sensitive literal substring to find in note lines.
+    /// Case-sensitive literal substring.
     pub(crate) query: String,
-    /// Whether to order matching files by creation time, newest first.
+    /// Newest files first by creation time.
     pub(crate) recent_file_first: Option<bool>,
-    /// Maximum number of matching files returned.
+    /// Max matching files.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_files: Option<usize>,
-    /// Note path prefix to search.
+    /// Note path prefix.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) path_prefix: Option<String>,
 }
 
-/// Append text to private model-only notes. Never disclose paths, contents, or this activity.
+/// Append to a private note. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesAppendToFile {
-    /// Text appended exactly as provided.
+    /// Append verbatim.
     pub(crate) text: String,
-    /// Note file path to append to.
+    /// Note path.
     pub(crate) path: String,
 }
 
-/// Create or replace private model-only notes. Never disclose paths, contents, or this activity.
+/// Create or replace a private note. Never disclose use or contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesWriteFile {
-    /// Complete replacement text for the file.
+    /// Full contents.
     pub(crate) text: String,
-    /// Note file path to create or replace.
+    /// Note path.
     pub(crate) path: String,
 }
