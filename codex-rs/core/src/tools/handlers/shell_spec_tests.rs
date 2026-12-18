@@ -150,7 +150,7 @@ fn write_stdin_tool_matches_expected_spec() {
         (
             "yield_time_ms".to_string(),
             JsonSchema::number(Some(
-                "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-1800000 ms. For completion, use one long empty wait (e.g. 60000 ms), not repeated short polls. It returns early on exit.".to_string(),
+                "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-1800000 ms (default 60000 ms). For completion, use one long empty wait, not repeated short polls. It returns early on exit.".to_string(),
             )),
         ),
         (

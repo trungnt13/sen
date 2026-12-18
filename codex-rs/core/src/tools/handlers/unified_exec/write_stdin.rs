@@ -11,6 +11,8 @@ use crate::tools::registry::LiveEnvironmentResolver;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::sandboxing::ToolError;
 use crate::unified_exec::BackgroundTerminalTimeoutBounds;
+use crate::unified_exec::DEFAULT_EMPTY_YIELD_TIME_MS;
+use crate::unified_exec::MIN_YIELD_TIME_MS;
 use crate::unified_exec::UnifiedExecContext;
 use crate::unified_exec::UnifiedExecError;
 use crate::unified_exec::WriteStdinInteractionEvent;
@@ -115,7 +117,6 @@ impl WriteStdinHandler {
             call_id.into(),
         );
         if args.chars.is_empty()
-            && args.yield_time_ms.is_some()
             && let ToolCallSource::CodeMode { cell_id, .. } = &invocation.source
         {
             context.terminal_wait_cell = Some(cell_id.clone());
@@ -128,7 +129,11 @@ impl WriteStdinHandler {
                 WriteStdinRequest {
                     terminal: &terminal,
                     input: &args.chars,
-                    yield_time_ms: args.yield_time_ms.unwrap_or(250),
+                    yield_time_ms: args.yield_time_ms.unwrap_or(if args.chars.is_empty() {
+                        DEFAULT_EMPTY_YIELD_TIME_MS
+                    } else {
+                        MIN_YIELD_TIME_MS
+                    }),
                     max_output_tokens: args.max_output_tokens,
                     truncation_policy: context
                         .step_context

@@ -2,6 +2,7 @@ use super::ENVIRONMENT_ID_DESCRIPTION;
 use super::LEGACY_ENVIRONMENT_ID_DESCRIPTION;
 use super::unified_exec::ExecCommandHandlerOptions;
 use crate::unified_exec::BackgroundTerminalTimeoutBounds;
+use crate::unified_exec::DEFAULT_EMPTY_YIELD_TIME_MS;
 use codex_tools::JsonSchema;
 use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
@@ -136,7 +137,7 @@ pub(super) fn create_write_stdin_tool(
         (
             "yield_time_ms".to_string(),
             JsonSchema::number(Some(
-                format!("Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait {}-{} ms. For completion, use one long empty wait (e.g. 60000 ms), not repeated short polls. It returns early on exit.", bounds.min_ms, bounds.max_ms),
+                format!("Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait {}-{} ms (default {} ms). For completion, use one long empty wait, not repeated short polls. It returns early on exit.", bounds.min_ms, bounds.max_ms, DEFAULT_EMPTY_YIELD_TIME_MS.clamp(bounds.min_ms, bounds.max_ms)),
             )),
         ),
         ("max_output_tokens".to_string(), context.max_output_tokens()),

@@ -15,9 +15,9 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (10; hash=5071c313a7898210):
+  tools (10; hash=ef49b2f82ecd413b):
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=24f4b6739dd5d940
-    - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, reason, session_id, yield_time_ms]; hash=5fb25d621c622596
+    - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, reason, session_id, yield_time_ms]; hash=d2cb882511820195
     - function/request_user_input_async: Ask the user one or more questions during ongoing work. Use this tool only to request missing inf...; args=[questions]; hash=d6d74f33db330162
     - namespace/clock: Tools for reading and waiting on time.; hash=a75cfcd5d0905310
       - function/curr_time
@@ -55,7 +55,7 @@ Settings:
 
 ## Window 2 (after request 1)
 Settings: relative to window 1
-  tools (10; hash=28398bad823bd574):
+  tools (10; hash=d820b7d390e74773):
     - removed function/release
     + function/deployment: Check deployment.; args=[]; hash=2e9a71e9a20e43ad
 -- request 2 (turn) --
@@ -90,7 +90,7 @@ Settings: relative to window 1
 
 ## Window 3 (after request 4)
 Settings: relative to window 2
-  tools (9; hash=ba819c2572aa6004):
+  tools (9; hash=2fef1a98b0439819):
     - removed function/deployment
 -- request 5 (turn) --
 00:message/developer:
