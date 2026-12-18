@@ -2,7 +2,7 @@
 
 Compare one change at a time: **binary**, **model** or **SEN config**. Run from
 `evals/system1/` with uv and Docker Compose on Linux. [The launcher](run)
-syncs a dedicated Python 3.14.10 `.venv` from the [hash-locked requirements](requirements.txt).
+syncs the shared Python 3.14.10 `.venv` from the [hash-locked requirements](../infra/requirements.txt).
 Harbor starts fresh containers. First use downloads tasks and images.
 
 ```sh
@@ -32,7 +32,7 @@ Harbor starts fresh containers. First use downloads tasks and images.
   point `SEN_EVAL_AUTH` at a temporary access-only auth file without a refresh token.
   Keep credentials, trial directories and reports private.
 
-To update dependencies, edit [pyproject.toml](pyproject.toml), run
+To update dependencies, from `evals/infra`, edit [pyproject.toml](../infra/pyproject.toml), run
 `uv export --upgrade --no-emit-project --no-annotate -o requirements.txt`
 and review the pins. Commit the export, not the local `uv.lock`.
 
@@ -140,7 +140,7 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   and paired token differences.
 - Estimated USD uses reported turn usage, not invoices. Helper calls and retries
   can be missing. Set `--rates INPUT CACHED WRITE OUTPUT` in USD per million for
-  one model or add per-model rates to the manifest. Unknown costs suppress totals.
+  one model or add per-model rates to [models.toml](../infra/models.toml). Unknown costs suppress totals.
 - Added lines and change in summed function cyclomatic complexity (Lizard) are
   review signals, not quality scores. They cover visible Python files under
   `/app` smaller than 1 MB, including comments in the line count. Compare only

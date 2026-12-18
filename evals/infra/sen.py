@@ -13,6 +13,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from uuid import UUID
 
+import certifi
 import lizard
 from harbor.agents.base import BaseAgent
 
@@ -22,6 +23,46 @@ print(json.dumps({str(p): p.read_text(errors='replace')
     for p in pathlib.Path('/app').rglob('*.py')
     if not p.is_symlink() and p.is_file() and p.stat().st_size < 1000000
     and not any(part.startswith('.') for part in p.parts)}))
+"""
+PARTIAL_USAGE = """import json, pathlib
+from uuid import UUID
+
+thread = None
+rerouted = False
+with pathlib.Path('/tmp/sen/events.jsonl').open('rb') as stream:
+    for line in stream:
+        if not line.endswith(b'\\n'):
+            break
+        event = json.loads(line)
+        if event['type'] == 'thread.started':
+            thread = UUID(event['thread_id'])
+        item = event.get('item', {})
+        if item.get('type') == 'error' and item['message'].startswith('model rerouted:'):
+            rerouted = True
+
+sessions = pathlib.Path('/tmp/sen/home/sessions')
+rollout = next(sessions.rglob(f'rollout-*-{thread}.jsonl'), None) if thread else None
+if rollout is not None:
+    keys = ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
+            'output_tokens', 'reasoning_output_tokens')
+    usage = dict.fromkeys(keys, 0)
+    previous = usage.copy()
+    with rollout.open('rb') as stream:
+        for line in stream:
+            if not line.endswith(b'\\n'):
+                break
+            row = json.loads(line)
+            if row['type'] != 'event_msg' or row['payload']['type'] != 'token_count':
+                continue
+            if info := row['payload']['info']:
+                total = info['total_token_usage']
+                # Like exec, retain observed usage across a compaction reset.
+                for key in keys:
+                    count = total.get(key, 0)
+                    usage[key] += max(0, count - previous[key])
+                    previous[key] = count
+    if any(usage.values()):
+        print(json.dumps([usage, rerouted]))
 """
 
 
@@ -53,7 +94,16 @@ class Sen(BaseAgent):
         return self.hashes[0][:12]
 
     def __init__(
-        self, *, binary, hashes, config, config_hash, env_names, rates, **kwargs
+        self,
+        *,
+        binary,
+        hashes,
+        config,
+        config_hash,
+        env_names,
+        rates,
+        timeout,
+        **kwargs,
     ):
         super().__init__(**kwargs)
         self.binary = Path(binary)
@@ -63,6 +113,7 @@ class Sen(BaseAgent):
         self.decision_dir = None
         self.env_names = env_names
         self.rates = rates
+        self.timeout = timeout
 
     async def setup(self, environment):
         # Keep credentials out of TrialConfig, Docker command arguments and logs.
@@ -94,9 +145,21 @@ class Sen(BaseAgent):
                 if system1_enabled(cfg) and cfg.get("diagnostic_log_capture"):
                     root = Path("/tmp/sen/home") / cfg.get("log_dir", "log")
                     self.decision_dir = root / "system1"
+            # Minimal Ubuntu task images can lack a CA bundle. Supply it to SEN
+            # without installing software or changing the task's system trust.
+            bundle = await environment.exec(
+                "test -s /etc/ssl/certs/ca-certificates.crt"
+            )
+            if bundle.return_code:
+                await environment.upload_file(Path(certifi.where()), "/tmp/sen/ca.pem")
             exports = Path(folder) / "env"
             exports.write_text(
-                "".join(
+                (
+                    "export CODEX_CA_CERTIFICATE=/tmp/sen/ca.pem\n"
+                    if bundle.return_code
+                    else ""
+                )
+                + "".join(
                     f"export {name}={shlex.quote(os.environ[name])}\n"
                     for name in self.env_names
                 )
@@ -118,6 +181,10 @@ class Sen(BaseAgent):
     async def run(self, instruction, environment, context):
         cmd = shlex.join(
             [
+                # Cancelling docker compose exec alone may leave SEN running.
+                "timeout",
+                "--kill-after=2s",
+                str(self.timeout),
                 "/tmp/sen/codex",
                 "--no-daemon",
                 "exec",
@@ -138,14 +205,40 @@ class Sen(BaseAgent):
             + cmd
             + " > /tmp/sen/events.jsonl 2>/tmp/sen/stderr"
         )
-        context.metadata["seconds"] = time.monotonic() - start
+        elapsed = time.monotonic() - start
+        if result.return_code == 124 or (
+            result.return_code == 137 and elapsed >= self.timeout + 2
+        ):
+            raise TimeoutError("SEN reached its in-container deadline")
+        context.metadata["seconds"] = elapsed
         if result.return_code:
             raise RuntimeError(f"SEN exited with {result.return_code}")
 
     async def collect(self, event):
         # AGENT_END also fires when Harbor cancels run(). Preserve that timeout.
         context = event.result.agent_result
-        if "seconds" not in (context.metadata or {}):
+        if context is None or context.metadata is None:
+            return
+        if "seconds" not in context.metadata:
+            try:
+                async with asyncio.timeout(5):
+                    # Keep rollouts in the container; return only observed token counts.
+                    result = await self.environment.exec(
+                        shlex.join(["python3", "-I", "-c", PARTIAL_USAGE])
+                    )
+                    if not result.return_code and result.stdout:
+                        usage, rerouted = json.loads(result.stdout)
+                        context.metadata["partial_usage"] = usage
+                        if rerouted:
+                            context.metadata["rerouted"] = True
+                        if (
+                            not rerouted
+                            and (cost := self.estimate_cost(usage)) is not None
+                        ):
+                            # Do not put an incomplete estimate in the full-cost column.
+                            context.metadata["partial_cost_usd"] = cost
+            except Exception as exc:  # noqa: BLE001 - preserve timeout classification
+                context.metadata["partial_usage_error"] = type(exc).__name__
             return
         try:
             async with asyncio.timeout(60):
@@ -194,18 +287,21 @@ class Sen(BaseAgent):
             context.n_input_tokens = usage["input_tokens"]
             context.n_cache_tokens = usage["cached_input_tokens"]
             context.n_output_tokens = usage["output_tokens"]
-            write = usage.get("cache_write_input_tokens", 0)
-            fresh = context.n_input_tokens - context.n_cache_tokens - write
             if (
-                self.rates
-                and not context.metadata.get("rerouted")
-                and fresh >= 0
-                and context.n_input_tokens > 0
+                not context.metadata.get("rerouted")
+                and (cost := self.estimate_cost(usage)) is not None
             ):
-                counts = [fresh, context.n_cache_tokens, write, context.n_output_tokens]
-                context.cost_usd = (
-                    sum(n * p for n, p in zip(counts, self.rates, strict=True)) / 1e6
-                )
+                context.cost_usd = cost
+
+    def estimate_cost(self, usage):
+        input_tokens = usage["input_tokens"]
+        cached = usage["cached_input_tokens"]
+        write = usage.get("cache_write_input_tokens", 0)
+        fresh = input_tokens - cached - write
+        if self.rates and input_tokens > 0 and fresh >= 0:
+            counts = [fresh, cached, write, usage["output_tokens"]]
+            return sum(n * p for n, p in zip(counts, self.rates, strict=True)) / 1e6
+        return None
 
 
 def code_delta(before, after):

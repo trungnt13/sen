@@ -130,9 +130,9 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     ]
 
     def table(columns, items):
-        headers = columns.split("|")
+        headers = columns.split("|") if isinstance(columns, str) else columns
         parts.append(
-            "<table><tr>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr>"
+            "<table><tr>" + "".join(f"<th>{escape(h)}</th>" for h in headers) + "</tr>"
         )
         for fields in items:
             parts.append(
@@ -148,9 +148,12 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     summary = []
     comparisons = []
     selectors = []
+    models = {}
     for i, group in sorted(groups.items()):
         config = json.loads(next(iter(group.values()))["settings"])
         opts = config["kwargs"]
+        if config["model_name"]:
+            models[i] = config["model_name"]
         label = [str(i), config["name"] or config["model_name"]]
         if opts.get("hashes"):
             label.append(opts["hashes"][0][:10])
@@ -200,6 +203,36 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
     parts.append(
         "<p>Estimates cover reported main usage only. Unknown costs and flagged attempts suppress totals. Seconds exclude setup, measurement and grading. Zero reasoning counts may mean missing data; shown as — and not used for comparisons.</p>"
     )
+    if len(set(models.values())) > 1:
+        outcomes = defaultdict(Counter)
+        for r in rows:
+            result = "invalid" if r["issue"] else r["status"]
+            outcomes[r["task"], r["variant"]][result] += 1
+
+        task_results = []
+        for task in sorted({r["task"] for r in rows}):
+            cells = [task]
+            for i in models:
+                counts = outcomes[task, i]
+                valid = counts.total() - counts["invalid"]
+                cells.append(
+                    f"{counts['pass']}/{valid} · {counts['timeout']} timeout · {counts['invalid']} invalid"
+                )
+            task_results.append(cells)
+        coverage = ["Cost coverage (clean estimates / attempts)"]
+        for i in models:
+            group = groups[i]
+            known = sum(
+                r["cost"] is not None and not r["issue"] for r in group.values()
+            )
+            coverage.append(f"{known}/{len(group)}")
+        parts.append(
+            "<h2>Passes by task and model</h2><p>Passes / valid attempts. Timeouts count as failures; flagged attempts count only as invalid.</p>"
+        )
+        table(
+            ["Task", *(f"{i} · {model}" for i, model in models.items())],
+            [*task_results, coverage],
+        )
     if comparisons:
         parts.append(
             "<h2>Paired differences vs variant 0</h2><p>Candidate minus baseline. Success uses clean pairs, including timeouts as failures. Resource differences use only shared passes for that pair. Each task has equal weight. Brackets: exploratory 95% task bootstrap interval (5+ tasks).</p>"

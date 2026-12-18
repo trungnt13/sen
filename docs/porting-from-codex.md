@@ -75,6 +75,8 @@ After approved integration, reuse checks and the verified CLI and helper pair on
 
 Use the opt-in [Harbor runner](../evals/system1/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/system1/tasks](../evals/system1/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
 
+[Harness calibration](../evals/harness/README.md) shares [Harbor infrastructure](../evals/infra/) with System1. Keep the six pinned engineering tasks and fixed Medium baseline separate from System1’s short reasoning suite. [V8](../evals/v8/README.md) measures the host without providers or Harbor.
+
 ### Shared config compatibility
 
 - Managed settings, MDM, and administrator policy features are out of scope for this personal fork. Do not add or enforce managed-policy gates in SEN-owned code or reviews; any remaining references to managed policy or requirements in fork docs describe retained inherited compatibility behavior rather than requirements for new SEN changes or reviews.

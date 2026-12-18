@@ -16,8 +16,3 @@ tasks = [
 
 [groups]
 quick = ["session-window-debug", "tiny-ir-optimizer", "transactional-config"]
-
-# Standard USD per million: uncached input, cached input, cache write, output.
-# https://developers.openai.com/api/docs/models/gpt-6.1-terra
-[rates]
-"gpt-6.1-terra" = [1.0, 0.05, 1.25, 5.0]

@@ -1,0 +1,16 @@
+model_reasoning_effort = "medium"
+service_tier = "default"
+model_provider = "openai"
+cli_auth_credentials_store = "file"
+web_search = "disabled"
+
+[features]
+apps = false
+memories = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+
+[system1]
+enabled = false
