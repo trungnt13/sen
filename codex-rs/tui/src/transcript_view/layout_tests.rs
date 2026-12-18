@@ -308,6 +308,7 @@ async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_nam
         let cells: [Arc<dyn HistoryCell>; 1] = [Arc::new(new_view_image_tool_call(
             "view-call".into(),
             LegacyAppPathString::from_string(photo.to_string_lossy().into_owned()),
+            /*owner*/ None,
         ))];
         view.render(area, &mut buf, &cells);
         assert!(view.image_placements().is_empty());
@@ -320,8 +321,8 @@ async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_nam
 
 #[tokio::test]
 async fn retained_sixel_layouts_follow_cell_size_during_selection_and_find() {
-    use crate::history_cell::new_image_generation_call;
     use crate::terminal_capabilities::images::ImageProtocol;
+    use crate::test_support::image_generation_cell;
     use codex_utils_absolute_path::AbsolutePathBuf;
 
     async fn load_preview(view: &mut TranscriptView) {
@@ -336,7 +337,7 @@ async fn retained_sixel_layouts_follow_cell_size_during_selection_and_find() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("generated.png");
     image::RgbImage::new(80, 60).save(&path).unwrap();
-    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(image_generation_cell(
         "call".into(),
         "completed",
         Some("A preview".into()),
@@ -388,9 +389,9 @@ async fn retained_sixel_layouts_follow_cell_size_during_selection_and_find() {
 
 #[tokio::test]
 async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
-    use crate::history_cell::new_image_generation_call;
     use crate::history_cell::new_view_image_tool_call;
     use crate::terminal_capabilities::images::ImageProtocol;
+    use crate::test_support::image_generation_cell;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use codex_utils_path_uri::LegacyAppPathString;
 
@@ -406,6 +407,7 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
         Arc::new(new_view_image_tool_call(
             "view-call".to_string(),
             LegacyAppPathString::from_string(path.to_string_lossy().into_owned()),
+            /*owner*/ None,
         )),
         Arc::new(
             crate::history_cell::AgentMarkdownCell::new(
@@ -414,7 +416,7 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
             )
             .with_phase(Some(codex_protocol::models::MessagePhase::FinalAnswer)),
         ),
-        Arc::new(new_image_generation_call(
+        Arc::new(image_generation_cell(
             "image-call".to_string(),
             "completed",
             Some("A square".to_string()),
@@ -556,15 +558,15 @@ async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces(
 
 #[tokio::test]
 async fn closed_find_keeps_expanded_tool_text_when_sixel_geometry_changes() {
-    use crate::history_cell::new_image_generation_call;
     use crate::terminal_capabilities::images::ImageProtocol;
+    use crate::test_support::image_generation_cell;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use crossterm::event::KeyCode;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("generated.png");
     image::RgbImage::new(80, 60).save(&path).unwrap();
-    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(image_generation_cell(
         "call".into(),
         "completed",
         Some("geometry needle".into()),
@@ -641,8 +643,8 @@ async fn closed_find_keeps_expanded_tool_text_when_sixel_geometry_changes() {
 
 #[tokio::test]
 async fn retained_kitty_images_follow_cell_size_during_and_after_selection() {
-    use crate::history_cell::new_image_generation_call;
     use crate::terminal_capabilities::images::ImageProtocol;
+    use crate::test_support::image_generation_cell;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use crossterm::event::KeyCode;
 
@@ -658,7 +660,7 @@ async fn retained_kitty_images_follow_cell_size_during_and_after_selection() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("generated.png");
     image::RgbImage::new(80, 96).save(&path).unwrap();
-    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(image_generation_cell(
         "call".into(),
         "completed",
         Some("geometry needle".into()),
@@ -732,8 +734,8 @@ async fn retained_tool_images_reload_after_file_changes() {
 }
 
 async fn check_retained_tool_image_refresh(replace_file: bool) {
-    use crate::history_cell::new_image_generation_call;
     use crate::terminal_capabilities::images::ImageProtocol;
+    use crate::test_support::image_generation_cell;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use crossterm::event::KeyCode;
 
@@ -757,7 +759,7 @@ async fn check_retained_tool_image_refresh(replace_file: bool) {
             image::RgbImage::from_pixel(640, 96, image::Rgb([255, 0, 0]))
                 .save(&path)
                 .unwrap();
-            let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_image_generation_call(
+            let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(image_generation_cell(
                 "call".into(),
                 "completed",
                 Some("geometry needle".into()),

@@ -58,10 +58,12 @@ fn compacted_response() -> String {
     ])
 }
 
-fn model_token_budget_config() -> ModelTokenBudgetConfig {
+pub(super) fn model_token_budget_config() -> ModelTokenBudgetConfig {
     ModelTokenBudgetConfig {
         enabled: false,
         use_history_notes_extension: false,
+        history_notes_tools_in_code_mode: false,
+        history_notes_api_version: None,
         reminder_threshold_tokens: 6_144,
         reminder_message_template: "Model reminder: {n_remaining} tokens remain.".into(),
         guidance_message: "Use the model-owned context-window guidance.".into(),
@@ -70,7 +72,7 @@ fn model_token_budget_config() -> ModelTokenBudgetConfig {
     }
 }
 
-fn token_budget_contexts(request: &ResponsesRequest) -> Vec<String> {
+pub(super) fn token_budget_contexts(request: &ResponsesRequest) -> Vec<String> {
     let context_window_prefix = format!("{CONTEXT_WINDOW_OPEN_TAG}\n");
     request
         .message_input_text_groups("developer")

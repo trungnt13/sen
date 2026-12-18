@@ -125,12 +125,11 @@ impl Session {
         self.send_event(turn.as_ref(), warning).await;
         let runtime = self.services.runtime_handle.clone();
         let session = Arc::clone(self);
-        let turn_id = turn_id.to_owned();
         drop(
             runtime.spawn(
                 async move {
                     if session
-                        .abort_turn_if_active(&turn_id, TurnAbortReason::Interrupted, error)
+                        .abort_turn_if_active(&turn, TurnAbortReason::Interrupted, error)
                         .await
                     {
                         // Extension aborts bypass normal task completion; user interrupts do not.

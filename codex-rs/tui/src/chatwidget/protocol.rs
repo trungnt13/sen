@@ -162,6 +162,16 @@ impl ChatWidget {
                         .clone()
                         .zip(self.bottom_pane.status_elapsed());
                     self.reset_review_mode();
+                    self.flush_interrupt_activity();
+                    self.finish_mcp_calls();
+                    // Computer actions live in the active cell instead of a shared MCP group.
+                    if let Some(computer) = self.transcript.active_cell.as_mut().and_then(|cell| {
+                        cell.as_any_mut()
+                            .downcast_mut::<history_cell::ComputerActivityCell>()
+                    }) {
+                        computer.mark_failed();
+                    }
+                    self.flush_completed_tool_activity();
                     self.turn_lifecycle.finish();
                     self.update_task_running_state();
                     self.request_redraw();
@@ -211,6 +221,9 @@ impl ChatWidget {
             }
             ServerNotification::ItemStarted(notification) => {
                 self.handle_item_started_notification(notification, replay_kind);
+            }
+            ServerNotification::McpToolCallProgress(progress) => {
+                self.handle_mcp_progress_now(progress);
             }
             ServerNotification::ItemCompleted(notification) => {
                 self.handle_item_completed_notification(notification, replay_kind);
@@ -490,7 +503,6 @@ impl ChatWidget {
             | ServerNotification::ThreadSampleTextDelta(_)
             | ServerNotification::McpServerEventStream(_)
             | ServerNotification::FileChangePatchUpdated(_)
-            | ServerNotification::McpToolCallProgress(_)
             | ServerNotification::AppListUpdated(_)
             | ServerNotification::EnvironmentConnected(_)
             | ServerNotification::EnvironmentDisconnected(_)
@@ -540,6 +552,18 @@ impl ChatWidget {
                 == Some(notification.turn.id.as_str())
         {
             self.turn_lifecycle.admitted_turn_id = None;
+        }
+        let previous_completion = self
+            .turn_lifecycle
+            .completing_turn_id
+            .replace(notification.turn.id.clone());
+        // A transport gap can omit item/completed for a tool already on screen.
+        if replay_kind.is_none() && notification.turn.status != TurnStatus::InProgress {
+            for item in notification.turn.item_payloads() {
+                if self.completes_pending_mcp_call(item, &notification.turn.id) {
+                    self.on_mcp_tool_call_completed(item.clone());
+                }
+            }
         }
         // User-message dedupe only suppresses the app-server echo of a prompt
         // this TUI already rendered locally. Once that turn ends, another
@@ -668,6 +692,7 @@ impl ChatWidget {
         if replay_kind.is_none() {
             self.finish_realtime_turn(&notification.turn.id);
         }
+        self.turn_lifecycle.completing_turn_id = previous_completion;
         self.thread_usage.replaying_turn_completion = was_replaying_turn_completion;
     }
 
@@ -769,9 +794,11 @@ impl ChatWidget {
                 self.on_command_execution_started(item, ThreadItemRenderSource::Live)
             }
             ThreadItemPayload::FileChange { id: _, changes, .. } => {
-                self.on_patch_apply_begin(file_update_changes_to_display(changes));
+                self.on_patch_apply_begin(changes);
             }
-            item @ ThreadItemPayload::McpToolCall { .. } => self.on_mcp_tool_call_started(item),
+            item @ ThreadItemPayload::McpToolCall { .. } => {
+                self.on_mcp_tool_call_started(item, notification.turn_id)
+            }
             item @ ThreadItemPayload::DynamicToolCall { .. } => self.on_dynamic_tool_item(item),
             ThreadItemPayload::WebSearch(item) => {
                 self.on_web_search_begin(item.id);

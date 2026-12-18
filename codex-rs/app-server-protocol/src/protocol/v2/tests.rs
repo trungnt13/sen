@@ -3758,6 +3758,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
     );
 
     let image_view_item = TurnItem::ImageView(ImageViewItem {
+        environment_id: None,
         id: "view-image-1".to_string(),
         path: PathUri::from_abs_path(&test_path_buf("/tmp/view-image.png").abs()),
     });
@@ -3765,12 +3766,14 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
     assert_eq!(
         ThreadItemPayload::from(image_view_item),
         ThreadItemPayload::ImageView {
+            path_uri: None,
             id: "view-image-1".to_string(),
             path: LegacyAppPathString::from_abs_path(&test_path_buf("/tmp/view-image.png").abs()),
         }
     );
 
     let file_change_item = TurnItem::FileChange(FileChangeItem {
+        environment_cwd: None,
         id: "patch-1".to_string(),
         changes: [(
             PathBuf::from("README.md"),
@@ -3791,6 +3794,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         ThreadItemPayload::FileChange {
             id: "patch-1".to_string(),
             changes: vec![FileUpdateChange {
+                path_uri: None,
                 path: "README.md".to_string(),
                 kind: PatchChangeKind::Add,
                 diff: "hello\n".to_string(),

@@ -32,6 +32,15 @@ impl ChatWidget {
         ) {
             self.dismiss_getting_started();
         }
+        let settings_picker = matches!(
+            &input_result,
+            InputResult::Command(cmd) | InputResult::CommandWithArgs(cmd, ..)
+                if matches!(cmd,
+                    SlashCommand::Keymap | SlashCommand::Theme | SlashCommand::Config
+                    | SlashCommand::Tui | SlashCommand::Experimental
+                    | SlashCommand::Memories
+                )
+        );
         let follow_transcript = match &input_result {
             // Opening settings is not a request to leave the current reading anchor.
             // Inline commands still follow so their output (including usage errors) is visible.
@@ -78,6 +87,7 @@ impl ChatWidget {
                     && self.is_session_configured()
                     && (!self.is_plan_streaming_in_tui()
                         || self.turn_lifecycle.is_persistent_turn())
+                    && (self.is_agent_turn_running() || !self.input_queue.wait_for_picker)
                     && !self.input_queue.submissions_paused()
                     && !self.input_queue.rate_limit_recovery_pending
                     && (!self.input_queue.user_turn_pending_start
@@ -142,7 +152,13 @@ impl ChatWidget {
             }
             InputResult::None => {}
         }
-        if had_modal_or_popup && self.bottom_pane.no_modal_or_popup_active() {
+        self.input_queue.wait_for_picker |=
+            settings_picker && self.is_user_turn_pending_or_running();
+        let closed_picker =
+            self.input_queue.wait_for_picker && (settings_picker || had_modal_or_popup);
+        if closed_picker && self.bottom_pane.no_modal_or_popup_active() {
+            self.on_modal_or_popup_closed();
+        } else if had_modal_or_popup && self.bottom_pane.no_modal_or_popup_active() {
             self.maybe_send_next_queued_input();
         }
     }
@@ -162,6 +178,11 @@ impl ChatWidget {
         }
         if self.input_queue.suppress_queue_autosend {
             self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
+        } else if self.input_queue.wait_for_picker {
+            // Let the selection switch chats or open another picker before input resumes.
+            let hold = Arc::new(());
+            self.input_queue.picker_handoff = Arc::downgrade(&hold);
+            self.app_event_tx.send(AppEvent::ResumeQueuedInput(hold));
         } else {
             self.maybe_send_next_queued_input();
         }
@@ -208,6 +229,7 @@ impl ChatWidget {
         let should_run_now = !self.thread_stream_disconnected
             && self.is_session_configured()
             && !self.is_user_turn_pending_or_running()
+            && !self.input_queue.wait_for_picker
             && !self.input_queue.submissions_paused()
             && !self.input_queue.rate_limit_recovery_pending;
         if !matches!(
@@ -276,9 +298,12 @@ impl ChatWidget {
 
     /// If idle and there are queued inputs, submit exactly one to start the next turn.
     pub(crate) fn maybe_send_next_queued_input(&mut self) -> bool {
+        self.input_queue.wait_for_picker &=
+            self.has_active_modal() || self.input_queue.picker_handoff.strong_count() > 0;
         if self.thread_stream_disconnected
             || !self.is_session_configured()
             || self.fork_in_progress
+            || self.input_queue.wait_for_picker
             || self.has_misalignment_policy_violation()
             || self.input_queue.submissions_paused()
             || self.daybreak_refresh_pending

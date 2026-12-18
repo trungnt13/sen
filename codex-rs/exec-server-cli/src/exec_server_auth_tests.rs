@@ -15,7 +15,13 @@ use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
-use super::*;
+use super::chatgpt_auth_provider;
+use codex_api::AuthError;
+use codex_api::SharedAuthProvider;
+use codex_login::AuthManager;
+use codex_login::CodexAuth;
+use http::HeaderMap;
+use std::sync::Arc;
 
 fn write_chatgpt_auth(codex_home: &Path, token: &str, account: &str) {
     write_chatgpt_auth_with_claims(

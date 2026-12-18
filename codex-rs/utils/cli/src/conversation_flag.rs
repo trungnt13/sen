@@ -10,6 +10,18 @@ pub struct ConversationFlag {
 }
 
 impl ConversationFlag {
+    pub const APPROVALS_REVIEWER: Self = Self {
+        key: "approvals_reviewer",
+        usage: "--approvals-reviewer <VALUE>",
+    };
+    pub const SERVICE_TIER: Self = Self {
+        key: "service_tier",
+        usage: "--service-tier <TIER>",
+    };
+    pub const WEB_SEARCH: Self = Self {
+        key: "web_search",
+        usage: "--web-search <MODE>",
+    };
     pub const SUBAGENTS: Self = Self {
         key: "agents.enabled",
         usage: "--subagents or --no-subagents",
