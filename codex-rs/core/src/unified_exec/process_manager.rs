@@ -765,12 +765,7 @@ impl UnifiedExecProcessManager {
         } else if let Some(output) = tokio::select! {
             biased;
             _ = context.cancellation_token.cancelled() => None,
-            output = Self::collect_output_until_deadline(
-                process.output_handles(),
-                delivery,
-                deadline,
-                /*preempt*/ None,
-            ) => Some(output),
+            output = Self::collect_initial_output(&process, context, delivery, deadline) => Some(output),
         } {
             output
         } else if process_stored {
@@ -1660,6 +1655,72 @@ impl UnifiedExecProcessManager {
         };
         tracing::Span::current().record("outcome", outcome);
         result
+    }
+
+    #[tracing::instrument(level = "trace", skip_all)]
+    async fn collect_initial_output(
+        process: &UnifiedExecProcess,
+        context: &UnifiedExecContext,
+        delivery: Option<watch::Receiver<bool>>,
+        deadline: Instant,
+    ) -> HeadTailBuffer<UNIFIED_EXEC_OUTPUT_MAX_BYTES> {
+        let output = process.output_handles();
+        let collected =
+            Self::collect_output_until_deadline(output, delivery, deadline, /*preempt*/ None).await;
+        let Some(wait) = &context.silent_wait else {
+            return collected;
+        };
+        let started = Instant::now();
+        let until = wait.until.min(deadline + Duration::from_secs(5));
+        if collected.total_bytes() != 0
+            || process.exit_reported()
+            || output.output_closed.is_cancelled()
+            || wait.ended.is_cancelled()
+            || started >= until
+        {
+            return collected;
+        }
+
+        // A final write can race process exit. Give it a short drain window, but
+        // never extend the borrowed time for delivery holds or past the first yield.
+        let notified = output.output_notify.notified();
+        let reason = tokio::select! {
+            biased;
+            _ = wait.ended.cancelled() => "observation_ended",
+            _ = tokio::time::sleep_until(until) => "deadline",
+            reason = async {
+                // A remote process may exit while descendants still hold its pipes.
+                let first = if output.output_buffer.lock().await.pending.total_bytes() == 0 {
+                    tokio::select! {
+                        _ = notified => "output",
+                        _ = process.wait_for_exit() => "exit",
+                        _ = output.output_closed.cancelled() => "closed",
+                    }
+                } else {
+                    "output"
+                };
+                tokio::select! {
+                    _ = async {
+                        process.wait_for_exit().await;
+                        output.output_closed.cancelled().await;
+                    } => "exit",
+                    _ = tokio::time::sleep(POST_EXIT_CLOSE_WAIT_CAP) => first,
+                }
+            } => reason,
+        };
+        tracing::event!(
+            name: "codex.silent_wait",
+            target: "codex_otel.trace_safe",
+            tracing::Level::INFO,
+            event.name = "codex.silent_wait",
+            conversation.id = %context.session.thread_id,
+            turn_id = trace_id(&context.step_context.turn.sub_id),
+            call_id = trace_id(&context.call_id),
+            reason,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+        );
+        // Snapshot now. The outer exec/wait handler gates delivery on elicitations.
+        std::mem::take(&mut output.output_buffer.lock().await.pending)
     }
 
     #[tracing::instrument(

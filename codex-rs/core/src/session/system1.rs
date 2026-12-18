@@ -941,6 +941,14 @@ impl Session {
 
 impl TurnContext {
     pub(crate) fn record_system1_quiet_wait(&self, source: &ToolCallSource) {
+        tracing::event!(
+            name: "codex.quiet_wait",
+            target: "codex_otel.trace_safe",
+            tracing::Level::INFO,
+            event.name = "codex.quiet_wait",
+            turn_id = self.sub_id.as_str(),
+            nested = matches!(source, ToolCallSource::CodeMode { .. }),
+        );
         // Nested calls can outlive the step. Only the cell's own result counts.
         if matches!(source, ToolCallSource::Direct) {
             self.update_adaptive_cadence(|c| c.quiet_waits += 1);

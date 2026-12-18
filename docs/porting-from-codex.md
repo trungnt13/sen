@@ -619,7 +619,11 @@ On Linux, display `sen` as argv[0] for normal CLI and standalone app-server comm
 
 ### Background terminal waits
 
-Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep initial/nonempty waits and Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
+Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep nonempty waits and Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
+
+For a resumable non-TTY `exec_command` in the initial Code Mode cell observation, allow up to five extra seconds after a silent 10-second default wait. Leave one second for the cell to process results. Stop the extension on output (allow a brief exit drain), exit, interruption or yield. Do not extend explicit command or cell waits, direct calls, later observations or terminal polls.
+
+Use content-free `codex.sampling_step` trace events to distinguish core sampling attempts, retries, tool follow-ups, provider continuations, queued input and hooks. Reasons can overlap. Correlate with `codex.silent_wait` for the extra wait and `codex.quiet_wait` for quiet results. Nested waits do not imply a model request. Do not log arguments, prompts or output in these events.
 
 ### Automatic memory
 

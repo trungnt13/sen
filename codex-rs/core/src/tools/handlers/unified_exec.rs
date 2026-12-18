@@ -70,8 +70,8 @@ pub(crate) struct ExecCommandArgs {
     login: Option<bool>,
     #[serde(default = "default_tty")]
     tty: bool,
-    #[serde(default = "default_exec_yield_time_ms")]
-    yield_time_ms: u64,
+    #[serde(default, deserialize_with = "explicit_yield_time_ms")]
+    yield_time_ms: Option<u64>,
     #[serde(default)]
     timeout_ms: Option<u64>,
     #[serde(default)]
@@ -107,8 +107,9 @@ impl ExecCommandWorkdirArgs {
     }
 }
 
-fn default_exec_yield_time_ms() -> u64 {
-    10_000
+// Distinguish omission from an explicit 10 s wait without accepting null.
+fn explicit_yield_time_ms<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(d).map(Some)
 }
 
 fn default_write_stdin_yield_time_ms() -> u64 {

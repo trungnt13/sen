@@ -36,6 +36,7 @@ use crate::tools::ExecutedToolCalls;
 use crate::tools::call_trace;
 use crate::tools::context::SharedTurnDiffTracker;
 use crate::tools::parallel::ToolCallRuntime;
+use crate::unified_exec::SilentWait;
 
 pub(super) struct CodeModeDispatchBroker {
     thread_id: ThreadId,
@@ -135,9 +136,20 @@ struct CellDispatchGate {
     // no origin is attached; Some retains the original item and window across
     // waits, even if the best-effort item lookup found no ID.
     originating_call: Option<ToolCallOrigin>,
+    silent_wait: Option<SilentWait>,
 }
 
 impl super::CodeModeService {
+    pub(crate) fn silent_wait(&self, cell_id: &str) -> Option<SilentWait> {
+        self.dispatch_broker
+            .dispatch_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&CellId::new(cell_id.to_owned()))?
+            .silent_wait
+            .clone()
+    }
+
     pub(crate) fn desktop_waits(&self, cell_id: String) -> Option<Arc<Mutex<ThreadWaits>>> {
         let gates = self
             .dispatch_broker
@@ -164,6 +176,7 @@ impl CodeModeDispatchBroker {
         &'a self,
         cell_id: &'a CellId,
         originating_call: Option<ToolCallOrigin>,
+        silent_wait: Option<SilentWait>,
     ) -> StartingCell<'a> {
         let mut dispatch_gates = self
             .dispatch_gates
@@ -176,8 +189,10 @@ impl CodeModeDispatchBroker {
                 ready: watch::channel(false).0,
                 yielded: None,
                 originating_call: None,
+                silent_wait: None,
             });
         gate.originating_call = originating_call;
+        gate.silent_wait = silent_wait;
         gate.ready.send_replace(true);
         StartingCell {
             broker: self,
@@ -387,6 +402,7 @@ fn dispatch_gate(
             ready: watch::channel(false).0,
             yielded: None,
             originating_call: None,
+            silent_wait: None,
         })
         .ready
         .clone()

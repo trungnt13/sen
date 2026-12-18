@@ -4,6 +4,7 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use crate::unified_exec::SilentWait;
 use codex_code_mode::SharedExecuteRequest;
 use codex_code_mode::ToolCatalogFormat;
 use codex_code_mode::ToolDefinition;
@@ -128,13 +129,32 @@ impl CodeModeExecuteHandler {
                 call_id.as_str(),
                 args.code.as_str(),
             );
+        // Leave time for the script to consume output before its first yield. A cell can
+        // outlive this observation: ending it must stop only the extra wait, not the process.
+        let ended = step_context
+            .preempt
+            .as_ref()
+            .map(tokio_util::sync::CancellationToken::child_token)
+            .unwrap_or_default();
+        let observation = ended.clone().drop_guard();
+        let silent_wait = args.yield_time_ms.is_none().then(|| SilentWait {
+            until: tokio::time::Instant::from_std(started_at)
+                + tokio::time::Duration::from_millis(
+                    code_mode_service
+                        .default_exec_yield_time_ms
+                        .min(30_000)
+                        .saturating_sub(1_000),
+                ),
+            ended,
+        });
         let starting = code_mode_service
             .dispatch_broker
-            .mark_cell_ready_for_dispatch(&cell_id, originating_call);
+            .mark_cell_ready_for_dispatch(&cell_id, originating_call, silent_wait);
         let response = started_cell
             .initial_response()
             .await
             .map_err(FunctionCallError::RespondToModel)?;
+        drop(observation);
         if let Some(code_mode_host_duration) = response.code_mode_host_duration() {
             telemetry.record_code_mode_host_duration(code_mode_host_duration);
         }

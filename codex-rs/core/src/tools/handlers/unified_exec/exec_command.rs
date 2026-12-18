@@ -5,6 +5,7 @@ use crate::maybe_emit_implicit_skill_invocation;
 use crate::session::session::Session;
 use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::ExecCommandToolOutput;
+use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -148,7 +149,7 @@ impl ExecCommandHandler {
         };
 
         let manager: &UnifiedExecProcessManager = &session.services.unified_exec_manager;
-        let context = UnifiedExecContext::new(
+        let mut context = UnifiedExecContext::new(
             session.clone(),
             step_context.clone(),
             cancellation_token,
@@ -166,6 +167,13 @@ impl ExecCommandHandler {
             &turn_environment.selection.environment_id,
         )
         .await;
+        if matches!(self.lifetime, ExecCommandLifetime::Interactive)
+            && !parsed.args.tty
+            && parsed.args.yield_time_ms.is_none()
+            && let ToolCallSource::CodeMode { cell_id, .. } = &invocation.source
+        {
+            context.silent_wait = session.services.code_mode_service.silent_wait(cell_id);
+        }
         let prepared = parsed.prepare(self.lifetime)?;
         let max_output_tokens = prepared.max_output_tokens;
         let fs = prepared.turn_environment.environment().get_filesystem();

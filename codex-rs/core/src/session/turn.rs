@@ -562,6 +562,7 @@ pub(crate) async fn run_turn(
         Some(first_step_context)
     };
     let mut unfinished_plan_id = None;
+    let mut continuation = None;
     loop {
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
@@ -714,6 +715,11 @@ pub(crate) async fn run_turn(
                 Arc::clone(&turn_diff_tracker),
                 client_session,
                 sampling_request_input,
+                SamplingStepSources {
+                    continuation,
+                    pending_input: &pending_input,
+                    retry: false,
+                },
                 &mut unfinished_plan_id,
                 cancellation_token.child_token(),
             )
@@ -727,7 +733,7 @@ pub(crate) async fn run_turn(
                 let SamplingRequestResult {
                     needs_follow_up: model_needs_follow_up,
                     worker_self_stop,
-                    mailbox_preempted,
+                    continuation: mut next_continuation,
                     last_agent_message: sampling_request_last_agent_message,
                 } = sampling_request_output;
                 let AssistantMessages {
@@ -772,6 +778,12 @@ pub(crate) async fn run_turn(
                 // Self-stop suppresses the tool follow-up. Fresh input still runs after compaction.
                 let model_needs_follow_up = model_needs_follow_up && !worker_self_stop;
                 let needs_follow_up = model_needs_follow_up || has_pending_input || resume_prompt;
+                if worker_self_stop {
+                    next_continuation.tool_follow_up_count = 0;
+                    next_continuation.provider_continuation = false;
+                }
+                next_continuation.retained_prompt = resume_prompt;
+                continuation = Some(next_continuation);
                 let token_limit_reached = token_status.token_limit_reached;
 
                 let new_context_requested = auto_compaction_enabled
@@ -908,7 +920,7 @@ pub(crate) async fn run_turn(
                                 // After interrupted sampling, drain pending input even if compaction
                                 // leaves the estimated context above the token limit.
                                 can_drain_pending_input = !model_needs_follow_up
-                                    || mailbox_preempted
+                                    || next_continuation.mailbox_preempted
                                     || match &step_context.preempt {
                                         Some(preempt) => {
                                             preempt.is_cancelled()
@@ -979,6 +991,10 @@ pub(crate) async fn run_turn(
                                 )
                                 .await;
                             stop_hook_active = true;
+                            continuation = Some(SamplingContinuation {
+                                stop_hook: true,
+                                ..SamplingContinuation::default()
+                            });
                             continue;
                         } else {
                             sess.send_event(
@@ -2179,6 +2195,7 @@ async fn run_sampling_request(
     turn_diff_tracker: SharedTurnDiffTracker,
     client_session: &mut ModelClientSession,
     input: SamplingInput,
+    mut sampling_sources: SamplingStepSources<'_>,
     unfinished_plan_id: &mut Option<String>,
     cancellation_token: CancellationToken,
 ) -> CodexResult<(SamplingRequestResult, Vec<String>)> {
@@ -2323,6 +2340,7 @@ async fn run_sampling_request(
             &mut audio_recovery,
             pending_audio,
             input_item_count,
+            &mut sampling_sources,
             unfinished_plan_id,
             cancellation_token.child_token(),
             &mut draining_for_mailbox,
@@ -2437,7 +2455,10 @@ async fn run_sampling_request(
                 SamplingRequestResult {
                     needs_follow_up: true,
                     worker_self_stop: false,
-                    mailbox_preempted: draining_for_mailbox,
+                    continuation: SamplingContinuation {
+                        mailbox_preempted: draining_for_mailbox,
+                        ..sampling_sources.continuation.unwrap_or_default()
+                    },
                     last_agent_message: AssistantMessages::default(),
                 },
                 notify_messages,
@@ -2575,12 +2596,27 @@ impl AssistantMessages {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SamplingContinuation {
+    tool_follow_up_count: usize,
+    provider_continuation: bool,
+    /// Queued mail interrupted sampling and must be drained before the next request.
+    mailbox_preempted: bool,
+    retained_prompt: bool,
+    stop_hook: bool,
+}
+
+struct SamplingStepSources<'a> {
+    continuation: Option<SamplingContinuation>,
+    pending_input: &'a [InputQueueEntry],
+    retry: bool,
+}
+
 #[derive(Debug)]
 struct SamplingRequestResult {
     needs_follow_up: bool,
     worker_self_stop: bool,
-    /// Queued mail interrupted sampling and must be drained before the next request.
-    mailbox_preempted: bool,
+    continuation: SamplingContinuation,
     last_agent_message: AssistantMessages,
 }
 
@@ -3280,6 +3316,7 @@ async fn try_run_sampling_request(
     audio_recovery: &mut crate::compact_audio::Recovery,
     mut pending_audio: Option<codex_history::AcceptedFileAudio>,
     input_item_count: usize,
+    sampling_sources: &mut SamplingStepSources<'_>,
     unfinished_plan_id: &mut Option<String>,
     cancellation_token: CancellationToken,
     draining_for_mailbox: &mut bool,
@@ -3367,6 +3404,40 @@ async fn try_run_sampling_request(
         if interrupt_at_boundary {
             SamplingInterrupt::register(&sess, &turn_context, tool_cancellation).await?;
         }
+        let prior = sampling_sources.continuation.unwrap_or_default();
+        let pending_input = sampling_sources.pending_input;
+        tracing::event!(
+            name: "codex.sampling_step",
+            target: "codex_otel.trace_safe",
+            tracing::Level::INFO,
+            event.name = "codex.sampling_step",
+            conversation.id = %sess.thread_id,
+            turn_id = turn_context.sub_id.as_str(),
+            initial_step_in_run = sampling_sources.continuation.is_none(),
+            retry = sampling_sources.retry,
+            tool_follow_up_count = prior.tool_follow_up_count,
+            provider_continuation = prior.provider_continuation,
+            mailbox_preempted = prior.mailbox_preempted,
+            retained_prompt = prior.retained_prompt,
+            stop_hook = prior.stop_hook,
+            pending_input_count = pending_input.len(),
+            has_user_steer = pending_input.iter().any(|entry| matches!(
+                &entry.input,
+                TurnInput::UserInput { metadata, .. } if metadata.origin.is_user()
+            )),
+            has_agent_mail = pending_input.iter().any(|entry| match &entry.input {
+                TurnInput::InterAgentCommunication(_) => true,
+                TurnInput::ResponseItem(item) => {
+                    matches!(item.item.as_ref(), ResponseItem::AgentMessage { .. })
+                }
+                TurnInput::UserInput { .. } | TurnInput::FunctionCallOutput { .. } => false,
+            }),
+        );
+        // A failed stream may already have dispatched tools. Attribute a retry
+        // to that attempt, not to the turn input that triggered the first attempt.
+        sampling_sources.retry = true;
+        sampling_sources.continuation = Some(SamplingContinuation::default());
+        sampling_sources.pending_input = &[];
         let mut opened = send.await?;
         opened.wait_for_output = wait_for_output;
         Ok(opened.deliver(
@@ -3397,6 +3468,7 @@ async fn try_run_sampling_request(
     let mut wait_for_bill_only = false;
     let mut in_flight = FuturesOrdered::new();
     let mut needs_follow_up = false;
+    let mut continuation = SamplingContinuation::default();
     let mut last_agent_message = AssistantMessages::default();
     let mut active_item = None;
     let mut active_tool_argument_diff_consumer: Option<(
@@ -3443,7 +3515,10 @@ async fn try_run_sampling_request(
             break Ok(SamplingRequestResult {
                 needs_follow_up: needs_follow_up || mailbox_preempted,
                 worker_self_stop: false,
-                mailbox_preempted,
+                continuation: SamplingContinuation {
+                    mailbox_preempted,
+                    ..continuation
+                },
                 last_agent_message,
             });
         }
@@ -3523,7 +3598,10 @@ async fn try_run_sampling_request(
                 break Ok(SamplingRequestResult {
                     needs_follow_up: true,
                     worker_self_stop: false,
-                    mailbox_preempted: *draining_for_mailbox,
+                    continuation: SamplingContinuation {
+                        mailbox_preempted: *draining_for_mailbox,
+                        ..continuation
+                    },
                     last_agent_message,
                 });
             }
@@ -3552,7 +3630,10 @@ async fn try_run_sampling_request(
                     break Ok(SamplingRequestResult {
                         needs_follow_up: true,
                         worker_self_stop: false,
-                        mailbox_preempted: true,
+                        continuation: SamplingContinuation {
+                            mailbox_preempted: true,
+                            ..continuation
+                        },
                         last_agent_message,
                     });
                 }
@@ -3701,6 +3782,7 @@ async fn try_run_sampling_request(
                     last_agent_message.record(agent_message);
                 }
                 needs_follow_up |= output_result.needs_follow_up;
+                continuation.tool_follow_up_count += usize::from(output_result.needs_follow_up);
                 // Hosts can keep the current response intact and deliver mail before the next
                 // model request instead of cutting off its remaining tool calls.
                 if preempt_for_mailbox_mail
@@ -3977,12 +4059,16 @@ async fn try_run_sampling_request(
                     break Ok(SamplingRequestResult {
                         needs_follow_up: true,
                         worker_self_stop: false,
-                        mailbox_preempted: *draining_for_mailbox,
+                        continuation: SamplingContinuation {
+                            mailbox_preempted: *draining_for_mailbox,
+                            ..continuation
+                        },
                         last_agent_message,
                     });
                 }
                 if let Some(false) = end_turn {
                     needs_follow_up = true;
+                    continuation.provider_continuation = true;
                 }
             }
             ResponseEvent::OutputTextDelta(delta) => {
@@ -4174,6 +4260,9 @@ async fn try_run_sampling_request(
         return Err(CodexErr::TurnAborted);
     }
 
+    if outcome.is_err() {
+        sampling_sources.continuation = Some(continuation);
+    }
     outcome
 }
 
