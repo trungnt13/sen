@@ -86,15 +86,15 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
             .map(|tool| tool.tool_name())
             .collect::<Vec<_>>(),
         vec![
-            ToolName::namespaced("local_history", "list_windows"),
-            ToolName::namespaced("local_history", "list_items"),
-            ToolName::namespaced("local_history", "read_item"),
-            ToolName::namespaced("local_history", "search_contents"),
-            ToolName::namespaced("local_notes", "list_files_by_prefix"),
-            ToolName::namespaced("local_notes", "read_file"),
-            ToolName::namespaced("local_notes", "search_contents"),
-            ToolName::namespaced("local_notes", "append_to_file"),
-            ToolName::namespaced("local_notes", "write_file"),
+            ToolName::namespaced("recall", "list_windows"),
+            ToolName::namespaced("recall", "list_items"),
+            ToolName::namespaced("recall", "read_item"),
+            ToolName::namespaced("recall", "search_contents"),
+            ToolName::namespaced("memo", "list_files_by_prefix"),
+            ToolName::namespaced("memo", "read_file"),
+            ToolName::namespaced("memo", "search_contents"),
+            ToolName::namespaced("memo", "append_to_file"),
+            ToolName::namespaced("memo", "write_file"),
         ]
     );
 
@@ -112,8 +112,8 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
         registry.tool_contributors()[0].tools_for_step(&session_store, &thread_store, &step_store);
     let captured_tool = catalog_tools
         .iter()
-        .find(|tool| tool.tool_name() == ToolName::namespaced("local_notes", "read_file"))
-        .expect("notes.read_file should be exposed");
+        .find(|tool| tool.tool_name() == ToolName::namespaced("memo", "read_file"))
+        .expect("memo.read_file should be exposed");
     let captured_spec = captured_tool.spec();
     messages.read_file.as_mut().expect("read_file").description = Some("".into());
     step_store.insert(messages);
@@ -122,14 +122,14 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
     assert_ne!(
         next_tools
             .iter()
-            .find(|tool| tool.tool_name() == ToolName::namespaced("local_notes", "read_file"))
-            .expect("notes.read_file should be exposed")
+            .find(|tool| tool.tool_name() == ToolName::namespaced("memo", "read_file"))
+            .expect("memo.read_file should be exposed")
             .spec(),
         captured_spec
     );
     assert_eq!(captured_tool.spec(), captured_spec);
 
-    let write = ToolName::namespaced("local_notes", "write_file");
+    let write = ToolName::namespaced("memo", "write_file");
     tools
         .iter()
         .find(|tool| tool.tool_name() == write)
@@ -141,10 +141,10 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
         .await?;
     let read_file = tools
         .iter()
-        .find(|tool| tool.tool_name() == ToolName::namespaced("local_notes", "read_file"))
-        .expect("notes.read_file should be exposed");
+        .find(|tool| tool.tool_name() == ToolName::namespaced("memo", "read_file"))
+        .expect("memo.read_file should be exposed");
     let call = tool_call(
-        ToolName::namespaced("local_notes", "read_file"),
+        ToolName::namespaced("memo", "read_file"),
         json!({
             "path": "latest.md",
             "future_catalog_parameter": 42,
@@ -168,7 +168,7 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
             PromptSlot::ContextWindow,
             THREAD_HINT,
             ContentItemKind("notes.thread_hint".to_string()),
-            "local_notes".to_string(),
+            "memo".to_string(),
         )]
     );
 

@@ -710,7 +710,7 @@ Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct chi
 
 ### Context budget and compaction
 
-`token_budget` adds a read-only counter and reminders. Keep summary compaction. With explicit `[features.token_budget]` settings `enabled = true` and `use_history_notes_extension = true`, use local plaintext Memento tools only. Use `local_notes` and `local_history` because the provider reserves the original namespaces for encrypted arguments. Do not request provider history ingestion, remote notes, or MCP hints in this mode. Notes and retrieved text can appear in inference requests and saved rollouts. Do not enable plaintext storage from catalog defaults.
+`token_budget` adds a read-only counter and reminders. Keep summary compaction. With explicit `[features.token_budget]` settings `enabled = true` and `use_history_notes_extension = true`, use local plaintext Memento tools only. Use `memo` for notes and `recall` for history. The Responses API requires encrypted queries for `history.search_contents`. Do not request provider history ingestion, remote notes, or MCP hints in this mode. Notes and retrieved text can appear in inference requests and saved rollouts. Do not enable plaintext storage from catalog defaults.
 
 Store virtual checkpoint files in `asm_notes/asm_notes_1.sqlite` under the host SQLite home by root session and owning thread. Keep ephemeral notes in memory. Keep the board and automatic memory independent. Read owned original text from rollouts, not transcript projections. Exclude encrypted reasoning and recovery calls. Keep independent forks isolated and remove notes on permanent thread deletion.
 

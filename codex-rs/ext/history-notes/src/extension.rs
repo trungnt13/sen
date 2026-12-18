@@ -150,7 +150,7 @@ impl ContextContributor for HistoryNotesExtension {
                 PromptSlot::ContextWindow,
                 text,
                 ContentItemKind("notes.thread_hint".to_string()),
-                "local_notes".to_string(),
+                crate::requests::NOTES.name.to_string(),
             )]
         })
     }

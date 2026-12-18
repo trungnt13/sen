@@ -373,6 +373,20 @@ struct Item {
     tool: Option<Tool>,
 }
 
+// Older rollouts can contain provider or pre-rename local recovery calls.
+fn is_recovery_namespace(namespace: &str) -> bool {
+    [
+        crate::requests::HISTORY.name,
+        crate::requests::NOTES.name,
+        "context_management",
+        "history",
+        "notes",
+        "local_history",
+        "local_notes",
+    ]
+    .contains(&namespace)
+}
+
 impl Scan {
     fn start_window(&mut self, id: String) -> Option<(String, usize)> {
         self.pending_tools.clear();
@@ -429,16 +443,7 @@ impl Scan {
                 encrypted_function_args,
                 ..
             } => {
-                if matches!(
-                    namespace.as_deref(),
-                    Some(
-                        "history"
-                            | "notes"
-                            | "local_notes"
-                            | "local_history"
-                            | "context_management"
-                    )
-                ) {
+                if namespace.as_deref().is_some_and(is_recovery_namespace) {
                     return None;
                 }
                 let called = Tool { namespace, name };
@@ -477,16 +482,7 @@ impl Scan {
                 encrypted_content,
                 ..
             } => {
-                if matches!(
-                    namespace.as_deref(),
-                    Some(
-                        "history"
-                            | "notes"
-                            | "local_notes"
-                            | "local_history"
-                            | "context_management"
-                    )
-                ) {
+                if namespace.as_deref().is_some_and(is_recovery_namespace) {
                     return None;
                 }
                 let called = Tool { namespace, name };
