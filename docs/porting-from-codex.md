@@ -627,7 +627,7 @@ When an implicit Code Mode `exec` or `wait` timer yields without output during a
 
 For a resumable non-TTY `exec_command` in the initial Code Mode cell observation, allow up to five extra seconds after a silent 10-second default wait. Leave one second for the cell to process results. Stop the extension on output (allow a brief exit drain), exit, interruption or yield. Do not extend explicit command or cell waits, direct calls, later observations or terminal polls.
 
-Use content-free `codex.sampling_step` trace events to distinguish core sampling attempts, retries, tool follow-ups, provider continuations, queued input and hooks. Reasons can overlap. Correlate with `codex.silent_wait` for the extra wait and `codex.quiet_wait` for quiet results. Nested waits do not imply a model request. Do not log arguments, prompts or output in these events.
+Benchmark round trips offline from existing session rollouts. Count `token_usage_record` entries per turn as responses with reported usage, not transport attempts. Use tool calls, results and timestamps to distinguish model-driven polling from waits inside a Code Mode cell.
 
 ### Automatic memory
 
