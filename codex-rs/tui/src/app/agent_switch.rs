@@ -121,6 +121,9 @@ pub(super) struct Switch {
     pub(super) target: Target,
     pub(super) request: Option<Uuid>,
     source: ThreadViewId,
+    // Picker visibility is not archive authority. A confirmed link can read a
+    // hidden target by ID, but must not cross a subsequent visibility change.
+    hidden_link: bool,
     draft: String,
     pasted: bool,
     warm: Option<warm::WarmRead>,
@@ -180,12 +183,18 @@ impl App {
         let cached = channel.is_some()
             && !restoring
             && !self.saved_openings.busy(target.backend_id.thread(child));
+        let visible = self.threads.agent_navigation.is_visible(child);
+        let hidden_link = !visible && matches!(destination, Destination::Link(_));
+        let cached_archive = hidden_link
+            && channel.is_some_and(|channel| {
+                channel.archived && channel.attachment() == ThreadEventAttachment::ReplayOnly
+            });
         if (child == parent && (!cached || self.active_side_parent_thread_id() == Some(parent)))
             || self.current_displayed_thread_id() == Some(child)
-            || (cached && self.should_attach_live_thread_for_selection(child))
-            // A confirmed transcript link can still open an archived child by ID.
-            || ((cached || matches!(destination, Destination::Link(_)))
-                && !self.threads.agent_navigation.is_visible(child))
+            || (hidden_link && restoring)
+            || (cached
+                && !cached_archive
+                && (!visible || self.should_attach_live_thread_for_selection(child)))
             || self.threads.side_threads.contains_key(&child)
             || self.chat_widget.has_active_view()
             || self.reconnect.offline
@@ -211,6 +220,7 @@ impl App {
         self.saved_openings.agent = Some(Switch {
             target,
             destination,
+            hidden_link,
             request: None,
             pasted: false,
             warm: None,
@@ -253,6 +263,7 @@ impl App {
                         && self.displayed_docked_agent() == Some((target.parent, agent))
                         && !self.has_sidebar_link_history(),
                 }
+                && self.threads.agent_navigation.is_visible(target.child) != intent.hidden_link
                 && intent.request == request
                 && &intent.source == self.chat_widget.view_id()
         }) && !self.reconnect.offline
@@ -262,7 +273,6 @@ impl App {
                 .is_ok()
             && !self.threads.overview.blocks_open(&target.child)
             && !self.threads.side_threads.contains_key(&target.child)
-            && self.threads.agent_navigation.is_visible(target.child)
             && !self.chat_widget.has_misalignment_policy_violation()
             && !self.chat_widget.has_active_view()
             && !self.chat_widget.has_pending_protected_request()
