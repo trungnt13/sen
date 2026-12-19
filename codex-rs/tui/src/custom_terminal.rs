@@ -733,6 +733,11 @@ fn is_skip(cell: &Cell) -> bool {
         || (cell.skip && cell.diff_option == CellDiffOption::None)
 }
 
+#[cfg(feature = "bench-support")]
+pub fn bench_diff(before: &Buffer, after: &Buffer) -> impl std::fmt::Debug {
+    diff_buffers(before, after)
+}
+
 fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
     let next_buffer = &b.content;
 
