@@ -7,6 +7,7 @@ use super::*;
 use crate::sidebar_tab_strip::SidebarTab;
 
 pub(super) enum AgentOpening {
+    Chooser(super::agent_switch::Ready),
     Manual,
     Link,
 }

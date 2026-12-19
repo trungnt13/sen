@@ -336,6 +336,17 @@ impl App {
             && pane.visible_content().is_some()
         {
             pane.sync_agent_rows(&self.threads.agent_navigation);
+            if let Some(intent) = &self.saved_openings.agent
+                && intent.destination == super::agent_switch::Destination::Chooser
+                && parent == Some(intent.target.parent)
+                && let Some(row) = pane
+                    .agents
+                    .rows
+                    .iter_mut()
+                    .find(|row| row.id == intent.target.child)
+            {
+                row.status = "Loading transcript…";
+            }
         }
         let viewport: Rect = screen_size.into();
         let workspace = &mut self.agents_overview.workspace;
