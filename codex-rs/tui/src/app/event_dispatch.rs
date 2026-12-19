@@ -27,6 +27,8 @@ use codex_app_server_protocol::ThreadStatus;
 #[cfg(target_os = "windows")]
 use codex_app_server_protocol::WindowsSandboxSetupMode;
 
+use futures::TryFutureExt;
+
 pub(super) const SHUTDOWN_FIRST_EXIT_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 2);
 
 impl App {
@@ -61,7 +63,23 @@ impl App {
         let Some(event) = self.route_thread_view_event(app_server, event) else {
             return Box::pin(async { Ok(AppRunControl::Continue) });
         };
-        Box::pin(self.dispatch_event(tui, app_server, event))
+        // These completions also run offline to retire stale subscriptions. Poll
+        // replay directly instead of keeping the large dispatcher frame underneath it.
+        match event {
+            AppEvent::AgentSwitchPrepared { request, result } => crate::boxed_future!(
+                self.finish_warm_switch(tui, app_server, request, *result)
+                    .map_ok(|()| AppRunControl::Continue)
+            ),
+            AppEvent::SavedChatPrepared {
+                target,
+                request,
+                result,
+            } => crate::boxed_future!(
+                self.finish_saved_chat(tui, app_server, target, request, *result)
+                    .map_ok(|()| AppRunControl::Continue)
+            ),
+            event => Box::pin(self.dispatch_event(tui, app_server, event)),
+        }
     }
 
     #[rustfmt::skip]
@@ -173,8 +191,7 @@ impl App {
                     | AppEvent::SideCreated { .. }
                     | AppEvent::SideChatRemovalFinished { .. }
                     | AppEvent::SideChatArchived { .. }
-                    | AppEvent::AgentSwitchPrepared { .. }
-                    | AppEvent::SavedChatPrepared { .. } | AppEvent::SavedChatReleased { .. }
+                    | AppEvent::SavedChatReleased { .. }
                     | AppEvent::StartQueuedSavedChat
                     | AppEvent::OpenSidebarAgent { .. }
                     | AppEvent::OpenSidebarDocument { .. }
@@ -3751,12 +3768,7 @@ impl App {
                     sidebar_close::forget_archived(self, tui, app_server, target).await?;
                 }
             }
-            AppEvent::AgentSwitchPrepared { request, result } => {
-                Box::pin(self.finish_warm_switch(tui, app_server, request, *result)).await?;
-            }
-            AppEvent::SavedChatPrepared { target, request, result } => {
-                Box::pin(self.finish_saved_chat(tui, app_server, target, request, *result)).await?;
-            }
+            AppEvent::AgentSwitchPrepared { .. } | AppEvent::SavedChatPrepared { .. } => unreachable!("routed before dispatch"),
             AppEvent::SavedChatReleased { target, request, .. } => {
                 self.finish_saved_release(target, request);
             }
