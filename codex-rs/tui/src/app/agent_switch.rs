@@ -1,5 +1,6 @@
 //! Prepare a picker selection without handing its keystrokes to the source.
 //! A provisional subscription uses the same event buffer and release fence as a saved chat.
+use super::sidebar::SidebarContent;
 use super::sidebar_visibility::AgentOpening;
 use super::thread_attachment;
 use super::thread_attachment::ChannelMode;
@@ -51,6 +52,8 @@ impl Ready {
 pub(super) enum Destination {
     Conversation,
     Chooser,
+    Tab(SidebarContent),
+    RestoreReader,
     ReturnToChooser(ThreadId),
     CloseReader(ThreadId),
     // A link may come from the passive transcript, not the focused widget.
@@ -61,7 +64,11 @@ impl Destination {
     pub(super) fn is_reader_navigation(self) -> bool {
         matches!(
             self,
-            Self::ReturnToChooser(_) | Self::CloseReader(_) | Self::Link(_)
+            Self::ReturnToChooser(_)
+                | Self::CloseReader(_)
+                | Self::Link(_)
+                | Self::Tab(_)
+                | Self::RestoreReader
         )
     }
 
@@ -82,7 +89,7 @@ impl Destination {
                 }
                 app.finish_docked_return(child, agent);
                 if app.current_displayed_thread_id() == Some(child) {
-                    app.chat_widget.protect_reader_return();
+                    app.chat_widget.protect_reader_handoff();
                 }
                 tui.frame_requester().schedule_frame();
                 Ok(())
@@ -99,7 +106,7 @@ impl Destination {
                     app.chat_widget.add_error_message(error.to_string());
                 }
                 if app.current_displayed_thread_id() != Some(agent) {
-                    app.chat_widget.protect_reader_return();
+                    app.chat_widget.protect_reader_handoff();
                 }
                 Ok(())
             }
@@ -108,9 +115,21 @@ impl Destination {
                 app.follow_sidebar_link(tui, server, sidebar_visibility::Link::Agent(child, ready))
                     .await
             }
-            Self::Chooser => {
-                app.open_sidebar_agent(tui, server, child, AgentOpening::Chooser(ready))
-                    .await
+            Self::Tab(_) | Self::RestoreReader | Self::Chooser => {
+                let result = app
+                    .open_sidebar_agent(tui, server, child, AgentOpening::Manual(ready))
+                    .await;
+                if self != Self::Chooser && app.current_displayed_thread_id() == Some(child) {
+                    app.chat_widget.protect_reader_handoff();
+                    if self == Self::RestoreReader {
+                        app.zoomed_thread = None;
+                    }
+                } else if self == Self::RestoreReader {
+                    let pane = app.sidebar_mut();
+                    pane.show(SidebarContent::Subagents, sidebar::PaneFocus::Main);
+                    pane.hide();
+                }
+                result
             }
         }
     }
@@ -257,6 +276,11 @@ impl App {
                         && self.chooser_focus().is_some()
                         && self.sidebar_chooser_available()
                         && self.is_confirmed_sidebar_agent(target.parent, target.child),
+                    Destination::Tab(_) | Destination::RestoreReader =>
+                        self.current_displayed_thread_id() == Some(target.parent)
+                        && self.is_confirmed_sidebar_agent(target.parent, target.child)
+                        && self.sidebar().and_then(sidebar::SidebarPane::reader_tab_target)
+                            == Some((target.child, intent.destination)),
                     Destination::CloseReader(agent) => target.child == target.parent
                         && self.displayed_docked_agent() == Some((target.parent, agent)),
                     Destination::ReturnToChooser(agent) => target.child == target.parent

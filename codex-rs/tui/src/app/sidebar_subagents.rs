@@ -201,8 +201,7 @@ impl App {
         }
         pane.restore_content(SidebarContent::Subagents, PaneFocus::Sidebar);
         let ready = match opening {
-            AgentOpening::Chooser(ready) | AgentOpening::Link(ready) => ready,
-            AgentOpening::Manual => super::agent_switch::Ready::Select,
+            AgentOpening::Manual(ready) | AgentOpening::Link(ready) => ready,
         };
         let result = Box::pin(ready.select(self, tui, server, agent)).await;
         if self.current_displayed_thread_id() != Some(agent) {

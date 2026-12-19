@@ -1,5 +1,6 @@
 //! Restore the sidebar after hiding it or closing a tab opened through a link.
 
+use super::agent_switch::Destination;
 use super::agent_switch::Ready;
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
@@ -8,8 +9,7 @@ use super::*;
 use crate::sidebar_tab_strip::SidebarTab;
 
 pub(super) enum AgentOpening {
-    Chooser(Ready),
-    Manual,
+    Manual(Ready),
     Link(Ready),
 }
 
@@ -26,6 +26,19 @@ pub(super) struct LinkOrigin {
     zoomed_thread: Option<ThreadId>,
     pub(super) agent: Option<ThreadId>,
     pub(super) reader: Option<Box<super::SideCompanion>>,
+}
+
+impl sidebar::SidebarPane {
+    /// A delayed switch may only replace the surface that requested it.
+    pub(super) fn reader_tab_target(&self) -> Option<(ThreadId, Destination)> {
+        let agent = self.agents.detail?;
+        let destination = if self.hidden_content() == Some(SidebarContent::Subagents) {
+            Destination::RestoreReader
+        } else {
+            Destination::Tab(self.visible_content()?)
+        };
+        Some((agent, destination))
+    }
 }
 
 impl App {
@@ -226,22 +239,7 @@ impl App {
                 tui.frame_requester().schedule_frame();
                 return Ok(());
             }
-            let hidden = self.sidebar_is_hidden();
-            let agent = (tab == SidebarTab::Subagents)
-                .then(|| self.sidebar().and_then(|pane| pane.agents.detail))
-                .flatten();
-            let result = self.activate_sidebar_tab(tui, server, tab).await;
-            if let Some(agent) = agent
-                && self.current_displayed_thread_id() != Some(agent)
-            {
-                let pane = self.sidebar_mut();
-                pane.show(SidebarContent::Subagents, PaneFocus::Main);
-                if hidden {
-                    pane.hide();
-                }
-                return result;
-            }
-            result?;
+            self.activate_sidebar_tab(tui, server, tab).await?;
             if self.sidebar_has_focus() {
                 self.zoomed_thread = None;
                 tui.frame_requester().schedule_frame();

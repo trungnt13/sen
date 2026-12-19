@@ -133,9 +133,23 @@ impl App {
         tab: SidebarTab,
     ) -> Result<()> {
         if tab == SidebarTab::Subagents {
-            if let Some(agent) = self.sidebar().and_then(|pane| pane.agents.detail) {
-                return Box::pin(self.open_sidebar_agent(tui, server, agent, AgentOpening::Manual))
-                    .await;
+            let Some(pane) = self.sidebar() else {
+                return Ok(());
+            };
+            // Closing a Side chat must select its replacement before committing the close.
+            if self.current_displayed_thread_id() == self.primary_thread_id
+                && let Some((agent, destination)) = pane.reader_tab_target()
+            {
+                return Box::pin(self.pick_agent_into(tui, server, agent, destination)).await;
+            }
+            if let Some(agent) = pane.agents.detail {
+                return Box::pin(self.open_sidebar_agent(
+                    tui,
+                    server,
+                    agent,
+                    AgentOpening::Manual(Ready::Select),
+                ))
+                .await;
             }
             return Ok(());
         }
@@ -534,8 +548,8 @@ impl App {
         // Hiding a passive pane or refusing a thread switch leaves the editor in place.
         let view_changed = leaves_transcript
             || matches!(close, Some(SidebarTab::Document(_)))
-            // A pending reader close transfers this guard to Main at handoff.
-            || (close == Some(SidebarTab::Subagents) && self.closing_reader())
+            // A pending reader switch transfers this guard at handoff.
+            || self.saved_openings.agent.is_some()
             || self.current_displayed_thread_id() != previous_thread
             || (center_was_focused && !self.workspace_center_owns_input())
             || ((main || hide || hide_all) && panel_focus == Some(PaneFocus::Sidebar));
