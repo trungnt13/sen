@@ -47,5 +47,22 @@
       "digest": "sha256:bb14d47db7d17f598fe0225e8c8826e346be3a0e9f911cebe757a1d477023038"
     },
     "reason": "Owner authorized a replacement on 2026-12-04 after the native Apple Silicon exec-server build failed with E0505. Preserve this failed candidate, tag, draft, and installer unchanged."
+  },
+  {
+    "run_id": 50496786810,
+    "source": "9cf7534212472883418f6bde0132022a757603ba",
+    "tag": "v0.180.1-alpha.10",
+    "release_id": 489139371,
+    "conclusion": "failure",
+    "stopped_build_jobs": [
+      "Build x86_64-unknown-linux-musl (jobs 0)",
+      "Build aarch64-apple-darwin (jobs 0)"
+    ],
+    "installer": {
+      "id": 906230900,
+      "name": "install.sh",
+      "digest": "sha256:e4e9e0b5382826dfd9a982b8674b96d9ae6b693ba50fa020e210bfeda97faf0e"
+    },
+    "reason": "Owner approved a replacement on 2026-12-19 after both release builds exceeded the Rust query depth limit in codex-thread-store. Preserve the failed candidate, tag, unpublished draft and installer unchanged."
   }
 ]
