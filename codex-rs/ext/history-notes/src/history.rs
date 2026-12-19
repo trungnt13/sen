@@ -27,6 +27,7 @@ use crate::requests::HistorySearchContents;
 const MAX_OUTPUT_BYTES: usize = 4_000;
 const MAX_PAGE_ITEMS: usize = 40;
 const MAX_PREVIEW_CHARS: usize = 1_000;
+const MAX_DEFERRED_ITEM_BYTES: usize = 1_024 * 1_024;
 
 impl Handle<HistoryListWindows> for LocalBackend {
     type Output = Value;
@@ -238,36 +239,141 @@ impl LocalBackend {
         preview_chars: usize,
         budget: TruncationPolicy,
     ) -> Result<Value, String> {
-        let (_, page) = self
-            .scan_history(thread, (Scan::default(), page), move |(scan, page), record| {
-                match record {
+        let items = ItemPage {
+            page,
+            query,
+            preview_chars,
+            budget,
+            deferred: VecDeque::new(),
+            deferred_bytes: 0,
+        };
+        let (_, mut items) = self
+            .scan_history(
+                thread,
+                (Scan::default(), items),
+                move |(scan, items), record| match record {
                     MementoHistoryRecord::Window(window) => {
                         let _ = scan.start_window(window);
                     }
                     MementoHistoryRecord::Item { id, item } => {
-                        let Some(item) = scan.normalize(item) else { return };
-                        let Some((window, _)) = &scan.window else { return };
-                        if !filter.matches(window, &item) { return }
-                        let mut row = json!({
-                            "item_id": id, "window_id": window, "role": item.role,
-                            "tool_name": item.tool.as_ref().map(|tool| &tool.name),
-                            "tool_namespace": item.tool.as_ref().and_then(|tool| tool.namespace.as_deref()),
-                        });
-                        let text = &item.text;
-                        if let Some(query) = query.as_deref() {
-                            page.search(&id, row, text, query, preview_chars, budget);
-                        } else {
-                            let limit = preview_chars.min(MAX_PREVIEW_CHARS).min(budget.byte_budget() / 4);
-                            let preview = text.chars().take(limit).collect::<String>();
-                            row["truncated"] = json!(preview.len() < text.len());
-                            row["truncated_content"] = Value::String(preview);
-                            page.push(&id, row);
+                        if items.page.recent_first && items.page.anchor_seen
+                            || !items.page.recent_first && items.page.rows.len() > items.page.limit
+                        {
+                            return;
+                        }
+                        let Some(item) = scan.normalize(item) else {
+                            return;
+                        };
+                        let Some((window, _)) = &scan.window else {
+                            return;
+                        };
+                        if filter.matches(window, &item) {
+                            items.push(id, window, item);
                         }
                     }
-                }
-            })
+                },
+            )
             .await?;
-        page.finish("items", budget)
+        items.flush();
+        items.page.finish("items", budget)
+    }
+}
+
+struct ItemPage {
+    page: Page,
+    query: Option<String>,
+    preview_chars: usize,
+    budget: TruncationPolicy,
+    deferred: VecDeque<(usize, ItemRow)>,
+    deferred_bytes: usize,
+}
+
+struct ItemRow {
+    id: String,
+    window: String,
+    item: Item,
+}
+
+impl ItemPage {
+    fn push(&mut self, id: String, window: &str, item: Item) {
+        let mut defer = self.page.recent_first;
+        if let Some(query) = self.query.as_deref() {
+            let anchor_item = self
+                .page
+                .anchor
+                .as_deref()
+                .and_then(|anchor| anchor.strip_prefix(id.as_str()))
+                .is_some_and(|suffix| suffix.starts_with('@'));
+            if !self.page.recent_first
+                && !anchor_item
+                && self.page.anchor.is_some()
+                && !self.page.anchor_seen
+            {
+                return;
+            }
+            // Process a hit cursor in its own item, at the exact occurrence.
+            defer &= !anchor_item;
+            if defer && !item.text.contains(query) {
+                return;
+            }
+        } else if !self.page.accepts(&id) {
+            return;
+        }
+        let row = ItemRow {
+            id,
+            window: window.to_owned(),
+            item,
+        };
+        if defer {
+            // Each queued item has at least one accepted row, so the oldest item
+            // cannot survive a full page plus lookahead from newer items.
+            if self.deferred.len() > self.page.limit
+                && let Some((bytes, _)) = self.deferred.pop_front()
+            {
+                self.deferred_bytes -= bytes;
+            }
+            let bytes = row.id.capacity()
+                + row.window.capacity()
+                + row.item.text.capacity()
+                + row.item.tool.as_ref().map_or(0, |tool| {
+                    tool.name.capacity() + tool.namespace.as_ref().map_or(0, String::capacity)
+                });
+            if bytes <= MAX_DEFERRED_ITEM_BYTES - self.deferred_bytes {
+                self.deferred_bytes += bytes;
+                self.deferred.push_back((bytes, row));
+                return;
+            }
+        }
+        self.flush();
+        self.render(row);
+    }
+
+    fn flush(&mut self) {
+        while let Some((_, row)) = self.deferred.pop_front() {
+            self.render(row);
+        }
+        self.deferred_bytes = 0;
+    }
+
+    fn render(&mut self, ItemRow { id, window, item }: ItemRow) {
+        let mut row = json!({
+            "item_id": id, "window_id": window, "role": item.role,
+            "tool_name": item.tool.as_ref().map(|tool| &tool.name),
+            "tool_namespace": item.tool.as_ref().and_then(|tool| tool.namespace.as_deref()),
+        });
+        if let Some(query) = self.query.as_deref() {
+            self.page
+                .search(&id, row, &item.text, query, self.preview_chars, self.budget);
+        } else {
+            let limit = self
+                .preview_chars
+                .min(MAX_PREVIEW_CHARS)
+                .min(self.budget.byte_budget() / 4);
+            let preview = item.text.chars().take(limit).collect::<String>();
+            row["truncated"] = json!(preview.len() < item.text.len());
+            row["truncated_content"] = Value::String(preview);
+            self.page.retain(id, row);
+        }
     }
 }
 
@@ -346,11 +452,6 @@ impl Page {
         preview_chars: usize,
         budget: TruncationPolicy,
     ) {
-        if !self.recent_first && self.rows.len() > self.limit
-            || self.recent_first && self.anchor_seen
-        {
-            return;
-        }
         // Keep only a page plus lookahead, even for a frequent single-character query.
         let mut hits = VecDeque::new();
         let mut offset = 0;
