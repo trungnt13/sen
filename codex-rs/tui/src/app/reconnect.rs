@@ -307,6 +307,7 @@ impl App {
                 }
                 self.retire_background_voice();
             }
+            self.take_agent_switch();
             self.saved_openings.abandon();
             for pane in self.threads.sidebars.values_mut() {
                 pane.invalidate_discovery(self.app_server_backend_id);

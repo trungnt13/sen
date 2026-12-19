@@ -48,9 +48,8 @@ impl App {
         let legacy = !self.enhanced_keys_supported;
         !self.agents_overview_has_focus()
             && (self.chat_widget.is_image_paste_key(key)
-                || (self.chat_widget.composer_text_with_pending().is_empty()
-                    && (previous_agent_shortcut_matches(key, legacy)
-                        || next_agent_shortcut_matches(key, legacy))))
+                || (AgentNavigationDirection::from_key(key, legacy).is_some()
+                    && self.chat_widget.composer_text_with_pending().is_empty()))
     }
 
     pub(super) fn should_recover_vim_insert_escape(
@@ -746,44 +745,29 @@ impl App {
                 return;
             }
         }
-        // Some terminals, especially on macOS, encode Option+Left/Right as Option+b/f unless
-        // enhanced keyboard reporting is available. We only treat those word-motion fallbacks as
-        // agent-switch shortcuts when the composer is empty so we never steal the expected
-        // editing behavior for moving across words inside a draft.
-        let allow_agent_word_motion_fallback = !self.enhanced_keys_supported
-            && self.chat_widget.composer_text_with_pending().is_empty();
-        if self.overlay.is_none()
+        // Match before inspecting the draft: expanding pending pastes on every
+        // ordinary keystroke can copy megabytes just to rule out Alt+Left/Right.
+        // On legacy terminals these shortcuts also cover Option+b/f.
+        if let Some(direction) =
+            AgentNavigationDirection::from_key(key_event, !self.enhanced_keys_supported)
+            && self.overlay.is_none()
             && self.chat_widget.no_modal_or_popup_active()
-            // Alt+Left/Right are also natural word-motion keys in the composer. Keep agent
-            // fast-switch available only once the draft is empty so editing behavior wins whenever
-            // there is text on screen.
             && self.chat_widget.composer_text_with_pending().is_empty()
-            && previous_agent_shortcut_matches(key_event, allow_agent_word_motion_fallback)
         {
             if let Some(thread_id) = self
-                .adjacent_thread_id_with_backfill(app_server, AgentNavigationDirection::Previous)
+                .adjacent_thread_id_with_backfill(app_server, direction)
                 .await
             {
-                let _ = self
-                    .select_agent_thread_and_discard_side(tui, app_server, thread_id)
-                    .await;
-            }
-            return;
-        }
-        if self.overlay.is_none()
-            && self.chat_widget.no_modal_or_popup_active()
-            // Mirror the previous-agent rule above: empty drafts may use these keys for thread
-            // switching, but non-empty drafts keep them for expected word-wise cursor motion.
-            && self.chat_widget.composer_text_with_pending().is_empty()
-            && next_agent_shortcut_matches(key_event, allow_agent_word_motion_fallback)
-        {
-            if let Some(thread_id) = self
-                .adjacent_thread_id_with_backfill(app_server, AgentNavigationDirection::Next)
-                .await
-            {
-                let _ = self
-                    .select_agent_thread_and_discard_side(tui, app_server, thread_id)
-                    .await;
+                if self
+                    .side_thread_to_discard_after_switch(thread_id)
+                    .is_some()
+                {
+                    let _ = self
+                        .select_agent_thread_and_discard_side(tui, app_server, thread_id)
+                        .await;
+                } else {
+                    let _ = Box::pin(self.pick_agent(tui, app_server, thread_id)).await;
+                }
             }
             return;
         }

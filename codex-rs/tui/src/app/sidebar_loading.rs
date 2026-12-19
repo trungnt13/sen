@@ -29,6 +29,7 @@ struct Flight {
 
 pub(super) struct Openings {
     active: HashMap<(BackendId, ThreadId), Flight>,
+    pub(super) agent: Option<super::agent_switch::Switch>,
     // Background completions survive app event channel rotation on reconnect.
     pub(super) tx: AppEventSender,
     completions: mpsc::UnboundedReceiver<AppEvent>,
@@ -39,6 +40,7 @@ impl Default for Openings {
         let (tx, completions) = mpsc::unbounded_channel();
         Self {
             active: HashMap::new(),
+            agent: None,
             tx: AppEventSender::new(tx),
             completions,
         }
@@ -46,6 +48,29 @@ impl Default for Openings {
 }
 
 impl Openings {
+    pub(super) fn busy(&self, target: crate::backend_id::ThreadKey) -> bool {
+        self.active
+            .contains_key(&(target.backend_id, target.thread_id))
+    }
+
+    pub(super) fn can_start(&self, target: Target) -> bool {
+        !self.busy(target.backend_id.thread(target.child)) && self.active.len() < 2
+    }
+
+    pub(super) fn start(&mut self, target: Target, request: Uuid, incoming: Incoming) -> Instant {
+        let started = Instant::now();
+        self.active.insert(
+            target.key(),
+            Flight {
+                request,
+                started,
+                retired: false,
+                incoming: Some(incoming),
+            },
+        );
+        started
+    }
+
     pub(super) async fn next_event(
         &mut self,
         events: &mut mpsc::UnboundedReceiver<AppEvent>,
@@ -228,7 +253,7 @@ impl App {
             && !flight.retired
         {
             OpenState::Loading(flight.started)
-        } else if flight.is_some() || self.saved_openings.active.len() >= 2 {
+        } else if !self.saved_openings.can_start(target) {
             OpenState::Waiting
         } else {
             let side = side::SideThreadState {
@@ -245,17 +270,8 @@ impl App {
                 return self.select_agent_thread(tui, server, child).await;
             }
             let request = Uuid::new_v4();
-            let started = Instant::now();
             let incoming = Incoming::begin(self, server, target).await;
-            self.saved_openings.active.insert(
-                target.key(),
-                Flight {
-                    request,
-                    started,
-                    retired: false,
-                    incoming: Some(incoming),
-                },
-            );
+            let started = self.saved_openings.start(target, request, incoming);
             let view = server.attachment_view(child);
             let config = self.config.clone();
             let settings = self.local_settings.clone();
@@ -290,10 +306,15 @@ impl App {
     ) -> Result<()> {
         let child = target.child;
         let wants = server.backend_id() == target.backend_id
-            && self.wants_saved_chat(target)
-            && (self.scrollback_side_chats_enabled() || self.conversation_focus_available(tui))
-            && self.sidebar_chooser_available()
-            && self.can_select_thread();
+            && if prepared.agent_read.is_some() {
+                self.wants_agent(target, Some(request)) && self.can_select_thread()
+            } else {
+                self.wants_saved_chat(target)
+                    && (self.scrollback_side_chats_enabled()
+                        || self.conversation_focus_available(tui))
+                    && self.sidebar_chooser_available()
+                    && self.can_select_thread()
+            };
         let Some(flight) = self
             .saved_openings
             .active
@@ -346,7 +367,50 @@ impl App {
                 Err(error) => prepared.result = Err(error),
             }
         }
-        if current && let Ok(attachment) = prepared.result {
+        let agent = prepared.agent_read.is_some();
+        if let Some(read) = prepared.agent_read {
+            let intent = if self
+                .saved_openings
+                .agent
+                .as_ref()
+                .is_some_and(|s| s.request == Some(request))
+            {
+                self.take_agent_switch()
+            } else {
+                None
+            };
+            if current && let Some(intent) = intent {
+                if read
+                    .as_ref()
+                    .as_ref()
+                    .is_err_and(Self::is_terminal_thread_read_error)
+                {
+                    self.threads.agent_navigation.remove(child);
+                } else {
+                    self.apply_agent_liveness(child, *read);
+                }
+                match prepared.result {
+                    Ok(attachment) => {
+                        self.finish_saved_release(target, request);
+                        server.install_attachment_metadata(
+                            child,
+                            prepared.metadata,
+                            incoming.received.read_state_changed,
+                        );
+                        return Box::pin(self.install_agent(
+                            tui,
+                            server,
+                            child,
+                            attachment,
+                            &incoming.received,
+                            intent,
+                        ))
+                        .await;
+                    }
+                    Err(ref message) => self.add_agents_overview_error(message.clone()),
+                }
+            }
+        } else if current && let Ok(attachment) = prepared.result {
             self.finish_saved_release(target, request);
             return self
                 .install_saved_chat(
@@ -362,7 +426,8 @@ impl App {
         let release = incoming
             .discard(self, target, prepared.metadata.subscribed)
             .await;
-        if let Some(pane) = self.threads.sidebars.get_mut(&Some(target.parent))
+        if !agent
+            && let Some(pane) = self.threads.sidebars.get_mut(&Some(target.parent))
             && let Some(opening) = pane.opening.take_if(|opening| {
                 opening.target == target && matches!(opening.state, OpenState::Loading(_))
             })
@@ -402,7 +467,13 @@ impl App {
             .is_some_and(|flight| flight.request == request)
         {
             self.saved_openings.active.remove(&target.key());
-            if self.waiting_saved_chat().is_some() {
+            if self.waiting_saved_chat().is_some()
+                || self
+                    .saved_openings
+                    .agent
+                    .as_ref()
+                    .is_some_and(|s| s.request.is_none())
+            {
                 self.saved_openings.tx.send(AppEvent::StartQueuedSavedChat);
             }
         }
