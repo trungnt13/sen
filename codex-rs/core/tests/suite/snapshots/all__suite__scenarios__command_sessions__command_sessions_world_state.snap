@@ -6,8 +6,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
-        - namespace/functions; hash=b09cacce00aba09a
+00:additional_tools/developer (2; hash=ce71418cc65056a3):
+        - namespace/functions; hash=f239973adf275dea
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -42,15 +42,15 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 11:message/developer:
-    <command_sessions>running 1000</command_sessions>
+    <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
 -- request 3 (turn) --
 12:message/user:
     Keep the command running.
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=2de10e34bcaaf7c5):
-        - namespace/functions; hash=b09cacce00aba09a
+00:additional_tools/developer (2; hash=ce71418cc65056a3):
+        - namespace/functions; hash=f239973adf275dea
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -84,7 +84,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 11:message/developer:
-    <command_sessions>running 1000</command_sessions>
+    <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
 12:message/user:
     Keep the command running.
 13:message/developer:
@@ -107,8 +107,8 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (2; hash=41bca319b7259e9a):
-        - namespace/functions; hash=1a58f15ae326f28d
+00:additional_tools/developer (2; hash=a277a2ea665c83de):
+        - namespace/functions; hash=941ab87468498b91
           - custom/exec
           - function/wait
           - function/request_user_input_async
@@ -140,7 +140,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Check the command while polling is unavailable.
 10:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
 11:message/developer:
-    <command_sessions>running 1000</command_sessions>
+    <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
 12:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
@@ -150,7 +150,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
     exec tool declaration:
     ```ts
-    <OMITTED 64 LINES; ~740 TOKENS; hash=4edad219d55c3317>
+    <OMITTED 64 LINES; ~779 TOKENS; hash=4c8fa6e55923d0aa>
       // Session identifier to pass to write_stdin when the process is still running.
       session_id?: number;
       // Pending-work context, separate from command output.
@@ -195,7 +195,7 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     Output:
 
 25:message/developer:
-    <command_sessions>running 1001</command_sessions>
+    <command_sessions>running 1001 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=4f0d7291d0e3b72c]
 -- request 12 (turn) --
 26:message/developer:
     <command_sessions>none</command_sessions>

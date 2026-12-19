@@ -62,6 +62,7 @@ impl From<ObserveMode> for Observation {
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) enum CellEvent {
     Yielded {
+        timer_elapsed: bool,
         content_items: OutputCollector,
     },
     Pending {

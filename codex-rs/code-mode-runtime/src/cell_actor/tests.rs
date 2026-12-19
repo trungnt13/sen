@@ -369,6 +369,7 @@ async fn yield_timer_preempts_buffered_runtime_output() {
     assert_eq!(
         harness.initial_event_rx.await.unwrap(),
         Ok(CellEvent::Yielded {
+            timer_elapsed: true,
             content_items: OutputCollector::Client(Vec::new()),
         })
     );
@@ -466,6 +467,7 @@ async fn observation_dropped_before_dequeue_does_not_consume_output() {
             .observe(ObserveMode::YieldAfter(Duration::ZERO))
             .await,
         Ok(CellEvent::Yielded {
+            timer_elapsed: true,
             content_items: OutputCollector::Client(vec![OutputItem::InputText {
                 text: "survives pre-dequeue cancellation".to_string(),
             }]),
@@ -532,6 +534,7 @@ async fn dropped_yield_observer_preserves_output_for_the_next_observation() {
             .observe(ObserveMode::YieldAfter(Duration::ZERO))
             .await,
         Ok(CellEvent::Yielded {
+            timer_elapsed: true,
             content_items: OutputCollector::Client(vec![OutputItem::InputText {
                 text: "survives active cancellation".to_string(),
             }]),
@@ -733,14 +736,18 @@ fn a_failed_yield_restores_image_allocation_and_omission_order() {
     });
     let (tx, rx) = oneshot::channel();
     drop(rx);
-    send_yield(&mut output, tx);
+    send_yield(&mut output, tx, /*timer_elapsed*/ false);
 
     output.push(OutputItem::InputText {
         text: "after".to_string(),
     });
     let (tx, mut rx) = oneshot::channel();
-    send_yield(&mut output, tx);
-    let CellEvent::Yielded { content_items } = rx.try_recv().unwrap().unwrap() else {
+    send_yield(&mut output, tx, /*timer_elapsed*/ false);
+    let CellEvent::Yielded {
+        timer_elapsed: false,
+        content_items,
+    } = rx.try_recv().unwrap().unwrap()
+    else {
         panic!("expected a yield");
     };
     let items = crate::output::render_output(

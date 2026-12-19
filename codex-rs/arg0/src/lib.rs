@@ -20,6 +20,9 @@ use std::os::unix::fs::symlink;
 use std::os::windows::fs::OpenOptionsExt;
 use tempfile::TempDir;
 
+mod update;
+pub use update::update_current_package;
+
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
 const LOCK_FILENAME: &str = ".lock";
@@ -152,6 +155,15 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
     // before creating any threads/the Tokio runtime.
     load_dotenv();
 
+    // Give agent shells the owning package even when PATH selects another install.
+    // SAFETY: dispatch runs before threads start, as for PATH below.
+    unsafe {
+        match update::package_command() {
+            Some(command) => std::env::set_var("SEN_PACKAGE_BIN", command),
+            None => std::env::remove_var("SEN_PACKAGE_BIN"),
+        }
+    }
+
     let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
         InstallContext::current(),
         std::env::var_os("PATH"),
@@ -183,6 +195,16 @@ pub fn reexec_with_process_name(name: &str) {
         .args(std::env::args_os().skip(/*n*/ 1))
         .exec();
     eprintln!("WARNING: could not set Linux command name: {error}");
+}
+
+fn helper_executable() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    // macOS may return the launch symlink. Keep helpers on this release across updates.
+    #[cfg(target_os = "macos")]
+    if InstallContext::current().package_layout.is_some() {
+        return exe.canonicalize();
+    }
+    Ok(exe)
 }
 
 fn prepare_path_env_var_with_aliases(
@@ -237,7 +259,10 @@ where
     // this executable. Admittedly, we could invoke `keep()` on it, but it
     // would be nice to avoid leaving temporary directories behind, if possible.
     let path_entry_guard = arg0_dispatch();
-    let current_exe = std::env::current_exe().ok();
+    let current_exe = path_entry_guard
+        .as_ref()
+        .and_then(|guard| guard.paths().codex_self_exe.clone())
+        .or_else(|| helper_executable().ok());
 
     // Regular invocation. Run the async entry point on a thread with the same
     // stack budget as Tokio workers; `Runtime::block_on` otherwise runs the
@@ -431,14 +456,13 @@ fn prepare_aliases_in_home(
         .open(&lock_path)?;
     lock_file.try_lock()?;
 
+    let exe = helper_executable()?;
     for filename in &[
         APPLY_PATCH_ARG0,
         MISSPELLED_APPLY_PATCH_ARG0,
         #[cfg(target_os = "linux")]
         CODEX_LINUX_SANDBOX_ARG0,
     ] {
-        let exe = std::env::current_exe()?;
-
         #[cfg(unix)]
         {
             let link = path.join(filename);
@@ -464,7 +488,7 @@ fn prepare_aliases_in_home(
 
     let paths = Arg0DispatchPaths {
         main_execve_wrapper_exe: None,
-        codex_self_exe: std::env::current_exe().ok(),
+        codex_self_exe: Some(exe),
         codex_linux_sandbox_exe: {
             #[cfg(target_os = "linux")]
             {

@@ -15,6 +15,7 @@ fn code_mode_host_duration_survives_runtime_serialization() {
     }];
     for response in [
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             cell_id: CellId::new("yielded-cell".to_string()),
             content_items: content_items.clone(),
             code_mode_host_duration: None,

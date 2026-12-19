@@ -4,6 +4,7 @@ use codex_tools::ToolSpec;
 use std::collections::BTreeMap;
 
 pub(crate) fn create_wait_tool(
+    default_yield_time_ms: u64,
     description_override: Option<&str>,
     parameters_override: Option<&str>,
 ) -> ToolSpec {
@@ -14,9 +15,9 @@ pub(crate) fn create_wait_tool(
         ),
         (
             "yield_time_ms".to_string(),
-            JsonSchema::number(Some(
-                "Wait before yielding more output. Defaults to 10000 ms.".to_string(),
-            )),
+            JsonSchema::number(Some(format!(
+                "Wait before yielding more output. Defaults to {default_yield_time_ms} ms."
+            ))),
         ),
         (
             "max_tokens".to_string(),
@@ -38,7 +39,7 @@ pub(crate) fn create_wait_tool(
             format!(
                 "Waits on a yielded `{}` cell and returns new output or completion.\n{}",
                 codex_code_mode::PUBLIC_TOOL_NAME,
-                codex_code_mode::build_wait_tool_description().trim()
+                codex_code_mode::build_wait_tool_description(default_yield_time_ms).trim()
             )
         }),
         strict: false,
@@ -80,13 +81,13 @@ mod tests {
     #[test]
     fn create_wait_tool_matches_expected_spec() {
         assert_eq!(
-            create_wait_tool(/*description_override*/ None, /*parameters_override*/ None),
+            create_wait_tool(codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS, /*description_override*/ None, /*parameters_override*/ None),
             ToolSpec::Function(ResponsesApiTool {
                 name: codex_code_mode::WAIT_TOOL_NAME.to_string(),
                 description: format!(
                     "Waits on a yielded `{}` cell and returns new output or completion.\n{}",
                     codex_code_mode::PUBLIC_TOOL_NAME,
-                    codex_code_mode::build_wait_tool_description().trim()
+                    codex_code_mode::build_wait_tool_description(codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS).trim()
                 ),
                 strict: false,
                 defer_loading: None,
@@ -115,7 +116,7 @@ mod tests {
                         (
                             "yield_time_ms".to_string(),
                             JsonSchema::number(Some(
-                                "Wait before yielding more output. Defaults to 10000 ms."
+                                "Wait before yielding more output. Defaults to 30000 ms."
                                     .to_string(),
                             )),
                         ),

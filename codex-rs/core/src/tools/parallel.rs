@@ -891,7 +891,9 @@ mod tests {
             )
         } else {
             Arc::new(crate::tools::code_mode::CodeModeWaitHandler::new(
-                /*description_override*/ None, /*parameters_override*/ None,
+                turn_context.config.code_mode.default_exec_yield_time_ms,
+                /*description_override*/ None,
+                /*parameters_override*/ None,
             ))
         };
         let tool_name = handler.tool_name();

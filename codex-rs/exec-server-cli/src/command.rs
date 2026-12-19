@@ -162,8 +162,19 @@ impl ExecServerCommand {
         let strict_config = self.strict_config;
         self.validate_remote_options()?;
         let enable_cloud_config = self.should_load_cloud_config();
+        let forward = match self.command {
+            Some(ExecServerSubcommand::Update) => {
+                anyhow::ensure!(
+                    self.remote.is_none() && self.listen.is_none(),
+                    "update is local and cannot be combined with --remote or --listen"
+                );
+                return codex_arg0::update_current_package();
+            }
+            Some(ExecServerSubcommand::Forward { connect }) => Some(connect),
+            None => None,
+        };
         let websocket_auth = self.websocket_auth.try_into_settings()?;
-        if websocket_auth.config.is_some() && (self.remote.is_some() || self.command.is_some()) {
+        if websocket_auth.config.is_some() && (self.remote.is_some() || forward.is_some()) {
             anyhow::bail!("WebSocket listener auth cannot be used with --remote or forward");
         }
         let codex_self_exe = arg0_paths
@@ -287,8 +298,8 @@ impl ExecServerCommand {
                     let shutdown = async move {
                         let _ = shutdown_receiver.await;
                     };
-                    match self.command {
-                        Some(ExecServerSubcommand::Forward { connect }) => {
+                    match forward {
+                        Some(connect) => {
                             codex_exec_server::run_remote_environment_forward_until_shutdown(
                                 remote_config,
                                 connect,
@@ -398,6 +409,8 @@ impl ExecServerCommand {
 
 #[derive(Debug, clap::Subcommand)]
 enum ExecServerSubcommand {
+    /// Update this SEN package to the latest release.
+    Update,
     /// Register an existing WebSocket exec-server as a remote environment.
     Forward {
         /// Destination exec-server WebSocket URL.

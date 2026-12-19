@@ -16,9 +16,9 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (3; hash=daaaac27d505364b):
-    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Each `exec` runs as an async module in a ...; hash=a27bcffe657e3209
-    - function/wait: Waits on a yielded `exec` cell and returns new output or completion. - Use `wait` only after `exe...; args=[cell_id, max_tokens, reason, terminate, yield_time_ms]; hash=99de25492a8d78c8
+  tools (3; hash=faa56e7a3d1febe1):
+    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Each `exec` runs as an async module in a ...; hash=384120dc1fc90b8d
+    - function/wait: Waits on a yielded `exec` cell and returns new output or completion. - Use `wait` only after `exe...; args=[cell_id, max_tokens, reason, terminate, yield_time_ms]; hash=711f8b33bfff5b4c
     - web_search; hash=f103e327c6870a46
   type: "response.create"
 -- request 1 (request; initial warm-up) --

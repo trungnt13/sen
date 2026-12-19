@@ -57,7 +57,7 @@ async fn default_execution_yield_and_grace_extend_the_outcome_deadline() {
     ));
     tokio::task::yield_now().await;
 
-    tokio::time::advance(Duration::from_secs(70)).await;
+    tokio::time::advance(Duration::from_secs(90)).await;
     tokio::task::yield_now().await;
     assert!(!task.is_finished());
 

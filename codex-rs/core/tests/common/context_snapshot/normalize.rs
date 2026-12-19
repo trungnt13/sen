@@ -471,9 +471,8 @@ pub(super) fn portable_tool_schema(tool: &Value) -> Value {
     const WINDOWS_SAFETY_SUFFIX_HASH: u64 = 0x6de3_23e4_7060_6128;
     const UNIX_LOGIN: &str = "Request login-shell startup. Omit to inherit.";
     const POWERSHELL_LOGIN: &str = "Login-shell startup. In PowerShell, false skips profiles. Keep them enabled for profile-defined commands, even unattended. Omit to inherit.";
-    const UNIX_WAIT: &str =
-        "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.";
-    const WINDOWS_WAIT: &str = "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms.";
+    const UNIX_WAIT: &str = "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact.";
+    const WINDOWS_WAIT: &str = "Maximum wait; returns early on exit. Default 10000 ms, range 10000-30000 ms on Windows. Launch independent commands together. Use short yields only to do other work or interact.";
     let mut stable = tool.clone();
     if let Some(Value::Array(members)) = stable.get_mut("tools") {
         for member in members {

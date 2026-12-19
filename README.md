@@ -11,7 +11,7 @@ curl -fsSL https://github.com/trungnt13/sen/releases/latest/download/install.sh 
 sen
 ```
 
-The installer verifies the complete target package (`sen-package-<target>.tar.gz`, or `asm-package-<target>.tar.gz` for historical releases) against its checksum manifest and installs `sen` and its `codex-code-mode-host` helper. Updates are manual: rerun the installer when you want to update. For older releases, use the `install.sh` attached to that release. OpenAI installers, npm, and Homebrew packages install upstream Codex, not this fork.
+The installer verifies the complete target package (`sen-package-<target>.tar.gz`, or `asm-package-<target>.tar.gz` for historical releases) against its checksum manifest and installs `sen` and its `codex-code-mode-host` helper. Run `sen update` to update the full CLI package. If your version lacks this command, rerun the installer. For older releases, use the `install.sh` attached to that release. OpenAI installers, npm, and Homebrew packages install upstream Codex, not this fork.
 
 `sen` and `codex` point to the same executable. Desktop and existing scripts can keep using `codex`. Older installers, including 0.180.1-alpha.3, provide only `codex`.
 
@@ -29,7 +29,11 @@ curl -fsSL https://github.com/trungnt13/sen/releases/latest/download/install.sh 
 
 Both packages include private copies of `rg` and, on Linux, `bwrap`. They do not install these tools on your shell’s PATH. Linux sandboxing still requires permission to create user namespaces.
 
-Rerun the same command to update that server, or append `--release VERSION` to select a compatible release. The executor installer requires a packaged release, not an older single-binary archive.
+Run `sen-app-server update` or `sen-exec-server update` on the server host. Each command switches only its own installation to the latest release, including bundled helpers. Running processes keep their old version until restarted.
+
+Ask the agent to “update” to update the package running its shell commands, or name the server and host to target another installation. The agent needs shell access there. If it cannot identify the package, it asks which installation you mean. A daemon’s private copy is separate and is not updated by these commands.
+
+For a specific version, append `--release VERSION` to the installer command. The executor installer requires a packaged release, not an older single-binary archive.
 
 ## Reference
 

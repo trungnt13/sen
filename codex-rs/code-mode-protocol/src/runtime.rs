@@ -13,8 +13,7 @@ use crate::CodeModeToolKind;
 use crate::FunctionCallOutputContentItem;
 use crate::ToolDefinition;
 
-pub const DEFAULT_EXEC_YIELD_TIME_MS: u64 = 10_000;
-pub const DEFAULT_WAIT_YIELD_TIME_MS: u64 = 10_000;
+pub const DEFAULT_EXEC_YIELD_TIME_MS: u64 = 30_000;
 pub const DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL: usize = 10_000;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -140,6 +139,9 @@ impl From<WaitOutcome> for RuntimeResponse {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum RuntimeResponse {
     Yielded {
+        /// Only a timer yield may be transparently observed again.
+        #[serde(default)]
+        timer_elapsed: bool,
         cell_id: CellId,
         content_items: Vec<FunctionCallOutputContentItem>,
         #[serde(skip_serializing_if = "Option::is_none")]

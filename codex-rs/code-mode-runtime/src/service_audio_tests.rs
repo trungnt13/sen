@@ -134,6 +134,7 @@ async fn audio_helper_bounds_wav_data_and_preserves_outputs_after_yield() {
     assert_eq!(
         response,
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: vec![FunctionCallOutputContentItem::InputText {

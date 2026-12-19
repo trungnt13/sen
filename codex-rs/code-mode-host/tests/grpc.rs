@@ -857,6 +857,7 @@ async fn concurrent_wait_rejects_without_displacing_the_active_observer() -> Res
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: running_cell.clone(),
             content_items: Vec::new(),
@@ -898,6 +899,7 @@ async fn concurrent_wait_rejects_without_displacing_the_active_observer() -> Res
     assert_eq!(
         actual,
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: running_cell.clone(),
             content_items: Vec::new(),
@@ -946,6 +948,7 @@ async fn dropping_a_wait_retires_its_observer_before_the_next_wait() -> Result<(
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: running_cell.clone(),
             content_items: Vec::new(),
@@ -981,6 +984,7 @@ async fn dropping_a_wait_retires_its_observer_before_the_next_wait() -> Result<(
     assert_eq!(
         actual,
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: running_cell.clone(),
             content_items: Vec::new(),
@@ -1017,6 +1021,7 @@ async fn dropping_a_session_off_runtime_retires_its_active_cells() -> Result<()>
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -1201,6 +1206,7 @@ async fn sessions_enforce_independent_yield_limits() -> Result<()> {
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -1223,6 +1229,7 @@ async fn sessions_enforce_independent_yield_limits() -> Result<()> {
     assert_eq!(
         actual,
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -1259,6 +1266,7 @@ async fn sessions_enforce_independent_yield_limits() -> Result<()> {
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("2"),
             content_items: Vec::new(),
@@ -1561,6 +1569,7 @@ async fn cached_session_recovers_after_a_remote_host_restarts() -> Result<()> {
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: replacement_cell_id.clone(),
             content_items: Vec::new(),
@@ -1580,6 +1589,7 @@ async fn cached_session_recovers_after_a_remote_host_restarts() -> Result<()> {
     assert_eq!(
         actual,
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: replacement_cell_id.clone(),
             content_items: Vec::new(),

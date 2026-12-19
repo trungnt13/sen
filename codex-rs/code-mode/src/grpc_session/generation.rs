@@ -83,10 +83,12 @@ pub(super) fn public_started_cell(generation: u64, started: StartedCell) -> Star
 fn public_runtime_response(generation: u64, response: RuntimeResponse) -> RuntimeResponse {
     match response {
         RuntimeResponse::Yielded {
+            timer_elapsed,
             cell_id,
             content_items,
             code_mode_host_duration,
         } => RuntimeResponse::Yielded {
+            timer_elapsed,
             cell_id: public_cell_id(generation, &cell_id),
             content_items,
             code_mode_host_duration,
