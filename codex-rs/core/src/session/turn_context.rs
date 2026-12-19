@@ -1222,7 +1222,6 @@ impl Session {
                 per_turn_config.async_compaction_threshold_percent = percent;
             }
         }
-        super::token_budget::apply_model_defaults(&mut per_turn_config, model_info);
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);

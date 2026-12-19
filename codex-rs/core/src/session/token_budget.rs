@@ -2,9 +2,7 @@ use super::session::Session;
 use super::step_context::StepContext;
 use crate::config::Config;
 use crate::config::TokenBudgetConfig;
-use crate::config::resolve_token_budget_config;
 use crate::context::ContextualUserFragment;
-use codex_config::config_toml::ConfigToml;
 use codex_features::Feature;
 use codex_protocol::openai_models::ModelInfo;
 use codex_tools::ToolName;
@@ -26,27 +24,6 @@ impl ContextWindowAction {
             Self::Summarize => "summarize_context",
         }
     }
-}
-
-pub(super) fn apply_experimental_context(
-    config: &mut Config,
-    starting_model: &ModelInfo,
-) -> std::io::Result<()> {
-    if !starting_model.supports_experimental_context
-        || !config.features.enabled(Feature::ContextManagement)
-        || config.features.enable(Feature::TokenBudget).is_err()
-        || !config.features.enabled(Feature::TokenBudget)
-    {
-        return Ok(());
-    }
-
-    if config.token_budget.is_none() {
-        let config_toml = ConfigToml::try_from(config.config_layer_stack.effective_config())
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        config.token_budget = resolve_token_budget_config(&config_toml, &config.features)?;
-    }
-
-    Ok(())
 }
 
 /// Detects explicit preferences before model defaults are applied to the turn config.
@@ -145,34 +122,6 @@ pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
         Some(text) => Cow::Owned(format!("{text}\n\n{ROUTING}")),
         None => Cow::Borrowed(ROUTING),
     })
-}
-
-pub(super) fn apply_model_defaults(config: &mut Config, model_info: &ModelInfo) {
-    let enabled_by_catalog = model_info
-        .model_messages
-        .as_ref()
-        .and_then(|messages| messages.token_budget.as_ref())
-        .is_some_and(|budget| budget.enabled);
-    if !enabled_by_catalog
-        || config.token_budget.is_some()
-        || config
-            .config_layer_stack
-            .effective_config()
-            .get("features")
-            .and_then(|features| features.get("token_budget"))
-            .is_some()
-        || config.features.enable(Feature::TokenBudget).is_err()
-    {
-        return;
-    }
-    // Managed requirements can pin the feature off even when enable() succeeds.
-    if !config.features.enabled(Feature::TokenBudget) {
-        return;
-    }
-
-    // Keep prompts unresolved so later turns and model switches use their own defaults.
-    // A provider catalog must not opt a session into plaintext storage.
-    config.token_budget = Some(TokenBudgetConfig::default());
 }
 
 pub(super) async fn maybe_record(

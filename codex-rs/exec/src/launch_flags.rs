@@ -12,8 +12,7 @@ pub(crate) struct ExecLaunchFlags {
 
     /// Disable subagent tools by default for a new local thread.
     ///
-    /// The thread can retain this choice on resume and fork. Enabling
-    /// features.multi_agent_v2 takes precedence over this preference.
+    /// This also disables the automatic message board.
     #[arg(long, overrides_with_all = ["subagents", "no_subagents"])]
     no_subagents: bool,
 }

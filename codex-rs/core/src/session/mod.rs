@@ -1382,7 +1382,7 @@ impl Session {
         let model_info_overrides = ModelInfoOverrides::for_session(
             &config,
             &session_source,
-            config.multi_agent_version_override(inherited).or(inherited),
+            Some(config.multi_agent_version_for_model(inherited)),
         );
         let model_config = model_info_overrides.models_manager_config(&model, config.personality);
         let model_info = models_manager.get_model_info(&model, &model_config).await;
@@ -1422,14 +1422,12 @@ impl Session {
         startup_config
             .prepare_token_budget_for_startup()
             .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
-        token_budget::apply_experimental_context(startup_config, &model_info)?;
-        // Catalog activation is applied again from the selected model on each turn.
-        let turn_defaults = Arc::clone(&config);
-        token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
         let configured_config = Arc::clone(&config);
         // The feature selects the shared runtime. A fresh root's first turn selects
         // its tool version, which may differ from the startup model's preference.
-        let multi_agent_version = if isolation == codex_extension_api::SessionIsolation::Explicit {
+        let multi_agent_version = if isolation == codex_extension_api::SessionIsolation::Explicit
+            || !config.agents_enabled
+        {
             Some(MultiAgentVersion::Disabled)
         } else if inherited.is_none()
             && !session_source.is_non_root_agent()
@@ -1437,9 +1435,7 @@ impl Session {
         {
             None
         } else {
-            config
-                .multi_agent_version_override(inherited.or(model_info.multi_agent_version))
-                .or(inherited)
+            Some(config.multi_agent_version_for_model(inherited.or(model_info.multi_agent_version)))
         };
         // Prefer configured instructions, then the saved session's, then the model default.
         let base_instructions = config
@@ -1555,7 +1551,7 @@ impl Session {
             codex_home: config.codex_home.clone(),
             thread_name: None,
             disabled_plugin_ids,
-            original_config_do_not_use: turn_defaults,
+            original_config_do_not_use: Arc::clone(&config),
             metrics_service_name,
             app_server_client_name: None,
             app_server_client_version: None,

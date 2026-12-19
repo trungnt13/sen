@@ -537,17 +537,20 @@ async fn load_config_resolves_token_budget_config() -> std::io::Result<()> {
     for (config_toml, expected) in [
         (
             "[features]\ntoken_budget = true\n",
-            Some(TokenBudgetConfig::default()),
+            Some(TokenBudgetConfig {
+                use_history_notes_extension: true,
+                ..TokenBudgetConfig::default()
+            }),
         ),
         (
-            "features.context_management.experimental_mode = true\n",
+            "features.token_budget = false\nfeatures.context_management.experimental_mode = true\n",
             None,
         ),
         (
             r#"
 [features.token_budget]
 enabled = true
-use_history_notes_extension = true
+use_history_notes_extension = false
 reminder_threshold_tokens = 16000
 reminder_message_template = "Custom reminder: {n_remaining} tokens."
 guidance_message = "Preserve important state before compaction."
@@ -555,7 +558,7 @@ auto_compact_fallback_prompt = "  Write notes immediately.  "
 auto_compact_fallback_buffer_tokens = 8000
 "#,
             Some(TokenBudgetConfig {
-                use_history_notes_extension: true,
+                use_history_notes_extension: false,
                 context_window_as_tool_output: false,
                 reminder_threshold_tokens: Some(16_000),
                 reminder_message_template: "Custom reminder: {n_remaining} tokens.".to_string(),
@@ -687,7 +690,14 @@ prefill_token_weight = 0.1
     .await?;
 
     assert!(config.features.enabled(Feature::RolloutBudget));
-    assert!(!config.features.enabled(Feature::TokenBudget));
+    assert!(config.features.enabled(Feature::TokenBudget));
+    assert_eq!(
+        config.token_budget,
+        Some(TokenBudgetConfig {
+            use_history_notes_extension: true,
+            ..TokenBudgetConfig::default()
+        })
+    );
     assert_eq!(
         config.rollout_budget,
         Some(RolloutBudgetConfig {

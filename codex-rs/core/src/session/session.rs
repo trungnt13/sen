@@ -1962,6 +1962,10 @@ impl Session {
                 extension_metrics::from_session_telemetry(session_telemetry.clone());
             let workspace_routing =
                 thread_extension_data.get_or_init(|| config.workspace_routing_context());
+            // Extensions must honor a saved runtime opt-out before the first turn.
+            if let Some(version) = initial_multi_agent_version {
+                thread_extension_data.insert(version);
+            }
             for contributor in extensions.thread_lifecycle_contributors() {
                 contributor
                     .on_thread_start(codex_extension_api::ThreadStartInput {

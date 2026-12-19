@@ -72,6 +72,10 @@ pub fn install_agent_message_board(
             // connections also work for isolated, ephemeral runtimes.
             if connection.is_none()
                 && ((!config.features.enabled(Feature::AgentMessageBoard) && !mcp)
+                    || input
+                        .thread_store
+                        .get::<MultiAgentVersion>()
+                        .is_some_and(|version| !version.uses_v2_runtime())
                     || !config.features.enabled(Feature::MultiAgentV2)
                     || (config.ephemeral
                         && !mcp

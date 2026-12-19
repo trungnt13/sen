@@ -22,6 +22,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::openai_models::MultiAgentToolMessages;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolExecutor;
 use futures::future::BoxFuture;
 use std::sync::Arc;
@@ -111,6 +112,14 @@ impl<C: Sync> ToolContributor for BoardExtension<C> {
         thread_store: &ExtensionData,
         step_store: &ExtensionData,
     ) -> Vec<Arc<dyn ToolExecutor>> {
+        // A fresh root selects its tool version after the board is opened.
+        if step_store
+            .get::<MultiAgentVersion>()
+            .is_some_and(|version| !version.uses_v2_runtime())
+            && thread_store.get::<LocalBoardConnection>().is_none()
+        {
+            return Vec::new();
+        }
         let tool_messages = step_store.get::<MultiAgentToolMessages>();
         self.tools_with_descriptions(thread_store, tool_messages.as_deref())
     }
