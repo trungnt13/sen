@@ -433,6 +433,7 @@ pub struct TurnContext {
     pub(crate) app_server_client_name: Option<String>,
     pub(crate) developer_instructions: Option<String>,
     pub(crate) multi_agent_version: MultiAgentVersion,
+    saved_multi_agent_version: Option<MultiAgentVersion>,
     pub(super) network: Option<NetworkProxy>,
     // TODO(anp): Reconcile this parallel turn snapshot with TurnEnvironment::sandbox_context
     // so owner-provided environment settings govern the remaining sandbox decisions.
@@ -474,6 +475,11 @@ enum TurnContextBuildMode {
 }
 
 impl TurnContext {
+    /// A recovered execution can have the same public ID, but never the same turn store.
+    pub(crate) fn same_execution(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.extension_data, &other.extension_data)
+    }
+
     pub(crate) fn context_window_action(&self, model_info: &ModelInfo) -> ContextWindowAction {
         if self.local_notes_available && model_info.resolved_context_window().is_some() {
             ContextWindowAction::ResetWithNotes
@@ -560,6 +566,7 @@ impl TurnContext {
             app_server_client_name: self.app_server_client_name.clone(),
             developer_instructions: None,
             multi_agent_version: MultiAgentVersion::Disabled,
+            saved_multi_agent_version: None,
             network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
             #[allow(deprecated)]
@@ -1001,6 +1008,7 @@ impl TurnContext {
             app_server_client_name: self.app_server_client_name.clone(),
             developer_instructions: self.developer_instructions.clone(),
             multi_agent_version: self.multi_agent_version,
+            saved_multi_agent_version: self.saved_multi_agent_version,
             network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
             available_models,
@@ -1052,7 +1060,9 @@ impl TurnContext {
             model: self.model_info().slug.clone(),
             comp_hash: self.model_info().comp_hash.clone(),
             collaboration_mode,
-            multi_agent_version: Some(self.multi_agent_version),
+            multi_agent_version: self
+                .saved_multi_agent_version
+                .or(Some(self.multi_agent_version)),
             realtime_active: Some(self.realtime_active),
             cyber_access_program: self.cyber_access_program,
             effort: self.reasoning_effort().cloned(),
@@ -1244,10 +1254,14 @@ impl Session {
                 ContextWindowAction::Summarize
             },
         );
-        if per_turn_config
+        let persistent = per_turn_config
             .features
-            .persistent_execution_enabled(step_settings.reasoning_effort())
-        {
+            .persistent_execution_enabled(step_settings.reasoning_effort());
+        let cost_defaults = per_turn_config.current_time_reminder.is_none()
+            && per_turn_config.rollout_budget.is_none()
+            && !session_configuration.root_capabilities_restricted
+            && super::time_reminder::persistent_cost_budget(&step_settings).is_some();
+        if persistent || cost_defaults {
             super::time_reminder::apply_persistent_defaults(&mut per_turn_config);
         }
         per_turn_config.service_tier = step_settings.service_tier.clone();
@@ -1294,6 +1308,9 @@ impl Session {
             session_configuration.turn_extension_init.clone(),
         ));
         extension_data.insert(skills_snapshot);
+        if cost_defaults {
+            extension_data.insert(super::time_reminder::DefaultCostCadence);
+        }
         TurnContext {
             sub_id,
             history_sequence_at_start: 0,
@@ -1325,6 +1342,7 @@ impl Session {
             app_server_client_name: session_configuration.app_server_client_name.clone(),
             developer_instructions: session_configuration.developer_instructions.clone(),
             multi_agent_version,
+            saved_multi_agent_version: self.saved_multi_agent_version,
             network,
             windows_sandbox_level: session_configuration.windows_sandbox_level,
             available_models,

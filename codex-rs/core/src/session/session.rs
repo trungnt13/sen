@@ -107,6 +107,7 @@ pub(crate) struct Session {
     pub(crate) windows_sandbox_proxy_settings_mode:
         codex_sandboxing::WindowsSandboxProxySettingsMode,
     pub(super) multi_agent_version: OnceLock<MultiAgentVersion>,
+    pub(super) saved_multi_agent_version: Option<MultiAgentVersion>,
     /// Owns invalidation and serializes refreshes without blocking captured calls.
     pub(super) mcp_refresh: McpRefresh,
     /// Serializes cloud publication with capture of a step's plugin and skill snapshots.
@@ -1012,6 +1013,18 @@ impl Session {
         }
         let multi_agent_version = multi_agent_version.map(OnceLock::from).unwrap_or_default();
         let initial_multi_agent_version = multi_agent_version.get().copied();
+        // A temporary opt-out must not replace the version used by the next cold resume.
+        let saved_multi_agent_version = if initial_multi_agent_version
+            == Some(MultiAgentVersion::Disabled)
+            && matches!(&initial_history, InitialHistory::Resumed(_))
+        {
+            super::resolve_multi_agent_version(
+                &initial_history,
+                /*inherited_multi_agent_version*/ None,
+            )
+        } else {
+            None
+        };
 
         let thread_id = match (&initial_history, reserved_thread_id) {
             (
@@ -1962,6 +1975,10 @@ impl Session {
                 extension_metrics::from_session_telemetry(session_telemetry.clone());
             let workspace_routing =
                 thread_extension_data.get_or_init(|| config.workspace_routing_context());
+            // Extensions must honor a saved runtime opt-out before the first turn.
+            if let Some(version) = initial_multi_agent_version {
+                thread_extension_data.insert(version);
+            }
             for contributor in extensions.thread_lifecycle_contributors() {
                 contributor
                     .on_thread_start(codex_extension_api::ThreadStartInput {
@@ -2212,6 +2229,7 @@ impl Session {
                 tool_policy,
                 windows_sandbox_proxy_settings_mode,
                 multi_agent_version,
+                saved_multi_agent_version,
                 mcp_refresh: McpRefresh::new(),
                 cloud_catalog_preparation: Default::default(),
                 mcp_tool_approval_metadata: Default::default(),

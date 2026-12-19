@@ -173,7 +173,7 @@ pub struct LinuxSandboxCommand {
 
     /// Inherited fallback mounts that must be authenticated before sandboxed code runs.
     #[arg(long = "verify-fd-mount", hide = true)]
-    pub verify_fd_mounts: Vec<String>,
+    pub verify_fd_mounts: Vec<std::ffi::OsString>,
 
     /// When set, skip mounting a fresh `/proc` even though PID isolation is
     /// still enabled. This is primarily intended for restrictive container
@@ -600,11 +600,15 @@ fn run_bwrap_with_proc_fallback(
     sandbox_policy_cwd: &Path,
     command_cwd: Option<&Path>,
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
-    mut options: BwrapOptions,
+    mut options: BwrapOptions<'_>,
     inner: InnerLaunch,
     proxy_bridges: Vec<HostProxyBridge>,
 ) -> ! {
     let transparent_tcp = options.network_mode == BwrapNetworkMode::PreparedProxy;
+    let file_overlay = transparent_tcp.then(|| {
+        crate::tcp_net_setup::resolver_mount(file_system_sandbox_policy, sandbox_policy_cwd)
+            .unwrap_or_else(|err| panic!("failed to prepare transparent TCP namespace: {err}"))
+    });
     let command_cwd = command_cwd.unwrap_or(sandbox_policy_cwd);
 
     // An inherited SIG_IGN would auto-reap bubblewrap before we can collect
@@ -643,7 +647,10 @@ fn run_bwrap_with_proc_fallback(
         file_system_sandbox_policy,
         sandbox_policy_cwd,
         command_cwd,
-        options,
+        BwrapOptions {
+            file_overlay: file_overlay.as_ref(),
+            ..options
+        },
     )
     .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
     let mask = ForwardedSignalMask::block();
@@ -660,12 +667,6 @@ fn run_bwrap_with_proc_fallback(
         Vec::new()
     };
     drop(registry);
-    // Keep the exact descriptors rendered in argv alive through exec.
-    for mount in bwrap_args.mounts.drain(..) {
-        if let Op::Read(Source::Fd(file)) | Op::Write(Source::Fd(file)) = mount.op {
-            bwrap_args.preserved_files.push(file);
-        }
-    }
     if matches!(
         options.network_mode,
         BwrapNetworkMode::ProxyOnly | BwrapNetworkMode::PreparedProxy
@@ -677,21 +678,14 @@ fn run_bwrap_with_proc_fallback(
         start_bwrap_supervisors(bwrap_args, proxy_bridges, registrations, mask, options);
     track_launcher(&mut bwrap_args, options)
         .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into()));
-    if transparent_tcp {
-        crate::tcp_net_setup::mount_resolver(
-            &mut bwrap_args,
-            file_system_sandbox_policy,
-            sandbox_policy_cwd,
-        )
-        .unwrap_or_else(|err| panic!("failed to prepare transparent TCP namespace: {err}"));
-    }
+    bwrap_args.mounts.extend(file_overlay);
     let pinned = inner.pin_helper
         && crate::inner_exe::pin_if_visible(&mut bwrap_args)
             .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into()));
     if !pinned {
         apply_inner_command_argv0(&mut bwrap_args.args);
     }
-    exec_bwrap(bwrap_args.args, bwrap_args.preserved_files, transparent_tcp);
+    exec_bwrap(bwrap_args, transparent_tcp);
 }
 
 fn bwrap_network_mode(
@@ -712,7 +706,7 @@ fn build_bwrap_argv(
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
     sandbox_policy_cwd: &Path,
     command_cwd: &Path,
-    options: BwrapOptions,
+    options: BwrapOptions<'_>,
 ) -> CodexResult<crate::bwrap::BwrapArgs> {
     let bwrap_args = create_bwrap_command_args(
         inner,
@@ -730,7 +724,13 @@ fn build_bwrap_argv(
     })
 }
 
-fn exit_with_bwrap_build_error(err: codex_protocol::error::CodexErr) -> ! {
+pub(crate) fn exit_with_bwrap_build_error(err: codex_protocol::error::CodexErr) -> ! {
+    if matches!(err.details(), codex_protocol::error::CodexErrorDetails::Io(e) if e.raw_os_error() == Some(libc::EMFILE))
+    {
+        eprintln!(
+            "Bubblewrap needs an open descriptor for each pinned bind. Increase RLIMIT_NOFILE or reduce the number of grants."
+        );
+    }
     eprintln!("error building bubblewrap command: {err}");
     std::process::exit(1);
 }
@@ -778,13 +778,13 @@ fn current_process_argv0() -> OsString {
     }
 }
 
-fn preflight_proc_mount_support(options: BwrapOptions) -> CodexResult<bool> {
+fn preflight_proc_mount_support(options: BwrapOptions<'_>) -> CodexResult<bool> {
     let preflight_argv = build_preflight_bwrap_argv(options)?;
     let stderr = run_bwrap_in_child_capture_stderr(preflight_argv);
     Ok(!is_proc_mount_failure(stderr.as_str()))
 }
 
-fn build_preflight_bwrap_argv(options: BwrapOptions) -> CodexResult<crate::bwrap::BwrapArgs> {
+fn build_preflight_bwrap_argv(options: BwrapOptions<'_>) -> CodexResult<crate::bwrap::BwrapArgs> {
     let file_system_sandbox_policy =
         FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
             path: FileSystemPath::Special {
@@ -819,7 +819,10 @@ fn resolve_true_command() -> String {
 
 // AppArmor can clear the parent-death signal on either exec. Pin each supervisor
 // before it forks and Bubblewrap before exec so PID 1 can detect a missed Stop.
-fn track_launcher(launch: &mut crate::bwrap::BwrapArgs, options: BwrapOptions) -> io::Result<()> {
+fn track_launcher(
+    launch: &mut crate::bwrap::BwrapArgs,
+    options: BwrapOptions<'_>,
+) -> io::Result<()> {
     if options.inherit_pid_namespace {
         return Ok(());
     }
@@ -843,7 +846,7 @@ fn start_bwrap_supervisors(
     proxy_bridges: Vec<HostProxyBridge>,
     registrations: Vec<SyntheticMountTargetRegistration>,
     setup_signal_mask: ForwardedSignalMask,
-    options: BwrapOptions,
+    options: BwrapOptions<'_>,
 ) -> crate::bwrap::BwrapArgs {
     let start_child = |launch: &mut crate::bwrap::BwrapArgs| {
         track_launcher(launch, options)
@@ -852,6 +855,7 @@ fn start_bwrap_supervisors(
                 // No cleanup supervisor took ownership. Free descriptors
                 // before reopening the registry in case startup hit EMFILE.
                 launch.preserved_files.clear();
+                launch.mounts.clear();
                 cleanup_synthetic_mount_targets(&registrations);
                 exit_with_bwrap_build_error(err.into())
             })
@@ -1487,14 +1491,8 @@ fn exit_with_wait_status(status: libc::c_int) -> ! {
 ///   command, and reads are bounded to a fixed max size.
 fn run_bwrap_in_child_capture_stderr(bwrap_args: crate::bwrap::BwrapArgs) -> String {
     const MAX_PREFLIGHT_STDERR_BYTES: u64 = 64 * 1024;
-    let crate::bwrap::BwrapArgs {
-        args,
-        preserved_files,
-        synthetic_mount_targets,
-        ..
-    } = bwrap_args;
     let setup_signal_mask = ForwardedSignalMask::block();
-    assert!(synthetic_mount_targets.is_empty());
+    assert!(bwrap_args.synthetic_mount_targets.is_empty());
 
     let mut pipe_fds = [0; 2];
     let pipe_res = unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) };
@@ -1524,7 +1522,7 @@ fn run_bwrap_in_child_capture_stderr(bwrap_args: crate::bwrap::BwrapArgs) -> Str
             close_fd_or_panic(write_fd, "close write end in bubblewrap child");
         }
 
-        exec_bwrap(args, preserved_files, /*transparent_tcp*/ false);
+        exec_bwrap(bwrap_args, /*transparent_tcp*/ false);
     }
 
     let signal_forwarders = install_bwrap_signal_forwarders(pid);

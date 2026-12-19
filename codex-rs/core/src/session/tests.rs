@@ -6464,6 +6464,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         windows_sandbox_proxy_settings_mode:
             codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
         multi_agent_version: OnceLock::from(config.multi_agent_version_from_features()),
+        saved_multi_agent_version: None,
         mcp_refresh: McpRefresh::new(),
         cloud_catalog_preparation: Default::default(),
         mcp_tool_approval_metadata: Default::default(),
@@ -8706,6 +8707,7 @@ where
         windows_sandbox_proxy_settings_mode:
             codex_sandboxing::WindowsSandboxProxySettingsMode::Reconcile,
         multi_agent_version: OnceLock::from(config.multi_agent_version_from_features()),
+        saved_multi_agent_version: None,
         mcp_refresh: McpRefresh::new(),
         cloud_catalog_preparation: Default::default(),
         mcp_tool_approval_metadata: Default::default(),

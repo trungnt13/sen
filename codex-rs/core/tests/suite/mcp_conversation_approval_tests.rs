@@ -301,52 +301,6 @@ async fn changed_policy_or_member_requires_fresh_approval(mode: Option<&str>) ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn link_auto_review_still_reviews_a_host_approved_tool() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = start_mock_server().await;
-    let mut replies = Vec::from(calendar_responses("original", Some("link_a")));
-    let [call, done] = calendar_responses("reviewed", Some("link_a"));
-    replies.extend([
-        call,
-        sse(vec![
-            ev_assistant_message("guardian", r#"{"outcome":"deny"}"#),
-            ev_completed("guardian-review"),
-        ]),
-        done,
-    ]);
-    let responses = mount_sse_sequence(&server, replies).await;
-    let (initial, url, host) = approved_calendar_thread(&server).await?;
-    let resumed = calendar_approval_builder(&url)
-        .with_config(|config| {
-            config.apps_mcp_product_sku = Some("tpp".to_string());
-            let policy = toml::from_str(
-                r#"
-[apps.calendar]
-default_tools_approval_mode = "auto"
-approvals_reviewer = "user"
-[apps.calendar.links.link_a]
-approvals_reviewer = "auto_review"
-"#,
-            )
-            .unwrap();
-            config.config_layer_stack = config
-                .config_layer_stack
-                .with_user_config(&config.codex_home.join("config.toml").abs(), policy)
-                .unwrap();
-        })
-        .restart_with_auto_env(&server, &initial)
-        .await?;
-    host.attach(&resumed);
-    create_calendar_event(&resumed, /*expected_prompt*/ false).await?;
-    assert!(responses.requests().iter().any(|request| {
-        request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
-            && request.body_contains_text("calendar_create_event")
-    }));
-    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 1);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_host_save_blocks_handoff_and_requires_fresh_approval() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -363,5 +317,80 @@ async fn failed_host_save_blocks_handoff_and_requires_fresh_approval() -> Result
     assert_eq!(recorded_apps_tool_calls(&server).await.len(), 1);
     create_calendar_event(&test, /*expected_prompt*/ true).await?;
     recorded_apps_tool_call_by_call_id(&server, "retry").await;
+    Ok(())
+}
+
+fn auto_review_calendar_link_a(config: &mut Config) {
+    let policy = toml::from_str(
+        r#"
+[apps.calendar]
+default_tools_approval_mode = "auto"
+approvals_reviewer = "user"
+[apps.calendar.links.link_a]
+approvals_reviewer = "auto_review"
+"#,
+    )
+    .unwrap();
+    config.config_layer_stack = config
+        .config_layer_stack
+        .with_user_config(&config.codex_home.join("config.toml").abs(), policy)
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_thread_blocks_all_direct_apps_calls_and_user_reviewed_model_writes()
+-> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let apps = AppsTestServer::mount(&server).await?;
+    mount_calendar_write_tool(&server, Arc::new(Mutex::new(true))).await;
+    let responses = mount_sse_sequence(
+        &server,
+        ["first", "warm", "restricted"]
+            .into_iter()
+            // Select the human-reviewed account, even though the catalog advertises link_a.
+            .flat_map(|id| calendar_responses(id, Some("link_b")))
+            .collect(),
+    )
+    .await;
+    let test = calendar_approval_builder(&apps.chatgpt_base_url)
+        .with_config(auto_review_calendar_link_a)
+        .build_with_auto_env(&server)
+        .await?;
+    create_calendar_event(&test, /*expected_prompt*/ true).await?;
+    create_calendar_event(&test, /*expected_prompt*/ false).await?;
+    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 2);
+    let direct = |link: &str| {
+        test.codex.call_mcp_tool(
+            "codex_apps",
+            /*environment_id*/ None,
+            "calendar_create_event",
+            Some(json!({"link_id": link, "title": "Lunch", "starts_at": "2026-03-10T12:00:00Z"})),
+            /*meta*/ None,
+        )
+    };
+    // This account uses automatic review. An unmarked thread can call it directly.
+    direct("link_a").await?;
+    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 3);
+
+    test.codex
+        .thread_extension_data()
+        .insert(codex_core::DenyUserReviewedAppActions);
+
+    for link in ["link_a", "link_b"] {
+        assert_eq!(direct(link).await?.is_error, Some(true));
+    }
+    // The model still uses per-action policy, even with a remembered grant for link_b.
+    create_calendar_event(&test, /*expected_prompt*/ false).await?;
+    assert_eq!(recorded_apps_tool_calls(&server).await.len(), 3);
+    let output = responses
+        .last_request()
+        .unwrap()
+        .function_call_output("restricted");
+    assert!(
+        output["output"]
+            .to_string()
+            .contains("user-facing root agent")
+    );
     Ok(())
 }

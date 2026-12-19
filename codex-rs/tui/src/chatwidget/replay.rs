@@ -152,6 +152,7 @@ impl ChatWidget {
                 for entry in turn.items {
                     if corrected.contains(entry.id())
                         || (index == last && !seen.contains(entry.id()))
+                        || self.completes_pending_mcp_call(&entry.payload, &turn.id)
                     {
                         self.transcript.recording_finished_cloud_text =
                             entry.completed_at_ms.is_some() || entry.started_at_ms.is_none();
@@ -412,7 +413,7 @@ impl ChatWidget {
                 ..
             } => {
                 if !changes.is_empty() {
-                    self.on_patch_apply_begin(file_update_changes_to_display(changes));
+                    self.on_patch_apply_begin(changes);
                 }
             }
             item => {
@@ -558,8 +559,17 @@ impl ChatWidget {
             item @ ThreadItemPayload::McpToolCall {
                 status: codex_app_server_protocol::McpToolCallStatus::InProgress,
                 ..
-            } => self.on_mcp_tool_call_started(item),
-            item @ ThreadItemPayload::McpToolCall { .. } => self.on_mcp_tool_call_completed(item),
+            } => self.on_mcp_tool_call_started(item, turn_id.clone()),
+            item @ ThreadItemPayload::McpToolCall { .. } => {
+                if self
+                    .transcript
+                    .mcp_calls
+                    .get(item.id())
+                    .is_none_or(|pending| pending.turn_id == turn_id)
+                {
+                    self.on_mcp_tool_call_completed(item);
+                }
+            }
             ThreadItemPayload::WebSearch(item) => {
                 self.on_web_search_end(
                     item.id,
@@ -568,8 +578,8 @@ impl ChatWidget {
                         .unwrap_or(codex_app_server_protocol::WebSearchAction::Other),
                 );
             }
-            ThreadItemPayload::ImageView { id, path } => {
-                self.on_view_image_tool_call(id, path);
+            ThreadItemPayload::ImageView { id, path, path_uri } => {
+                self.on_view_image_tool_call(id, path, path_uri.as_ref());
             }
             ThreadItemPayload::ImageGeneration(item) => {
                 self.on_image_generation_end(&turn_id, item);

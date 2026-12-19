@@ -1,4 +1,4 @@
-//! Queue native terminal output behind unfinished dynamic tools.
+//! Queue native terminal output behind unfinished tool rows.
 //! Fullscreen rendering reads retained cells directly and never queues terminal output.
 //!
 //! Entries own their render source independently of the retained view. Consolidation remaps their
@@ -22,17 +22,20 @@ pub(super) struct NativeHistory {
     pub(super) streamed_width: Option<u16>,
 }
 
-pub(super) fn is_pending(cell: &dyn HistoryCell) -> bool {
-    cell.as_any()
-        .downcast_ref::<history_cell::DynamicToolCallCell>()
-        .is_some_and(history_cell::DynamicToolCallCell::is_active)
-        || cell
-            .as_any()
-            .downcast_ref::<history_cell::RetainedMcpToolCallCell>()
-            .is_some_and(history_cell::RetainedMcpToolCallCell::is_active)
-}
-
 impl NativeHistory {
+    /// Keep displaced MCP rows in the editable viewport until their final output
+    /// can be printed to scrollback in order.
+    pub(super) fn live_mcp_rows(&self) -> impl Iterator<Item = &dyn HistoryCell> {
+        self.pending
+            .iter()
+            .map(|entry| entry.source.as_ref())
+            .filter(|cell| {
+                cell.as_any().is::<history_cell::ActiveMcpCalls>()
+                    || cell.as_any().is::<history_cell::McpToolCallCell>()
+                    || cell.as_any().is::<history_cell::RetainedMcpToolCallCell>()
+            })
+    }
+
     pub(super) fn contains(&self, cell: &Arc<dyn HistoryCell>) -> bool {
         self.pending
             .iter()
@@ -40,7 +43,7 @@ impl NativeHistory {
     }
 
     pub(super) fn insert(&mut self, cell: &Arc<dyn HistoryCell>) -> bool {
-        if is_pending(cell.as_ref()) || !self.pending.is_empty() {
+        if cell.is_pending_tool() || !self.pending.is_empty() {
             self.defer(cell);
             true
         } else {
@@ -120,7 +123,7 @@ impl NativeHistory {
         let end = self
             .pending
             .iter()
-            .find(|entry| entry.owner.strong_count() > 0 && is_pending(entry.source.as_ref()))
+            .find(|entry| entry.owner.strong_count() > 0 && entry.source.is_pending_tool())
             .and_then(|entry| {
                 cells
                     .iter()
@@ -135,7 +138,7 @@ impl NativeHistory {
         self.streamed_width = None;
         let mut blocked = false;
         self.pending.retain(|entry| {
-            blocked |= is_pending(entry.source.as_ref());
+            blocked |= entry.source.is_pending_tool();
             // Printed launches precede the blocker and replay with their results in place.
             blocked && !entry.appended_result
         });
@@ -153,7 +156,7 @@ impl App {
                 self.native_history.pending.pop_front();
                 continue;
             }
-            if ready.len() == CELLS_PER_FRAME || is_pending(entry.source.as_ref()) {
+            if ready.len() == CELLS_PER_FRAME || entry.source.is_pending_tool() {
                 break;
             }
             ready.push(Arc::clone(&entry.source));
@@ -166,7 +169,7 @@ impl App {
             .native_history
             .pending
             .front()
-            .is_some_and(|entry| !is_pending(entry.source.as_ref()))
+            .is_some_and(|entry| !entry.source.is_pending_tool())
         {
             tui.frame_requester().schedule_frame();
         }

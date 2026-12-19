@@ -284,16 +284,15 @@ impl SideCompanion {
                 }
                 self.display.last_completed_agent_message = Some((turn.to_owned(), id.clone()));
             }
-            ThreadItemPayload::ImageGeneration(item)
-                if item.status == "completed" && item.saved_path.is_some() =>
-            {
+            ThreadItemPayload::ImageGeneration(item) if item.status == "completed" => {
                 let image = crate::history_cell::new_image_generation_call(
-                    item.id.clone(),
-                    &item.status,
-                    item.revised_prompt.clone(),
-                    item.saved_path.clone(),
+                    item.clone(),
+                    codex_utils_path_uri::LegacyAppPathString::from_path(&self.display.cwd)
+                        .infer_absolute_path_convention(),
                 );
-                self.display.generated_images.record(turn.to_owned(), image);
+                if image.is_turn_output() {
+                    self.display.generated_images.record(turn.to_owned(), image);
+                }
             }
             ThreadItemPayload::CommandExecution {
                 id,

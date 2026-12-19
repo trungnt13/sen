@@ -145,7 +145,6 @@ mod attachment_files;
 mod auto_review_denials;
 mod cwd_prompt;
 mod debug_config;
-mod diff_model;
 mod diff_render;
 mod dynamic_tools;
 mod dynamic_tools_mcp;
@@ -2056,6 +2055,7 @@ async fn run_ratatui_app(
             onboarding::DirectoryTrustOptions {
                 resumed_thread: resumed_thread.as_ref(),
                 cancel: Some(onboarding::TrustCancelAction::StartupOverview),
+                ..Default::default()
             },
             Some(&mut startup_draft),
         )

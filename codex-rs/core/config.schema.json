@@ -78,7 +78,7 @@
           "description": "Default reasoning effort for spawned subagents when the spawn call does not select one."
         },
         "enabled": {
-          "description": "Whether multi-agent tools are enabled. Defaults to true. An enabled `features.multi_agent_v2` setting takes precedence.",
+          "description": "Whether multi-agent tools are enabled. Defaults to true. False disables agent tools even when multi-agent V2 is enabled.",
           "type": "boolean"
         },
         "interrupt_message": {
@@ -1090,6 +1090,9 @@
               "type": "boolean"
             },
             "deferred_tool_world_state": {
+              "type": "boolean"
+            },
+            "direct_tool_namespace_updates": {
               "type": "boolean"
             },
             "elevated_windows_sandbox": {
@@ -3076,6 +3079,40 @@
             "$ref": "#/definitions/HookStateToml"
           },
           "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "ImageGenerationStorage": {
+      "description": "Where the app server saves generated images when a write succeeds.",
+      "oneOf": [
+        {
+          "description": "Save on the app server under CODEX_HOME.",
+          "enum": [
+            "codex_home"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Save in the default executor's working directory using its filesystem permissions.",
+          "enum": [
+            "workspace"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ImageGenerationToolConfig": {
+      "additionalProperties": false,
+      "description": "Storage settings for the native image generation tool.",
+      "properties": {
+        "storage": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ImageGenerationStorage"
+            }
+          ],
+          "default": "codex_home"
         }
       },
       "type": "object"
@@ -5983,6 +6020,9 @@
       "properties": {
         "experimental_request_user_input": {
           "$ref": "#/definitions/ExperimentalRequestUserInput"
+        },
+        "image_generation": {
+          "$ref": "#/definitions/ImageGenerationToolConfig"
         },
         "update_plan": {
           "$ref": "#/definitions/UpdatePlanToolConfig"
@@ -9115,6 +9155,9 @@
           "type": "boolean"
         },
         "deferred_tool_world_state": {
+          "type": "boolean"
+        },
+        "direct_tool_namespace_updates": {
           "type": "boolean"
         },
         "elevated_windows_sandbox": {

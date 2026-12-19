@@ -933,6 +933,7 @@ pub struct ToolsToml {
     pub web_search: Option<WebSearchToolConfig>,
     pub experimental_request_user_input: Option<ExperimentalRequestUserInput>,
     pub update_plan: Option<UpdatePlanToolConfig>,
+    pub image_generation: Option<ImageGenerationToolConfig>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -974,6 +975,25 @@ pub struct UpdatePlanToolConfig {
     pub enabled: bool,
 }
 
+/// Storage settings for the native image generation tool.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ImageGenerationToolConfig {
+    #[serde(default)]
+    pub storage: ImageGenerationStorage,
+}
+
+/// Where the app server saves generated images when a write succeeds.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageGenerationStorage {
+    /// Save on the app server under CODEX_HOME.
+    #[default]
+    CodexHome,
+    /// Save in the default executor's working directory using its filesystem permissions.
+    Workspace,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum WebSearchToolConfigInput {
@@ -1010,7 +1030,7 @@ pub struct GoalsToml {
 #[schemars(deny_unknown_fields)]
 pub struct AgentsToml {
     /// Whether multi-agent tools are enabled. Defaults to true.
-    /// An enabled `features.multi_agent_v2` setting takes precedence.
+    /// False disables agent tools even when multi-agent V2 is enabled.
     pub enabled: Option<bool>,
     /// Maximum number of spawned agent threads that can be open concurrently per session.
     /// When unset, the selected multi-agent backend uses its default.

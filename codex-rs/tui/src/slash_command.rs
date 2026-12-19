@@ -243,7 +243,7 @@ impl SlashCommand {
     pub(crate) fn requires_dispatch_validation(self) -> bool {
         matches!(
             self,
-            SlashCommand::Fork | SlashCommand::Refresh | SlashCommand::Review
+            Self::Fork | Self::Refresh | Self::Review | Self::New | Self::Resume
         )
     }
 
@@ -281,8 +281,7 @@ impl SlashCommand {
     /// Whether this command can be run while a task is in progress.
     pub fn available_during_task(self) -> bool {
         match self {
-            SlashCommand::New
-            | SlashCommand::Delete
+            SlashCommand::Delete
             | SlashCommand::Fork
             | SlashCommand::Worktree
             | SlashCommand::Init
@@ -290,12 +289,7 @@ impl SlashCommand {
             | SlashCommand::Recap
             | SlashCommand::Refresh
             | SlashCommand::Export
-            | SlashCommand::Keymap
-            | SlashCommand::Tui
-            | SlashCommand::Vim
             | SlashCommand::ElevateSandbox
-            | SlashCommand::Experimental
-            | SlashCommand::Memories
             | SlashCommand::Review
             | SlashCommand::Plan
             | SlashCommand::Cd
@@ -305,15 +299,21 @@ impl SlashCommand {
             | SlashCommand::MemoryUpdate => false,
             SlashCommand::Diff
             | SlashCommand::Archive
+            | SlashCommand::New
             | SlashCommand::Resume
             | SlashCommand::Model
             | SlashCommand::System1
             | SlashCommand::Presets
             | SlashCommand::Daybreak
             | SlashCommand::Permissions
+            | SlashCommand::Keymap
+            | SlashCommand::Vim
+            | SlashCommand::Experimental
+            | SlashCommand::Memories
             | SlashCommand::Copy
             | SlashCommand::CopyId
             | SlashCommand::Raw
+            | SlashCommand::Tui
             | SlashCommand::Rename
             | SlashCommand::Mention
             | SlashCommand::Skills
@@ -346,7 +346,7 @@ impl SlashCommand {
             SlashCommand::Rollout => true,
             SlashCommand::TestApproval => true,
             SlashCommand::Agents | SlashCommand::MultiAgents => true,
-            SlashCommand::Config | SlashCommand::Theme | SlashCommand::Pets => false,
+            SlashCommand::Config | SlashCommand::Theme | SlashCommand::Pets => true,
         }
     }
 

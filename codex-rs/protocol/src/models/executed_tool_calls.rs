@@ -190,8 +190,8 @@ fn result_metadata_by_size(items: &mut [ResponseItem]) -> Vec<ResultMetadataEntr
                 .enumerate()
             {
                 if call.tool_result_metadata.is_some() {
-                    let bytes = serde_json::to_vec(&call.tool_result_metadata)
-                        .map_or(usize::MAX, |value| value.len());
+                    let bytes =
+                        serialized_json_bytes(&call.tool_result_metadata).unwrap_or(usize::MAX);
                     result_metadata.push((
                         bytes,
                         item_index,
@@ -220,8 +220,7 @@ fn shed_generic_result_metadata(
             break;
         }
         if metadata.retain_resource_access() {
-            let retained_bytes =
-                serde_json::to_vec(&**metadata).map_or(usize::MAX, |value| value.len());
+            let retained_bytes = serialized_json_bytes(&**metadata).unwrap_or(usize::MAX);
             total_metadata_bytes =
                 total_metadata_bytes.saturating_sub(bytes.saturating_sub(retained_bytes));
             *bytes = retained_bytes;
@@ -302,8 +301,7 @@ fn shed_result_sources(items: &mut [ResponseItem], max_metadata_bytes: usize) ->
                     break;
                 }
                 if let Some(sources) = call.tool_result_sources.take() {
-                    let bytes =
-                        serde_json::to_vec(&sources).map_or(usize::MAX, |value| value.len());
+                    let bytes = serialized_json_bytes(&sources).unwrap_or(usize::MAX);
                     overage_bytes = overage_bytes
                         .saturating_sub(bytes.saturating_add(b",\"tool_result_sources\":".len()));
                 }
@@ -333,8 +331,7 @@ fn truncate_call_arguments_to_fit(
                 if call.truncation().is_some() {
                     continue;
                 }
-                let original_bytes =
-                    serde_json::to_vec(&call.arguments).map_or(usize::MAX, |value| value.len());
+                let original_bytes = serialized_json_bytes(&call.arguments).unwrap_or(usize::MAX);
                 let truncated = ExecutedToolCallArguments::Truncated {
                     truncation: ExecutedToolCallTruncation {
                         original_bytes,
@@ -343,8 +340,7 @@ fn truncate_call_arguments_to_fit(
                         original_name_bytes: None,
                     },
                 };
-                let truncated_bytes =
-                    serde_json::to_vec(&truncated).map_or(usize::MAX, |value| value.len());
+                let truncated_bytes = serialized_json_bytes(&truncated).unwrap_or(usize::MAX);
                 if truncated_bytes < original_bytes {
                     call.arguments = truncated;
                     arguments_changed = true;
@@ -563,7 +559,7 @@ impl ToolResultMetadata {
             return original_bytes;
         }
         let omitted = Self::omitted_due_to_size_limit(overage_bytes);
-        let omitted_bytes = serde_json::to_vec(&omitted).map_or(usize::MAX, |value| value.len());
+        let omitted_bytes = serialized_json_bytes(&omitted).unwrap_or(usize::MAX);
         if omitted_bytes < original_bytes {
             *self = omitted.with_result_id(self.result_id());
             omitted_bytes
@@ -946,7 +942,7 @@ impl ResponseItem {
         {
             for call in metadata.executed_tool_calls.iter_mut().flatten() {
                 let result = &mut call.tool_result_metadata;
-                let bytes = serde_json::to_vec(result).map_or(usize::MAX, |value| value.len());
+                let bytes = serialized_json_bytes(result).unwrap_or(usize::MAX);
                 result.omit_if_smaller(bytes, overage_bytes);
             }
         }
@@ -961,7 +957,7 @@ impl ResponseItem {
             for call in metadata.executed_tool_calls.iter_mut().flatten() {
                 let result = &mut call.tool_result_metadata;
                 if !result.retain_resource_access() {
-                    let bytes = serde_json::to_vec(result).map_or(usize::MAX, |value| value.len());
+                    let bytes = serialized_json_bytes(result).unwrap_or(usize::MAX);
                     result.omit_if_smaller(bytes, overage_bytes);
                 }
             }
@@ -1010,11 +1006,7 @@ impl ResponseItem {
         let original_bytes = call
             .truncation()
             .map(|truncation| truncation.original_bytes)
-            .unwrap_or_else(|| {
-                serde_json::to_vec(&call.arguments)
-                    .map(|bytes| bytes.len())
-                    .unwrap_or(usize::MAX)
-            });
+            .unwrap_or_else(|| serialized_json_bytes(&call.arguments).unwrap_or(usize::MAX));
         let original_name_bytes = call
             .truncation()
             .and_then(|truncation| truncation.original_name_bytes);
@@ -1025,11 +1017,8 @@ impl ResponseItem {
             omitted_calls,
             original_name_bytes,
         );
-        let serialized_bytes = |calls: &[ExecutedToolCall]| {
-            serde_json::to_vec(calls)
-                .map(|bytes| bytes.len())
-                .unwrap_or(usize::MAX)
-        };
+        let serialized_bytes =
+            |calls: &[ExecutedToolCall]| serialized_json_bytes(calls).unwrap_or(usize::MAX);
         if serialized_bytes(calls) > max_call_bytes {
             let call = &mut calls[0];
             call.set_truncation_with_name(

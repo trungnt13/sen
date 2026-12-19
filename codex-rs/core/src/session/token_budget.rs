@@ -2,11 +2,11 @@ use super::session::Session;
 use super::step_context::StepContext;
 use crate::config::Config;
 use crate::config::TokenBudgetConfig;
-use crate::config::resolve_token_budget_config;
 use crate::context::ContextualUserFragment;
-use codex_config::config_toml::ConfigToml;
 use codex_features::Feature;
 use codex_protocol::openai_models::ModelInfo;
+use codex_tools::ToolName;
+use std::borrow::Cow;
 
 /// Marks a thread with the native notes tools installed.
 pub struct HistoryNotesAvailable;
@@ -24,27 +24,6 @@ impl ContextWindowAction {
             Self::Summarize => "summarize_context",
         }
     }
-}
-
-pub(super) fn apply_experimental_context(
-    config: &mut Config,
-    starting_model: &ModelInfo,
-) -> std::io::Result<()> {
-    if !starting_model.supports_experimental_context
-        || !config.features.enabled(Feature::ContextManagement)
-        || config.features.enable(Feature::TokenBudget).is_err()
-        || !config.features.enabled(Feature::TokenBudget)
-    {
-        return Ok(());
-    }
-
-    if config.token_budget.is_none() {
-        let config_toml = ConfigToml::try_from(config.config_layer_stack.effective_config())
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        config.token_budget = resolve_token_budget_config(&config_toml, &config.features)?;
-    }
-
-    Ok(())
 }
 
 /// Detects explicit preferences before model defaults are applied to the turn config.
@@ -109,41 +88,40 @@ pub(super) fn resolve_token_budget(
     Some(budget)
 }
 
-/// Applies model activation defaults before thread extensions are initialized.
-pub(super) fn apply_model_defaults(config: &mut Config, model_info: &ModelInfo) {
-    let Some(model_defaults) = model_info
-        .model_messages
-        .as_ref()
-        .and_then(|messages| messages.token_budget.as_ref())
-    else {
-        return;
-    };
-    if !model_defaults.enabled {
-        return;
+/// Use local reset support and the native Board post tool as the routing signals.
+/// Keep this in the window guidance so a reset restores it without replaying posts.
+pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
+    let guidance = step.token_budget.as_ref()?.guidance_message.as_deref();
+    let turn = &step.turn;
+    if turn.context_window_action(&step.settings.model_info) != ContextWindowAction::ResetWithNotes
+        || turn
+            .config
+            .subagent_collaboration_disabled(&turn.session_source)
+    {
+        return guidance.map(Cow::Borrowed);
     }
 
-    let has_explicit_config = config.token_budget.is_some()
-        || config
-            .config_layer_stack
-            .effective_config()
-            .get("features")
-            .and_then(|features| features.get("token_budget"))
-            .is_some();
-    if has_explicit_config {
-        return;
+    let post = ToolName::new(turn.config.multi_agent_v2.tool_namespace.clone(), "post");
+    if !step
+        .tool_router
+        .registered_tool(&post)
+        .is_some_and(|tool| !tool.runtime.is_third_party_tool())
+        || !step.tool_router.exposes_tool(&post)
+    {
+        return guidance.map(Cow::Borrowed);
     }
 
-    if config.features.enable(Feature::TokenBudget).is_err() {
-        return;
-    }
-    // Managed requirements can pin the feature off even when enable() succeeds.
-    if !config.features.enabled(Feature::TokenBudget) {
-        return;
-    }
-
-    // Keep prompts unresolved so later turns and model switches use their own defaults.
-    // A provider catalog must not opt a session into plaintext storage.
-    config.token_budget = Some(TokenBudgetConfig::default());
+    const ROUTING: &str = "Use the Board for decisions, findings, ownership changes or blockers that affect peers. \
+         Keep posts self-contained; never publish private notes or paths. Posts and notes do not wake idle agents. \
+         Use direct messages when available for assignments or urgent action. \
+         Save full Board message_id and thread_id values in supporting notes and checkpoints. \
+         After reset, read cited evidence with read_post(message_id) and relevant updates with read_thread(thread_id). \
+         Call memo and recall directly, never through Code Mode. For authorized same-session evidence, \
+         use memo.search_contents with path_prefix=<author>/notes and query=<full message_id>.";
+    Some(match guidance {
+        Some(text) => Cow::Owned(format!("{text}\n\n{ROUTING}")),
+        None => Cow::Borrowed(ROUTING),
+    })
 }
 
 pub(super) async fn maybe_record(

@@ -90,7 +90,10 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                 }
                 ContextWindowAction::Summarize => "Context compaction requested to keep a summary.",
             };
-            invocation.session.request_new_context_window().await;
+            invocation
+                .session
+                .request_new_context_window(&invocation.step_context.turn)
+                .await;
             Ok(boxed_tool_output(FunctionToolOutput::from_text(
                 message.to_string(),
                 Some(true),
