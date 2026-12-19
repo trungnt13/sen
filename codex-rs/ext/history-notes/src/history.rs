@@ -24,6 +24,7 @@ use index::HistoryRecord;
 use index::IndexedItem;
 use index::Item;
 use index::ItemId;
+use index::Selection;
 
 const MAX_OUTPUT_BYTES: usize = 4_000;
 const MAX_PAGE_ITEMS: usize = 40;
@@ -44,22 +45,16 @@ impl Handle<HistoryListWindows> for LocalBackend {
             .scan_history(
                 thread,
                 page,
-                |_, _| true,
-                |page, record| match record {
-                    HistoryRecord::Prefix(index) => {
-                        for (id, count) in &index.windows {
-                            page.push(id, || json!({"window_id": id, "item_count": count}));
-                        }
+                |_, _| Some(Box::new(std::iter::empty())),
+                |page, record| {
+                    if let HistoryRecord::Window(id, count) = record {
+                        page.push_window(id, count);
                     }
-                    HistoryRecord::Window(id, count) => {
-                        page.push(id, || json!({"window_id": id, "item_count": count}));
-                    }
-                    HistoryRecord::Item { .. } => {}
                 },
             )
             .await?;
         if let Some((id, count)) = current_window {
-            page.push(&id, || json!({"window_id": id, "item_count": count}));
+            page.push_window(&id, count);
         }
         page.finish("windows", budget)
     }
@@ -143,27 +138,25 @@ impl Handle<HistoryReadItem> for LocalBackend {
             .scan_history(
                 thread,
                 /*output*/ None,
-                move |_, index| index.items.iter().any(|row| row.id == item_id),
-                move |found, record| match record {
-                    HistoryRecord::Prefix(index) => {
-                        if let Some(indexed) =
-                            index.items.iter().rev().find(|row| row.id == item_id)
-                            && indexed.window == window_id
-                        {
-                            *found = Some(Arc::clone(&indexed.item));
-                        }
-                    }
-                    HistoryRecord::Item { id, window, item }
-                        if id == item_id && window == window_id =>
+                move |_, index| {
+                    index
+                        .items
+                        .iter()
+                        .rposition(|row| row.id == item_id)
+                        .map(|pos| Box::new(std::iter::once(pos)) as Selection)
+                },
+                move |found, record| {
+                    if let HistoryRecord::Item(row) = record
+                        && row.id == item_id
+                        && row.window.as_ref() == window_id
                     {
-                        *found = Some(Arc::clone(item));
+                        *found = Some(Arc::clone(row));
                     }
-                    HistoryRecord::Window(..) | HistoryRecord::Item { .. } => {}
                 },
             )
             .await?;
-        let item = found.ok_or("History item not found in this window")?;
-        let text = &item.text;
+        let row = found.ok_or("History item not found in this window")?;
+        let text = &row.item.text;
         let n_chars = text.chars().count();
         let offset = offset_chars.unwrap_or_default().min(n_chars);
         let start = text
@@ -224,6 +217,10 @@ impl LocalBackend {
     ) -> Result<Value, String> {
         let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
         let items = ItemPage {
+            anchor_item: page
+                .anchor
+                .as_deref()
+                .and_then(|anchor| ItemId::parse(anchor.split('@').next()?)),
             stop,
             page,
             query,
@@ -234,20 +231,11 @@ impl LocalBackend {
             deferred_bytes: 0,
         };
         let (mut items, _) = self
-            .scan_history(
-                thread,
-                items,
-                ItemPage::covered,
-                move |items, record| match record {
-                    HistoryRecord::Prefix(index) => items.replay(index),
-                    HistoryRecord::Item { id, window, item }
-                        if !items.complete() && items.filter.matches(window, item) =>
-                    {
-                        items.push(id, window, Arc::clone(item));
-                    }
-                    HistoryRecord::Window(..) | HistoryRecord::Item { .. } => {}
-                },
-            )
+            .scan_history(thread, items, ItemPage::select, |items, record| {
+                if let HistoryRecord::Item(row) = record {
+                    items.push(row);
+                }
+            })
             .await?;
         // Dense queries can still require scanning a full page of large bodies.
         let result = tokio::task::spawn_blocking(move || {
@@ -262,104 +250,66 @@ impl LocalBackend {
 }
 
 struct ItemPage {
+    anchor_item: Option<ItemId>,
     stop: tokio::sync::oneshot::Sender<()>,
     page: Page,
     query: Option<String>,
     filter: Filter,
     preview_chars: usize,
     budget: TruncationPolicy,
-    deferred: VecDeque<(usize, IndexedItem)>,
+    deferred: VecDeque<Arc<IndexedItem>>,
     deferred_bytes: usize,
 }
 
 impl ItemPage {
-    fn complete(&self) -> bool {
-        if self.page.recent_first {
-            self.page.anchor_seen
-        } else {
-            self.page.rows.len() > self.page.limit
+    // Each matching record contributes at least one hit. Keep a page plus
+    // lookahead and replay the cursor item separately for exact hit offsets.
+    fn select(&self, index: &HistoryIndex) -> Option<Selection> {
+        let anchor = self
+            .anchor_item
+            .and_then(|id| index.items.iter().rposition(|row| row.id == id));
+        if index.truncated && self.page.anchor.is_some() && anchor.is_none() {
+            return None;
         }
-    }
-
-    fn anchor_position(&self, index: &HistoryIndex) -> Option<usize> {
-        let anchor = self.page.anchor.as_deref()?;
-        let id = if self.query.is_some() {
-            anchor.rsplit_once('@')?.0
-        } else {
-            anchor
-        };
-        let id = ItemId::parse(id)?;
-        index.items.iter().rposition(|row| row.id == id)
-    }
-
-    fn candidate(&self, row: &IndexedItem) -> bool {
-        self.filter.matches(&row.window, &row.item)
-            && self
-                .query
-                .as_ref()
-                .is_none_or(|query| row.item.text.contains(query))
-    }
-
-    fn covered(&self, index: &HistoryIndex) -> bool {
-        let end = match self.anchor_position(index) {
-            Some(pos) => pos,
-            None if self.page.anchor.is_some() => return false,
-            None => index.items.len(),
-        };
         if !self.page.recent_first {
-            return self.page.anchor.is_some();
+            // One record may fill the page. Let push stop searching once full.
+            if index.truncated && anchor.is_none() {
+                return None;
+            }
+            return Some(Box::new(anchor.unwrap_or(0)..index.items.len()));
         }
-        index
-            .items
-            .range(..end)
+        let end = anchor.unwrap_or(index.items.len());
+        let mut rows: Vec<_> = (0..end)
             .rev()
-            .filter(|row| self.candidate(row))
-            .nth(self.page.limit)
-            .is_some()
+            .filter(|&pos| {
+                let row = &index.items[pos];
+                self.filter.matches(&row.window, &row.item)
+                    && self
+                        .query
+                        .as_ref()
+                        .is_none_or(|query| row.item.text.contains(query))
+            })
+            .take(self.page.limit + 1)
+            .collect();
+        if index.truncated && rows.len() <= self.page.limit {
+            return None;
+        }
+        rows.reverse();
+        rows.extend(anchor);
+        Some(Box::new(rows.into_iter()))
     }
 
-    fn replay(&mut self, index: &HistoryIndex) {
-        let anchor = self.anchor_position(index);
-        if self.page.recent_first {
-            let end = anchor.unwrap_or(index.items.len());
-            let mut candidates: Vec<_> = index
-                .items
-                .range(..end)
-                .rev()
-                .filter(|row| self.candidate(row))
-                .take(self.page.limit + 1)
-                .collect();
-            candidates.reverse();
-            for row in candidates {
-                self.push(row.id, &row.window, Arc::clone(&row.item));
-            }
-        }
-        if let Some(row) = anchor.map(|pos| &index.items[pos])
-            && self.filter.matches(&row.window, &row.item)
+    fn push(&mut self, row: &Arc<IndexedItem>) {
+        if (self.page.recent_first && self.page.anchor_seen)
+            || (!self.page.recent_first && self.page.rows.len() > self.page.limit)
+            || !self.filter.matches(&row.window, &row.item)
         {
-            self.push(row.id, &row.window, Arc::clone(&row.item));
+            return;
         }
-        if !self.page.recent_first && (self.page.anchor.is_none() || self.page.anchor_seen) {
-            for row in index.items.range(anchor.map_or(0, |pos| pos + 1)..) {
-                if self.complete() {
-                    break;
-                }
-                if self.filter.matches(&row.window, &row.item) {
-                    self.push(row.id, &row.window, Arc::clone(&row.item));
-                }
-            }
-        }
-    }
-
-    fn push(&mut self, id: ItemId, window: &str, item: Arc<Item>) {
+        let IndexedItem { id, item, .. } = row.as_ref();
         let mut defer = self.page.recent_first;
         if let Some(query) = self.query.as_deref() {
-            let anchor_item = self
-                .page
-                .anchor
-                .as_deref()
-                .and_then(|anchor| anchor.rsplit_once('@'))
-                .is_some_and(|(key, _)| key == id.to_string());
+            let anchor_item = self.anchor_item == Some(*id);
             if !self.page.recent_first
                 && !anchor_item
                 && self.page.anchor.is_some()
@@ -375,23 +325,18 @@ impl ItemPage {
         } else if self.page.anchor.is_some() && !self.page.accepts(&id.to_string()) {
             return;
         }
-        let row = IndexedItem {
-            id,
-            window: window.to_owned(),
-            item,
-        };
         if defer {
             // Each queued item has at least one accepted row, so the oldest item
             // cannot survive a full page plus lookahead from newer items.
             if self.deferred.len() > self.page.limit
-                && let Some((bytes, _)) = self.deferred.pop_front()
+                && let Some(old) = self.deferred.pop_front()
             {
-                self.deferred_bytes -= bytes;
+                self.deferred_bytes -= old.bytes();
             }
-            let bytes = size_of::<ItemId>() + row.window.capacity() + row.item.heap_bytes();
+            let bytes = row.bytes();
             if bytes <= MAX_DEFERRED_ITEM_BYTES - self.deferred_bytes {
                 self.deferred_bytes += bytes;
-                self.deferred.push_back((bytes, row));
+                self.deferred.push_back(Arc::clone(row));
                 return;
             }
         }
@@ -400,19 +345,19 @@ impl ItemPage {
     }
 
     fn flush(&mut self) {
-        while let Some((_, row)) = self.deferred.pop_front() {
+        while let Some(row) = self.deferred.pop_front() {
             if self.stop.is_closed() {
                 break;
             }
-            self.render(row);
+            self.render(&row);
         }
         self.deferred_bytes = 0;
     }
 
-    fn render(&mut self, IndexedItem { id, window, item }: IndexedItem) {
+    fn render(&mut self, IndexedItem { id, window, item }: &IndexedItem) {
         let id = id.to_string();
         let mut row = json!({
-            "item_id": id, "window_id": window, "role": item.role,
+            "item_id": id, "window_id": window.as_ref(), "role": item.role,
             "tool_name": item.tool.as_ref().map(|tool| &tool.name),
             "tool_namespace": item.tool.as_ref().and_then(|tool| tool.namespace.as_deref()),
         });
@@ -563,9 +508,9 @@ impl Page {
         }
     }
 
-    fn push(&mut self, id: &str, row: impl FnOnce() -> Value) {
+    fn push_window(&mut self, id: &str, count: usize) {
         if self.accepts(id) && (self.recent_first || self.rows.len() <= self.limit) {
-            self.retain(id.to_owned(), row());
+            self.retain(id.to_owned(), json!({"window_id": id, "item_count": count}));
         }
     }
 

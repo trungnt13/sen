@@ -19,6 +19,9 @@ use tokio::sync::Mutex;
 use crate::backend::LocalBackend;
 use crate::requests::HistoryRole;
 
+pub(super) type Selection = Box<dyn Iterator<Item = usize> + Send>;
+type WindowSummary = (Arc<str>, usize);
+
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,13 +42,8 @@ impl std::fmt::Display for ItemId {
 }
 
 pub(super) enum HistoryRecord<'a> {
-    Prefix(&'a HistoryIndex),
     Window(&'a str, usize),
-    Item {
-        id: ItemId,
-        window: &'a str,
-        item: &'a Arc<Item>,
-    },
+    Item(&'a Arc<IndexedItem>),
 }
 
 #[derive(Default)]
@@ -60,9 +58,9 @@ struct CachedHistory {
 
 #[derive(Default)]
 pub(super) struct HistoryIndex {
-    pub(super) items: VecDeque<IndexedItem>,
-    truncated: bool,
-    pub(super) windows: Vec<(String, usize)>,
+    pub(super) items: VecDeque<Arc<IndexedItem>>,
+    pub(super) truncated: bool,
+    windows: Vec<WindowSummary>,
     bytes: usize,
 }
 
@@ -71,7 +69,7 @@ impl HistoryIndex {
         while self
             .bytes
             .saturating_add(scan.pending_bytes)
-            .saturating_add(scan.window.as_ref().map_or(0, |(id, _)| id.capacity()))
+            .saturating_add(scan.window.as_ref().map_or(0, |(id, _)| id.len()))
             > MAX_INDEX_BYTES
         {
             let Some(old) = self.items.pop_front() else {
@@ -86,16 +84,16 @@ impl HistoryIndex {
 
 pub(super) struct IndexedItem {
     pub(super) id: ItemId,
-    pub(super) window: String,
-    pub(super) item: Arc<Item>,
+    pub(super) window: Arc<str>,
+    pub(super) item: Item,
 }
 
 impl IndexedItem {
-    fn bytes(&self) -> usize {
-        self.window.capacity()
+    pub(super) fn bytes(&self) -> usize {
+        self.window.len()
             + self.item.heap_bytes()
-            + 2 * size_of::<Self>()
-            + size_of::<Item>()
+            + size_of::<Self>()
+            + 2 * size_of::<Arc<Self>>()
             + 32
     }
 }
@@ -106,9 +104,9 @@ impl LocalBackend {
         &self,
         thread: ThreadId,
         output: T,
-        covers: impl FnOnce(&T, &HistoryIndex) -> bool + Send,
+        select: impl Fn(&T, &HistoryIndex) -> Option<Selection> + Send + 'static,
         mut visit: impl FnMut(&mut T, HistoryRecord<'_>) + Send + 'static,
-    ) -> Result<(T, Option<(String, usize)>), String> {
+    ) -> Result<(T, Option<WindowSummary>), String> {
         let manager = self.manager.upgrade().ok_or("Session has closed")?;
         let store = manager.thread_store();
         let store = store
@@ -121,10 +119,17 @@ impl LocalBackend {
             .as_mut()
             .and_then(|slot| slot.take())
             .filter(|cached| cached.thread == thread)
-            // A suffix can answer a query only when omitted rows cannot affect
-            // the result, including the lookahead needed for a continuation.
-            .filter(|cached| !cached.index.truncated || covers(&output, &cached.index));
-        let previous = cached.as_ref().map(|cached| cached.checkpoint.clone());
+            // Only a truncated suffix needs preflight. Reuse its selection;
+            // otherwise select on the blocking worker after validation.
+            .and_then(|cached| {
+                let rows = if cached.index.truncated {
+                    Some(select(&output, &cached.index)?)
+                } else {
+                    None
+                };
+                Some((cached, rows))
+            });
+        let previous = cached.as_ref().map(|(cached, _)| cached.checkpoint.clone());
         let ((output, scan, index), checkpoint) = store
             .scan_memento_history(
                 thread,
@@ -134,63 +139,58 @@ impl LocalBackend {
                     Scan::default(),
                     slot.as_ref().map(|_| HistoryIndex::default()),
                 ),
-                move |(output, scan, index), record| match record {
-                    MementoHistoryRecord::Uncached => {
-                        drop(cached.take());
-                        *index = None;
-                    }
-                    MementoHistoryRecord::Resume => {
-                        if let Some(cached) = cached.take() {
-                            visit(output, HistoryRecord::Prefix(&cached.index));
-                            *scan = cached.scan;
-                            *index = Some(cached.index);
-                        }
-                    }
-                    MementoHistoryRecord::Window(id) => {
-                        // A cold scan never reuses a rejected checkpoint's prefix.
-                        drop(cached.take());
-                        if let Some((id, count)) = scan.start_window(id) {
-                            visit(output, HistoryRecord::Window(&id, count));
-                            if let Some(index) = index {
-                                index.bytes += id.capacity() + 2 * size_of::<(String, usize)>();
-                                index.windows.push((id, count));
-                            }
-                        }
-                        if index.as_mut().is_some_and(|index| !index.trim(scan)) {
+                move |(output, scan, index), record| {
+                    match record {
+                        MementoHistoryRecord::Uncached => {
+                            drop(cached.take());
                             *index = None;
                         }
-                    }
-                    MementoHistoryRecord::Item {
-                        rollout_id,
-                        ordinal,
-                        item,
-                    } => {
-                        if let Some(item) = scan.normalize(item)
-                            && let Some((window, _)) = &scan.window
-                        {
-                            let id = ItemId(rollout_id, ordinal);
-                            let item = Arc::new(item);
-                            visit(
-                                output,
-                                HistoryRecord::Item {
-                                    id,
-                                    window,
-                                    item: &item,
-                                },
-                            );
-                            if let Some(index) = index {
-                                let row = IndexedItem {
-                                    id,
-                                    window: window.clone(),
+                        MementoHistoryRecord::Resume => {
+                            if let Some((cached, rows)) = cached.take() {
+                                for (id, count) in &cached.index.windows {
+                                    visit(output, HistoryRecord::Window(id, *count));
+                                }
+                                let rows = rows.or_else(|| select(output, &cached.index));
+                                for pos in rows.into_iter().flatten() {
+                                    visit(output, HistoryRecord::Item(&cached.index.items[pos]));
+                                }
+                                *scan = cached.scan;
+                                *index = Some(cached.index);
+                            }
+                        }
+                        MementoHistoryRecord::Window(id) => {
+                            drop(cached.take());
+                            if let Some((id, count)) = scan.start_window(id) {
+                                visit(output, HistoryRecord::Window(&id, count));
+                                if let Some(index) = index {
+                                    index.bytes += id.len() + 2 * size_of::<WindowSummary>();
+                                    index.windows.push((id, count));
+                                }
+                            }
+                        }
+                        MementoHistoryRecord::Item {
+                            rollout_id,
+                            ordinal,
+                            item,
+                        } => {
+                            if let Some(item) = scan.normalize(item)
+                                && let Some((window, _)) = &scan.window
+                            {
+                                let row = Arc::new(IndexedItem {
+                                    id: ItemId(rollout_id, ordinal),
+                                    window: Arc::clone(window),
                                     item,
-                                };
-                                index.bytes += row.bytes();
-                                index.items.push_back(row);
+                                });
+                                visit(output, HistoryRecord::Item(&row));
+                                if let Some(index) = index {
+                                    index.bytes += row.bytes();
+                                    index.items.push_back(row);
+                                }
                             }
                         }
-                        if index.as_mut().is_some_and(|index| !index.trim(scan)) {
-                            *index = None;
-                        }
+                    }
+                    if index.as_mut().is_some_and(|index| !index.trim(scan)) {
+                        *index = None;
                     }
                 },
             )
@@ -216,7 +216,7 @@ impl LocalBackend {
 
 #[derive(Default)]
 struct Scan {
-    window: Option<(String, usize)>,
+    window: Option<WindowSummary>,
     pending_tools: HashMap<String, ToolName>,
     // Conservatively charge all inserted strings until the window closes.
     pending_bytes: usize,
@@ -229,7 +229,7 @@ pub(super) struct Item {
 }
 
 impl Item {
-    pub(super) fn heap_bytes(&self) -> usize {
+    fn heap_bytes(&self) -> usize {
         self.text.capacity() + self.tool.as_ref().map_or(0, tool_heap_bytes)
     }
 }
@@ -256,17 +256,21 @@ fn is_recovery_call(tool: &ToolName) -> bool {
 }
 
 impl Scan {
-    fn start_window(&mut self, id: String) -> Option<(String, usize)> {
+    fn start_window(&mut self, id: String) -> Option<WindowSummary> {
         self.pending_tools = HashMap::new();
         self.pending_bytes = 0;
-        self.window.replace((id, 0))
+        self.window.replace((id.into(), 0))
     }
 
-    fn remember_tool(&mut self, call_id: String, tool: ToolName) {
+    fn remember_tool(&mut self, call_id: String, tool: ToolName) -> Option<ToolName> {
+        if is_recovery_call(&tool) {
+            return None;
+        }
         self.pending_bytes = self.pending_bytes.saturating_add(
             call_id.capacity() + tool_heap_bytes(&tool) + 2 * size_of::<(String, ToolName)>(),
         );
-        self.pending_tools.insert(call_id, tool);
+        self.pending_tools.insert(call_id, tool.clone());
+        Some(tool)
     }
 
     fn normalize(&mut self, item: ResponseItemEnvelope) -> Option<Item> {
@@ -317,16 +321,29 @@ impl Scan {
                 encrypted_function_args,
                 ..
             } => {
-                let called = ToolName::new(namespace, name);
-                if is_recovery_call(&called) {
-                    return None;
-                }
-                self.remember_tool(call_id, called.clone());
-                tool = Some(called);
+                tool = Some(self.remember_tool(call_id, ToolName::new(namespace, name))?);
                 (
                     HistoryRole::Tool,
                     if encrypted_function_args.is_none() {
                         arguments
+                    } else {
+                        String::new()
+                    },
+                )
+            }
+            ResponseItem::CustomToolCall {
+                namespace,
+                name,
+                call_id,
+                input,
+                encrypted_content,
+                ..
+            } => {
+                tool = Some(self.remember_tool(call_id, ToolName::new(namespace, name))?);
+                (
+                    HistoryRole::Tool,
+                    if encrypted_content.is_none() {
+                        input
                     } else {
                         String::new()
                     },
@@ -347,29 +364,6 @@ impl Scan {
                         .and_then(function_call_output_content_items_to_text)
                 })?;
                 (HistoryRole::Tool, text)
-            }
-            ResponseItem::CustomToolCall {
-                namespace,
-                name,
-                call_id,
-                input,
-                encrypted_content,
-                ..
-            } => {
-                let called = ToolName::new(namespace, name);
-                if is_recovery_call(&called) {
-                    return None;
-                }
-                self.remember_tool(call_id, called.clone());
-                tool = Some(called);
-                (
-                    HistoryRole::Tool,
-                    if encrypted_content.is_none() {
-                        input
-                    } else {
-                        String::new()
-                    },
-                )
             }
             _ => return None,
         };
