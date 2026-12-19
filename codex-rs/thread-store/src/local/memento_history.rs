@@ -55,8 +55,8 @@ pub enum MementoHistoryRecord {
     Uncached,
     Window(String),
     Item {
-        rollout_id: ThreadId,
-        ordinal: u64,
+        /// Position immediately before this owned record.
+        position: HistoryPosition,
         item: ResponseItemEnvelope,
     },
 }
@@ -81,6 +81,99 @@ impl LocalThreadStore {
             )
             .await?;
         Ok(seen)
+    }
+
+    /// Rehydrate a bounded suffix of a previously scanned leaf. The caller must
+    /// authorize the thread and use these candidates only on a validated Resume.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub async fn read_memento_tail(
+        &self,
+        thread: ThreadId,
+        checkpoint: &MementoCheckpoint,
+        start: HistoryPosition,
+    ) -> Option<Vec<(u64, ResponseItemEnvelope)>> {
+        let next = checkpoint.next;
+        if checkpoint.thread != thread
+            || !checkpoint.paginated
+            || start.thread_id != checkpoint.rollout
+            || next.checked_sub(start.end_ordinal_exclusive)? > 512
+        {
+            return None;
+        }
+        let leaf =
+            thread_rollout_resolver::resolve_current_including_archived(self, checkpoint.thread)
+                .await
+                .ok()??;
+        let revision = super::history_revision::read(&leaf.path).await?;
+        let unchanged = checkpoint.revision.as_ref() == Some(&revision);
+        let plain = checkpoint.plain;
+        if leaf.rollout_id != start.thread_id || (!unchanged && plain.is_none()) {
+            return None;
+        }
+        let path = leaf.path.clone();
+        let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
+        let rows = tokio::task::spawn_blocking(move || {
+            let mut reader = open_rollout_forward_reader(&path, || stop.is_closed()).ok()?;
+            let offset = start.end_byte_offset;
+            const MAX_TAIL: u64 = 512 * 1024;
+            let limit = match &mut reader {
+                RolloutForwardReader::Plain(file) => {
+                    let (end, digest) = plain?;
+                    let length = end.checked_sub(offset)?;
+                    // Validate on this descriptor before decoding. The normal scan
+                    // independently verifies the prefix before accepting appends.
+                    if length > MAX_TAIL
+                        || !unchanged
+                            && !RolloutPrefix::default().resume(file, end, &digest).ok()?
+                    {
+                        return None;
+                    }
+                    file.seek(io::SeekFrom::Start(offset)).ok()?;
+                    length
+                }
+                RolloutForwardReader::Compressed(decoder) => {
+                    if !unchanged || plain.is_some() {
+                        return None;
+                    }
+                    // Single-frame archives must inflate the prefix, but need
+                    // neither its JSON objects nor a temporary decoded file.
+                    if io::copy(&mut decoder.take(offset), &mut io::sink()).ok()? != offset {
+                        return None;
+                    }
+                    MAX_TAIL
+                }
+            };
+            let mut reader = BufReader::new(reader.take(limit));
+            let mut bytes = Vec::new();
+            let mut rows = Vec::new();
+            for ordinal in start.end_ordinal_exclusive..next {
+                let line =
+                    read_record(&mut reader, &mut bytes, /*compressed_to_eof*/ false).ok()??;
+                if line.ordinal != Some(ordinal) {
+                    return None;
+                }
+                match line.item {
+                    RolloutItem::ResponseItem(item) => rows.push((ordinal, item)),
+                    RolloutItem::Compacted(_) | RolloutItem::SessionMeta(_) => return None,
+                    _ => {}
+                }
+            }
+            // Reach the prior plain boundary or the end of the compressed stream.
+            if plain.is_some() {
+                if !reader.buffer().is_empty() || reader.get_ref().limit() != 0 {
+                    return None;
+                }
+            } else if read_complete_rollout_record(&mut reader, &mut bytes).ok()?
+                || reader.get_ref().limit() == 0
+            {
+                return None;
+            }
+            Some(rows)
+        })
+        .await
+        .ok()??;
+        drop(keep_running);
+        (super::history_revision::read(&leaf.path).await == Some(revision)).then_some(rows)
     }
 
     /// Visits persisted context history in order, without retaining its payloads.
@@ -272,6 +365,8 @@ impl LocalThreadStore {
                     }
                     (paginated, next, meta.meta.subagent_history_start_ordinal)
                 };
+                // Count consumed JSONL bytes, not the decoder's read-ahead.
+                let mut end_byte_offset = offset + bytes.len() as u64;
                 loop {
                     if stop.is_closed() {
                         return Err(io::Error::other("scan cancelled"));
@@ -284,6 +379,8 @@ impl LocalThreadStore {
                         return Err(io::Error::other("noncontiguous rollout history"));
                     }
                     let ordinal = next;
+                    let record_offset = end_byte_offset;
+                    end_byte_offset += bytes.len() as u64;
                     next = next
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("history ordinal overflow"))?;
@@ -330,8 +427,11 @@ impl LocalThreadStore {
                             visit(
                                 &mut output,
                                 MementoHistoryRecord::Item {
-                                    rollout_id,
-                                    ordinal,
+                                    position: HistoryPosition {
+                                        thread_id: rollout_id,
+                                        end_ordinal_exclusive: ordinal,
+                                        end_byte_offset: record_offset,
+                                    },
                                     item,
                                 },
                             )

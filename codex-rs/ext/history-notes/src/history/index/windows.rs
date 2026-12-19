@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::HistoryPosition;
 use codex_rollout::RolloutPrefix;
 use codex_thread_store::MementoCheckpoint;
 
@@ -15,6 +16,14 @@ use crate::backend::LocalBackend;
 
 const MAX_SNAPSHOT_BYTES: usize = 64 * 1024;
 const CACHE_TIMEOUT: Duration = Duration::from_millis(20);
+
+#[derive(serde::Deserialize)]
+struct Snapshot(
+    MementoCheckpoint,
+    Vec<WindowSummary>,
+    WindowSummary,
+    #[serde(default)] Option<HistoryPosition>,
+);
 
 impl LocalBackend {
     pub(super) async fn load_windows(&self, thread: ThreadId) -> Option<CachedHistory> {
@@ -36,8 +45,7 @@ impl LocalBackend {
         if digest != hash.digest() {
             return None;
         }
-        let (checkpoint, windows, current): (MementoCheckpoint, Vec<WindowSummary>, WindowSummary) =
-            serde_json::from_slice(bytes).ok()?;
+        let Snapshot(checkpoint, windows, current, tail) = serde_json::from_slice(bytes).ok()?;
         let bytes = windows
             .iter()
             .map(|(id, _)| id.len() + 2 * size_of::<WindowSummary>())
@@ -53,6 +61,7 @@ impl LocalBackend {
                 windows,
                 bytes,
                 truncated: true,
+                tail,
                 ..HistoryIndex::default()
             },
         })
@@ -85,6 +94,7 @@ impl CachedHistory {
                 &self.checkpoint,
                 &self.index.windows,
                 self.scan.window.as_ref()?,
+                self.index.tail.or(self.index.next_tail),
             ),
         )
         .is_err()

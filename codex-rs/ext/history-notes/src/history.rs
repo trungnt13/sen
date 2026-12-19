@@ -139,7 +139,7 @@ impl Handle<HistoryReadItem> for LocalBackend {
         let (found, _) = self
             .scan_history(
                 thread,
-                HistoryScope::Items,
+                HistoryScope::Items(Some(item_id)),
                 /*output*/ None,
                 move |_, index| {
                     index
@@ -233,18 +233,17 @@ impl LocalBackend {
             deferred: VecDeque::new(),
             deferred_bytes: 0,
         };
+        let scope = if items.page.recent_first || items.anchor_item.is_some() {
+            HistoryScope::Items(items.anchor_item)
+        } else {
+            HistoryScope::FromBeginning
+        };
         let (mut items, _) = self
-            .scan_history(
-                thread,
-                HistoryScope::Items,
-                items,
-                ItemPage::select,
-                |items, record| {
-                    if let HistoryRecord::Item(row) = record {
-                        items.push(row);
-                    }
-                },
-            )
+            .scan_history(thread, scope, items, ItemPage::select, |items, record| {
+                if let HistoryRecord::Item(row) = record {
+                    items.push(row);
+                }
+            })
             .await?;
         // Dense queries can still require scanning a full page of large bodies.
         let result = tokio::task::spawn_blocking(move || {
