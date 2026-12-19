@@ -113,6 +113,7 @@ async fn chooser_lists_subagents_by_observed_outcome() -> color_eyre::Result<()>
     enable_side_retention(&mut app)?;
     let root = ThreadId::new();
     attach_thread(&mut app, root);
+    app.bind_thread_view(Some(root));
     app.primary_thread_id = Some(root);
     app.local_settings.tui.animations = false;
     let first = ThreadId::new();
@@ -878,6 +879,18 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         TuiEvent::Key(KeyCode::Enter.into())
     ))
     .await?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while app.saved_openings.agent.is_some() {
+            let event = app
+                .saved_openings
+                .next_event(&mut rx)
+                .await
+                .expect("agent preparation");
+            crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
+        }
+        Ok::<_, color_eyre::Report>(())
+    })
+    .await??;
     assert_eq!(app.docked_agent(), Some((root, child)));
     while let Ok(event) = rx.try_recv() {
         crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;

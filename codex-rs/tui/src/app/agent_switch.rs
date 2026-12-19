@@ -1,5 +1,6 @@
 //! Prepare a picker selection without handing its keystrokes to the source.
 //! A provisional subscription uses the same event buffer and release fence as a saved chat.
+use super::sidebar_visibility::AgentOpening;
 use super::thread_attachment;
 use super::thread_attachment::ChannelMode;
 use super::thread_attachment::Incoming;
@@ -16,7 +17,63 @@ use uuid::Uuid;
 
 mod warm;
 
+// Docking must bracket the final handoff, not the asynchronous preparation.
+// Resume at the last verified step without repeating a read or a subscription.
+pub(super) enum Ready {
+    Select,
+    AfterRead(ResumeModelSettings),
+    Prepared(Selection),
+}
+
+impl Ready {
+    pub(super) async fn select(
+        self,
+        app: &mut App,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        child: ThreadId,
+    ) -> Result<()> {
+        match self {
+            Self::Select => app.select_agent_thread(tui, server, child).await,
+            Self::AfterRead(settings) => {
+                app.select_after_liveness(tui, server, child, settings)
+                    .await
+            }
+            Self::Prepared(selection) => {
+                app.commit_thread_selection(tui, server, child, selection)
+                    .await
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Destination {
+    Conversation,
+    Chooser,
+}
+
+impl Destination {
+    pub(super) async fn select(
+        self,
+        app: &mut App,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        child: ThreadId,
+        ready: Ready,
+    ) -> Result<()> {
+        match self {
+            Self::Conversation => ready.select(app, tui, server, child).await,
+            Self::Chooser => {
+                app.open_sidebar_agent(tui, server, child, AgentOpening::Chooser(ready))
+                    .await
+            }
+        }
+    }
+}
+
 pub(super) struct Switch {
+    pub(super) destination: Destination,
     pub(super) target: Target,
     pub(super) request: Option<Uuid>,
     source: ThreadViewId,
@@ -44,9 +101,22 @@ impl App {
         server: &mut AppServerSession,
         child: ThreadId,
     ) -> Result<()> {
+        self.pick_agent_into(tui, server, child, Destination::Conversation)
+            .await
+    }
+
+    pub(super) async fn pick_agent_into(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        child: ThreadId,
+        destination: Destination,
+    ) -> Result<()> {
         self.take_agent_switch();
         let Some(parent) = self.primary_thread_id else {
-            return self.select_agent_thread(tui, server, child).await;
+            return destination
+                .select(self, tui, server, child, Ready::Select)
+                .await;
         };
         let target = Target {
             parent,
@@ -71,16 +141,24 @@ impl App {
                 .check_thread_owner(server.backend_id().thread(child))
                 .is_err()
         {
-            return self.select_agent_thread(tui, server, child).await;
+            return destination
+                .select(self, tui, server, child, Ready::Select)
+                .await;
         }
         if self.threads.overview.blocks_open(&child) || !self.can_select_thread() {
             return Ok(());
         }
         if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent()) {
             pane.agents.pending_link = None;
+            if destination == Destination::Chooser {
+                // A previous saved-chat or file request no longer owns chooser focus.
+                pane.opening = None;
+                pane.focus_document_request = None;
+            }
         }
         self.saved_openings.agent = Some(Switch {
             target,
+            destination,
             request: None,
             pasted: false,
             warm: None,
@@ -104,6 +182,11 @@ impl App {
     pub(super) fn wants_agent(&self, target: Target, request: Option<Uuid>) -> bool {
         self.saved_openings.agent.as_ref().is_some_and(|intent| {
             intent.target == target
+                && (intent.destination == Destination::Conversation
+                    || (self.current_displayed_thread_id() == Some(target.parent)
+                        && self.chooser_focus().is_some()
+                        && self.sidebar_chooser_available()
+                        && self.is_confirmed_sidebar_agent(target.parent, target.child)))
                 && intent.request == request
                 && &intent.source == self.chat_widget.view_id()
         }) && !self.reconnect.offline
@@ -117,6 +200,14 @@ impl App {
             && !self.chat_widget.has_misalignment_policy_violation()
             && !self.chat_widget.has_active_view()
             && !self.chat_widget.has_pending_protected_request()
+            // The foreground completion can overtake a request already routed to
+            // the source. Let its widget process that prompt before changing focus.
+            && !self.active_thread_channel().is_some_and(|channel| {
+                channel.pending_events.iter().any(|event| {
+                    matches!(event, ThreadBufferedEvent::Request(request)
+                        if self.threads.pending_app_server_requests.contains_server_request(request))
+                })
+            })
             && self.overlay.is_none()
     }
 
@@ -228,7 +319,8 @@ impl App {
                     || crate::key_hint::ctrl(KeyCode::Char('c')).is_press(*key)
                 {
                     self.take_agent_switch();
-                } else if pending.draft.is_empty()
+                } else if pending.destination == Destination::Conversation
+                    && pending.draft.is_empty()
                     && let Some(direction) =
                         AgentNavigationDirection::from_key(*key, !self.enhanced_keys_supported)
                 {
@@ -317,16 +409,19 @@ impl App {
         } else {
             SelectionMode::ReplayOnly
         };
-        self.commit_thread_selection(
-            tui,
-            server,
-            child,
-            Selection {
-                mode,
-                source: thread_attachment::SelectionSource::Attached,
-            },
-        )
-        .await?;
+        pending
+            .destination
+            .select(
+                self,
+                tui,
+                server,
+                child,
+                Ready::Prepared(Selection {
+                    mode,
+                    source: thread_attachment::SelectionSource::Attached,
+                }),
+            )
+            .await?;
         if live {
             self.apply_switch_draft(child, pending);
         }
@@ -335,6 +430,8 @@ impl App {
 
     fn apply_switch_draft(&mut self, child: ThreadId, pending: Switch) {
         if !pending.draft.is_empty()
+            && (pending.destination == Destination::Conversation
+                || !self.threads.agent_navigation.is_parent_owned(child))
             && !self.chat_widget.is_read_only_view()
             && !self.chat_widget.has_provider_error()
             && self.current_displayed_thread_id() == Some(child)

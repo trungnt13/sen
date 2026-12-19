@@ -190,10 +190,10 @@ impl App {
                 let Some(mut pending) = self.take_agent_switch() else {
                     return Ok(());
                 };
-                if stale || self.should_attach_live_thread_for_selection(child) {
+                let ready = if stale || self.should_attach_live_thread_for_selection(child) {
                     // A concurrent writer makes the snapshot boundary ambiguous. Use
                     // the serialized path once rather than racing the stream in a loop.
-                    self.select_agent_thread(tui, server, child).await?;
+                    Ready::Select
                 } else {
                     let refresh = pending
                         .warm
@@ -203,17 +203,15 @@ impl App {
                     let source = self
                         .install_warm_refresh(server, child, refresh, result, metadata)
                         .await;
-                    self.commit_thread_selection(
-                        tui,
-                        server,
-                        child,
-                        Selection {
-                            mode: SelectionMode::Live,
-                            source,
-                        },
-                    )
+                    Ready::Prepared(Selection {
+                        mode: SelectionMode::Live,
+                        source,
+                    })
+                };
+                pending
+                    .destination
+                    .select(self, tui, server, child, ready)
                     .await?;
-                }
                 self.apply_switch_draft(child, pending);
                 return Ok(());
             }
@@ -231,7 +229,9 @@ impl App {
             response.thread
         });
         if self.apply_agent_liveness(child, thread) {
-            self.select_after_liveness(tui, server, child, settings)
+            pending
+                .destination
+                .select(self, tui, server, child, Ready::AfterRead(settings))
                 .await?;
             self.apply_switch_draft(child, pending);
         }

@@ -399,7 +399,7 @@ impl App {
             }
         }
         let agent = prepared.agent_read.is_some();
-        let mut replay_cached = false;
+        let mut replay_cached = None;
         if let Some(read) = prepared.agent_read {
             let intent = if self
                 .saved_openings
@@ -441,7 +441,9 @@ impl App {
                         ))
                         .await;
                     }
-                    Err(_) if restoring => replay_cached = intent.is_some(),
+                    Err(_) if restoring => {
+                        replay_cached = intent.map(|pending| pending.destination)
+                    }
                     Err(ref message) => self.add_agents_overview_error(message.clone()),
                 }
             }
@@ -495,17 +497,18 @@ impl App {
         } else {
             self.finish_saved_release(target, request);
         }
-        if replay_cached {
+        if let Some(destination) = replay_cached {
             // Failed hydration can still have subscribed. Fence its release above but
             // keep the same read-only transcript available as a synchronous retry.
-            return Box::pin(self.commit_thread_selection(
+            return Box::pin(destination.select(
+                self,
                 tui,
                 server,
                 child,
-                thread_attachment::Selection {
+                super::agent_switch::Ready::Prepared(thread_attachment::Selection {
                     mode: thread_attachment::SelectionMode::ReplayOnly,
                     source: thread_attachment::SelectionSource::Cached,
-                },
+                }),
             ))
             .await;
         }
