@@ -3,6 +3,7 @@ use super::input_queue::PendingInputInFlight;
 use super::session::Session;
 use crate::state::ActiveTurn;
 use crate::state::RunningTask;
+use crate::state::TaskAdmission;
 use crate::state::TaskKind;
 use crate::thread_manager::AgentTreeShutdownFailure;
 use codex_protocol::error::CodexErr;
@@ -27,6 +28,13 @@ pub(super) async fn suspend_turn_and_shutdown(
     let ready = |task: &RunningTask| {
         if !hosted_root(task) {
             return task.kind == TaskKind::Regular;
+        }
+        // Native runtimes never enter the Responses sampler. Before admission
+        // the finalizer can save the parked prompt. After that the native worker
+        // owns it and has no transferable execution checkpoint.
+        if crate::external_runtime::is_native_model(&task.turn_context.model_info().slug) {
+            return task.kind == TaskKind::Regular
+                && matches!(task.admission, TaskAdmission::Pending);
         }
         // A graceful handoff must also preserve mail the sampler took off the queue.
         task.is_recovery_candidate()
@@ -65,6 +73,11 @@ pub(super) async fn suspend_turn_and_shutdown(
             return Ok(SuspendTurnOutcome::NotActive);
         };
         if !ready(task) || !task.turn_context.same_execution(&context) {
+            return Ok(SuspendTurnOutcome::UnsupportedTask);
+        }
+        // An injection that selected idle history before this turn started can
+        // still be writing. Never wait for it with the active slot locked.
+        if hosted_root(task) && session.input_queue.hosted_injection.try_lock().is_err() {
             return Ok(SuspendTurnOutcome::UnsupportedTask);
         }
         let turn = active.take().and_then(ActiveTurn::detach).ok_or_else(|| {

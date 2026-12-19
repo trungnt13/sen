@@ -16,7 +16,12 @@ use codex_utils_home_dir::find_codex_home;
 use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use tempfile::TempDir;
+
+mod update;
+pub use update::update_current_package;
 
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
@@ -150,6 +155,15 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
     // before creating any threads/the Tokio runtime.
     load_dotenv();
 
+    // Give agent shells the owning package even when PATH selects another install.
+    // SAFETY: dispatch runs before threads start, as for PATH below.
+    unsafe {
+        match update::package_command() {
+            Some(command) => std::env::set_var("SEN_PACKAGE_BIN", command),
+            None => std::env::remove_var("SEN_PACKAGE_BIN"),
+        }
+    }
+
     let (path_entry_guard, updated_path_env_var) = prepare_path_env_var_with_aliases(
         InstallContext::current(),
         std::env::var_os("PATH"),
@@ -181,6 +195,16 @@ pub fn reexec_with_process_name(name: &str) {
         .args(std::env::args_os().skip(/*n*/ 1))
         .exec();
     eprintln!("WARNING: could not set Linux command name: {error}");
+}
+
+fn helper_executable() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    // macOS may return the launch symlink. Keep helpers on this release across updates.
+    #[cfg(target_os = "macos")]
+    if InstallContext::current().package_layout.is_some() {
+        return exe.canonicalize();
+    }
+    Ok(exe)
 }
 
 fn prepare_path_env_var_with_aliases(
@@ -235,7 +259,10 @@ where
     // this executable. Admittedly, we could invoke `keep()` on it, but it
     // would be nice to avoid leaving temporary directories behind, if possible.
     let path_entry_guard = arg0_dispatch();
-    let current_exe = std::env::current_exe().ok();
+    let current_exe = path_entry_guard
+        .as_ref()
+        .and_then(|guard| guard.paths().codex_self_exe.clone())
+        .or_else(|| helper_executable().ok());
 
     // Regular invocation. Run the async entry point on a thread with the same
     // stack budget as Tokio workers; `Runtime::block_on` otherwise runs the
@@ -429,14 +456,13 @@ fn prepare_aliases_in_home(
         .open(&lock_path)?;
     lock_file.try_lock()?;
 
+    let exe = helper_executable()?;
     for filename in &[
         APPLY_PATCH_ARG0,
         MISSPELLED_APPLY_PATCH_ARG0,
         #[cfg(target_os = "linux")]
         CODEX_LINUX_SANDBOX_ARG0,
     ] {
-        let exe = std::env::current_exe()?;
-
         #[cfg(unix)]
         {
             let link = path.join(filename);
@@ -462,7 +488,7 @@ fn prepare_aliases_in_home(
 
     let paths = Arg0DispatchPaths {
         main_execve_wrapper_exe: None,
-        codex_self_exe: std::env::current_exe().ok(),
+        codex_self_exe: Some(exe),
         codex_linux_sandbox_exe: {
             #[cfg(target_os = "linux")]
             {
@@ -527,49 +553,62 @@ fn janitor_cleanup(temp_root: &Path) -> std::io::Result<()> {
         Err(err) => return Err(err),
     };
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
+    let mut first_error = None;
+    for entry in entries {
+        let remove_stale_entry = || -> std::io::Result<()> {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                return Ok(());
+            }
+            let path = entry.path();
+            let Some(lock_file) = try_lock_dir(&path)? else {
+                return Ok(());
+            };
 
-        // Skip the directory if locking fails or the lock is currently held.
-        let Some(_lock_file) = try_lock_dir(&path)? else {
-            continue;
-        };
-
-        #[cfg(unix)]
-        let removal = {
-            // Rename while locked so initializers cannot publish at the old path,
-            // then close the lock before deletion to avoid NFS silly rename.
-            let retired_dir = TempDir::new_in(temp_root)?;
-            match std::fs::rename(&path, retired_dir.path()) {
-                Ok(()) => {
-                    drop(_lock_file);
-                    retired_dir.close()
-                }
-                Err(err) => Err(err),
+            #[cfg(unix)]
+            {
+                // Rename while locked so initializers cannot publish at the old path,
+                // then close the lock before deletion to avoid NFS silly rename.
+                let retired_dir = TempDir::new_in(temp_root)?;
+                std::fs::rename(&path, retired_dir.path())?;
+                drop(lock_file);
+                retired_dir.close()
+            }
+            #[cfg(not(unix))]
+            {
+                // No initializer had this lock file open, and new sessions create
+                // their own directory. Close the handle so Windows can delete it.
+                drop(lock_file);
+                std::fs::remove_dir_all(path)
             }
         };
-        #[cfg(not(unix))]
-        let removal = std::fs::remove_dir_all(&path);
 
-        match removal {
-            Ok(()) => {}
-            // Expected TOCTOU race: directory can disappear after read_dir/lock checks.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
+        // Another process may have removed the entry after it was listed.
+        if let Err(err) = remove_stale_entry()
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            first_error.get_or_insert(err);
         }
     }
 
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 fn try_lock_dir(dir: &Path) -> std::io::Result<Option<File>> {
+    #[cfg(windows)]
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
     let lock_path = dir.join(LOCK_FILENAME);
-    let lock_file = match File::options().read(true).write(true).open(&lock_path) {
+    let mut options = File::options();
+    options.read(true).write(true);
+    // Opening exclusively also protects initializers before they acquire the lock.
+    #[cfg(windows)]
+    options.share_mode(/*val*/ 0);
+    let lock_file = match options.open(&lock_path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(windows)]
+        Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return Ok(None),
         Err(err) => return Err(err),
     };
 

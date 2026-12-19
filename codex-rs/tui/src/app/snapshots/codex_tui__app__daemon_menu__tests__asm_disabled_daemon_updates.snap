@@ -4,7 +4,7 @@ expression: "render_bottom_popup(&app.chat_widget, 80)"
 ---
   Daemon
   Running daemon: v0.153.0
-  SEN updates are managed externally. Use the SEN installer to update.
+  sen update and sen-app-server update do not replace daemon copies.
 
 
      Install latest public stable
