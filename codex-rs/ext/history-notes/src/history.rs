@@ -322,14 +322,15 @@ impl ItemPage {
         let anchor = self.anchor_position(index);
         if self.page.recent_first {
             let end = anchor.unwrap_or(index.items.len());
-            let candidates: Vec<_> = index
+            let mut candidates: Vec<_> = index
                 .items
                 .range(..end)
                 .rev()
                 .filter(|row| self.candidate(row))
                 .take(self.page.limit + 1)
                 .collect();
-            for row in candidates.into_iter().rev() {
+            candidates.reverse();
+            for row in candidates {
                 self.push(row.id, &row.window, Arc::clone(&row.item));
             }
         }
