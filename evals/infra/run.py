@@ -198,7 +198,7 @@ async def main():
     parser.add_argument(
         "--tasks",
         nargs="+",
-        default=list(SUITE.get("repositories", {})) or ["public", "private"],
+        default=["public", "private", *SUITE.get("repositories", {})],
         help="Task or group names from the suite manifest",
     )
     args = parser.parse_args()
@@ -227,12 +227,32 @@ async def main():
     else:
         directory.mkdir(parents=True)
     tasks = tasks_for_run(args.tasks, directory, parser)
+    print(directory, flush=True)
+    # Fetch each remote task once before starting concurrent trials.
+    remote = {
+        name: task.get_task_id()
+        for name, task in tasks.items()
+        if task.is_git_task() or task.is_package_task()
+    }
+    if remote:
+        batch = await TaskClient().download_tasks(list(remote.values()))
+        for name, path in zip(remote, batch.paths, strict=True):
+            if edit := SUITE.get("dockerfile", {}).get(name):
+                local = directory / "tasks" / name
+                if not args.resume:
+                    shutil.copytree(path, local, symlinks=True)
+                    for phase in ("environment", "tests"):
+                        dockerfile = local / phase / "Dockerfile"
+                        source = dockerfile.read_text()
+                        if source.count(edit["replace"]) != 1:
+                            parser.error(f"{name}: expected one Dockerfile match")
+                        dockerfile.write_text(
+                            source.replace(edit["replace"], edit["with"])
+                            + edit["append"]
+                        )
+                tasks[name] = TaskConfig(path=local)
     if not args.resume:
         plan.write_text(settings)
-    print(directory, flush=True)
-    # Fetch each pinned repository once before starting concurrent trials.
-    if remote := [task.get_task_id() for task in tasks.values() if task.is_git_task()]:
-        await TaskClient().download_tasks(remote)
     limit = asyncio.Semaphore(args.jobs)
     db = sqlite3.connect(directory.parent / "evals.db")
     db.execute("""CREATE TABLE IF NOT EXISTS attempts (

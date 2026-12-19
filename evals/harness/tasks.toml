@@ -4,12 +4,25 @@ timeout = 900
 repeats = 2
 agent_hosts = ["api.openai.com"]
 
-[repositories.terminal]
-repo = "harbor-framework/terminal-bench-2-1"
-revision = "d49e28f1e4ddd13d289e85a5f312a66750951932"
-tasks = ["query-optimize", "torch-pipeline-parallelism", "fix-ocaml-gc"]
+[public]
+sglang-qwen-burst = "terminal-bench/sglang-qwen-burst@sha256:405b3837c4b9186e60351db3d376aabd355c5f0a8c60db494ee53ee8a49b7fc8"
+vpp-loss-divergence = "terminal-bench/vpp-loss-divergence@sha256:8d020c581371bffe38aff2c0ff9816d0dd61e35a9baba4cbe1eb14c7e738ce78"
+mvcc-lsm-compaction = "terminal-bench/mvcc-lsm-compaction@sha256:fdf29c5e7778739cefa3f7a85f4b06acbfdfba329f332512c731b5d879ed446d"
+microarch-modeling = "terminal-bench-science/microarch-modeling@sha256:356fc64e3430d6322cd1dcefa6c827b8db7719fe9a5a7ef0bd8c0028f6398983"
+amr-poisson-optimize = "terminal-bench-science/amr-poisson-optimize@sha256:fd1639a9333784522961ee9efc18bb2b6f0e7f0830e3d131780b036d2848c2e1"
+
+[groups]
+terminal = ["sglang-qwen-burst", "vpp-loss-divergence", "mvcc-lsm-compaction"]
+science = ["microarch-modeling", "amr-poisson-optimize"]
 
 [repositories.deepswe]
 repo = "datacurve-ai/deep-swe"
 revision = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
-tasks = ["expr-try-catch-errors", "koota-deferred-mutation-buffer", "participle-grammar-conflict-analysis"]
+tasks = ["participle-grammar-conflict-analysis"]
+
+# Keep the CPU torch version from the first pip install when resolving NeMo.
+[dockerfile.vpp-loss-divergence]
+replace = '"lightning==2.5.0"'
+with = '"torch==2.6.0+cpu" "lightning==2.5.0"'
+# Two training ranks share two CPUs. Avoid one thread per host core in each rank.
+append = "\nENV OMP_NUM_THREADS=1 MKL_NUM_THREADS=1\n"

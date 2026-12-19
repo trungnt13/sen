@@ -13,14 +13,21 @@ evals/harness/run --env CODEX_API_KEY --jobs 3
 [Six pinned tasks](tasks.toml) × Luna, Terra and Sol × two rounds = 36 attempts.
 [Fixed Medium](fixed-medium.toml), standard tier, System1 and delegation off.
 The local 900-second agent deadline excludes setup and grading; these are
-not official leaderboard scores. The agent has network access on Terminal-Bench.
+not official leaderboard scores. Use `--tasks terminal science` to run only the
+five Harbor packages from Terminal-Bench 4.1 and Terminal-Bench Science.
+For VPP, the runner pins the task’s original CPU PyTorch 2.6.0 in the second
+install step as well, so dependency resolution cannot upgrade it past Megatron
+compatibility. It limits each of the two training ranks to one OpenMP/MKL
+thread. These changes apply to both Dockerfiles in a run-local copy only.
+The prompt, training code and grading logic are unchanged.
+
 On DeepSWE only the provider host is added during execution. DeepSWE grades
 committed patches in a separate environment.
 
 - `--check` runs each no-op and reference once without provider access.
   Expect no-op failure and reference success. Check verifier logs for setup
   failures before interpreting scores.
-- Select `--tasks terminal`, `--tasks deepswe` or individual task names.
+- Select `--tasks terminal`, `--tasks science`, `--tasks deepswe` or individual task names.
   Use `--candidate /path/to/codex` to pin a release. To compare binaries or
   configs, pass one model as described in the [shared options](../system1/README.md).
 - To continue a **stopped** run, repeat its command with `--resume RUN_ID`.
