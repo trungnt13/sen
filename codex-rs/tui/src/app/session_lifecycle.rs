@@ -741,6 +741,17 @@ impl App {
                 return Ok(());
             }
         }
+        self.select_after_liveness(tui, app_server, thread_id, agent_settings)
+            .await
+    }
+
+    pub(super) async fn select_after_liveness(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        agent_settings: ResumeModelSettings,
+    ) -> Result<()> {
         let reattaching = self.should_attach_live_thread_for_selection(thread_id)
             || (self.active_thread_id() == Some(thread_id) && self.chat_widget.is_read_only_view());
         let mode = if reattaching {

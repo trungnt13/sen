@@ -105,6 +105,9 @@ impl Openings {
         channel: Option<&ThreadEventChannel>,
         notification: &ServerNotification,
     ) -> bool {
+        if let Some(intent) = &mut self.agent {
+            intent.observe(owner, child, notification);
+        }
         let Some(updates) = self
             .active
             .get_mut(&(owner, child))
