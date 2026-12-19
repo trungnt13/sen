@@ -8,7 +8,7 @@ use tokio::sync::mpsc::unbounded_channel;
 fn preview_pane(questions: &[AsyncUserInputQuestion]) -> BottomPane {
     let (tx, _rx) = unbounded_channel();
     let mut pane = super::tests::test_pane(AppEventSender::new(tx));
-    pane.push_async_questions("first", questions);
+    pane.push_async_questions("turn", "first", questions);
     pane
 }
 
@@ -66,7 +66,7 @@ fn collapsed_preview_keeps_the_draft_and_separates_queued_messages() {
     pane.attach_images([PathBuf::from("preview.png")]);
     pane.handle_key_event(KeyCode::Left.into());
     let draft = pane.composer.snapshot_draft();
-    pane.push_async_questions("more", &questions[1..]);
+    pane.push_async_questions("turn", "more", &questions[1..]);
     let batch_queued = render(&pane);
     assert_eq!(pane.composer.snapshot_draft(), draft);
 

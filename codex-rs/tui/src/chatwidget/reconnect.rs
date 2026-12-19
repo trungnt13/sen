@@ -135,6 +135,7 @@ impl ChatWidget {
         if reconnect_pending || self.input_queue.has_unconfirmed_messages() {
             self.reconcile_recovered_messages(confirmed_message_ids);
         }
+        self.prune_recovered_answers();
         if reconnect_pending
             && let Some(message) = self
                 .input_queue

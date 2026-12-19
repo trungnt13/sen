@@ -217,6 +217,9 @@ impl ChatWidget {
                 && turn.items_view == codex_app_server_protocol::TurnItemsView::NotLoaded
                 && turn.items.is_empty()
             {
+                if turn.status == TurnStatus::Completed {
+                    self.finish_async_questions(&turn.id);
+                }
                 continue;
             }
             let Turn {
@@ -316,7 +319,8 @@ impl ChatWidget {
                         ..
                     } = &item
                 {
-                    self.bottom_pane.push_async_questions(id, questions);
+                    self.bottom_pane
+                        .push_async_questions(&turn_id, id, questions);
                 }
                 if trailing_reasoning_id.as_deref() == Some(item.id())
                     && let ThreadItemPayload::Reasoning {
@@ -449,9 +453,8 @@ impl ChatWidget {
                         .collect::<Vec<_>>();
                     let displayed_answer_changed =
                         self.bottom_pane.question_editor().resolve_answers(&ids);
-                    if held {
-                        self.prune_recovered_answers();
-                    }
+                    self.clear_settled_question_notification(/*finished_turn*/ None);
+                    self.prune_recovered_answers();
                     if displayed_answer_changed && !self.bottom_pane.has_active_view() {
                         self.bottom_pane.key_chord_reset_requested = true;
                     }

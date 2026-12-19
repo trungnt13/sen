@@ -72,6 +72,7 @@ async fn misalignment_policy_failure_stops_the_thread_and_renders_once() {
     chat.bottom_pane
         .set_composer_text("stale draft".to_string(), Vec::new(), Vec::new());
     chat.add_async_questions(
+        "turn-1",
         "question",
         &[codex_protocol::items::AsyncUserInputQuestion {
             title: "Which way?".into(),
@@ -181,6 +182,7 @@ async fn misalignment_turn_end_discards_history_search_and_question_drafts() {
     chat.bottom_pane
         .set_remote_image_urls(vec!["https://example.com/blocked.png".into()]);
     chat.add_async_questions(
+        "turn",
         "question",
         &[codex_protocol::items::AsyncUserInputQuestion {
             title: "Which way?".into(),

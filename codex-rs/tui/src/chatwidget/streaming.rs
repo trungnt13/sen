@@ -599,7 +599,7 @@ impl ChatWidget {
         from_replay: bool,
     ) {
         if !from_replay && let Some(questions) = &item.questions {
-            self.add_async_questions(&item.id, questions);
+            self.add_async_questions(turn_id, &item.id, questions);
         }
         if self.transcript.has_replayed_cloud_text(turn_id, &item.id) {
             return;

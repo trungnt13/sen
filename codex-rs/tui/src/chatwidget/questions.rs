@@ -35,14 +35,45 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn take_question_drafts(&mut self) -> Option<Vec<String>> {
-        if matches!(
-            self.pending_notification,
-            Some(Notification::AsyncQuestion { .. })
-        ) {
+    pub(crate) fn restore_questions(&mut self, state: Option<crate::bottom_pane::QuestionState>) {
+        if let Some(state) = state {
+            self.bottom_pane.question_editor().restore(state);
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn finish_async_questions(&mut self, turn_id: &str) {
+        if let Some(editor) = &mut self.bottom_pane.questions
+            && editor.has_turn(turn_id)
+        {
+            if editor.turn_completed(turn_id) {
+                self.bottom_pane.key_chord_reset_requested = true;
+            }
+            self.request_redraw();
+        }
+        self.clear_settled_question_notification(Some(turn_id));
+    }
+
+    pub(super) fn take_question_drafts(&mut self, turn_id: &str) -> Option<Vec<String>> {
+        if !self.bottom_pane.questions.as_ref()?.has_turn(turn_id) {
+            return None;
+        }
+        let drafts = self.bottom_pane.take_question_drafts(turn_id);
+        self.clear_settled_question_notification(/*finished_turn*/ None);
+        drafts
+    }
+
+    pub(super) fn clear_settled_question_notification(&mut self, finished_turn: Option<&str>) {
+        if let Some(Notification::AsyncQuestion { message_id, .. }) = &self.pending_notification
+            && self
+                .bottom_pane
+                .questions
+                .as_ref()
+                .and_then(|q| q.message_turn(message_id))
+                .is_none_or(|id| Some(id) == finished_turn)
+        {
             self.pending_notification = None;
         }
-        self.bottom_pane.take_question_drafts()
     }
 
     pub(crate) fn needs_question_answer_history(&self) -> bool {
@@ -60,7 +91,72 @@ impl ChatWidget {
                 .contains(&UserMessageSource::QuestionAnswer)
     }
 
+    /// Scan newest first. Only supersede owners we can place before an ordinary
+    /// prompt: partial history can omit the owner and IDs don't define order.
+    pub(crate) fn reconcile_question_history<'a>(
+        &mut self,
+        turns: &[Turn],
+        buffered: impl DoubleEndedIterator<Item = &'a ItemCompletedNotification>,
+    ) {
+        let buffered = buffered
+            .rev()
+            .map(|event| (event.turn_id.as_str(), Some(&event.item.payload), true));
+        let history = turns.iter().rev().flat_map(|turn| {
+            // Include even a stub so its owner can be ordered against newer turns.
+            std::iter::once((turn.id.as_str(), None, false)).chain(
+                turn.item_payloads()
+                    .rev()
+                    .map(move |item| (turn.id.as_str(), Some(item), false)),
+            )
+        });
+        let mut later_prompt = None;
+        for (turn_id, item, buffered) in buffered.chain(history) {
+            if !buffered && !self.bottom_pane.has_pending_questions() {
+                break;
+            }
+            if buffered
+                && let Some(ThreadItemPayload::AgentMessage {
+                    id,
+                    questions: Some(_),
+                    ..
+                }) = item
+                && turns
+                    .iter()
+                    .rev()
+                    .any(|t| t.id == turn_id && t.status != TurnStatus::InProgress)
+            {
+                self.bottom_pane.question_editor().mark_seen(id);
+            }
+            if !self.bottom_pane.has_pending_questions() {
+                continue;
+            }
+            if let Some(prompt_turn) = later_prompt {
+                if item.is_none() && prompt_turn != turn_id {
+                    self.dismiss_questions(|owner, _| owner == turn_id);
+                } else if let Some(ThreadItemPayload::AgentMessage { id, .. }) = item {
+                    self.dismiss_questions(|_, message| message == id);
+                }
+            } else if let Some(ThreadItemPayload::UserMessage { content, .. }) = item
+                && realtime::realtime_delegation_input(content).is_none()
+                && crate::async_question_reply::parse_input(content).is_none()
+            {
+                later_prompt = Some(turn_id);
+            }
+        }
+    }
+
+    pub(super) fn dismiss_questions(&mut self, superseded: impl Fn(&str, &str) -> bool) {
+        if let Some(editor) = &mut self.bottom_pane.questions
+            && editor.dismiss_questions(superseded)
+            && !self.bottom_pane.has_active_view()
+        {
+            self.bottom_pane.key_chord_reset_requested = true;
+        }
+        self.clear_settled_question_notification(/*finished_turn*/ None);
+    }
+
     pub(crate) fn prepare_automatic_question_recovery(&mut self, turns: &[Turn]) {
+        self.reconcile_question_history(turns, std::iter::empty());
         let confirmed: Vec<_> = turns
             .iter()
             .flat_map(Turn::item_payloads)
@@ -73,20 +169,27 @@ impl ChatWidget {
             .flatten()
             .map(|answer| answer.question_item_id)
             .collect();
-        if turns.iter().any(|turn| {
-            Some(turn.id.as_str()) == self.last_turn_id()
-                && turn.status != codex_app_server_protocol::TurnStatus::InProgress
-        }) && let Some(drafts) = self.take_question_drafts()
-        {
-            self.bottom_pane.append_question_drafts(&drafts);
+        if !confirmed.is_empty() {
+            self.bottom_pane
+                .question_editor()
+                .resolve_answers(&confirmed);
         }
-        self.bottom_pane
-            .question_editor()
-            .resolve_answers(&confirmed);
+        for turn in turns {
+            match turn.status {
+                TurnStatus::Completed => self.finish_async_questions(&turn.id),
+                TurnStatus::Failed | TurnStatus::Interrupted => {
+                    if let Some(drafts) = self.take_question_drafts(&turn.id) {
+                        self.bottom_pane.append_question_drafts(&drafts);
+                    }
+                }
+                TurnStatus::InProgress => {}
+            }
+        }
+        self.input_queue.recovered_answers = self.has_queued_question_answer();
         self.prune_recovered_answers();
     }
 
-    pub(super) fn prune_recovered_answers(&mut self) {
+    pub(crate) fn prune_recovered_answers(&mut self) {
         self.reconcile_recovered_answers(RecoveredAnswers::PruneSettled);
     }
 
@@ -97,6 +200,10 @@ impl ChatWidget {
     }
 
     fn reconcile_recovered_answers(&mut self, disposition: RecoveredAnswers) {
+        if !self.has_queued_question_answer() {
+            self.input_queue.recovered_answers = false;
+            return;
+        }
         let questions = self.bottom_pane.question_editor();
         let settled = |message: &UserMessage| {
             crate::async_question_reply::parse(&message.text).is_some_and(|answers| {
@@ -155,17 +262,19 @@ impl ChatWidget {
         // Preserve queue order in the draft, with previously rejected steers first.
         drafts.reverse();
         self.bottom_pane.append_question_drafts(&drafts);
-        self.input_queue.recovered_answers = self.has_queued_question_answer();
+        self.input_queue.recovered_answers &= self.has_queued_question_answer();
         self.refresh_pending_input_preview();
     }
 
     pub(super) fn add_async_questions(
         &mut self,
+        turn_id: &str,
         message_id: &str,
         questions: &[AsyncUserInputQuestion],
     ) {
         let previous_count = self.bottom_pane.question_editor().unanswered_count();
-        self.bottom_pane.push_async_questions(message_id, questions);
+        self.bottom_pane
+            .push_async_questions(turn_id, message_id, questions);
         let added_count = self.bottom_pane.question_editor().unanswered_count() - previous_count;
         if added_count > 0 {
             let title = match questions {
@@ -175,7 +284,10 @@ impl ChatWidget {
                 _ if added_count == 1 => "Question requested".to_string(),
                 _ => format!("{added_count} questions requested"),
             };
-            self.notify(Notification::AsyncQuestion { title });
+            self.notify(Notification::AsyncQuestion {
+                title,
+                message_id: message_id.to_owned(),
+            });
         }
         self.refresh_pending_input_preview();
     }
@@ -305,6 +417,7 @@ impl ChatWidget {
                     if let Some(questions) = &mut self.bottom_pane.questions {
                         questions.accept_answer();
                     }
+                    self.clear_settled_question_notification(/*finished_turn*/ None);
                 } else if self.bottom_pane.composer_draft_snapshot() != main {
                     self.restore_composer_state(ThreadComposerState {
                         cursor: Some(main.cursor),

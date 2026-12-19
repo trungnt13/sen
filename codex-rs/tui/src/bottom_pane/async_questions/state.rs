@@ -1,4 +1,4 @@
-//! Pending async questions retain drafts until handled locally, answered by another client, or a live turn ends.
+//! Pending async questions retain drafts until handled locally, answered by another client, or their turn fails.
 //! Message IDs survive removal so replay cannot reopen an answered or skipped question.
 
 use super::*;
@@ -11,10 +11,16 @@ use codex_utils_string::take_bytes_at_char_boundary;
 const MAX_RECOVERED_QUESTION_TITLE_BYTES: usize = 512;
 
 impl AsyncQuestions {
-    pub(crate) fn append(&mut self, message_id: &str, questions: &[AsyncUserInputQuestion]) {
+    pub(crate) fn append(
+        &mut self,
+        turn_id: &str,
+        message_id: &str,
+        questions: &[AsyncUserInputQuestion],
+    ) {
         if questions.is_empty() || !self.state.seen_ids.insert(message_id.to_string()) {
             return;
         }
+        let turn_id = std::sync::Arc::<str>::from(turn_id);
         let was_empty = self.state.pending.is_empty();
         for (index, question) in questions.iter().enumerate() {
             // Match the desktop's JSON.stringify([tool name, item id, question index]).
@@ -44,6 +50,7 @@ impl AsyncQuestions {
             let mut options_state = ScrollState::new();
             options_state.selected_idx = has_options.then_some(0);
             self.state.pending.push(PendingQuestion {
+                turn_id: turn_id.clone(),
                 message_id: message_id.into(),
                 question_id,
                 question,
@@ -146,10 +153,14 @@ impl AsyncQuestions {
             question_ids.contains(&question.question_id)
                 || question_ids.contains(&question.message_id)
         };
-        if !self.state.pending.iter().any(answered) {
+        self.remove_questions(answered)
+    }
+
+    fn remove_questions(&mut self, answered: impl Fn(&PendingQuestion) -> bool) -> bool {
+        if !self.state.pending.iter().any(&answered) {
             return false;
         }
-        let current_answered = self.current_answer().is_some_and(answered);
+        let current_answered = self.current_answer().is_some_and(&answered);
         let displayed_answer_changed = self.expanded && current_answered;
         if current_answered {
             self.composer.flush_pending_input();
@@ -199,16 +210,72 @@ impl AsyncQuestions {
         self.composer.reset_vim_mode();
     }
 
-    /// Recover unsent typed answers with their quoted questions before clearing pending questions.
-    pub(crate) fn take_pending_drafts(&mut self) -> Vec<String> {
-        self.save_current_draft();
+    pub(crate) fn mark_seen(&mut self, message_id: &str) {
+        self.state.seen_ids.insert(message_id.to_owned());
+    }
+
+    pub(crate) fn has_turn(&self, turn_id: &str) -> bool {
+        self.state.pending.iter().any(|q| &*q.turn_id == turn_id)
+    }
+
+    pub(crate) fn message_turn(&self, message_id: &str) -> Option<&str> {
+        self.state
+            .pending
+            .iter()
+            .find(|q| q.message_id == message_id)
+            .map(|q| &*q.turn_id)
+    }
+
+    pub(crate) fn dismiss_questions(&mut self, superseded: impl Fn(&str, &str) -> bool) -> bool {
+        self.remove_questions(|q| superseded(&q.turn_id, &q.message_id))
+    }
+
+    /// SEN sends each page separately. A highlighted suggestion is not a typed answer.
+    pub(crate) fn turn_completed(&mut self, turn_id: &str) -> bool {
+        if self
+            .current_answer()
+            .is_some_and(|q| &*q.turn_id == turn_id)
+        {
+            self.composer.cancel_history_search();
+            self.composer.flush_pending_input();
+        }
+        // The active editor owns pending pastes. Don't snapshot their payloads just to
+        // decide whether the page is empty; navigation saves the draft when needed.
+        let active = self
+            .current_answer()
+            .filter(|q| &*q.turn_id == turn_id && self.focus_is_notes())
+            .map(|q| {
+                (
+                    q.question_id.clone(),
+                    self.composer.current_text().trim().is_empty(),
+                )
+            });
+        self.remove_questions(|q| {
+            &*q.turn_id == turn_id
+                && match &active {
+                    Some((id, blank)) if id == &q.question_id => *blank,
+                    _ => q.draft.text.trim().is_empty(),
+                }
+        })
+    }
+
+    /// Recover only the failed or interrupted turn, not drafts from a previous success.
+    pub(crate) fn take_pending_drafts(&mut self, turn_id: &str) -> Vec<String> {
+        if self
+            .current_answer()
+            .is_some_and(|q| &*q.turn_id == turn_id)
+        {
+            self.composer.cancel_history_search();
+            self.save_current_draft();
+        }
         let drafts = self
             .state
             .pending
             .iter()
+            .filter(|q| &*q.turn_id == turn_id)
             .filter_map(PendingQuestion::recovered_draft)
             .collect();
-        self.clear_pending();
+        self.remove_questions(|q| &*q.turn_id == turn_id);
         drafts
     }
 

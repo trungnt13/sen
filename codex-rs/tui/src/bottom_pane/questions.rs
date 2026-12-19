@@ -10,10 +10,12 @@ use ratatui::style::Style;
 impl BottomPane {
     pub(crate) fn push_async_questions(
         &mut self,
+        turn_id: &str,
         message_id: &str,
         questions: &[codex_protocol::items::AsyncUserInputQuestion],
     ) {
-        self.question_editor().append(message_id, questions);
+        self.question_editor()
+            .append(turn_id, message_id, questions);
         self.request_redraw();
     }
 
@@ -38,19 +40,10 @@ impl BottomPane {
         })
     }
 
-    pub(crate) fn restore_questions(&mut self, state: Option<QuestionState>) {
-        if let Some(state) = state {
-            self.question_editor().restore(state);
-        }
-        self.request_redraw();
-    }
-
     /// Capture answers and settle the main draft before turn finalization can restore input.
-    pub(crate) fn take_question_drafts(&mut self) -> Option<Vec<String>> {
+    pub(crate) fn take_question_drafts(&mut self, turn_id: &str) -> Option<Vec<String>> {
         let questions = self.questions.as_mut()?;
-        // The question editor closes at turn end; recover its typed answer, not a history preview.
-        questions.composer.cancel_history_search();
-        let drafts = questions.take_pending_drafts();
+        let drafts = questions.take_pending_drafts(turn_id);
         if !drafts.is_empty() && !self.composer.history_search_active() {
             self.composer.flush_pending_input();
         }

@@ -1382,10 +1382,11 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                 }
             }
             if check_drafts {
-                let draft = app.chat_widget.composer_text_with_pending();
-                for text in ["Keep this draft", "typed first", "typed second"] {
-                    assert!(draft.contains(text), "missing {text} in {draft}");
-                }
+                // The remote receipt settled the entire request, including both notes.
+                assert_eq!(
+                    app.chat_widget.composer_text_with_pending(),
+                    "Keep this draft"
+                );
             }
             assert!(!app.pending_open_resume_picker);
             let events: Vec<_> = std::iter::from_fn(|| app_events.try_recv().ok()).collect();

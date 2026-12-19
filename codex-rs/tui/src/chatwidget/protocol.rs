@@ -348,6 +348,7 @@ impl ChatWidget {
                         );
                     } else {
                         self.handle_non_retry_error(
+                            &notification.turn_id,
                             notification.error.message,
                             notification.error.codex_error_info,
                         );
@@ -600,9 +601,7 @@ impl ChatWidget {
                 {
                     self.speak_completed_realtime_delegation(&notification.turn.id, item);
                 }
-                if replay_kind.is_none() {
-                    question_drafts = self.take_question_drafts();
-                }
+                self.finish_async_questions(&notification.turn.id);
                 self.last_non_retry_error = None;
                 self.flush_generated_images(&notification.turn.id);
                 let completion = self.completion_cell(&notification.turn, replay_kind);
@@ -614,7 +613,7 @@ impl ChatWidget {
             }
             TurnStatus::Interrupted => {
                 if replay_kind.is_none() {
-                    question_drafts = self.take_question_drafts();
+                    question_drafts = self.take_question_drafts(&notification.turn.id);
                 }
                 self.last_non_retry_error = None;
                 self.flush_generated_images(&notification.turn.id);
@@ -630,7 +629,7 @@ impl ChatWidget {
             }
             TurnStatus::Failed => {
                 if replay_kind.is_none() {
-                    question_drafts = self.take_question_drafts();
+                    question_drafts = self.take_question_drafts(&notification.turn.id);
                 }
                 self.flush_generated_images(&notification.turn.id);
                 let error = notification
@@ -660,7 +659,11 @@ impl ChatWidget {
                             self.maybe_send_next_queued_input();
                         }
                     } else {
-                        self.handle_non_retry_error(error.message, error.codex_error_info);
+                        self.handle_non_retry_error(
+                            &notification.turn.id,
+                            error.message,
+                            error.codex_error_info,
+                        );
                     }
                 } else {
                     self.last_non_retry_error = None;
@@ -859,7 +862,7 @@ impl ChatWidget {
                 ..
             } = &notification.item.payload
         {
-            self.add_async_questions(id, questions);
+            self.add_async_questions(&notification.turn_id, id, questions);
         }
         if replay_kind.is_none()
             && let ThreadItemPayload::Reasoning { id, .. } = &notification.item.payload

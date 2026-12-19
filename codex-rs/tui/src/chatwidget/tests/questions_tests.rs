@@ -15,7 +15,7 @@ fn questions() -> Vec<AsyncUserInputQuestion> {
 #[tokio::test]
 async fn unavailable_send_keeps_answer_and_skip_remains_available() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.add_async_questions("message", &questions());
+    chat.add_async_questions("turn", "message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("kept answer".into());
     chat.blocks_direct_input = true;
@@ -33,7 +33,7 @@ async fn accepted_question_answer_uses_existing_delivery_and_keeps_main_draft() 
         chat.bottom_pane
             .set_composer_text("main draft".into(), Vec::new(), Vec::new());
         chat.input_queue.suppress_queue_autosend = queued;
-        chat.add_async_questions("message", &questions());
+        chat.add_async_questions("turn", "message", &questions());
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
         assert_eq!(question_count(&chat), 2);
@@ -83,7 +83,7 @@ async fn async_question_answers_preserve_ambiguous_skill_selection_and_dismiss_r
     let mut duplicate = skill.clone();
     duplicate.path = test_path_buf("/tmp/other-route/SKILL.md").abs().into();
     chat.set_skills(Some(vec![skill.clone(), duplicate]));
-    chat.add_async_questions("message", &questions());
+    chat.add_async_questions("turn", "message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("Use $route".into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
@@ -107,7 +107,7 @@ async fn async_question_answers_preserve_ambiguous_skill_selection_and_dismiss_r
         ]
     );
     let (mut other, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
-    other.add_async_questions("message", &questions());
+    other.add_async_questions("turn", "message", &questions());
     complete_user_message_for_inputs(&mut other, "answer", items);
     assert_eq!(question_count(&other), 1);
 }
@@ -158,6 +158,7 @@ async fn question_titles_never_attach_skills_on_send_recovery_or_recall() {
         chat.set_skills(Some(vec![skill("prompt")]));
         handle_turn_started(&mut chat, "turn");
         chat.add_async_questions(
+            "turn",
             "m",
             &[question("Use $prompt or @plugin?", /*options*/ None)],
         );
@@ -199,7 +200,7 @@ async fn ordinary_follow_up_clears_unanswered_questions_after_accepted_input() {
         let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
         chat.show_welcome_banner = false;
-        chat.add_async_questions("old", &questions());
+        chat.add_async_questions("turn", "old", &questions());
         if queued {
             chat.on_task_started();
         }
@@ -228,9 +229,13 @@ async fn ordinary_follow_up_clears_unanswered_questions_after_accepted_input() {
                     .unwrap()
             );
         }
-        chat.add_async_questions("old", &questions());
+        chat.add_async_questions("turn", "old", &questions());
         assert_eq!(question_count(&chat), 0);
-        chat.add_async_questions("new", &[question("New question?", /*options*/ None)]);
+        chat.add_async_questions(
+            "turn",
+            "new",
+            &[question("New question?", /*options*/ None)],
+        );
         assert_eq!(question_count(&chat), 1);
     }
 }
@@ -239,7 +244,7 @@ async fn ordinary_follow_up_clears_unanswered_questions_after_accepted_input() {
 async fn local_shell_command_preserves_unanswered_questions() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.bottom_pane
         .set_composer_text("!echo hi".into(), Vec::new(), Vec::new());
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
@@ -256,20 +261,20 @@ async fn queued_prompt_clears_questions_arriving_after_enqueue_when_it_starts() 
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.on_task_started();
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.bottom_pane
         .set_composer_text("New prompt".into(), Vec::new(), Vec::new());
     chat.handle_key_event(KeyEvent::from(KeyCode::Tab));
     assert_eq!(question_count(&chat), 0);
 
-    chat.add_async_questions("late", &questions());
+    chat.add_async_questions("turn", "late", &questions());
     assert_eq!(question_count(&chat), 2);
     chat.turn_lifecycle.finish();
     chat.update_task_running_state();
     assert!(chat.maybe_send_next_queued_input());
     assert_answer(op_rx.try_recv().unwrap(), "New prompt");
     assert_eq!(question_count(&chat), 0);
-    chat.add_async_questions("late", &questions());
+    chat.add_async_questions("turn", "late", &questions());
     assert_eq!(question_count(&chat), 0);
 }
 
@@ -278,7 +283,7 @@ async fn queued_question_answer_preserves_other_questions_on_delivery() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.input_queue.suppress_queue_autosend = true;
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("answer".into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
@@ -296,13 +301,13 @@ async fn recovered_question_answers_preserve_other_questions() {
         let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
         chat.on_task_started();
-        chat.add_async_questions("old", &questions());
+        chat.add_async_questions("turn", "old", &questions());
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         chat.bottom_pane.handle_paste("answer".into());
         chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
         assert_answer(op_rx.try_recv().unwrap(), "> Which way?\n\nanswer");
         assert_eq!(question_count(&chat), 1);
-        chat.add_async_questions("late", &[question("Late?", /*options*/ None)]);
+        chat.add_async_questions("turn", "late", &[question("Late?", /*options*/ None)]);
 
         if restore_thread {
             let state = chat.capture_thread_input_state().unwrap();
@@ -327,7 +332,7 @@ async fn recovered_question_answers_preserve_other_questions() {
 async fn slash_and_mode_prompts_clear_unanswered_questions_after_delivery() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.handle_composer_input_result(
         InputResult::CommandWithArgs(SlashCommand::Plan, "New plan".into(), Vec::new()),
         /*had_modal_or_popup*/ false,
@@ -336,7 +341,7 @@ async fn slash_and_mode_prompts_clear_unanswered_questions_after_delivery() {
     assert_eq!(question_count(&chat), 0);
 
     chat.input_queue.user_turn_pending_start = false;
-    chat.add_async_questions("next", &questions());
+    chat.add_async_questions("turn", "next", &questions());
     let mode = collaboration_modes::default_mask(chat.model_catalog.as_ref()).unwrap();
     chat.submit_user_message_with_mode("Implement".to_string(), mode);
     assert_answer(op_rx.try_recv().unwrap(), "Implement");
@@ -347,7 +352,7 @@ async fn slash_and_mode_prompts_clear_unanswered_questions_after_delivery() {
 async fn accepted_review_clears_questions_but_rejected_review_preserves_them() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.handle_composer_input_result(
         InputResult::CommandWithArgs(SlashCommand::Review, "check this".into(), Vec::new()),
         /*had_modal_or_popup*/ false,
@@ -360,7 +365,7 @@ async fn accepted_review_clears_questions_but_rejected_review_preserves_them() {
     );
     assert_eq!(question_count(&chat), 0);
 
-    chat.add_async_questions("new", &questions());
+    chat.add_async_questions("turn", "new", &questions());
     chat.blocks_direct_input = true;
     chat.handle_composer_input_result(
         InputResult::CommandWithArgs(SlashCommand::Review, "try again".into(), Vec::new()),
@@ -375,7 +380,7 @@ async fn queued_model_slash_prompt_clears_questions_but_local_slash_command_does
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.on_task_started();
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     for text in ["/model", "/goal clear"] {
         chat.handle_composer_input_result(
             InputResult::Queued {
@@ -400,7 +405,7 @@ async fn queued_model_slash_prompt_clears_questions_but_local_slash_command_does
     assert_eq!(question_count(&chat), 0);
     assert!(op_rx.try_recv().is_err());
 
-    chat.add_async_questions("new", &questions());
+    chat.add_async_questions("turn", "new", &questions());
     chat.handle_composer_input_result(
         InputResult::Queued {
             text: "/diff explain the change".into(),
@@ -417,7 +422,7 @@ async fn queued_model_slash_prompt_clears_questions_but_local_slash_command_does
 async fn rejected_synchronous_literal_prompt_keeps_questions() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.set_model("");
     chat.handle_composer_input_result(
         InputResult::Queued {
@@ -436,7 +441,7 @@ async fn rejected_synchronous_literal_prompt_keeps_questions() {
 async fn reconnect_preserves_buffered_question_answer_source() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("answer".into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
@@ -468,7 +473,7 @@ async fn reconnect_preserves_buffered_question_answer_source() {
 async fn blocked_follow_up_keeps_unanswered_questions() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
-    chat.add_async_questions("old", &questions());
+    chat.add_async_questions("turn", "old", &questions());
     chat.set_model("");
     chat.bottom_pane
         .set_composer_text("Blocked prompt".into(), Vec::new(), Vec::new());
@@ -481,7 +486,7 @@ async fn blocked_follow_up_keeps_unanswered_questions() {
 #[tokio::test]
 async fn disconnected_questions_remain_editable_without_sending() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.add_async_questions("message", &questions());
+    chat.add_async_questions("turn", "message", &questions());
     chat.pause_for_disconnect();
     chat.handle_restricted_key(
         KeyEvent::new(KeyCode::Up, KeyModifiers::ALT),
@@ -522,6 +527,7 @@ async fn selected_answers_preserve_long_labels_and_reject_oversized_submissions(
         chat.thread_id = Some(ThreadId::new());
         let label = format!("{} but do not deploy", "x".repeat(length));
         chat.add_async_questions(
+            "turn",
             "message",
             &[question("What next?", Some(vec![label.clone()]))],
         );
@@ -553,7 +559,11 @@ async fn question_inputs_support_vim_editing_and_search() {
         chat.thread_id = Some(ThreadId::new());
         chat.show_welcome_banner = false;
         chat.bottom_pane.set_vim_enabled(/*enabled*/ true);
-        chat.add_async_questions("message", &[question("Which way?", options.clone())]);
+        chat.add_async_questions(
+            "turn",
+            "message",
+            &[question("Which way?", options.clone())],
+        );
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         if options.is_some() {
             chat.handle_key_event(KeyEvent::from(KeyCode::Char('2')));
@@ -623,7 +633,7 @@ async fn question_history_search_uses_updated_bindings() {
                 vec!["https://example.com/remote.png".into()],
             ),
         );
-        chat.add_async_questions("message", &questions());
+        chat.add_async_questions("turn", "message", &questions());
         let config = toml::from_str(&format!(
             "[composer]\nhistory_search_previous = '{binding}'"
         ))
@@ -683,7 +693,7 @@ async fn question_editor_keeps_working_status_and_queued_messages_visible() {
         .queued_user_messages
         .push_back(UserMessage::from("queued follow-up".to_string()).into());
     chat.refresh_pending_input_preview();
-    chat.add_async_questions("message", &questions());
+    chat.add_async_questions("turn", "message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     let open = normalize_working_snapshot(render_bottom_popup(&chat, /*width*/ 80));
     let open = open
@@ -710,7 +720,11 @@ async fn async_questions_reject_blank_answers_but_allow_explicit_skip() {
     for options in [None, Some(vec!["Named".to_string()])] {
         let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.thread_id = Some(ThreadId::new());
-        chat.add_async_questions("message", &[question("Which way?", options.clone())]);
+        chat.add_async_questions(
+            "turn",
+            "message",
+            &[question("Which way?", options.clone())],
+        );
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         if options.is_some() {
             chat.handle_key_event(KeyEvent::from(KeyCode::Char('2')));
@@ -762,7 +776,7 @@ async fn expanded_question_yields_mouse_to_terminal_for_links() {
 
     let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
     let url = "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/r2/overview";
-    chat.add_async_questions("message", &[question(url, /*options*/ None)]);
+    chat.add_async_questions("turn", "message", &[question(url, /*options*/ None)]);
     assert_eq!(chat.mouse_capture(/*owned_screen*/ true), Inherit);
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     assert_eq!(chat.mouse_capture(/*owned_screen*/ true), Disabled);
@@ -932,7 +946,11 @@ async fn question_drafts_survive_navigation_and_snapshot_replay() {
 async fn single_question_spacing_with_working_status() {
     let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.bottom_pane.set_task_running(/*running*/ true);
-    chat.add_async_questions("single", &[question("Only question?", /*options*/ None)]);
+    chat.add_async_questions(
+        "turn",
+        "single",
+        &[question("Only question?", /*options*/ None)],
+    );
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("A typed answer".into());
     let rendered = render_bottom_popup(&chat, /*width*/ 80);
@@ -985,7 +1003,7 @@ async fn questions_and_queued_messages_share_the_resolved_shortcut() {
         render_bottom_popup(&chat, /*width*/ 100)
             .contains(&format!("{forward_hint} edit last queued message"))
     );
-    chat.add_async_questions("message", &questions());
+    chat.add_async_questions("turn", "message", &questions());
     assert!(
         render_bottom_popup(&chat, /*width*/ 100).contains(&format!("{forward_hint} to answer"))
     );
@@ -1030,7 +1048,7 @@ prompt_stack_back = ["alt-down", "shift-right"]
     .unwrap();
     let keymap = RuntimeKeymap::from_config(&config).expect("valid alternate shortcuts");
     chat.apply_keymap_update(config, &keymap);
-    chat.add_async_questions("remapped", &questions());
+    chat.add_async_questions("turn", "remapped", &questions());
     let forward_hint = key_hint::alt(KeyCode::Up).display_label();
     assert!(
         render_bottom_popup(&chat, /*width*/ 100).contains(&format!("{forward_hint} to answer"))
@@ -1076,7 +1094,7 @@ async fn desktop_async_answer_dismisses_only_its_question_and_preserves_the_othe
             question("Same title?", /*options*/ None),
             question("Same title?", /*options*/ None),
         ];
-        chat.add_async_questions("questions", &questions);
+        chat.add_async_questions("turn", "questions", &questions);
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         chat.bottom_pane
             .questions
@@ -1226,7 +1244,7 @@ async fn retried_question_answers_keep_separate_envelopes_and_order() {
         chat.thread_id = Some(ThreadId::new());
         chat.on_task_started();
         chat.submit_user_message(UserMessage::from("before"));
-        chat.add_async_questions("message", &questions());
+        chat.add_async_questions("turn", "message", &questions());
         chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
         for answer in ["North", "Bring a map"] {
             chat.bottom_pane.handle_paste(answer.into());
@@ -1308,7 +1326,7 @@ async fn blocked_questions_never_recall_over_a_draft() {
         },
     ] {
         let (mut chat, _events, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
-        chat.add_async_questions("message", &questions());
+        chat.add_async_questions("turn", "message", &questions());
         assert_eq!(chat.desired_program_status(), blocked);
         chat.handle_key_event(answer);
         chat.bottom_pane.handle_paste("answer".into());
@@ -1337,7 +1355,7 @@ async fn blocked_questions_never_recall_over_a_draft() {
 #[tokio::test]
 async fn archived_view_collapses_questions_and_retains_answers() {
     let (mut chat, _events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.add_async_questions("message", &questions());
+    chat.add_async_questions("turn", "message", &questions());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("kept answer".into());
     assert!(!chat.no_modal_or_popup_active());
