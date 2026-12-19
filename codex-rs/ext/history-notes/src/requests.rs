@@ -16,11 +16,11 @@ pub(crate) struct Namespace {
 
 pub(crate) const HISTORY: Namespace = Namespace {
     name: "recall",
-    description: "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat requests with next_cursor until absent.",
+    description: "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
 };
 pub(crate) const NOTES: Namespace = Namespace {
     name: "memo",
-    description: "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat requests with next_cursor until absent.",
+    description: "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
 };
 
 fn positive_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<usize>, D::Error> {
