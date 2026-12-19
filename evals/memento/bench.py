@@ -157,6 +157,7 @@ def run(binary, directory, arm, case, prompt):
     env.update(CODEX_HOME=str(home), RUST_LOG="codex_core::tools::parallel=info")
     before = usage(home)
     (arm / "prompt").write_text(prompt)
+    stopped = None
     start = time.monotonic()
     with (
         (arm / "events").open("xb") as out,
@@ -168,11 +169,12 @@ def run(binary, directory, arm, case, prompt):
         ) as proc:
             try:
                 while proc.poll() is None:
-                    if (
-                        time.monotonic() - start > 120
-                        or len(usage(home).keys() - before.keys()) >= 16
-                    ):
-                        raise TimeoutError(case)
+                    if time.monotonic() - start > 120:
+                        stopped = "time limit"
+                        break
+                    if len(usage(home).keys() - before.keys()) >= 16:
+                        stopped = "response limit"
+                        break
                     time.sleep(0.2)
             finally:
                 if proc.poll() is None:
@@ -191,6 +193,8 @@ def run(binary, directory, arm, case, prompt):
         handlers_ms=timings,
     )
     home.rename(arm / "home")
+    if stopped:
+        raise RuntimeError(f"{case}: {stopped} reached; evidence in {arm}")
     events = [json.loads(line) for line in (arm / "events").read_text().splitlines()]
     replies = [
         e["item"]["text"]
