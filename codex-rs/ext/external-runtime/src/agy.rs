@@ -41,6 +41,7 @@ const WORKSPACE_DIRS: [(&str, u32); 4] = [
     (".git", 0o077),
 ];
 
+#[derive(Clone, PartialEq)]
 pub struct AgyOptions {
     pub workspace: PathBuf,
     pub model: String,
@@ -188,8 +189,8 @@ impl AgyRuntime {
         &self.conversation_id
     }
 
-    pub fn has_exited(&mut self) -> Result<bool> {
-        Ok(self.process.try_exit_status()?.is_some())
+    pub fn is_running(&mut self) -> Result<bool> {
+        Ok(self.process.try_exit_status()?.is_none() && !self.process.frames.is_closed())
     }
 
     #[tracing::instrument(skip_all)]
@@ -212,6 +213,8 @@ impl AgyRuntime {
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity print turn interrupted")),
             result = read_turn(&mut self.process, &self.conversation_id, frame, &events) => result,
         };
+        // AGY can emit ERROR before exiting. A live PID here does not mean
+        // another prompt will be read, so never reuse that transport.
         if result.is_err() {
             self.process.kill().await;
         }

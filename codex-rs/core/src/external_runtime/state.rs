@@ -230,25 +230,10 @@ impl ExternalSession {
         use anyhow::Context;
         let (runtime, model) =
             NativeRuntime::for_model(&checkpoint.model).context("not a native runtime model")?;
-        if runtime == NativeRuntime::Agy {
-            let conversation_id = match session {
-                SessionStart::New { .. } => None,
-                SessionStart::Resume { id } => Some(id),
-            };
-            let options = codex_external_runtime::AgyOptions {
-                workspace: saved_checkpoint_path.map_or_else(
-                    || bridge.directory().join("agy-workspace"),
-                    |path| path.with_extension("agy-workspace"),
-                ),
-                model: model.to_owned(),
-                effort: checkpoint.effort.clone(),
-                auto_compact_window: checkpoint.auto_compact_window,
-                conversation_id,
-                system_instructions,
-                mcp_server: bridge.agy_mcp_config(),
-            };
-            return AgyRuntime::spawn(options).await.map(RuntimeProcess::Agy);
-        }
+        anyhow::ensure!(
+            runtime != NativeRuntime::Agy,
+            "Antigravity requires a print bridge"
+        );
         if runtime == NativeRuntime::CursorAgent {
             let store_directory = saved_checkpoint_path.map(cursor_resume::store_directory);
             let resume = match session {
@@ -375,6 +360,7 @@ pub(crate) struct RuntimeSlot {
     // Native prompt admission and Page filtering happen after rendering this context.
     // Do not put this tentative baseline in the persisted Responses world state.
     pub(super) additional_context_baseline: std::sync::Mutex<AdditionalContextBaseline>,
+    pub(super) agy_prewarm: tokio::sync::Mutex<Option<super::agy_prewarm::Prewarm>>,
     state: std::sync::Mutex<SlotState>,
     returned: tokio::sync::Notify,
     pub(crate) continuation_admission: tokio::sync::Semaphore,
@@ -394,6 +380,7 @@ impl Default for RuntimeSlot {
             queued_input_count: Default::default(),
             authentication_required: Default::default(),
             additional_context_baseline: Default::default(),
+            agy_prewarm: Default::default(),
             state: Default::default(),
             returned: Default::default(),
             continuation_admission: tokio::sync::Semaphore::new(/*permits*/ 1),
