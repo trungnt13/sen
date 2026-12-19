@@ -634,6 +634,12 @@ impl App {
                 "Failed to carry forward approval policy override: {err}"
             ));
         }
+        if matches!(
+            runtime.approval_policy,
+            Some(RuntimeApprovalPolicyOverride::Explicit(_))
+        ) {
+            config.approval_policy_was_explicit = true;
+        }
         let profile_override = runtime.permission_profile.as_ref().filter(|profile| {
             scope == RuntimePolicyOverrideScope::All
                 || profile.turn_override == RuntimePermissionProfileTurnOverride::LegacySandbox

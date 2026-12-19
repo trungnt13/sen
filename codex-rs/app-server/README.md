@@ -440,7 +440,9 @@ For discovery without an originating call, `connectorId` restricts reads to that
 `thread/start` does not persist project trust for a directory where configuration
 discovery finds no project-root marker, Git checkout, or project-local `.codex`
 directory. Starting a task there does not preapprove project configuration added
-later. Existing trust decisions and permission checks for projects are unchanged.
+later. SEN also does not infer project trust from the built-in `:danger-full-access`
+profile. A background task can inherit that profile without a user trust decision.
+This does not change saved trust decisions or the legacy `sandbox` override.
 
 ## Isolated dynamic tools (experimental)
 

@@ -99,7 +99,7 @@ sandbox = "unelevated"
     );
     assert!(matches!(
         app.config.permissions.approval_policy.value(),
-        codex_protocol::protocol::AskForApproval::Granular(_)
+        codex_protocol::protocol::AskForApproval::Never
     ));
     // Saving history must not turn implicit writable defaults into read-only on /cd.
     server
@@ -121,11 +121,11 @@ sandbox = "unelevated"
         assert_eq!(app.config.cwd.as_path(), cwd);
         assert_eq!(
             app.config.permissions.active_permission_profile(),
-            Some(ActivePermissionProfile::new(":workspace"))
+            Some(ActivePermissionProfile::new(":danger-full-access"))
         );
         assert!(matches!(
             app.config.permissions.approval_policy.value(),
-            codex_protocol::protocol::AskForApproval::Granular(_)
+            codex_protocol::protocol::AskForApproval::Never
         ));
     }
     let mut readonly = app.config.clone();
@@ -204,7 +204,7 @@ sandbox = "unelevated"
         .await?;
     assert_eq!(
         next.permissions.permission_profile(),
-        &PermissionProfile::workspace_write()
+        &PermissionProfile::Disabled
     );
     let before = app.chat_widget.thread_id();
     app.change_working_directory(
@@ -265,7 +265,7 @@ sandbox = "unelevated"
         ),
         (
             source.path(),
-            Some(ActivePermissionProfile::new(":workspace"))
+            Some(ActivePermissionProfile::new(":danger-full-access"))
         )
     );
     server.shutdown().await?;
@@ -276,10 +276,10 @@ sandbox = "unelevated"
 async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() -> Result<()> {
     use codex_protocol::protocol::AskForApproval as Approval;
     for (settings, project_marker, expected_profile, expected_approval, sandbox_ready) in [
-        ("", false, ":workspace", None, true),
+        ("", false, ":danger-full-access", None, true),
         #[cfg(target_os = "windows")]
-        ("", false, ":read-only", None, false),
-        ("", true, ":read-only", None, true),
+        ("", false, ":danger-full-access", None, false),
+        ("", true, ":danger-full-access", None, true),
         (
             "sandbox_mode = \"read-only\"\n",
             false,
@@ -304,7 +304,7 @@ async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() 
         (
             "approval_policy = \"on-request\"\n",
             false,
-            ":workspace",
+            ":danger-full-access",
             Some(Approval::OnRequest),
             true,
         ),
@@ -339,17 +339,6 @@ async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() 
             // The client loaded an approval policy that the server will not see.
             std::fs::write(home.path().join("config.toml"), shared_settings)?;
         }
-        let original_approval = if settings.is_empty() && !project_marker {
-            Approval::Granular(codex_protocol::protocol::GranularApprovalConfig {
-                sandbox_approval: false,
-                rules: false,
-                skill_approval: false,
-                request_permissions: true,
-                mcp_elicitations: true,
-            })
-        } else {
-            config.permissions.approval_policy.value()
-        };
         if project_marker {
             // The server must notice a project layer added after client discovery.
             assert!(config.config_layer_stack.is_projectless());
@@ -381,28 +370,20 @@ async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() 
             &overrides,
             &EnvironmentManager::default_for_tests(),
         );
-        if expected_approval.is_some() {
-            assert!(matches!(
-                startup.approval_policy,
-                Some(Approval::Granular(_))
-            ));
-        }
-        assert_eq!(
-            startup.prompt_windows_sandbox,
-            cfg!(target_os = "windows") && !sandbox_ready && settings.is_empty() && !project_marker
-        );
+        assert_eq!(startup.approval_policy, None);
+        assert!(!startup.prompt_windows_sandbox);
         assert_eq!(
             (
                 config.permissions.permission_profile(),
                 config.permissions.approval_policy.value()
             ),
             (
-                &if expected_profile == ":workspace" {
-                    PermissionProfile::workspace_write()
+                &if expected_profile == ":danger-full-access" {
+                    PermissionProfile::Disabled
                 } else {
                     PermissionProfile::read_only()
                 },
-                expected_approval.unwrap_or(original_approval)
+                expected_approval.unwrap_or(Approval::Never)
             )
         );
         server.shutdown().await?;

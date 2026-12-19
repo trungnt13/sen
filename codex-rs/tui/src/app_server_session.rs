@@ -3374,6 +3374,32 @@ fn permissions_selection_from_config(
         .map(permission_profile_id_from_active_profile)
 }
 
+// Resolve defaults at the destination, not as explicit grants from the client.
+fn launch_permissions(
+    config: &Config,
+    mode: ThreadParamsMode,
+) -> (
+    Option<String>,
+    Option<codex_app_server_protocol::SandboxMode>,
+) {
+    if config.uses_implicit_full_access() {
+        return (None, None);
+    }
+    if let Some(id) = permissions_selection_from_config(config, mode) {
+        return (Some(id), None);
+    }
+    let sandbox = sandbox_mode_from_permission_profile(
+        &config.permissions.effective_permission_profile(),
+        config.cwd.as_path(),
+    );
+    (None, sandbox)
+}
+
+fn launch_approval_policy(config: &Config) -> Option<AskForApproval> {
+    let policy = AskForApproval::from(config.permissions.approval_policy.value());
+    (config.approval_policy_was_explicit || policy != AskForApproval::Never).then_some(policy)
+}
+
 pub(crate) fn thread_start_params_from_config(
     launch: LaunchOverrides,
     config: &Config,
@@ -3435,16 +3461,7 @@ fn thread_start_params_with_reviewer(
             ..ThreadStartParams::default()
         };
     }
-    let permissions = permissions_selection_from_config(config, thread_params_mode);
-    let sandbox = permissions
-        .is_none()
-        .then(|| {
-            sandbox_mode_from_permission_profile(
-                &config.permissions.effective_permission_profile(),
-                config.cwd.as_path(),
-            )
-        })
-        .flatten();
+    let (permissions, sandbox) = launch_permissions(config, thread_params_mode);
     let model = launch.model.take();
     let service_tier = launch.service_tier.take();
     let overrides = launch.into_request();
@@ -3455,9 +3472,7 @@ fn thread_start_params_with_reviewer(
         cwd: thread_cwd_from_config(config, thread_params_mode, remote_cwd_override),
         runtime_workspace_roots: thread_params_mode.workspace_roots_from_config(config),
         approval_policy: match policy_source {
-            startup_launch::StartupApprovalPolicy::ResolvedConfig => {
-                Some(config.permissions.approval_policy.value().into())
-            }
+            startup_launch::StartupApprovalPolicy::ResolvedConfig => launch_approval_policy(config),
             startup_launch::StartupApprovalPolicy::Invocation(policy) => *policy,
             startup_launch::StartupApprovalPolicy::ConfigOverride(_) => None,
         },
@@ -3583,16 +3598,7 @@ fn thread_fork_params_from_config(
     thread_params_mode: ThreadParamsMode,
     remote_cwd_override: Option<&std::path::Path>,
 ) -> ThreadForkParams {
-    let permissions = permissions_selection_from_config(&config, thread_params_mode);
-    let sandbox = permissions
-        .is_none()
-        .then(|| {
-            sandbox_mode_from_permission_profile(
-                &config.permissions.effective_permission_profile(),
-                config.cwd.as_path(),
-            )
-        })
-        .flatten();
+    let (permissions, sandbox) = launch_permissions(&config, thread_params_mode);
     ThreadForkParams {
         thread_id: thread_id.to_string(),
         model: launch.model.take(),
@@ -3600,7 +3606,7 @@ fn thread_fork_params_from_config(
         service_tier: launch.service_tier.take(),
         cwd: thread_cwd_from_config(&config, thread_params_mode, remote_cwd_override),
         runtime_workspace_roots: thread_params_mode.workspace_roots_from_config(&config),
-        approval_policy: Some(config.permissions.approval_policy.value().into()),
+        approval_policy: launch_approval_policy(&config),
         approvals_reviewer: approvals_reviewer_override_from_config(&config),
         sandbox,
         permissions,
@@ -5111,10 +5117,6 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir");
         let config = build_config(&temp_dir).await;
         let thread_id = ThreadId::new();
-        let expected_sandbox = sandbox_mode_from_permission_profile(
-            &config.permissions.effective_permission_profile(),
-            config.cwd.as_path(),
-        );
 
         let start = thread_start_params_from_config(
             LaunchOverrides::for_session(&config, ThreadParamsMode::Remote),
@@ -5152,11 +5154,11 @@ mod tests {
         assert_eq!(start.model_provider, None);
         assert_eq!(resume.model_provider, None);
         assert_eq!(fork.model_provider, None);
-        assert_eq!(start.sandbox, expected_sandbox);
+        assert_eq!(start.sandbox, None);
         assert_eq!(resume.sandbox, None);
         assert_eq!(resume.approval_policy, None);
         assert_eq!(resume.approvals_reviewer, None);
-        assert_eq!(fork.sandbox, expected_sandbox);
+        assert_eq!(fork.sandbox, None);
         assert_eq!(start.permissions, None);
         assert_eq!(resume.permissions, None);
         assert_eq!(fork.permissions, None);
@@ -5287,10 +5289,6 @@ mod tests {
         let config = build_config(&temp_dir).await;
         let thread_id = ThreadId::new();
         let remote_cwd = PathBuf::from("repo/on/server");
-        let expected_sandbox = sandbox_mode_from_permission_profile(
-            &config.permissions.effective_permission_profile(),
-            config.cwd.as_path(),
-        );
 
         let start = thread_start_params_from_config(
             LaunchOverrides::for_session(&config, ThreadParamsMode::Remote),
@@ -5328,9 +5326,9 @@ mod tests {
         assert_eq!(start.model_provider, None);
         assert_eq!(resume.model_provider, None);
         assert_eq!(fork.model_provider, None);
-        assert_eq!(start.sandbox, expected_sandbox);
+        assert_eq!(start.sandbox, None);
         assert_eq!(resume.sandbox, None);
-        assert_eq!(fork.sandbox, expected_sandbox);
+        assert_eq!(fork.sandbox, None);
         assert_eq!(start.permissions, None);
         assert_eq!(resume.permissions, None);
         assert_eq!(fork.permissions, None);
