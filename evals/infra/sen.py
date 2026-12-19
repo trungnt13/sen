@@ -16,6 +16,7 @@ from uuid import UUID
 import certifi
 import lizard
 from harbor.agents.base import BaseAgent
+from steps import events
 
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 SNAPSHOT = """import json, pathlib
@@ -24,46 +25,9 @@ print(json.dumps({str(p): p.read_text(errors='replace')
     if not p.is_symlink() and p.is_file() and p.stat().st_size < 1000000
     and not any(part.startswith('.') for part in p.parts)}))
 """
-PARTIAL_USAGE = """import json, pathlib
-from uuid import UUID
-
-thread = None
-rerouted = False
-with pathlib.Path('/tmp/sen/events.jsonl').open('rb') as stream:
-    for line in stream:
-        if not line.endswith(b'\\n'):
-            break
-        event = json.loads(line)
-        if event['type'] == 'thread.started':
-            thread = UUID(event['thread_id'])
-        item = event.get('item', {})
-        if item.get('type') == 'error' and item['message'].startswith('model rerouted:'):
-            rerouted = True
-
-sessions = pathlib.Path('/tmp/sen/home/sessions')
-rollout = next(sessions.rglob(f'rollout-*-{thread}.jsonl'), None) if thread else None
-if rollout is not None:
-    keys = ('input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
-            'output_tokens', 'reasoning_output_tokens')
-    usage = dict.fromkeys(keys, 0)
-    previous = usage.copy()
-    with rollout.open('rb') as stream:
-        for line in stream:
-            if not line.endswith(b'\\n'):
-                break
-            row = json.loads(line)
-            if row['type'] != 'event_msg' or row['payload']['type'] != 'token_count':
-                continue
-            if info := row['payload']['info']:
-                total = info['total_token_usage']
-                # Like exec, retain observed usage across a compaction reset.
-                for key in keys:
-                    count = total.get(key, 0)
-                    usage[key] += max(0, count - previous[key])
-                    previous[key] = count
-    if any(usage.values()):
-        print(json.dumps([usage, rerouted]))
-"""
+COLLECT = shlex.join(
+    ["python3", "-I", "-c", Path(__file__).with_name("steps.py").read_text()]
+)
 
 
 def system1_enabled(cfg):
@@ -219,79 +183,63 @@ class Sen(BaseAgent):
         context = event.result.agent_result
         if context is None or context.metadata is None:
             return
-        if "seconds" not in context.metadata:
-            try:
-                async with asyncio.timeout(5):
-                    # Keep rollouts in the container; return only observed token counts.
-                    result = await self.environment.exec(
-                        shlex.join(["python3", "-I", "-c", PARTIAL_USAGE])
-                    )
-                    if not result.return_code and result.stdout:
-                        usage, rerouted = json.loads(result.stdout)
-                        context.metadata["partial_usage"] = usage
-                        if rerouted:
-                            context.metadata["rerouted"] = True
-                        if (
-                            not rerouted
-                            and (cost := self.estimate_cost(usage)) is not None
-                        ):
-                            # Do not put an incomplete estimate in the full-cost column.
-                            context.metadata["partial_cost_usd"] = cost
-            except Exception as exc:  # noqa: BLE001 - preserve timeout classification
-                context.metadata["partial_usage_error"] = type(exc).__name__
-            return
+        meta = context.metadata
+        stopped = "seconds" not in meta
         try:
-            async with asyncio.timeout(60):
-                await self.measure(context)
-        except Exception as exc:  # noqa: BLE001 - measurement must not replace the grader outcome
-            context.metadata["measurement_error"] = type(exc).__name__
+            async with asyncio.timeout(5 if stopped else 60):
+                await self.environment.exec("rm -f /tmp/sen/home/auth.json")
+                result = await self.environment.exec(COLLECT)
+                try:
+                    summary = (
+                        json.loads(result.stdout) if not result.return_code else None
+                    )
+                except ValueError:
+                    # Docker Compose can mix stderr warnings into stdout.
+                    summary = None
+                if not summary:
+                    # Preserve CLI accounting even on images without Python.
+                    with tempfile.TemporaryDirectory() as folder:
+                        path = Path(folder) / "events.jsonl"
+                        await self.environment.download_file(
+                            "/tmp/sen/events.jsonl", path
+                        )
+                        summary = events(path)
+                meta.update(summary)
+                usage = meta.get("usage")
+                if usage:
+                    context.n_input_tokens = usage["input_tokens"]
+                    context.n_cache_tokens = usage["cached_input_tokens"]
+                    context.n_output_tokens = usage["output_tokens"]
+                    if not meta.get("rerouted"):
+                        context.cost_usd = self.estimate_cost(usage)
+                elif not stopped:
+                    meta["measurement_error"] = "missing turn completion"
+                if not meta.get("rerouted"):
+                    if partial := meta.get("partial_usage"):
+                        meta["partial_cost_usd"] = self.estimate_cost(partial)
+                    if behavior := meta.get("behavior"):
+                        quiet = behavior["quiet_usage"]
+                        behavior["quiet_cost"] = (
+                            self.estimate_cost(quiet) if quiet else 0
+                        )
+                if not stopped:
+                    await self.measure(meta)
+        except Exception as exc:  # noqa: BLE001 - preserve timeout and grader outcome
+            key = "partial_usage_error" if stopped else "measurement_error"
+            meta[key] = type(exc).__name__
 
-    async def measure(self, context):
+    async def measure(self, meta):
         environment = self.environment
-        await environment.exec("rm -f /tmp/sen/home/auth.json")
-        # Docker Compose combines stderr with stdout, so read the JSONL separately.
-        with tempfile.TemporaryDirectory() as folder:
-            events = Path(folder) / "events.jsonl"
-            await environment.download_file("/tmp/sen/events.jsonl", events)
-            self.read_usage(events, context)
-            if self.decision_dir:
-                meta = context.metadata
-                thread = str(UUID(meta["thread"]))
-                source = self.decision_dir / thread / "decision.jsonl"
+        if self.decision_dir:
+            thread = str(UUID(meta["thread"]))
+            source = self.decision_dir / thread / "decision.jsonl"
+            with tempfile.TemporaryDirectory() as folder:
                 log = Path(folder) / "decision.jsonl"
                 await environment.download_file(str(source), log)
                 meta["system1"] = decision_summary(log, thread)
-        if "usage" not in context.metadata:
-            context.metadata["measurement_error"] = "missing turn completion"
         after = await snapshot(environment)
         if self.before is not None and after is not None and (self.before or after):
-            context.metadata.update(
-                await asyncio.to_thread(code_delta, self.before, after)
-            )
-
-    def read_usage(self, events, context):
-        for line in events.read_bytes().splitlines():
-            event = json.loads(line)
-            if event["type"] == "thread.started":
-                context.metadata["thread"] = event["thread_id"]
-            item = event.get("item", {})
-            if item.get("type") == "error" and item["message"].startswith(
-                "model rerouted:"
-            ):
-                context.metadata["rerouted"] = True
-                context.cost_usd = None
-            if event["type"] != "turn.completed":
-                continue
-            usage = event["usage"]
-            context.metadata["usage"] = usage
-            context.n_input_tokens = usage["input_tokens"]
-            context.n_cache_tokens = usage["cached_input_tokens"]
-            context.n_output_tokens = usage["output_tokens"]
-            if (
-                not context.metadata.get("rerouted")
-                and (cost := self.estimate_cost(usage)) is not None
-            ):
-                context.cost_usd = cost
+            meta.update(await asyncio.to_thread(code_delta, self.before, after))
 
     def estimate_cost(self, usage):
         input_tokens = usage["input_tokens"]

@@ -145,3 +145,39 @@ variant). Position is zero-based. Harbor keeps raw trials in the run directory.
   review signals, not quality scores. They cover visible Python files under
   `/app` smaller than 1 MB, including comments in the line count. Compare only
   correct solutions to the same coding task.
+
+### Shared behavior metrics
+
+Both suites append these diagnostics to the HTML report. They never add credit
+to a grade. Missing evidence is shown as —. Compare like tasks and outcomes:
+early failure can look cheap.
+
+- **Verifier checks** show passed / reported checks (including skips and errors
+  in the denominator) from multi-check pytest or RewardKit CTRF reports.
+  DeepSWE separates feature (f2p) from regression (p2p) counts. A no-op can
+  pass some checks. Do not pool counts across tasks or infer progress from
+  binary-only graders.
+- **Turns** count CLI turn starts. A **step** is a distinct root response
+  with recorded usage, not a tool event. This can include incomplete responses
+  and compaction, and misses requests without usage. Cache hit rate weights
+  by input tokens. Peak is the maximum reported per-response total tokens
+  divided by the model window, not a sum across the turn.
+- **Calls** are model-visible function and custom calls. One Code Mode cell
+  counts once. Failures include detected tool errors and nonzero command exits,
+  which can be intentional. Only calls with returned results enter the rate.
+  Activity labels use tool names, command evidence and simple patterns; opaque
+  or asynchronous cells can be misclassified. A step gets one activity; tools
+  take precedence over accompanying reasoning or commentary.
+- **Flags** count affected steps, not calls. A quiet poll needs evidence of
+  a still-running operation and no new output. Completion, launch and silence
+  alone do not count. Quiet cost covers only all-quiet steps, not the next
+  response or the price of waiting. Poll and retry loops require adjacent
+  steps polling the same quiet operation or repeating the same failed call
+  and result. Duplicates compare identical arguments and normalized results.
+  Output bloat means at least 16 KiB of text or a truncation marker.
+  Flags overlap and are diagnostic, not proof of waste.
+
+The [collector](../infra/steps.py) reads the trial's root rollout inside the
+container. SQLite metadata retains per-step labels, flags and counts, not
+arguments or outputs. Timeouts use the observed prefix. Without Python 3 or
+response usage records, step metrics are unavailable.

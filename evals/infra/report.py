@@ -6,6 +6,8 @@ from collections import Counter, defaultdict
 from html import escape
 from statistics import mean, median
 
+from steps import ACTIVITIES, FLAGS
+
 
 def fmt(x, digits=0):
     return "—" if x is None else f"{x:.{digits}f}"
@@ -98,6 +100,39 @@ def compare(index, baseline, candidate):
         delta(passed, "seconds", 2),
         delta(passed, "reasoning", 1),
         delta(passed, "cost", 5),
+    ]
+
+
+def fraction(n, total):
+    return f"{n}/{total} ({n / total:.1%})" if total else "—"
+
+
+def behavior_stats(records):
+    traces = [m["behavior"] for m in records if "behavior" in m]
+    usage = [m.get("usage") or m.get("partial_usage") or {} for m in records]
+    inputs = sum(u.get("input_tokens", 0) for u in usage)
+    cached = sum(u.get("cached_input_tokens", 0) for u in usage)
+    turns = [m["turns"] for m in records if "turns" in m]
+    counts = Counter()
+    for trace in traces:
+        for step in trace["steps"]:
+            counts.update({k: step[k] for k in ("calls", "returned", "failed")})
+            counts[step["activity"]] += 1
+            counts.update(step["flags"])
+            counts["steps"] += 1
+    peaks = [t["peak"] for t in traces if t["peak"] is not None]
+    quiet = sum((Counter(t["quiet_usage"]) for t in traces), Counter())
+    costs = [t.get("quiet_cost") for t in traces]
+    return counts, [
+        sum(turns) if turns else "—",
+        counts["steps"] or "—",
+        counts["calls"] if traces else "—",
+        fraction(counts["failed"], counts["returned"]),
+        f"{cached / inputs:.1%}" if inputs else "—",
+        f"{max(peaks):.2%}" if peaks else "—",
+        max((t["longest_quiet"] for t in traces), default="—"),
+        f"{quiet['input_tokens']} / {quiet['output_tokens']}" if traces else "—",
+        fmt(sum(costs), 6) if costs and None not in costs else "—",
     ]
 
 
@@ -285,6 +320,90 @@ td:first-child,th:first-child{text-align:left}.pass{color:#08744b}
                 if "system1" in r["metadata"]
             ),
         )
+    if any("checks" in r["metadata"] for r in rows):
+        parts.append(
+            "<h2>Verifier checks</h2><p>Reported checks only, not the score. "
+            "DeepSWE separates new behavior (f2p) from regression checks (p2p). "
+            "Timeout artifacts do not count as on-time solutions.</p>"
+        )
+        table(
+            "Task|Repeat|Variant|Result|Passed / reported",
+            (
+                [
+                    r["task"],
+                    r["repeat"],
+                    r["variant"],
+                    r["status"],
+                    " · ".join(
+                        f"{label}: {fraction(*pair)}"
+                        for label, pair in r["metadata"].get("checks", {}).items()
+                    )
+                    or "—",
+                ]
+                for r in rows
+            ),
+        )
+
+    if any(
+        "usage" in r["metadata"]
+        or "turns" in r["metadata"]
+        or "partial_usage" in r["metadata"]
+        for r in rows
+    ):
+        parts.append(
+            "<h2>Root behavior</h2><p>Totals over available, unflagged attempts, including timeout prefixes. "
+            "Step = distinct response with usage. Calls count model-visible invocations, not nested commands. "
+            "Failures are detected errors among returned calls. Cache = cached / input tokens. "
+            "Peak = largest response input + output as a share of the context window. "
+            "Quiet spend covers steps that only polled with no new output or completion.</p>"
+        )
+        columns = "Turns|Steps|Calls|Failed / returned|Cache|Peak|Max quiet streak|Quiet in / out|Quiet est. $"
+        totals, distributions = [], {}
+        for i, group in sorted(groups.items()):
+            records = [r["metadata"] for r in group.values() if not r["issue"]]
+            counts, stats = behavior_stats(records)
+            coverage = sum("behavior" in m for m in records)
+            totals.append([i, f"{coverage}/{len(records)}", *stats])
+            distributions[i] = counts
+        table("Variant|Traces / valid|" + columns, totals)
+        parts.append(
+            "<details><summary>Per attempt, including flagged attempts</summary>"
+        )
+        table(
+            "Task|Repeat|Variant|Result|Trace|" + columns,
+            (
+                [
+                    r["task"],
+                    r["repeat"],
+                    r["variant"],
+                    r["issue"] or r["status"],
+                    ("prefix" if r["status"] == "timeout" else "yes")
+                    if "behavior" in r["metadata"]
+                    else "—",
+                    *behavior_stats([r["metadata"]])[1],
+                ]
+                for r in rows
+            ),
+        )
+        parts.append("</details>")
+        if any(c["steps"] for c in distributions.values()):
+            parts.append(
+                "<h2>Step distribution</h2><p>One activity per step. Flags can overlap and do not prove waste.</p>"
+            )
+            for label, keys in (("Activity", ACTIVITIES), ("Flag", FLAGS)):
+                table(
+                    [label, *(f"Variant {i} · steps" for i in distributions)],
+                    (
+                        [
+                            key,
+                            *(
+                                fraction(c[key], c["steps"])
+                                for c in distributions.values()
+                            ),
+                        ]
+                        for key in keys
+                    ),
+                )
     path = directory / "report.html"
     path.write_text("\n".join(parts))
     print(path)

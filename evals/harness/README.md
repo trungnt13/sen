@@ -43,3 +43,7 @@ each model accepts only tasks with zero passes across all six attempts. VPP and
 AMR are retained exceptions: each had one pass in six. Review
 timeouts and verifier evidence separately: zero passes do not establish that
 a task distinguishes harnesses or that its true success rate is below 50%.
+
+See [shared behavior metrics](../system1/README.md#shared-behavior-metrics)
+for verifier check counts, cache and context usage, step distributions,
+tool failures and quiet polling costs.

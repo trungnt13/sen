@@ -13,6 +13,7 @@ import tomllib
 from itertools import product
 from pathlib import Path
 
+from grades import verifier_checks
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.tasks.client import TaskClient
 from harbor.trial.hooks import TrialEvent
@@ -283,6 +284,12 @@ async def main():
                 result = await trial.run()
                 checksum = result.task_checksum
                 status, elapsed, cost, meta = outcome(result)
+                if result.reward_valid and (
+                    checks := verifier_checks(
+                        name, trial.paths.verifier_dir, result.verifier_result.rewards
+                    )
+                ):
+                    meta = meta | {"checks": checks}
                 if error := result.exception_info:
                     print(name, i, error.exception_type, flush=True)
             except Exception as exc:  # noqa: BLE001 - record the error without losing the batch
