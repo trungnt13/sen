@@ -317,7 +317,7 @@ impl App {
         // A fresh selection of the same disconnected agent can use the pending restore.
         // Never join an old connection's flight or transfer its canceled typeahead.
         let reselected = prepared.agent_read.is_some()
-            && self.wants_agent(target, /*request*/ None)
+            && self.wants_agent(tui, target, /*request*/ None)
             && self
                 .threads
                 .thread_event_channels
@@ -327,7 +327,8 @@ impl App {
                 });
         let wants = server.backend_id() == target.backend_id
             && if prepared.agent_read.is_some() {
-                (reselected || self.wants_agent(target, Some(request))) && self.can_select_thread()
+                (reselected || self.wants_agent(tui, target, Some(request)))
+                    && self.can_select_thread()
             } else {
                 self.wants_saved_chat(target)
                     && (self.scrollback_side_chats_enabled()

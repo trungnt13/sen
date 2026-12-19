@@ -1,5 +1,6 @@
 //! Restore the sidebar after hiding it or closing a tab opened through a link.
 
+use super::agent_switch::Ready;
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar::{self};
@@ -7,14 +8,14 @@ use super::*;
 use crate::sidebar_tab_strip::SidebarTab;
 
 pub(super) enum AgentOpening {
-    Chooser(super::agent_switch::Ready),
+    Chooser(Ready),
     Manual,
-    Link,
+    Link(Ready),
 }
 
 pub(super) enum Link {
     Document(uuid::Uuid),
-    Agent(ThreadId),
+    Agent(ThreadId, Ready),
 }
 
 /// A closed sidebar has no focus. It may still have a hidden tab to restore.
@@ -52,13 +53,16 @@ impl App {
         let visible = pane.and_then(sidebar::SidebarPane::visible_content);
         let content = visible.or_else(|| pane?.hidden_content());
         let agent = pane.and_then(|pane| pane.agents.detail);
+        let linked_agent = match link {
+            Link::Document(_) => None,
+            Link::Agent(id, _) => Some(id),
+        };
         let origin = LinkOrigin {
             content,
             focus: visible.map(|_| self.focused_pane()),
             zoomed_thread: self.zoomed_thread,
             agent: agent.filter(|id| {
-                content == Some(SidebarContent::Subagents)
-                    && !matches!(link, Link::Agent(next) if next == *id)
+                content == Some(SidebarContent::Subagents) && linked_agent != Some(*id)
             }),
             reader: None,
         };
@@ -71,10 +75,10 @@ impl App {
                 self.activate_sidebar_tab(tui, server, SidebarTab::Document(id))
                     .await,
             ),
-            Link::Agent(id) => {
+            Link::Agent(id, ready) => {
                 self.sidebar_mut().link_history = std::mem::take(&mut history);
                 let result = self
-                    .open_sidebar_agent(tui, server, id, AgentOpening::Link)
+                    .open_sidebar_agent(tui, server, id, AgentOpening::Link(ready))
                     .await;
                 if let Some(pane) = self.threads.sidebars.get_mut(&parent) {
                     history = std::mem::take(&mut pane.link_history);
@@ -90,7 +94,7 @@ impl App {
                 // Following A → B → A must not leave a second return point for A.
                 history.retain(|entry| {
                     if let Some(agent) = entry.agent {
-                        return !matches!(link, Link::Agent(id) if id == agent);
+                        return linked_agent != Some(agent);
                     }
                     entry.focus.is_none()
                         || entry.content.is_some_and(|content| {
@@ -147,7 +151,7 @@ impl App {
                 && (focus == PaneFocus::Sidebar
                     || !self.threads.side_companions.contains_key(&agent))
             {
-                self.open_sidebar_agent(tui, server, agent, AgentOpening::Link)
+                self.open_sidebar_agent(tui, server, agent, AgentOpening::Link(Ready::Select))
                     .await?;
                 if self.current_displayed_thread_id() != Some(agent) {
                     continue;
