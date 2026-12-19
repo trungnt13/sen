@@ -227,7 +227,7 @@ impl ExecCell {
 
 impl HistoryCell for ExecCell {
     fn tool_call_summary(&self) -> Option<ToolCallSummary> {
-        if !self.can_summarize() {
+        if !self.can_summarize() || (self.frozen && self.is_active()) {
             return None;
         }
         let mut names = Vec::new();
@@ -372,7 +372,11 @@ impl HistoryCell for ExecCell {
                     ),
                     _ => ("Running", "Ran", strip_bash_lc_and_escape(&call.command)),
                 };
-                let verb = if active { running } else { finished };
+                let verb = if active {
+                    self.pending_label(running)
+                } else {
+                    finished
+                };
                 let mut label = format!("{verb} {target}");
                 if let Some(output) = &call.output
                     && output.exit_code != 0
@@ -418,7 +422,7 @@ impl ExecCell {
                 },
                 " ".into(),
                 if self.is_active() {
-                    "Exploring".bold()
+                    self.pending_label("Exploring").bold()
                 } else {
                     "Explored".bold()
                 },
@@ -561,7 +565,7 @@ impl ExecCell {
         let title = if is_interaction {
             ""
         } else if self.is_active() {
-            running_title
+            self.pending_label(running_title)
         } else if call.is_user_shell_command() {
             "You ran"
         } else {

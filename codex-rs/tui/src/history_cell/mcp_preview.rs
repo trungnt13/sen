@@ -57,7 +57,7 @@ impl McpToolCallCell {
                     ReducedMotionIndicator::StaticBullet,
                 )
                 .unwrap_or_else(|| "•".dim()),
-                "Calling",
+                self.pending_label(),
             ),
         };
         let native_message =

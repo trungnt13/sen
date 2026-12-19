@@ -93,7 +93,7 @@ impl ExecCell {
         let title = if let Some(output) = nonzero_exit {
             format!("Exited (status {})", output.exit_code)
         } else if self.is_active() {
-            "Running".to_owned()
+            self.pending_label("Running").to_owned()
         } else if call.is_unified_exec_interaction() {
             "Background output".to_owned()
         } else {
