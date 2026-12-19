@@ -2023,52 +2023,16 @@ impl App {
         Ok(())
     }
 
-    pub(super) async fn refresh_snapshot_session_if_needed(
-        &mut self,
-        app_server: &mut AppServerSession,
-        thread_id: ThreadId,
-        is_replay_only: bool,
-        snapshot: &mut ThreadEventSnapshot,
-    ) -> bool {
-        if !self.should_refresh_snapshot_session(thread_id, is_replay_only, snapshot) {
-            return true;
-        }
-
-        match app_server
-            .resume_thread(
-                &self.local_settings,
-                self.config.clone(),
-                thread_id,
-                crate::app_server_session::ResumeModelSettings::PreserveExistingThread,
-            )
-            .await
-        {
-            Ok(started) => {
-                self.apply_refreshed_snapshot_thread(thread_id, started, snapshot)
-                    .await;
-                true
-            }
-            Err(err) => {
-                tracing::warn!(
-                    thread_id = %thread_id,
-                    error = %err,
-                    "failed to refresh inferred thread session before replay"
-                );
-                false
-            }
-        }
-    }
-
     pub(super) fn should_refresh_snapshot_session(
         &self,
         thread_id: ThreadId,
         is_replay_only: bool,
-        snapshot: &ThreadEventSnapshot,
+        store: &ThreadEventStore,
     ) -> bool {
         !is_replay_only
             && !self.threads.side_threads.contains_key(&thread_id)
-            && (snapshot.inferred_session
-                || snapshot.session.as_ref().is_none_or(|session| {
+            && (store.inferred_session
+                || store.session.as_ref().is_none_or(|session| {
                     session.model.trim().is_empty()
                         || session.rollout_path.is_none()
                         || (self.primary_thread_id != Some(thread_id)
@@ -2079,34 +2043,18 @@ impl App {
                 }))
     }
 
-    pub(super) async fn apply_refreshed_snapshot_thread(
+    pub(super) fn apply_refreshed_snapshot_thread(
         &mut self,
         thread_id: ThreadId,
         started: AppServerStartedThread,
-        snapshot: &mut ThreadEventSnapshot,
+        store: &mut ThreadEventStore,
     ) {
         if started.blocks_direct_input {
             self.threads.agent_navigation.mark_parent_owned(thread_id);
         }
-        let AppServerStartedThread { session, turns, .. } = started;
-        let keep = ThreadEventStore::event_survives_session_refresh;
-        snapshot.events.retain_mut(keep);
-        if let Some(channel) = self.threads.thread_event_channels.get(&thread_id) {
-            let mut store = channel.store.lock().await;
-            store.replay_may_have_output |= snapshot.turns != turns;
-            store.set_session(session.clone(), turns.clone());
-            store.rebase_buffer(keep);
-            snapshot.active_reasoning_item = store.active_reasoning_item.clone();
-            snapshot.output_tps = store.output_tps;
-            snapshot.reasoning_state = store.reasoning_state.clone();
-            snapshot.latest_turn_id = store.latest_turn_id.clone();
-        } else {
-            snapshot.reasoning_state = Default::default();
-            snapshot.latest_turn_id = turns.last().map(|turn| turn.id.clone());
-        }
-        snapshot.session = Some(session);
-        snapshot.inferred_session = false;
-        snapshot.turns = turns;
+        store.replay_may_have_output |= store.turns != started.turns;
+        store.set_session(started.session, started.turns);
+        store.rebase_buffer_after_session_refresh();
     }
 
     /// Apply queued events up to the next frame deadline.

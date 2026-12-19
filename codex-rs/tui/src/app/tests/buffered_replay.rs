@@ -92,7 +92,7 @@ async fn check_reasoning_replay(attached: bool, heading: &str) {
                     }, /*started_at_ms*/ 0)));
             }
         }
-        let mut snapshot = channel.store.lock().await.snapshot();
+        let store = Arc::clone(&channel.store);
         app.threads.thread_event_channels.insert(thread_id, channel);
         if attached {
             app.bind_thread_view(Some(thread_id));
@@ -105,6 +105,7 @@ async fn check_reasoning_replay(attached: bool, heading: &str) {
                     content: Vec::new(),
                 }));
         }
+        let mut history = store.lock().await;
         if refresh {
             app.apply_refreshed_snapshot_thread(
                 thread_id,
@@ -114,9 +115,12 @@ async fn check_reasoning_replay(attached: bool, heading: &str) {
                     blocks_direct_input: false,
                     task_tools_available: false,
                 },
-                &mut snapshot,
-            )
-            .await;
+                &mut history,
+            );
+        }
+        let snapshot = history.history_snapshot();
+        drop(history);
+        if refresh {
             assert!(snapshot.events.is_empty());
         }
         assert!(snapshot.active_reasoning_item.is_some());

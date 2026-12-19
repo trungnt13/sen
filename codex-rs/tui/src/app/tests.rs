@@ -8237,26 +8237,17 @@ async fn side_thread_snapshot_does_not_refresh_from_fork_history() {
         .side_threads
         .insert(side_thread_id, SideThreadState::new(parent_thread_id));
 
-    let snapshot = ThreadEventSnapshot {
-        output_tps: None,
-        inferred_session: true,
-        delegated_turns: Vec::new(),
-        session: Some(ThreadSessionState {
-            rollout_path: None,
-            ..test_thread_session(side_thread_id, test_path_buf("/tmp/side"))
-        }),
-        turns: Vec::new(),
-        events: Vec::new(),
-        active_reasoning_item: None,
-        reasoning_state: Default::default(),
-        latest_turn_id: None,
-        input_state: None,
-    };
+    let mut store = ThreadEventStore::new(/*capacity*/ 4);
+    store.inferred_session = true;
+    store.session = Some(ThreadSessionState {
+        rollout_path: None,
+        ..test_thread_session(side_thread_id, test_path_buf("/tmp/side"))
+    });
 
     assert!(!app.should_refresh_snapshot_session(
         side_thread_id,
         /*is_replay_only*/ false,
-        &snapshot
+        &store
     ));
 }
 
@@ -8353,18 +8344,11 @@ async fn primary_thread_ignores_child_mcp_startup_notifications() {
     .await;
 
     assert!(app_event_rx.try_recv().is_err());
-    let mut child_snapshot = app
-        .threads
-        .thread_event_channels
-        .get(&child_thread_id)
-        .expect("child thread channel should be created")
-        .store
-        .lock()
-        .await
-        .snapshot();
+    let store = Arc::clone(&app.threads.thread_event_channels[&child_thread_id].store);
+    let mut history = store.lock().await;
     assert!(
         matches!(
-            child_snapshot.events.as_slice(),
+            history.snapshot().events.as_slice(),
             [ThreadBufferedEvent::Notification(notification)]
                 if matches!(
                     notification.as_ref(),
@@ -8382,9 +8366,10 @@ async fn primary_thread_ignores_child_mcp_startup_notifications() {
             blocks_direct_input: false,
             task_tools_available: false,
         },
-        &mut child_snapshot,
-    )
-    .await;
+        &mut history,
+    );
+    let child_snapshot = history.history_snapshot();
+    drop(history);
     app.replay_thread_snapshot(child_snapshot, /*resume_restored_queue*/ false);
 
     let mut rendered_cells = Vec::new();
@@ -12385,19 +12370,8 @@ async fn refreshed_snapshot_session_persists_resumed_turns() {
         instruction_source_paths: Vec::new(),
         ..initial_session.clone()
     };
-    let mut snapshot = ThreadEventSnapshot {
-        output_tps: None,
-        inferred_session: false,
-        delegated_turns: Vec::new(),
-        session: Some(initial_session),
-        turns: Vec::new(),
-        events: Vec::new(),
-        active_reasoning_item: None,
-        reasoning_state: Default::default(),
-        latest_turn_id: None,
-        input_state: None,
-    };
-
+    let store = Arc::clone(&app.threads.thread_event_channels[&thread_id].store);
+    let mut history = store.lock().await;
     app.apply_refreshed_snapshot_thread(
         thread_id,
         AppServerStartedThread {
@@ -12406,9 +12380,10 @@ async fn refreshed_snapshot_session_persists_resumed_turns() {
             blocks_direct_input: true,
             task_tools_available: false,
         },
-        &mut snapshot,
-    )
-    .await;
+        &mut history,
+    );
+    let snapshot = history.history_snapshot();
+    drop(history);
 
     assert!(app.threads.agent_navigation.is_parent_owned(thread_id));
     assert_eq!(snapshot.session, Some(resumed_session.clone()));

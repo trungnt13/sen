@@ -2291,11 +2291,39 @@ impl AppServerSession {
         Ok(())
     }
 
+    pub(crate) fn read_thread_metadata(
+        &mut self,
+        thread_id: ThreadId,
+    ) -> impl Future<Output = Result<ThreadReadResponse>> + use<> {
+        let request_id = self.next_request_id();
+        let handle = self.request_handle();
+        async move {
+            let response: ThreadReadResponse = handle
+                .request_typed(ClientRequest::ThreadRead {
+                    request_id,
+                    params: ThreadReadParams {
+                        thread_id: thread_id.to_string(),
+                        include_turns: false,
+                    },
+                })
+                .await
+                .wrap_err("thread/read failed during TUI session lookup")?;
+            Self::validate_thread_response(&response.thread, thread_id)?;
+            Ok(response)
+        }
+    }
+
     pub(crate) async fn thread_read(
         &mut self,
         thread_id: ThreadId,
         include_turns: bool,
     ) -> Result<Thread> {
+        if !include_turns {
+            let response = self.read_thread_metadata(thread_id).await?;
+            // Freeze the metadata revision observed before history hydration.
+            self.remember_read_state(thread_id, response.read_state);
+            return Ok(response.thread);
+        }
         let request_id = self.next_request_id();
         let response = self
             .request_handle
@@ -2307,35 +2335,19 @@ impl AppServerSession {
                 },
             })
             .await;
-        let mut response: ThreadReadResponse = match response {
+        let mut response = match response {
             Ok(response) => {
                 Self::validate_thread_response(&response.thread, thread_id)?;
-                // Freeze the metadata revision observed before history hydration.
-                if !include_turns {
-                    self.remember_read_state(thread_id, response.read_state);
-                }
                 return Ok(response.thread);
             }
             Err(TypedRequestError::Server { source, .. })
-                if include_turns
-                    && source.message
-                        == "paginated threads do not support thread/read(includeTurns=true)" =>
+                if source.message
+                    == "paginated threads do not support thread/read(includeTurns=true)" =>
             {
-                let request_id = self.next_request_id();
-                self.request_handle
-                    .request_typed(ClientRequest::ThreadRead {
-                        request_id,
-                        params: ThreadReadParams {
-                            thread_id: thread_id.to_string(),
-                            include_turns: false,
-                        },
-                    })
-                    .await
-                    .wrap_err("thread/read failed during TUI session lookup")?
+                self.read_thread_metadata(thread_id).await?
             }
             Err(err) => return Err(err).wrap_err("thread/read failed during TUI session lookup"),
         };
-        Self::validate_thread_response(&response.thread, thread_id)?;
         self.hydrate_initial_thread_history(
             &mut response.thread,
             /*turn_cursor*/ None,

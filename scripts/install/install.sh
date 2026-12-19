@@ -1019,21 +1019,59 @@ install_fork_release() {
     return 1
   fi
   if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
-    if [ -n "$update_current" ]; then
-      # Never overwrite a release still in use, or trust a cached version string.
-      if [ -d "$release_dir" ] && [ ! -L "$release_dir" ] &&
-        find "$release_dir" ! -type d ! -type f -print >"$tmp_dir/special" &&
-        [ ! -s "$tmp_dir/special" ] && diff -r "$stage_release" "$release_dir" >/dev/null; then
+    # Never overwrite a running Linux package. For old embedded updaters,
+    # keep the canonical path if the only difference is missing executables.
+    if { [ -n "$update_current" ] || [ "$os" = linux ]; } &&
+      [ -d "$release_dir" ] && [ ! -L "$release_dir" ] &&
+      find "$release_dir" ! -type d ! -type f -print >"$tmp_dir/special" &&
+      [ ! -s "$tmp_dir/special" ]; then
+      missing=""
+      if [ -z "$update_current" ]; then
+        for helper in $executable_paths; do
+          if [ ! -e "$release_dir/$helper" ]; then
+            missing="$missing $helper"
+          elif [ ! -x "$release_dir/$helper" ]; then
+            missing=""
+            break
+          fi
+        done
+        # Compare everything else before publishing any missing file.
+        for helper in $missing; do
+          mv "$stage_release/$helper" "$stage_release.${helper##*/}"
+        done
+      fi
+      if { [ -n "$update_current" ] || [ -n "$missing" ]; } &&
+        diff -r "$stage_release" "$release_dir" >/dev/null; then
+        for helper in $missing; do
+          mv -T "$stage_release.${helper##*/}" "$release_dir/$helper"
+        done
         rm -rf "$stage_release"
         return
       fi
+      for helper in $missing; do
+        mv "$stage_release.${helper##*/}" "$stage_release/$helper"
+      done
+    fi
+    if [ -n "$update_current" ]; then
       echo "Cannot update $label: cached package differs from the release. Repair $release_dir first." >&2
       rm -rf "$stage_release"
       return 1
     fi
-    rm -rf "$release_dir"
+    if [ "$os" = linux ]; then
+      release_dir="$release_base.repair-$generation"
+    else
+      rm -rf "$release_dir"
+    fi
   fi
   mv "$stage_release" "$release_dir"
+}
+
+matches_release() {
+  [ "$1" = "$RELEASES_DIR/$2-$3" ] && return 0
+  [ "$os" = linux ] || return 1
+  case "${1#"$RELEASES_DIR/$2-$3.repair-"}" in
+    ''|0*|*[!0-9]*) return 1 ;;
+  esac
 }
 
 release_dir_is_complete() {
@@ -1043,8 +1081,7 @@ release_dir_is_complete() {
   expected_asset_target="$4"
 
   [ -d "$release_dir" ] && [ ! -L "$release_dir" ] &&
-    [ "$(basename "$release_dir")" = "$expected_version-$expected_asset_target" ] ||
-    return 1
+    matches_release "$release_dir" "$expected_version" "$expected_asset_target" || return 1
   package_files_are_complete "$release_dir" "$expected_version" "$expected_target"
 }
 
@@ -1180,11 +1217,11 @@ if [ -n "$update_current" ]; then
   fi
   current_version="$(version_from_binary "$update_current")"
   validate_version "$current_version"
-  case "$os:$current_release" in
-    *:"$RELEASES_DIR/$current_version-$vendor_target" | \
-    linux:"$RELEASES_DIR/$current_version-$vendor_target-v3") ;;
-    *) echo "Cannot update $label: the running executable does not match a managed release." >&2; exit 1 ;;
-  esac
+  if ! matches_release "$current_release" "$current_version" "$vendor_target" &&
+    ! { [ "$os" = linux ] && matches_release "$current_release" "$current_version" "$vendor_target-v3"; }; then
+    echo "Cannot update $label: the running executable does not match a managed release." >&2
+    exit 1
+  fi
   case "$(compare_release_versions "$resolved_version" "$current_version")" in
     0) step "$label $current_version is already up to date."; exit 0 ;;
     -1) step "$label $current_version is newer than Latest ($resolved_version); keeping it."; exit 0 ;;
@@ -1209,7 +1246,25 @@ else
 fi
 
 select_release_assets
-release_dir="$RELEASES_DIR/$resolved_version-$asset_target"
+release_base="$RELEASES_DIR/$resolved_version-$asset_target"
+release_dir="$release_base"
+if [ "$os" = linux ]; then
+  generation=1
+  for repair in "$release_base".repair-*; do
+    matches_release "$repair" "$resolved_version" "$asset_target" || continue
+    number=${repair##*.repair-}
+    if [ "$number" -ge "$generation" ]; then
+      release_dir="$repair"
+      generation=$((number + 1))
+    fi
+  done
+  # A release-pinned installer can restore the original after a repair.
+  if [ -z "$update_current" ] && [ "$generation" -gt 1 ] &&
+    selected="$(readlink "$CURRENT_LINK")" && [ "$selected" != "$release_dir" ] &&
+    (release_dir_is_complete "$selected" "$resolved_version" "$vendor_target" "$asset_target"); then
+    release_dir="$selected"
+  fi
+fi
 
 if [ -n "$current_version" ] && [ "$current_version" != "$resolved_version" ]; then
   step "Updating $label from $current_version to $resolved_version"
@@ -1262,6 +1317,9 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   exit 1
 fi
 update_current_link "$release_dir"
+if [ "$release_dir" != "$release_base" ] && [ -z "$update_current" ]; then
+  step "Older built-in updaters may not recognize a repaired package. If so, rerun the shell installer for $component."
+fi
 if [ -n "$update_current" ]; then
   printf '%s updated to %s. Restart any running instances to use it.\n' "$label" "$resolved_version"
   exit 0
