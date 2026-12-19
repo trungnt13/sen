@@ -123,9 +123,29 @@ fn server_notification_requires_delivery(
     client_name: &str,
     notification: &ServerNotification,
 ) -> bool {
-    // Both built-in clients drain events in the background. Turn summaries omit
-    // tool results, so keep the MCP item boundaries even if progress is dropped.
-    if matches!(client_name, "codex_exec" | "codex-tui") {
+    // The TUI rebuilds switched views from these events. Turn summaries omit
+    // tool results, and losing a resolution can bring back an answered prompt.
+    if client_name == "codex-tui"
+        && matches!(
+            notification,
+            ServerNotification::ThreadStarted(_)
+                | ServerNotification::ThreadStatusChanged(_)
+                | ServerNotification::ThreadClosed(_)
+                | ServerNotification::ThreadReverted(_)
+                | ServerNotification::TurnStarted(_)
+                | ServerNotification::ItemStarted(_)
+                | ServerNotification::ItemCompleted(_)
+                | ServerNotification::McpServerStatusUpdated(_)
+                | ServerNotification::PlanDelta(_)
+                | ServerNotification::ServerRequestResolved(_)
+                | ServerNotification::Error(_)
+        )
+    {
+        return true;
+    }
+    // Both built-in clients drain events in the background. Exec also needs
+    // MCP item boundaries even when progress is dropped.
+    if client_name == "codex_exec" {
         let item = match notification {
             ServerNotification::ItemStarted(event) => Some(&event.item),
             ServerNotification::ItemCompleted(event) => Some(&event.item),
@@ -872,6 +892,12 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                                 .try_send(InProcessServerEvent::ServerRequest(Box::new(request)))
                             {
                                 let (error, inner) = match send_error {
+                                    mpsc::error::TrySendError::Full(event)
+                                        if args.initialize.client_info.name == "codex-tui" =>
+                                    {
+                                        pending_event = Some((event, queued_message.write_complete_tx));
+                                        continue;
+                                    }
                                     mpsc::error::TrySendError::Full(inner) => (
                                         JSONRPCErrorError {
                                             code: OVERLOADED_ERROR_CODE,
@@ -904,30 +930,29 @@ async fn start_uninitialized(mut args: InProcessStartArgs) -> IoResult<InProcess
                             {
                                 continue;
                             }
-                            if server_notification_requires_delivery(
-                                &args.initialize.client_info.name,
-                                &notification,
-                            ) {
-                                pending_event = Some((
-                                    InProcessServerEvent::ServerNotification(Box::new(notification)),
-                                    queued_message.write_complete_tx,
-                                ));
-                                continue;
-                            }
-                            if let Err(send_error) =
-                                event_tx.try_send(InProcessServerEvent::ServerNotification(
-                                    Box::new(notification),
-                                ))
-                            {
-                                match send_error {
-                                    mpsc::error::TrySendError::Full(_) => {
-                                        warn!("dropping in-process server notification (queue full)");
-                                        continue;
-                                    }
-                                    mpsc::error::TrySendError::Closed(_) => {
-                                        break;
-                                    }
+                            // Only classify delivery on saturation. The pending slot keeps
+                            // the writer ordered while process control replies stay live.
+                            match event_tx.try_reserve() {
+                                Ok(permit) => {
+                                    permit.send(InProcessServerEvent::ServerNotification(
+                                        Box::new(notification),
+                                    ));
                                 }
+                                Err(mpsc::error::TrySendError::Full(())) => {
+                                    if server_notification_requires_delivery(
+                                        &args.initialize.client_info.name,
+                                        &notification,
+                                    ) {
+                                        pending_event = Some((
+                                            InProcessServerEvent::ServerNotification(Box::new(notification)),
+                                            queued_message.write_complete_tx,
+                                        ));
+                                    } else {
+                                        warn!("dropping in-process server notification (queue full)");
+                                    }
+                                    continue;
+                                }
+                                Err(mpsc::error::TrySendError::Closed(())) => break,
                             }
                         }
                     }
