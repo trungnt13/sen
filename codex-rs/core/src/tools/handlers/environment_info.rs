@@ -46,9 +46,7 @@ fn selected_environment(
     let selection = invocation
         .step_context
         .environments
-        .environments
-        .iter()
-        .find(|state| state.selection().environment_id == environment_id.as_str())
+        .get(environment_id.as_str())
         .ok_or_else(|| ResolveEnvError::NotSelected(environment_id.to_string()))?;
     Ok((environment_id, selection))
 }
@@ -104,11 +102,8 @@ impl CoreToolRuntime for EnvironmentInfoHandler {
         invocation: &ToolInvocation,
     ) -> Result<ToolEnvironments, FunctionCallError> {
         let (_, selection) = selected_environment(invocation)?;
-        Ok(match selection {
-            TurnEnvironmentState::Ready(env) => ToolEnvironments::single_executor(env),
-            TurnEnvironmentState::Starting(_) | TurnEnvironmentState::Failed { .. } => {
-                ToolEnvironments::All
-            }
-        })
+        Ok(selection
+            .resolved()
+            .map_or(ToolEnvironments::All, ToolEnvironments::single_executor))
     }
 }

@@ -92,7 +92,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `04911284af94f29d67cf0ae7d80896159b82b794`, 2026-12-18. Subject: Pin directories between nested writable mounts in the Linux sandbox (#69252).
+Last incorporated commit: `8aedba0c4f5e0f52abb8e49388d9cc8b1f84ec1e`, 2026-12-19. Subject: Gate member usage and usage limit warnings independently in the TUI (#69322).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 

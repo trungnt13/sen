@@ -182,6 +182,9 @@ pub(crate) fn resolve_usage_hints(
             version: multi_agent_messages.role_version,
             base: base.to_owned(),
             omit_update_plan_instructions,
+            tools_in_code_mode: multi_agent_messages
+                .tools_in_code_mode
+                .unwrap_or(!config.non_code_mode_only),
             wait_agent_enabled: config.wait_agent_enabled,
             expose_model_overrides: config.expose_spawn_agent_model_overrides
                 && !config.requires_spawn_agent_model(),

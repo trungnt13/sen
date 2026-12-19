@@ -8,7 +8,6 @@ use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
 
-use crate::environment_selection::TurnEnvironmentState;
 use crate::function_tool::FunctionCallError;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
@@ -382,14 +381,7 @@ fn test_get_command_rejects_explicit_login_when_disallowed() -> anyhow::Result<(
 async fn exec_command_rejects_login_when_selected_environment_disallows_it() {
     let (session, mut turn) = make_session_and_context().await;
     assert!(turn.config.permissions.allow_login_shell);
-    let TurnEnvironmentState::Ready(environment) = turn
-        .initial_environments
-        .environments
-        .first_mut()
-        .expect("default environment")
-    else {
-        panic!("default environment should be ready");
-    };
+    let environment = turn.initial_environments.ready_mut(/*index*/ 0);
     environment.config_mut().allow_login_shell = false;
 
     let turn = Arc::new(turn);
@@ -461,14 +453,7 @@ async fn exec_command_reuses_foreign_windows_grant() {
     );
     {
         let turn = Arc::get_mut(&mut turn).expect("turn should be uniquely owned");
-        let TurnEnvironmentState::Ready(environment) = turn
-            .initial_environments
-            .environments
-            .first_mut()
-            .expect("default environment")
-        else {
-            panic!("default environment should be ready");
-        };
+        let environment = turn.initial_environments.ready_mut(/*index*/ 0);
         environment.selection.environment_id = codex_exec_server::REMOTE_ENVIRONMENT_ID.to_string();
         environment.selection.cwd = cwd.clone();
         environment.selection.workspace_roots = vec![cwd.clone()];
