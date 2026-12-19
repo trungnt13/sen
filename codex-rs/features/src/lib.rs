@@ -1874,7 +1874,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::MultiAgentV2,
         key: "multi_agent_v2",
         stage: Stage::Stable,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::HideModelCatalogInContext,
@@ -1928,7 +1928,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::AgentMessageBoard,
         key: "agent_message_board",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::AgentMessageBoardMcp,
@@ -2570,13 +2570,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::TokenBudget,
         key: "token_budget",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ContextManagement,
         key: "context_management",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::RolloutBudget,
@@ -2851,7 +2851,12 @@ pub fn unstable_features_warning_event(
             if !features.enabled(spec.id) {
                 continue;
             }
-            if matches!(spec.stage, Stage::UnderDevelopment) {
+            if matches!(spec.stage, Stage::UnderDevelopment)
+                && !matches!(
+                    spec.id,
+                    Feature::AgentMessageBoard | Feature::TokenBudget | Feature::ContextManagement
+                )
+            {
                 under_development_feature_keys.push(spec.key.to_string());
             }
         }

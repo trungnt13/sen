@@ -78,7 +78,7 @@
           "description": "Default reasoning effort for spawned subagents when the spawn call does not select one."
         },
         "enabled": {
-          "description": "Whether multi-agent tools are enabled. Defaults to true. An enabled `features.multi_agent_v2` setting takes precedence.",
+          "description": "Whether multi-agent tools are enabled. Defaults to true. False disables agent tools even when multi-agent V2 is enabled.",
           "type": "boolean"
         },
         "interrupt_message": {
