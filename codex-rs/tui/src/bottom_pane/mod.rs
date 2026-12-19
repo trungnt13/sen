@@ -1426,6 +1426,21 @@ impl BottomPane {
         self.composer.draft_preview()
     }
 
+    /// The unfocused pane needs placeholders, not another copy of their paste payloads.
+    pub(crate) fn side_draft_preview(&self) -> Box<TextArea> {
+        let mut preview = Box::new(TextArea::new());
+        if self.composer.history_search_active() || self.composer.is_in_paste_burst() {
+            let snapshot = self.composer_recovery_snapshot();
+            preview.set_text_with_elements(&snapshot.text, &snapshot.text_elements);
+        } else {
+            preview.set_text_with_elements(
+                &self.composer.current_text(),
+                &self.composer.text_elements(),
+            );
+        }
+        preview
+    }
+
     /// Returns whether the composer currently accepts interactive draft edits.
     pub(crate) fn composer_input_enabled(&self) -> bool {
         self.composer.input_enabled()

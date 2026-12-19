@@ -654,6 +654,13 @@ impl ThreadEventStore {
     }
 
     pub(super) fn snapshot(&self) -> ThreadEventSnapshot {
+        let mut snapshot = self.history_snapshot();
+        snapshot.input_state = self.input_state.clone();
+        snapshot
+    }
+
+    /// Selection moves the draft only after the destination session is verified.
+    pub(super) fn history_snapshot(&self) -> ThreadEventSnapshot {
         let mut snapshot = ThreadEventSnapshot {
             session: self.session.clone(),
             inferred_session: self.inferred_session,
@@ -683,7 +690,7 @@ impl ThreadEventStore {
             active_reasoning_item: self.active_reasoning_item.clone(),
             reasoning_state: self.reasoning_state.clone(),
             latest_turn_id: self.latest_turn_id.clone(),
-            input_state: self.input_state.clone(),
+            input_state: None,
             output_tps: self.output_tps,
         };
         if let Some(started) = self.evicted_active_turn.as_deref()

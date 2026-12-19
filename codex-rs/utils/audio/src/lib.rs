@@ -37,7 +37,15 @@ pub const MAX_AUDIO_SECONDS: u64 = 20 * 60;
 /// Responses hydrates each recording as 24 kHz mono PCM16.
 pub const RESPONSES_SAMPLE_RATE: u64 = 24_000;
 
-type AudioDurationCache = BlockingLruCache<[u8; 20], Arc<OnceLock<Option<u64>>>>;
+// Keep the source of the duration so a context estimate cannot change which
+// audio survives tool truncation when a rollout is replayed.
+#[derive(Clone, Copy)]
+enum AudioSamples {
+    Probed(u64),
+    Recovered(u64),
+}
+
+type AudioDurationCache = BlockingLruCache<[u8; 20], Arc<OnceLock<Option<AudioSamples>>>>;
 
 static AUDIO_DURATION_CACHE: LazyLock<AudioDurationCache> = LazyLock::new(|| {
     BlockingLruCache::new(NonZeroUsize::new(AUDIO_DURATION_CACHE_SIZE).unwrap_or(NonZeroUsize::MIN))
@@ -241,6 +249,19 @@ fn estimate_tool_audio_tokens_with(
     }
 }
 
+/// Estimate an inline clip already in history. Tool admission and replay must
+/// keep using the original probe and encoded-size fallback.
+pub fn estimate_inline_audio_context_tokens(audio_url: &str) -> usize {
+    match cached_audio_samples(audio_url) {
+        Some(AudioSamples::Probed(samples) | AudioSamples::Recovered(samples)) => {
+            tokens_for_samples(samples)
+        }
+        None => {
+            approx_token_count(audio_url).min(estimate_file_audio_tokens(/*duration*/ None))
+        }
+    }
+}
+
 /// Estimates audio tokens from decoded duration, falling back to the data URL size.
 fn estimate_audio_token_count(audio_url: &str) -> usize {
     token_count_from_samples(audio_url, cached_audio_sample_count(audio_url))
@@ -253,19 +274,34 @@ fn estimate_audio_token_count_without_cache(audio_url: &str) -> usize {
 }
 
 fn token_count_from_samples(audio_url: &str, samples: Option<u64>) -> usize {
-    match samples {
-        Some(samples) => usize::try_from(
-            samples.div_ceil(RESPONSES_SAMPLE_RATE / u64::from(AUDIO_TOKENS_PER_SECOND)),
-        )
-        .unwrap_or(usize::MAX),
-        None => approx_token_count(audio_url),
-    }
+    samples
+        .map(tokens_for_samples)
+        .unwrap_or_else(|| approx_token_count(audio_url))
+}
+
+fn tokens_for_samples(samples: u64) -> usize {
+    usize::try_from(samples.div_ceil(RESPONSES_SAMPLE_RATE / u64::from(AUDIO_TOKENS_PER_SECOND)))
+        .unwrap_or(usize::MAX)
 }
 
 /// Shares the 24 kHz sample estimate used for token estimation on multi-thread runtimes.
 pub fn cached_audio_sample_count(audio_url: &str) -> Option<u64> {
+    match cached_audio_samples(audio_url) {
+        Some(AudioSamples::Probed(samples)) => Some(samples),
+        Some(AudioSamples::Recovered(_)) | None => None,
+    }
+}
+
+fn cached_audio_samples(audio_url: &str) -> Option<AudioSamples> {
     AUDIO_DURATION_CACHE.get_or_init(sha1_digest(audio_url.as_bytes()), || {
-        audio_sample_count(audio_url)
+        let (mime, bytes) = decode_audio(audio_url).ok()?;
+        if let Some(samples) = duration::estimate_samples(mime, &bytes) {
+            return Some(AudioSamples::Probed(samples));
+        }
+        if mime == "audio/wav" {
+            return wav::short_pcm16_riff_samples(&bytes).map(AudioSamples::Recovered);
+        }
+        None
     })
 }
 

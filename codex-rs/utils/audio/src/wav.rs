@@ -15,7 +15,26 @@ pub(super) fn streamed_sample_count(bytes: &[u8]) -> Option<u64> {
     Some(normalized_samples(frames, /*numerator*/ 1, rate))
 }
 
+// Some writers exclude the WAVE tag from the RIFF size. Only recover a
+// canonical PCM16 header with a complete payload, never a truncated recording.
+pub(super) fn short_pcm16_riff_samples(bytes: &[u8]) -> Option<u64> {
+    let header = bytes.first_chunk::<44>()?;
+    if u32::from_le_bytes(header[4..8].try_into().ok()?) as usize != bytes.len() - 12
+        || u32::from_le_bytes(header[40..44].try_into().ok()?) as usize != bytes.len() - 44
+        || &header[12..16] != b"fmt "
+        || header[16..20] != 16u32.to_le_bytes()
+        || header[20..22] != 1u16.to_le_bytes()
+        || header[34..36] != 16u16.to_le_bytes()
+        || &header[36..40] != b"data"
+    {
+        return None;
+    }
+    let (frames, rate) = pcm_frames(bytes, FrameSource::ShortRiff)?;
+    Some(normalized_samples(frames, /*numerator*/ 1, rate))
+}
+
 enum FrameSource {
+    ShortRiff,
     Available,
     Streamed,
 }
@@ -53,7 +72,7 @@ fn pcm_frames(bytes: &[u8], source: FrameSource) -> Option<(u64, u32)> {
                 if sample_rate == 0 || block_align == 0 {
                     return None;
                 }
-                if matches!(source, FrameSource::Streamed) {
+                if !matches!(source, FrameSource::Available) {
                     let channels = u16::from_le_bytes(chunk[2..4].try_into().ok()?);
                     let byte_rate = u32::from_le_bytes(chunk[8..12].try_into().ok()?);
                     let bits = u16::from_le_bytes(chunk.get(14..16)?.try_into().ok()?);
@@ -69,15 +88,15 @@ fn pcm_frames(bytes: &[u8], source: FrameSource) -> Option<(u64, u32)> {
             b"data" => {
                 let (sample_rate, block_align) = format?;
                 let stride = usize::from(block_align);
-                if matches!(source, FrameSource::Streamed) {
-                    let riff_size = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-                    if size != u32::MAX as usize
-                        || riff_size != u32::MAX
-                        || chunk.is_empty()
-                        || !chunk.len().is_multiple_of(stride)
-                    {
-                        return None;
-                    }
+                if matches!(source, FrameSource::Streamed)
+                    && (size != u32::MAX as usize || bytes[4..8] != u32::MAX.to_le_bytes())
+                {
+                    return None;
+                }
+                if !matches!(source, FrameSource::Available)
+                    && (chunk.is_empty() || !chunk.len().is_multiple_of(stride))
+                {
+                    return None;
                 }
                 return Some(((chunk.len() / stride) as u64, sample_rate));
             }

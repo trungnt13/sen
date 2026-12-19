@@ -123,7 +123,8 @@
 //! When recalling a persistent entry, encoded links restore atomic elements and bindings
 //! at their selected positions. Only older drafts without ranges need a label search.
 //! Blockquote lines stay literal and never receive restored mention bindings.
-//! Recall moves the cursor to the end. Question editors copy primary history on recall/search;
+//! Recall moves the cursor to the end. Switching conversations restores the draft cursor
+//! after incorporating any buffered typing. Question editors copy primary history on recall/search;
 //! draft capture cancels previews, and restoration resets traversal.
 //! Ctrl+R searches history in the footer and previews matches in the composer.
 //! Typing and pasting edit the active search query, including large pastes and image paths.

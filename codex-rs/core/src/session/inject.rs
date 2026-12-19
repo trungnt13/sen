@@ -209,14 +209,19 @@ impl Session {
         &self,
         items: Vec<impl Into<ResponseItemEnvelope>>,
         turn_context: &TurnContext,
-    ) -> u64 {
+    ) -> CodexResult<u64> {
+        let hosted = turn_context.config.multi_agent_v2.disable_native_tools;
+        let _injection = if hosted {
+            Some(self.input_queue.hosted_injection.lock().await)
+        } else {
+            None
+        };
         let mut items = items
             .into_iter()
             .map(Into::into)
             .map(|item| self.annotate_client_response_item(item))
             .collect::<Vec<_>>();
         let finishing = {
-            let hosted = turn_context.config.multi_agent_v2.disable_native_tools;
             let (mut active, state) = if hosted {
                 let (active, state) = self.lock_active_with(&self.state).await;
                 (active, Some(state))
@@ -225,30 +230,53 @@ impl Session {
             };
             let mut mail_ids = HashSet::new();
             if let Some(state) = state {
-                // Completion can move mail into history after the host's retry check.
-                // Check both owners while the active turn cannot change.
+                // Suspension detaches the queue before it records the final batch.
+                // Reject late writers instead of accepting a retry into that gap.
+                if self.shutting_down.is_cancelled() {
+                    return Err(CodexErr::InternalAgentDied);
+                }
                 let turn = active.as_ref();
-                let history = &state.history;
                 items.retain(|item| match item.item.as_ref() {
                     ResponseItem::AgentMessage { id: Some(id), .. } => {
                         !turn.is_some_and(|turn| turn.injected_mail_ids.contains(id))
-                            && !history
-                                .raw_items()
-                                .rev()
-                                .any(|saved| saved.id() == Some(id))
                             && mail_ids.insert(id.clone())
                     }
                     _ => true,
                 });
+                // Scan history once per batch. Only index the incoming IDs, never the
+                // entire conversation. An unnumbered message is always a new delivery.
+                let candidates = mail_ids.len();
+                if candidates == 1 {
+                    mail_ids.retain(|id| {
+                        !state
+                            .history
+                            .raw_items()
+                            .rev()
+                            .any(|saved| saved.id() == Some(id))
+                    });
+                } else if candidates > 1 {
+                    for id in state.history.raw_items().rev().filter_map(ResponseItem::id) {
+                        mail_ids.remove(id);
+                        if mail_ids.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                if mail_ids.len() != candidates {
+                    items.retain(|item| match item.item.as_ref() {
+                        ResponseItem::AgentMessage { id: Some(id), .. } => mail_ids.contains(id),
+                        _ => true,
+                    });
+                }
                 if items.is_empty() {
-                    return 0;
+                    return Ok(0);
                 }
             }
             if hosted && self.input_queue.try_enqueue_after_followup(&mut items) {
                 if let Some(turn) = active.as_mut() {
                     turn.injected_mail_ids.extend(mail_ids);
                 }
-                return 0;
+                return Ok(0);
             }
             // Keep hosted input with the mail that triggered this wake until a task
             // owns it. Other reservations can already have earlier input queued.
@@ -266,15 +294,16 @@ impl Session {
                 );
                 // Publish the IDs under the same lock, only after enqueue succeeds.
                 active_turn.injected_mail_ids.extend(mail_ids);
-                return 0;
+                return Ok(0);
             }
             active.as_ref().and_then(ActiveTurn::input_barrier)
         };
         if let Some(finishing) = finishing {
             finishing.cancelled().await;
         }
-        self.record_annotated_conversation_items(turn_context, turn_context.model_info(), items)
-            .await
+        Ok(self
+            .record_annotated_conversation_items(turn_context, turn_context.model_info(), items)
+            .await)
     }
 
     pub(crate) fn annotate_client_response_item(

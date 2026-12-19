@@ -115,6 +115,7 @@ impl ChatComposer {
         }
         let mut textarea = TextArea::new();
         textarea.set_text_with_elements(&snapshot.text, &snapshot.text_elements);
+        textarea.set_cursor(snapshot.cursor);
         let comment_ids = snapshot
             .quote_comments
             .iter()
@@ -129,7 +130,6 @@ impl ChatComposer {
             .and_then(|prefix| prefix.literal_slash);
         match pending {
             FlushResult::Typed(ch) if self.draft.textarea.is_vim_replace_mode() => {
-                textarea.set_cursor(snapshot.cursor);
                 if let Some(selection) = self.draft.textarea.mouse_selection_range() {
                     let offset = usize::from(self.draft.is_bash_mode);
                     textarea.replace_range(
@@ -144,7 +144,7 @@ impl ChatComposer {
                 if let Some(space) = self.draft.skill_completion_space_for_char(ch) {
                     let space = space + usize::from(self.draft.is_bash_mode);
                     textarea.replace_range(space..space + 1, &ch.to_string());
-                    snapshot.cursor = space + ch.len_utf8();
+                    textarea.set_cursor(space + ch.len_utf8());
                 } else {
                     textarea.insert_str_at(snapshot.cursor, &ch.to_string());
                 }
@@ -167,6 +167,7 @@ impl ChatComposer {
         if let Some(prefix) = &mut snapshot.command_prefix {
             prefix.literal_slash = textarea.literal_slash;
         }
+        snapshot.cursor = textarea.cursor();
         snapshot.text = textarea.text().to_owned();
         snapshot.text_elements = textarea.text_elements();
         snapshot

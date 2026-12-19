@@ -284,6 +284,7 @@ async fn run_compact_task_inner_impl(
     let mut client_session = sess.services.model_client.new_session();
     sess.route_openai_request(&turn_context, &mut client_session, /*rejection*/ None)
         .await?;
+    client_session.retry_websocket_at_request_start();
     let compaction_response = 'rebuild: loop {
         let mut turn_input = history
             .clone()
