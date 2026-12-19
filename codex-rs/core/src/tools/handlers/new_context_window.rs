@@ -64,18 +64,7 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                         ));
                     };
                     let readable = store
-                        .scan_memento_history(
-                            invocation.session.thread_id(),
-                            /*output*/ false,
-                            |seen, record| {
-                                if matches!(
-                                    record,
-                                    codex_thread_store::MementoHistoryRecord::Item { .. }
-                                ) {
-                                    *seen = true;
-                                }
-                            },
-                        )
+                        .memento_history_readable(invocation.session.thread_id())
                         .await;
                     if matches!(readable, Ok(true)) {
                         "A new context window will start without summarizing conversation history."
