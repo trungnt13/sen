@@ -112,6 +112,7 @@ impl App {
             return Ok(());
         };
         let target = intent.target;
+        let hidden_link = intent.hidden_link;
         let child = target.child;
         let Some(read) = &intent.warm else {
             return Ok(());
@@ -127,8 +128,12 @@ impl App {
                 .get(&child)
                 .is_some_and(|channel| {
                     read.store.ptr_eq(&Arc::downgrade(&channel.store))
-                        && !channel.archived
-                        && channel.attachment() == ThreadEventAttachment::Live
+                        && if hidden_link {
+                            channel.archived
+                                && channel.attachment() == ThreadEventAttachment::ReplayOnly
+                        } else {
+                            !channel.archived && channel.attachment() == ThreadEventAttachment::Live
+                        }
                 })
             || !self.can_select_thread()
         {
@@ -142,7 +147,8 @@ impl App {
         }
         let result = match result {
             WarmResult::Metadata(Ok(response))
-                if response.thread.status == ThreadStatus::Idle
+                if !hidden_link
+                    && response.thread.status == ThreadStatus::Idle
                     && server.thread_params_mode()
                         != crate::app_server_session::ThreadParamsMode::Cloud
                     && self.needs_warm_refresh(child).await =>
