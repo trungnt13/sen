@@ -7,12 +7,11 @@ agent_hosts = ["api.openai.com"]
 [public]
 sglang-qwen-burst = "terminal-bench/sglang-qwen-burst@sha256:405b3837c4b9186e60351db3d376aabd355c5f0a8c60db494ee53ee8a49b7fc8"
 vpp-loss-divergence = "terminal-bench/vpp-loss-divergence@sha256:8d020c581371bffe38aff2c0ff9816d0dd61e35a9baba4cbe1eb14c7e738ce78"
-mvcc-lsm-compaction = "terminal-bench/mvcc-lsm-compaction@sha256:fdf29c5e7778739cefa3f7a85f4b06acbfdfba329f332512c731b5d879ed446d"
 microarch-modeling = "terminal-bench-science/microarch-modeling@sha256:356fc64e3430d6322cd1dcefa6c827b8db7719fe9a5a7ef0bd8c0028f6398983"
 amr-poisson-optimize = "terminal-bench-science/amr-poisson-optimize@sha256:fd1639a9333784522961ee9efc18bb2b6f0e7f0830e3d131780b036d2848c2e1"
 
 [groups]
-terminal = ["sglang-qwen-burst", "vpp-loss-divergence", "mvcc-lsm-compaction"]
+terminal = ["sglang-qwen-burst", "vpp-loss-divergence"]
 science = ["microarch-modeling", "amr-poisson-optimize"]
 
 [repositories.deepswe]

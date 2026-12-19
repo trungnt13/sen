@@ -10,11 +10,11 @@ evals/harness/run --check --jobs 3
 evals/harness/run --env CODEX_API_KEY --jobs 3
 ```
 
-[Six pinned tasks](tasks.toml) × Luna, Terra and Sol × two rounds = 36 attempts.
+[Five pinned tasks](tasks.toml) × Luna, Terra and Sol × two rounds = 30 attempts.
 [Fixed Medium](fixed-medium.toml), standard tier, System1 and delegation off.
 The local 900-second agent deadline excludes setup and grading; these are
 not official leaderboard scores. Use `--tasks terminal science` to run only the
-five Harbor packages from Terminal-Bench 4.1 and Terminal-Bench Science.
+four Harbor packages from Terminal-Bench 4.1 and Terminal-Bench Science.
 For VPP, the runner pins the task’s original CPU PyTorch 2.6.0 in the second
 install step as well, so dependency resolution cannot upgrade it past Megatron
 compatibility. It limits each of the two training ranks to one OpenMP/MKL
@@ -39,6 +39,7 @@ committed patches in a separate environment.
   are partial metadata only; missing counters do not mean zero cost.
 
 With two trials, one pass already means 50%. The strict below-50% screen for
-each model accepts only tasks with zero passes across all six attempts. Review
+each model accepts only tasks with zero passes across all six attempts. VPP and
+AMR are retained exceptions: each had one pass in six. Review
 timeouts and verifier evidence separately: zero passes do not establish that
 a task distinguishes harnesses or that its true success rate is below 50%.
