@@ -1924,7 +1924,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                 &mut server,
                 other,
                 snapshot,
-                /*resume_restored_queue*/ false,
+                /*selection*/ None,
             )
             .await?;
             drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
@@ -9080,7 +9080,7 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
             active_reasoning_item: None,
             input_state: None,
         },
-        /*resume_restored_queue*/ false,
+        /*selection*/ None,
     )
     .await?;
     assert_eq!(app.pending_thread_switch_resets, 1);
