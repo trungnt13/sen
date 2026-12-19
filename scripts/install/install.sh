@@ -36,59 +36,37 @@ warn() {
   printf 'WARNING: %s\n' "$1" >&2
 }
 
-normalize_version() {
-  case "$1" in
-    "" | latest)
-      printf 'latest\n'
-      ;;
-    v*)
-      printf '%s\n' "${1#v}"
-      ;;
-    *)
-      printf '%s\n' "$1"
-      ;;
-  esac
-}
-
 validate_version() {
   version="$1"
-
-  if [ "$version" = "latest" ]; then
-    return
-  fi
-
   if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)(\.[0-9]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
     echo "Invalid SEN release version: $version. Expected latest or x.y.z[-alpha|-beta], with optional .N numeric parts and +build metadata." >&2
     return 1
   fi
 }
 
+# validate_version limits prereleases to alpha/beta followed by numeric fields.
 compare_release_versions() {
   LC_ALL=C awk -v latest="$1" -v installed="$2" '
-    function compare_number(a, b) {
-      sub(/^0+/, "", a)
-      sub(/^0+/, "", b)
-      if (length(a) != length(b)) return length(a) > length(b) ? 1 : -1
-      return ("n" a > "n" b) - ("n" a < "n" b)
+    function parts(v, fields) {
+      sub(/\+.*/, "", v)
+      if (!sub(/-alpha/, ".0", v) && !sub(/-beta/, ".1", v)) v = v ".2"
+      return split(v, fields, /[.]/)
+    }
+    # Compare as decimal strings without rounding long release counters.
+    function compare_number(x, y) {
+      sub(/^0+/, "", x)
+      sub(/^0+/, "", y)
+      if (length(x) != length(y)) return length(x) > length(y) ? 1 : -1
+      return ("n" x > "n" y) - ("n" x < "n" y)
     }
     BEGIN {
-      sub(/\+.*/, "", latest)
-      sub(/\+.*/, "", installed)
-      latest_count = split(latest, a, /[.-]/)
-      installed_count = split(installed, b, /[.-]/)
-      for (i = 1; i <= 3; i++) {
+      n = parts(latest, a)
+      m = parts(installed, b)
+      for (i = 1; i <= n && i <= m; i++) {
         order = compare_number(a[i], b[i])
         if (order != 0) { print order; exit }
       }
-      if (a[4] != b[4]) {
-        print (a[4] == "" || (b[4] != "" && a[4] > b[4])) ? 1 : -1
-        exit
-      }
-      for (i = 5; i <= latest_count && i <= installed_count; i++) {
-        order = compare_number(a[i], b[i])
-        if (order != 0) { print order; exit }
-      }
-      print (latest_count > installed_count) - (latest_count < installed_count)
+      print (n > m) - (n < m)
     }
   '
 }
@@ -308,15 +286,14 @@ resolve_metadata_version() {
   validate_version "$metadata_version"
 }
 
-resolve_release_from_github() {
-  normalized_version="$1"
-  if [ "$normalized_version" = "latest" ]; then
-    requested_release="latest"
+resolve_release_metadata() {
+  requested_release="${RELEASE#v}"
+  if [ -z "$RELEASE" ] || [ "$requested_release" = latest ]; then
+    requested_release=latest
     metadata_url="$release_api/latest"
   else
-    resolved_version="$normalized_version"
-    requested_release="$resolved_version"
-    metadata_url="$release_api/tags/v$resolved_version"
+    validate_version "$requested_release"
+    metadata_url="$release_api/tags/v$requested_release"
   fi
 
   if ! release_json="$(download_text "$metadata_url")"; then
@@ -333,18 +310,11 @@ resolve_release_from_github() {
   esac
 
   resolve_metadata_version
-  if [ "$normalized_version" = "latest" ]; then
-    resolved_version="$metadata_version"
-  elif [ "$metadata_version" != "$normalized_version" ]; then
-    echo "GitHub metadata does not match requested SEN release $normalized_version." >&2
+  if [ "$requested_release" != latest ] && [ "$metadata_version" != "$requested_release" ]; then
+    echo "GitHub metadata does not match requested SEN release $requested_release." >&2
     return 1
   fi
-}
-
-resolve_release_metadata() {
-  normalized_version="$(normalize_version "$RELEASE")"
-  validate_version "$normalized_version"
-  resolve_release_from_github "$normalized_version"
+  resolved_version="$metadata_version"
 }
 
 release_asset_digest_or_empty() {
@@ -708,22 +678,12 @@ replace_path_with_symlink() {
   rm -f "$tmp_link"
   ln -s "$link_target" "$tmp_link"
 
-  if mv -Tf "$tmp_link" "$link_path" 2>/dev/null; then
-    return
+  # Never unlink the selected package between releases.
+  if [ "$os" = darwin ]; then
+    /bin/mv -hf "$tmp_link" "$link_path"
+  else
+    mv -Tf "$tmp_link" "$link_path"
   fi
-
-  if mv -hf "$tmp_link" "$link_path" 2>/dev/null; then
-    return
-  fi
-
-  if [ -n "$update_current" ]; then
-    rm -f "$tmp_link"
-    echo "Could not atomically replace $link_path." >&2
-    return 1
-  fi
-
-  rm -f "$link_path"
-  mv -f "$tmp_link" "$link_path"
 }
 
 version_from_binary() {
@@ -734,10 +694,6 @@ version_from_binary() {
   fi
 
   "$codex_path" --version 2>/dev/null | sed -n 's/.* \([0-9][0-9A-Za-z.+-]*\)$/\1/p' | head -n 1
-}
-
-current_installed_version() {
-  version_from_binary "$CURRENT_LINK/$entrypoint" || true
 }
 
 resolve_existing_codex() {
@@ -1201,15 +1157,7 @@ case "$os:$machine" in
     ;;
 esac
 
-if [ -z "$update_current" ]; then
-  BIN_DIR="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
-  BIN_PATH="$BIN_DIR/$command_name"
-  COMPAT_BIN_PATH="$BIN_DIR/codex"
-  CODE_MODE_HOST_BIN_PATH="$BIN_DIR/codex-code-mode-host"
-  resolve_release_metadata
-  select_release_assets
-fi
-
+resolve_release_metadata
 tmp_dir="$(mktemp -d)"
 cleanup() {
   release_install_lock
@@ -1230,28 +1178,37 @@ if [ -n "$update_current" ]; then
     echo "Cannot update $label: $CURRENT_LINK no longer selects this executable." >&2
     exit 1
   fi
-fi
-current_version="$(current_installed_version)"
-if [ -n "$update_current" ]; then
+  current_version="$(version_from_binary "$update_current")"
   validate_version "$current_version"
   case "$os:$current_release" in
     *:"$RELEASES_DIR/$current_version-$vendor_target" | \
     linux:"$RELEASES_DIR/$current_version-$vendor_target-v3") ;;
     *) echo "Cannot update $label: the running executable does not match a managed release." >&2; exit 1 ;;
   esac
-  resolve_release_metadata
-  if [ "$resolved_version" = latest ]; then
-    echo "GitHub did not return a numbered SEN release." >&2
-    exit 1
-  fi
   case "$(compare_release_versions "$resolved_version" "$current_version")" in
     0) step "$label $current_version is already up to date."; exit 0 ;;
     -1) step "$label $current_version is newer than Latest ($resolved_version); keeping it."; exit 0 ;;
     1) ;;
     *) echo "Could not compare SEN release versions." >&2; exit 1 ;;
   esac
-  select_release_assets
+else
+  current_version="$(version_from_binary "$CURRENT_LINK/$entrypoint" || true)"
+  BIN_DIR="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
+  BIN_PATH="$BIN_DIR/$command_name"
+  COMPAT_BIN_PATH="$BIN_DIR/codex"
+  CODE_MODE_HOST_BIN_PATH="$BIN_DIR/codex-code-mode-host"
+  if [ "$component" = cli ]; then
+    detect_conflicting_install
+  fi
+  if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
+    [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ] &&
+    ! is_legacy_executor_link; then
+    echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
+    exit 1
+  fi
 fi
+
+select_release_assets
 release_dir="$RELEASES_DIR/$resolved_version-$asset_target"
 
 if [ -n "$current_version" ] && [ "$current_version" != "$resolved_version" ]; then
@@ -1266,18 +1223,6 @@ step "Resolved version: $resolved_version"
 step "Selected package: $package_asset"
 
 cleanup_stale_install_artifacts
-
-if [ -z "$update_current" ]; then
-  if [ "$component" = cli ]; then
-    detect_conflicting_install
-  fi
-  if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
-    [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ] &&
-    ! is_legacy_executor_link; then
-    echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
-    exit 1
-  fi
-fi
 
 if [ -n "$update_current" ] || ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$asset_target"; then
   if [ -z "$update_current" ] && { [ -e "$release_dir" ] || [ -L "$release_dir" ]; }; then
