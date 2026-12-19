@@ -14,10 +14,8 @@ licenses/LGPL-2.1.txt licenses/Opus.txt licenses/PCRE2.md licenses/libffi.txt
 licenses/proxy-libintl.txt licenses/sljit.txt licenses/zlib.txt"
 package_layout_receipt=".asm-package-layout"
 
-BIN_DIR="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
 component=cli
-COMPAT_BIN_PATH="$BIN_DIR/codex"
-CODE_MODE_HOST_BIN_PATH="$BIN_DIR/codex-code-mode-host"
+update_current=""
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
 INSTALL_ROOT="$CODEX_HOME_DIR/packages/asm-standalone"
 LOCK_FILE="$INSTALL_ROOT/install.lock"
@@ -65,6 +63,36 @@ validate_version() {
   fi
 }
 
+compare_release_versions() {
+  LC_ALL=C awk -v latest="$1" -v installed="$2" '
+    function compare_number(a, b) {
+      sub(/^0+/, "", a)
+      sub(/^0+/, "", b)
+      if (length(a) != length(b)) return length(a) > length(b) ? 1 : -1
+      return ("n" a > "n" b) - ("n" a < "n" b)
+    }
+    BEGIN {
+      sub(/\+.*/, "", latest)
+      sub(/\+.*/, "", installed)
+      latest_count = split(latest, a, /[.-]/)
+      installed_count = split(installed, b, /[.-]/)
+      for (i = 1; i <= 3; i++) {
+        order = compare_number(a[i], b[i])
+        if (order != 0) { print order; exit }
+      }
+      if (a[4] != b[4]) {
+        print (a[4] == "" || (b[4] != "" && a[4] > b[4])) ? 1 : -1
+        exit
+      }
+      for (i = 5; i <= latest_count && i <= installed_count; i++) {
+        order = compare_number(a[i], b[i])
+        if (order != 0) { print order; exit }
+      }
+      print (latest_count > installed_count) - (latest_count < installed_count)
+    }
+  '
+}
+
 parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -81,6 +109,13 @@ parse_args() {
           exit 1
         fi
         RELEASE="$2"
+        shift
+        ;;
+      --update-current)
+        case "${2:-}" in
+          /*) update_current="$2" ;;
+          *) echo "--update-current requires an absolute executable path." >&2; exit 1 ;;
+        esac
         shift
         ;;
       --help | -h)
@@ -306,11 +341,10 @@ resolve_release_from_github() {
   fi
 }
 
-resolve_release() {
+resolve_release_metadata() {
   normalized_version="$(normalize_version "$RELEASE")"
   validate_version "$normalized_version"
   resolve_release_from_github "$normalized_version"
-  select_release_assets
 }
 
 release_asset_digest_or_empty() {
@@ -661,7 +695,7 @@ cleanup_stale_install_artifacts() {
   find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -name '.staging.*' -exec rm -rf {} +
   find "$STANDALONE_ROOT" -mindepth 1 -maxdepth 1 -name '.current.*' -exec rm -f {} +
 
-  if [ "$component" = cli ] && [ -d "$BIN_DIR" ]; then
+  if [ -z "$update_current" ] && [ "$component" = cli ] && [ -d "$BIN_DIR" ]; then
     find "$BIN_DIR" -mindepth 1 -maxdepth 1 -name '.codex.*' -exec rm -f {} +
   fi
 }
@@ -680,6 +714,12 @@ replace_path_with_symlink() {
 
   if mv -hf "$tmp_link" "$link_path" 2>/dev/null; then
     return
+  fi
+
+  if [ -n "$update_current" ]; then
+    rm -f "$tmp_link"
+    echo "Could not atomically replace $link_path." >&2
+    return 1
   fi
 
   rm -f "$link_path"
@@ -1023,6 +1063,18 @@ install_fork_release() {
     return 1
   fi
   if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
+    if [ -n "$update_current" ]; then
+      # Never overwrite a release still in use, or trust a cached version string.
+      if [ -d "$release_dir" ] && [ ! -L "$release_dir" ] &&
+        find "$release_dir" ! -type d ! -type f -print >"$tmp_dir/special" &&
+        [ ! -s "$tmp_dir/special" ] && diff -r "$stage_release" "$release_dir" >/dev/null; then
+        rm -rf "$stage_release"
+        return
+      fi
+      echo "Cannot update $label: cached package differs from the release. Repair $release_dir first." >&2
+      rm -rf "$stage_release"
+      return 1
+    fi
     rm -rf "$release_dir"
   fi
   mv "$stage_release" "$release_dir"
@@ -1101,11 +1153,12 @@ else
   fi
 fi
 entrypoint="bin/$variant"
-BIN_PATH="$BIN_DIR/$command_name"
 RELEASES_DIR="$STANDALONE_ROOT/releases"
 CURRENT_LINK="$STANDALONE_ROOT/current"
 
-if [ "$DAEMON_ONLY" = "1" ] || [ "${CODEX_INSTALL_DEFER_SELECTION:-0}" = "1" ] ||
+if [ -n "$update_current" ]; then
+  RELEASE=latest
+elif [ "$DAEMON_ONLY" = "1" ] || [ "${CODEX_INSTALL_DEFER_SELECTION:-0}" = "1" ] ||
   [ "${CODEX_INSTALL_IF_LATEST:-0}" = "1" ] || [ "${CODEX_INSTALL_IF_CURRENT:-0}" = "1" ]; then
   echo "SEN installer does not support daemon-only or automatic updater modes." >&2
   exit 1
@@ -1148,24 +1201,13 @@ case "$os:$machine" in
     ;;
 esac
 
-resolve_release
-release_name="$resolved_version-$asset_target"
-release_dir="$RELEASES_DIR/$release_name"
-current_version="$(current_installed_version)"
-
-if [ -n "$current_version" ] && [ "$current_version" != "$resolved_version" ]; then
-  step "Updating $label from $current_version to $resolved_version"
-elif [ -n "$current_version" ]; then
-  step "Updating $label"
-else
-  step "Installing $label"
-fi
-step "Detected platform: $platform_label"
-step "Resolved version: $resolved_version"
-step "Selected package: $package_asset"
-
-if [ "$component" = cli ]; then
-  detect_conflicting_install
+if [ -z "$update_current" ]; then
+  BIN_DIR="${CODEX_INSTALL_DIR:-$HOME/.local/bin}"
+  BIN_PATH="$BIN_DIR/$command_name"
+  COMPAT_BIN_PATH="$BIN_DIR/codex"
+  CODE_MODE_HOST_BIN_PATH="$BIN_DIR/codex-code-mode-host"
+  resolve_release_metadata
+  select_release_assets
 fi
 
 tmp_dir="$(mktemp -d)"
@@ -1180,18 +1222,65 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 acquire_install_lock
+if [ -n "$update_current" ]; then
+  if [ ! -L "$CURRENT_LINK" ] ||
+    ! current_release="$(CDPATH='' cd -P "$CURRENT_LINK" && pwd -P)" ||
+    [ "$current_release/$entrypoint" != "$update_current" ] ||
+    [ -L "$current_release/bin" ] || [ -L "$update_current" ] || [ ! -f "$update_current" ]; then
+    echo "Cannot update $label: $CURRENT_LINK no longer selects this executable." >&2
+    exit 1
+  fi
+fi
+current_version="$(current_installed_version)"
+if [ -n "$update_current" ]; then
+  validate_version "$current_version"
+  case "$os:$current_release" in
+    *:"$RELEASES_DIR/$current_version-$vendor_target" | \
+    linux:"$RELEASES_DIR/$current_version-$vendor_target-v3") ;;
+    *) echo "Cannot update $label: the running executable does not match a managed release." >&2; exit 1 ;;
+  esac
+  resolve_release_metadata
+  if [ "$resolved_version" = latest ]; then
+    echo "GitHub did not return a numbered SEN release." >&2
+    exit 1
+  fi
+  case "$(compare_release_versions "$resolved_version" "$current_version")" in
+    0) step "$label $current_version is already up to date."; exit 0 ;;
+    -1) step "$label $current_version is newer than Latest ($resolved_version); keeping it."; exit 0 ;;
+    1) ;;
+    *) echo "Could not compare SEN release versions." >&2; exit 1 ;;
+  esac
+  select_release_assets
+fi
+release_dir="$RELEASES_DIR/$resolved_version-$asset_target"
+
+if [ -n "$current_version" ] && [ "$current_version" != "$resolved_version" ]; then
+  step "Updating $label from $current_version to $resolved_version"
+elif [ -n "$current_version" ]; then
+  step "Updating $label"
+else
+  step "Installing $label"
+fi
+step "Detected platform: $platform_label"
+step "Resolved version: $resolved_version"
+step "Selected package: $package_asset"
+
 cleanup_stale_install_artifacts
 
-# Refuse an unrelated sen command before changing the selected package.
-if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
-  [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ] &&
-  ! is_legacy_executor_link; then
-  echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
-  exit 1
+if [ -z "$update_current" ]; then
+  if [ "$component" = cli ]; then
+    detect_conflicting_install
+  fi
+  if { [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; } &&
+    [ "$(readlink "$BIN_PATH" || true)" != "$CURRENT_LINK/$entrypoint" ] &&
+    ! is_legacy_executor_link; then
+    echo "Cannot install SEN: $BIN_PATH already exists. Move it or set CODEX_INSTALL_DIR." >&2
+    exit 1
+  fi
 fi
 
-if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$asset_target"; then
-  if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
+if [ -n "$update_current" ] || ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$asset_target"; then
+  if [ -z "$update_current" ] && { [ -e "$release_dir" ] || [ -L "$release_dir" ]; }; then
     warn "Found incomplete existing release at $release_dir; reinstalling."
   fi
 
@@ -1228,6 +1317,10 @@ if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target"
   exit 1
 fi
 update_current_link "$release_dir"
+if [ -n "$update_current" ]; then
+  printf '%s updated to %s. Restart any running instances to use it.\n' "$label" "$resolved_version"
+  exit 0
+fi
 # Do not create auto-update-version: inherited runtime updaters target OpenAI.
 update_visible_commands
 add_to_path
