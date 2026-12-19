@@ -1219,6 +1219,16 @@ impl App {
             return Ok(());
         }
         let focused = self.active_thread_id() == Some(thread_id);
+        // A warm resume re-announces outstanding items. Don't append a second
+        // start to the parked event history on every visit.
+        if focused
+            && let ServerNotification::ItemStarted(started) = &notification
+            && self
+                .chat_widget
+                .is_repeated_user_shell_start(&started.item.payload)
+        {
+            return Ok(());
+        }
         // Cloud attaches before reading history. The live stream can repeat events
         // from the snapshot, including a completion that would release queued input.
         if matches!(self.app_server_target, AppServerTarget::Cloud)
