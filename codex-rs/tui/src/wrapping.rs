@@ -1461,12 +1461,10 @@ fn slice_line_spans<'a>(
     let start_byte = range.start;
     let end_byte = range.end;
     let mut acc: Vec<Span<'a>> = Vec::new();
-    for (i, (range, style)) in span_bounds.iter().enumerate() {
+    let first = span_bounds.partition_point(|(range, _)| range.end <= start_byte);
+    for (i, (range, style)) in span_bounds.iter().enumerate().skip(first) {
         let s = range.start;
         let e = range.end;
-        if e <= start_byte {
-            continue;
-        }
         if s >= end_byte {
             break;
         }
