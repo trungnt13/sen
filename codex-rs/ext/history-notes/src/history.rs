@@ -1,17 +1,9 @@
 //! Bounded plaintext recovery from an agent's own recorded context windows.
 
-use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use codex_protocol::ThreadId;
-use codex_protocol::ToolName;
-use codex_protocol::models::ContentItem;
-use codex_protocol::models::ResponseItem;
-use codex_protocol::models::function_call_output_content_items_to_text;
-use codex_protocol::models::plaintext_agent_message_content;
-use codex_rollout::ResponseItemEnvelope;
-use codex_thread_store::LocalThreadStore;
-use codex_thread_store::MementoHistoryRecord;
 use codex_utils_output_truncation::TruncationPolicy;
 use serde_json::Value;
 use serde_json::json;
@@ -23,6 +15,14 @@ use crate::requests::HistoryListWindows;
 use crate::requests::HistoryReadItem;
 use crate::requests::HistoryRole;
 use crate::requests::HistorySearchContents;
+
+mod index;
+
+pub(crate) use index::HistoryCache;
+use index::HistoryIndex;
+use index::HistoryRecord;
+use index::IndexedItem;
+use index::Item;
 
 const MAX_OUTPUT_BYTES: usize = 4_000;
 const MAX_PAGE_ITEMS: usize = 40;
@@ -39,24 +39,21 @@ impl Handle<HistoryListWindows> for LocalBackend {
     ) -> Result<Value, String> {
         let thread = self.history_target(input.agent_name.as_deref()).await?;
         let page = Page::new(thread, input.cursor, input.limit, input.recent_first)?;
-        let (mut scan, mut page) = self
-            .scan_history(
-                thread,
-                (Scan::default(), page),
-                |(scan, page), record| match record {
-                    MementoHistoryRecord::Window(window) => {
-                        if let Some((id, count)) = scan.start_window(window) {
-                            page.push(&id, json!({"window_id": id, "item_count": count}));
-                        }
+        let (mut page, current_window) = self
+            .scan_history(thread, page, |page, record| match record {
+                HistoryRecord::Prefix(index) => {
+                    for (id, count) in &index.windows {
+                        page.push(id, || json!({"window_id": id, "item_count": count}));
                     }
-                    MementoHistoryRecord::Item { item, .. } => {
-                        let _ = scan.normalize(item);
-                    }
-                },
-            )
+                }
+                HistoryRecord::Window(id, count) => {
+                    page.push(id, || json!({"window_id": id, "item_count": count}));
+                }
+                HistoryRecord::Item { .. } => {}
+            })
             .await?;
-        if let Some((id, count)) = scan.window.take() {
-            page.push(&id, json!({"window_id": id, "item_count": count}));
+        if let Some((id, count)) = current_window {
+            page.push(&id, || json!({"window_id": id, "item_count": count}));
         }
         page.finish("windows", budget)
     }
@@ -135,26 +132,30 @@ impl Handle<HistoryReadItem> for LocalBackend {
             limit_chars,
             ..
         } = input;
-        let (_, text) = self
+        let (found, _) = self
             .scan_history(
                 thread,
-                (Scan::default(), None),
-                move |(scan, found), record| match record {
-                    MementoHistoryRecord::Window(window) => {
-                        let _ = scan.start_window(window);
-                    }
-                    MementoHistoryRecord::Item { id, item } => {
-                        if let Some(item) = scan.normalize(item)
-                            && id == item_id
-                            && scan.window.as_ref().is_some_and(|(id, _)| id == &window_id)
+                /*output*/ None,
+                move |found, record| match record {
+                    HistoryRecord::Prefix(index) => {
+                        if let Some(indexed) =
+                            index.by_id.get(&item_id).map(|pos| &index.items[*pos])
+                            && indexed.window == window_id
                         {
-                            *found = Some(item.text);
+                            *found = Some(Arc::clone(&indexed.item));
                         }
                     }
+                    HistoryRecord::Item { id, window, item }
+                        if id == item_id && window == window_id =>
+                    {
+                        *found = Some(Arc::clone(item));
+                    }
+                    HistoryRecord::Window(..) | HistoryRecord::Item { .. } => {}
                 },
             )
             .await?;
-        let text = text.ok_or("History item not found in this window")?;
+        let item = found.ok_or("History item not found in this window")?;
+        let text = &item.text;
         let n_chars = text.chars().count();
         let offset = offset_chars.unwrap_or_default().min(n_chars);
         let start = text
@@ -204,28 +205,6 @@ impl LocalBackend {
         }
     }
 
-    async fn scan_history<T: Send + 'static>(
-        &self,
-        thread: ThreadId,
-        state: T,
-        visit: impl FnMut(&mut T, MementoHistoryRecord) + Send + 'static,
-    ) -> Result<T, String> {
-        let manager = self.manager.upgrade().ok_or("Session has closed")?;
-        let store = manager.thread_store();
-        store
-            .as_any()
-            .downcast_ref::<LocalThreadStore>()
-            .ok_or("Local context history is unavailable for this store")?
-            .scan_memento_history(thread, state, visit)
-            .await
-            .map_err(|error| match error {
-                codex_thread_store::ThreadStoreError::ThreadNotFound { .. } => {
-                    "No saved history for this agent".into()
-                }
-                _ => "Local context history is incomplete or unreadable".into(),
-            })
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "the query owns the parameters used by its blocking scan"
@@ -239,7 +218,9 @@ impl LocalBackend {
         preview_chars: usize,
         budget: TruncationPolicy,
     ) -> Result<Value, String> {
+        let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
         let items = ItemPage {
+            stop,
             page,
             query,
             preview_chars,
@@ -247,55 +228,91 @@ impl LocalBackend {
             deferred: VecDeque::new(),
             deferred_bytes: 0,
         };
-        let (_, mut items) = self
-            .scan_history(
-                thread,
-                (Scan::default(), items),
-                move |(scan, items), record| match record {
-                    MementoHistoryRecord::Window(window) => {
-                        let _ = scan.start_window(window);
-                    }
-                    MementoHistoryRecord::Item { id, item } => {
-                        if items.page.recent_first && items.page.anchor_seen
-                            || !items.page.recent_first && items.page.rows.len() > items.page.limit
-                        {
-                            return;
-                        }
-                        let Some(item) = scan.normalize(item) else {
-                            return;
-                        };
-                        let Some((window, _)) = &scan.window else {
-                            return;
-                        };
-                        if filter.matches(window, &item) {
-                            items.push(id, window, item);
-                        }
-                    }
-                },
-            )
+        let (mut items, _) = self
+            .scan_history(thread, items, move |items, record| match record {
+                HistoryRecord::Prefix(index) => items.replay(index, &filter),
+                HistoryRecord::Item { id, window, item }
+                    if !items.complete() && filter.matches(window, item) =>
+                {
+                    items.push(id.to_owned(), window, Arc::clone(item));
+                }
+                HistoryRecord::Window(..) | HistoryRecord::Item { .. } => {}
+            })
             .await?;
-        items.flush();
-        items.page.finish("items", budget)
+        // Dense queries can still require scanning a full page of large bodies.
+        let result = tokio::task::spawn_blocking(move || {
+            items.flush();
+            items.page.finish("items", budget)
+        })
+        .await
+        .map_err(|_| "History rendering failed")?;
+        drop(keep_running);
+        result
     }
 }
 
 struct ItemPage {
+    stop: tokio::sync::oneshot::Sender<()>,
     page: Page,
     query: Option<String>,
     preview_chars: usize,
     budget: TruncationPolicy,
-    deferred: VecDeque<(usize, ItemRow)>,
+    deferred: VecDeque<(usize, IndexedItem)>,
     deferred_bytes: usize,
 }
 
-struct ItemRow {
-    id: String,
-    window: String,
-    item: Item,
-}
-
 impl ItemPage {
-    fn push(&mut self, id: String, window: &str, item: Item) {
+    fn complete(&self) -> bool {
+        if self.page.recent_first {
+            self.page.anchor_seen
+        } else {
+            self.page.rows.len() > self.page.limit
+        }
+    }
+
+    fn replay(&mut self, index: &HistoryIndex, filter: &Filter) {
+        let anchor = self.page.anchor.as_deref().and_then(|id| {
+            let id = if self.query.is_some() {
+                id.rsplit_once('@')?.0
+            } else {
+                id
+            };
+            index.by_id.get(id).copied()
+        });
+        let matches = |row: &&IndexedItem| filter.matches(&row.window, &row.item);
+        if self.page.recent_first {
+            let end = anchor.unwrap_or(index.items.len());
+            // Every selected record before the anchor contributes at least one hit.
+            let candidates: Vec<_> = index.items[..end]
+                .iter()
+                .rev()
+                .filter(matches)
+                .filter(|row| {
+                    self.query
+                        .as_ref()
+                        .is_none_or(|query| row.item.text.contains(query))
+                })
+                .take(self.page.limit + 1)
+                .collect();
+            for row in candidates.into_iter().rev() {
+                self.push(row.id.clone(), &row.window, Arc::clone(&row.item));
+            }
+        }
+        if let Some(row) = anchor.map(|pos| &index.items[pos]).filter(matches) {
+            self.push(row.id.clone(), &row.window, Arc::clone(&row.item));
+        }
+        if !self.page.recent_first && (self.page.anchor.is_none() || self.page.anchor_seen) {
+            let start = anchor.map_or(0, |pos| pos + 1);
+            for row in index.items[start..].iter().filter(matches) {
+                if self.complete() {
+                    break;
+                }
+                self.push(row.id.clone(), &row.window, Arc::clone(&row.item));
+            }
+        }
+    }
+
+    fn push(&mut self, id: String, window: &str, item: Arc<Item>) {
         let mut defer = self.page.recent_first;
         if let Some(query) = self.query.as_deref() {
             let anchor_item = self
@@ -319,7 +336,7 @@ impl ItemPage {
         } else if !self.page.accepts(&id) {
             return;
         }
-        let row = ItemRow {
+        let row = IndexedItem {
             id,
             window: window.to_owned(),
             item,
@@ -332,12 +349,7 @@ impl ItemPage {
             {
                 self.deferred_bytes -= bytes;
             }
-            let bytes = row.id.capacity()
-                + row.window.capacity()
-                + row.item.text.capacity()
-                + row.item.tool.as_ref().map_or(0, |tool| {
-                    tool.name.capacity() + tool.namespace.as_ref().map_or(0, String::capacity)
-                });
+            let bytes = row.id.capacity() + row.window.capacity() + row.item.heap_bytes();
             if bytes <= MAX_DEFERRED_ITEM_BYTES - self.deferred_bytes {
                 self.deferred_bytes += bytes;
                 self.deferred.push_back((bytes, row));
@@ -350,12 +362,15 @@ impl ItemPage {
 
     fn flush(&mut self) {
         while let Some((_, row)) = self.deferred.pop_front() {
+            if self.stop.is_closed() {
+                break;
+            }
             self.render(row);
         }
         self.deferred_bytes = 0;
     }
 
-    fn render(&mut self, ItemRow { id, window, item }: ItemRow) {
+    fn render(&mut self, IndexedItem { id, window, item }: IndexedItem) {
         let mut row = json!({
             "item_id": id, "window_id": window, "role": item.role,
             "tool_name": item.tool.as_ref().map(|tool| &tool.name),
@@ -459,8 +474,7 @@ impl Page {
         for (byte, _) in text.match_indices(query) {
             offset += text[previous..byte].chars().count();
             previous = byte;
-            let key = format!("{id}@{offset}");
-            if !self.accepts(&key) {
+            if self.anchor.is_some() && !self.accepts(&format!("{id}@{offset}")) {
                 continue;
             }
             if hits.len() > self.limit {
@@ -469,7 +483,7 @@ impl Page {
                 }
                 hits.pop_front();
             }
-            hits.push_back((key, byte, offset));
+            hits.push_back((byte, offset));
         }
         if hits.is_empty() {
             return;
@@ -477,7 +491,8 @@ impl Page {
         let n_chars = offset + text[previous..].chars().count();
         let width = query.chars().count();
         row["n_chars"] = json!(n_chars);
-        for (key, byte, hit) in hits {
+        for (byte, hit) in hits {
+            let key = format!("{id}@{hit}");
             row["match_start_chars"] = json!(hit);
             row["match_end_chars"] = json!(hit + width);
             // Reserve room for the envelope and a continuation even on a one-hit page.
@@ -508,9 +523,9 @@ impl Page {
         }
     }
 
-    fn push(&mut self, id: &str, row: Value) {
-        if self.accepts(id) {
-            self.retain(id.to_owned(), row);
+    fn push(&mut self, id: &str, row: impl FnOnce() -> Value) {
+        if self.accepts(id) && (self.recent_first || self.rows.len() <= self.limit) {
+            self.retain(id.to_owned(), row());
         }
     }
 
@@ -546,156 +561,5 @@ impl Page {
             }
             count -= 1;
         }
-    }
-}
-
-#[derive(Default)]
-struct Scan {
-    window: Option<(String, usize)>,
-    pending_tools: HashMap<String, ToolName>,
-}
-
-struct Item {
-    role: HistoryRole,
-    text: String,
-    tool: Option<ToolName>,
-}
-
-fn is_recovery_call(tool: &ToolName) -> bool {
-    if tool.is_default_namespace() {
-        return matches!(tool.name.as_str(), "new_context" | "summarize_context");
-    }
-    // Older rollouts can contain provider or pre-rename local recovery calls.
-    [
-        crate::requests::HISTORY.name,
-        crate::requests::NOTES.name,
-        "context_management",
-        "history",
-        "notes",
-        "local_history",
-        "local_notes",
-    ]
-    .contains(&tool.namespace.as_deref().unwrap_or_default())
-}
-
-impl Scan {
-    fn start_window(&mut self, id: String) -> Option<(String, usize)> {
-        self.pending_tools.clear();
-        self.window.replace((id, 0))
-    }
-
-    fn normalize(&mut self, item: ResponseItemEnvelope) -> Option<Item> {
-        if item
-            .metadata
-            .as_ref()
-            .is_some_and(|meta| meta.compaction_output)
-        {
-            return None;
-        }
-        let mut tool = None;
-        let (role, text) = match item.into_item() {
-            ResponseItem::Message { role, content, .. } => {
-                let role = match role.as_str() {
-                    "user" => HistoryRole::User,
-                    "assistant" => HistoryRole::Assistant,
-                    "developer" => HistoryRole::Developer,
-                    "system" => HistoryRole::System,
-                    _ => return None,
-                };
-                let text = content
-                    .iter()
-                    .filter_map(|part| match part {
-                        ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
-                            Some(text.as_str())
-                        }
-                        ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                (role, text)
-            }
-            ResponseItem::AgentMessage {
-                author,
-                recipient,
-                content,
-                ..
-            } => {
-                let text = plaintext_agent_message_content(&content)?;
-                (
-                    HistoryRole::Assistant,
-                    format!("Agent {author} → {recipient}: {text}"),
-                )
-            }
-            ResponseItem::FunctionCall {
-                namespace,
-                name,
-                call_id,
-                arguments,
-                encrypted_function_args,
-                ..
-            } => {
-                let called = ToolName::new(namespace, name);
-                if is_recovery_call(&called) {
-                    return None;
-                }
-                self.pending_tools.insert(call_id, called.clone());
-                tool = Some(called);
-                (
-                    HistoryRole::Tool,
-                    if encrypted_function_args.is_none() {
-                        arguments
-                    } else {
-                        String::new()
-                    },
-                )
-            }
-            ResponseItem::FunctionCallOutput {
-                call_id: Some(call_id),
-                output,
-                ..
-            }
-            | ResponseItem::CustomToolCallOutput {
-                call_id, output, ..
-            } => {
-                tool = Some(self.pending_tools.remove(&call_id)?);
-                let text = output.text_content().map(str::to_owned).or_else(|| {
-                    output
-                        .content_items()
-                        .and_then(function_call_output_content_items_to_text)
-                })?;
-                (HistoryRole::Tool, text)
-            }
-            ResponseItem::CustomToolCall {
-                namespace,
-                name,
-                call_id,
-                input,
-                encrypted_content,
-                ..
-            } => {
-                let called = ToolName::new(namespace, name);
-                if is_recovery_call(&called) {
-                    return None;
-                }
-                self.pending_tools.insert(call_id, called.clone());
-                tool = Some(called);
-                (
-                    HistoryRole::Tool,
-                    if encrypted_content.is_none() {
-                        input
-                    } else {
-                        String::new()
-                    },
-                )
-            }
-            _ => return None,
-        };
-        if text.is_empty() && tool.is_none() {
-            return None;
-        }
-        if let Some((_, count)) = &mut self.window {
-            *count += 1;
-        }
-        Some(Item { role, text, tool })
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::backend::Handle;
 use crate::backend::LocalBackend;
+use crate::history::HistoryCache;
 use crate::requests::FileOrder;
 use crate::requests::FileOrderBy;
 use crate::requests::NotesAppendToFile;
@@ -38,6 +39,7 @@ const SCHEMA: &str = "
 
 pub(crate) struct Notes {
     pool: SqlitePool,
+    pub(crate) history_cache: HistoryCache,
     _path: Option<codex_state::PrivateDbPath>,
 }
 
@@ -66,7 +68,11 @@ impl Notes {
             .await
             .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)?;
-        Ok(Self { pool, _path: guard })
+        Ok(Self {
+            pool,
+            history_cache: Default::default(),
+            _path: guard,
+        })
     }
 
     pub(crate) async fn hint(

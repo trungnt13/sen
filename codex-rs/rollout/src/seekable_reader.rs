@@ -6,9 +6,11 @@
 
 use std::fs::File;
 use std::io;
+use std::io::BufRead;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -70,6 +72,69 @@ pub fn read_rollout_prefix(path: &Path, max_bytes: usize) -> io::Result<Option<V
     let mut bytes = Vec::new();
     reader.take(max_bytes as u64).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
+}
+
+/// Fingerprint of the complete original bytes already validated by a reader.
+#[derive(Default)]
+pub struct RolloutPrefix(blake3::Hasher);
+
+impl RolloutPrefix {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    /// Check the entire old prefix on the same descriptor before accepting an append.
+    /// On mismatch, restart at the header; a valid replacement is not an error.
+    pub fn resume(
+        &mut self,
+        file: &mut (impl Read + Seek),
+        length: u64,
+        digest: &[u8; 32],
+    ) -> io::Result<bool> {
+        if io::copy(&mut file.take(length), &mut self.0)? == length && self.digest() == *digest {
+            return Ok(true);
+        }
+        file.rewind()?;
+        self.0.reset();
+        Ok(false)
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        *self.0.finalize().as_bytes()
+    }
+}
+
+/// Read a complete JSONL record without allocating an arbitrarily large incomplete
+/// tail. Only an individual record larger than the chunk needs scratch storage.
+pub fn read_complete_rollout_record(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+) -> io::Result<bool> {
+    const CHUNK: u64 = 4 * 1024 * 1024;
+    bytes.clear();
+    reader.take(CHUNK).read_until(b'\n', bytes)?;
+    if bytes.ends_with(b"\n") {
+        return Ok(true);
+    }
+    if bytes.len() < CHUNK as usize {
+        return Ok(false);
+    }
+    let mut scratch = tempfile::tempfile()?;
+    loop {
+        scratch.write_all(bytes)?;
+        bytes.clear();
+        reader.take(CHUNK).read_until(b'\n', bytes)?;
+        if bytes.ends_with(b"\n") {
+            scratch.write_all(bytes)?;
+            scratch.rewind()?;
+            bytes.clear();
+            scratch.read_to_end(bytes)?;
+            return Ok(true);
+        }
+        if bytes.len() < CHUNK as usize {
+            return Ok(false);
+        }
+    }
 }
 
 /// Retains the selected rollout while streaming its original bytes.
