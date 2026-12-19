@@ -1,6 +1,8 @@
 //! Composer and side-conversation focus shortcuts. Thread selection replaces the widget
 //! immediately, but Park and Finish transfer transcript views through the app event queue.
 
+use super::agent_switch::Destination;
+use super::agent_switch::Ready;
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar_visibility::AgentOpening;
@@ -182,15 +184,36 @@ impl App {
         server: &mut AppServerSession,
         tab: SidebarTab,
     ) -> Result<()> {
+        if tab == SidebarTab::Subagents
+            && let Some((parent, agent)) = self.displayed_docked_agent()
+        {
+            return Box::pin(self.pick_agent_into(
+                tui,
+                server,
+                parent,
+                Destination::CloseReader(agent),
+            ))
+            .await;
+        }
+        self.finish_sidebar_close(tui, server, tab, Ready::Select)
+            .await
+    }
+
+    pub(super) async fn finish_sidebar_close(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        tab: SidebarTab,
+        ready: Ready,
+    ) -> Result<()> {
         match tab {
             SidebarTab::Chat(id) => sidebar_close::request(self, tui, server, id).await,
             SidebarTab::Document(_) | SidebarTab::Subagents => {
                 let closing_focus = self.focused_pane();
                 if tab == SidebarTab::Subagents
-                    && let Some((parent, agent)) = self.docked_agent()
-                    && self.current_displayed_thread_id() == Some(agent)
+                    && let Some((parent, _)) = self.displayed_docked_agent()
                 {
-                    self.select_agent_thread(tui, server, parent).await?;
+                    Box::pin(ready.select(self, tui, server, parent)).await?;
                     if self.current_displayed_thread_id() != Some(parent) {
                         return Ok(());
                     }
@@ -511,6 +534,8 @@ impl App {
         // Hiding a passive pane or refusing a thread switch leaves the editor in place.
         let view_changed = leaves_transcript
             || matches!(close, Some(SidebarTab::Document(_)))
+            // A pending reader close transfers this guard to Main at handoff.
+            || (close == Some(SidebarTab::Subagents) && self.closing_reader())
             || self.current_displayed_thread_id() != previous_thread
             || (center_was_focused && !self.workspace_center_owns_input())
             || ((main || hide || hide_all) && panel_focus == Some(PaneFocus::Sidebar));

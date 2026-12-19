@@ -52,13 +52,17 @@ pub(super) enum Destination {
     Conversation,
     Chooser,
     ReturnToChooser(ThreadId),
+    CloseReader(ThreadId),
     // A link may come from the passive transcript, not the focused widget.
     Link(ThreadId),
 }
 
 impl Destination {
     pub(super) fn is_reader_navigation(self) -> bool {
-        matches!(self, Self::ReturnToChooser(_) | Self::Link(_))
+        matches!(
+            self,
+            Self::ReturnToChooser(_) | Self::CloseReader(_) | Self::Link(_)
+        )
     }
 
     pub(super) async fn select(
@@ -77,7 +81,26 @@ impl Destination {
                     app.chat_widget.add_error_message(error.to_string());
                 }
                 app.finish_docked_return(child, agent);
+                if app.current_displayed_thread_id() == Some(child) {
+                    app.chat_widget.protect_reader_return();
+                }
                 tui.frame_requester().schedule_frame();
+                Ok(())
+            }
+            Self::CloseReader(agent) => {
+                if let Err(error) = Box::pin(app.finish_sidebar_close(
+                    tui,
+                    server,
+                    crate::sidebar_tab_strip::SidebarTab::Subagents,
+                    ready,
+                ))
+                .await
+                {
+                    app.chat_widget.add_error_message(error.to_string());
+                }
+                if app.current_displayed_thread_id() != Some(agent) {
+                    app.chat_widget.protect_reader_return();
+                }
                 Ok(())
             }
             Self::Link(_) => {
@@ -116,6 +139,13 @@ impl AgentNavigationDirection {
 }
 
 impl App {
+    pub(super) fn closing_reader(&self) -> bool {
+        self.saved_openings
+            .agent
+            .as_ref()
+            .is_some_and(|intent| matches!(intent.destination, Destination::CloseReader(_)))
+    }
+
     pub(super) async fn pick_agent(
         &mut self,
         tui: &mut tui::Tui,
@@ -217,6 +247,8 @@ impl App {
                         && self.chooser_focus().is_some()
                         && self.sidebar_chooser_available()
                         && self.is_confirmed_sidebar_agent(target.parent, target.child),
+                    Destination::CloseReader(agent) => target.child == target.parent
+                        && self.displayed_docked_agent() == Some((target.parent, agent)),
                     Destination::ReturnToChooser(agent) => target.child == target.parent
                         && self.displayed_docked_agent() == Some((target.parent, agent))
                         && !self.has_sidebar_link_history(),

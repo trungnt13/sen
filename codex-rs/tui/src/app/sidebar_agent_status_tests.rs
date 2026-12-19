@@ -831,6 +831,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         TuiEvent::Key(KeyCode::Esc.into())
     ))
     .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     while let Ok(event) = rx.try_recv() {
         crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
     }
@@ -984,6 +985,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         let click = crate::app::owned_transcript::tests::mouse(kind, close.x, close.y);
         crate::boxed_future!(app.handle_tui_event(&mut tui, &mut server, click)).await?;
     }
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
 
     assert_eq!(app.current_displayed_thread_id(), Some(root));
@@ -1008,6 +1010,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
         .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert!(app.sidebar_is_hidden());
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert!(app.transcript_view.is_search_editing());
@@ -1025,6 +1028,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert_eq!(app.displayed_docked_agent(), Some((root, nested)));
     app.close_sidebar_tab(&mut tui, &mut server, SidebarTab::Subagents)
         .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.visible_sidebar_tab(), Some(document));
     app.close_sidebar_tab(&mut tui, &mut server, document)
@@ -1084,6 +1088,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         TuiEvent::Key(KeyCode::F(8).into())
     ))
     .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.current_displayed_thread_id(), Some(root));
     assert!(app.sidebar().unwrap().agents.detail.is_none());
     // Escape from a chooser-opened agent still returns to its row.
