@@ -124,6 +124,12 @@ Verify [Desktop SSH teardown](../.agents/skills/sen-desktop-ssh-test/references/
 
 Before syncs or targeted ports, follow the conflict-reuse and evidence procedure in [sen-upstream-sync](../.agents/skills/sen-upstream-sync/SKILL.md).
 
+### Deferred upstream improvements
+
+Before opening or updating a sync or port PR, add every meaningful skipped or partially ported improvement to [the shared checklist](https://github.com/trungnt13/sen/issues/464). Update existing entries rather than duplicating them. Link the upstream change, explain the remaining impact and blocker, and state how to verify completion. Reference the checklist in the PR and report any failed update as a blocker.
+
+Keep only outstanding work relevant to supported SEN workflows. Exclude intentional product differences and equivalent implementations. After each sync or follow-up merges, check affected entries against `main` and remove resolved or superseded items. Upstream ancestry alone does not prove a port landed.
+
 ### Local validation for upstream rebases
 
 - Run only local checks for changed build inputs, conflict resolutions, or upstream changes that affect SEN.
