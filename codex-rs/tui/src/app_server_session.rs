@@ -566,6 +566,8 @@ pub(crate) enum ResumeModelSettings {
     Navigate,
     /// Rejoins a loaded thread without changing any of its existing settings.
     PreserveExistingThread,
+    /// Same settings, immediately after a successful metadata read on this session.
+    PreserveAfterRead,
     /// Reconnect a conversation, restoring launch search on a cold daemon.
     Reconnect,
     /// Restore the saved settings and reapply the side-chat instructions on cold resume.
@@ -3501,6 +3503,7 @@ fn thread_resume_params_from_config(
             model_settings,
             ResumeModelSettings::Navigate
                 | ResumeModelSettings::PreserveExistingThread
+                | ResumeModelSettings::PreserveAfterRead
                 | ResumeModelSettings::Reconnect
                 | ResumeModelSettings::PreserveSideConversation
         )
@@ -3542,6 +3545,7 @@ fn thread_resume_params_from_config(
         ResumeModelSettings::RestoreFromThread
         | ResumeModelSettings::Navigate
         | ResumeModelSettings::PreserveExistingThread
+        | ResumeModelSettings::PreserveAfterRead
         | ResumeModelSettings::Reconnect
         | ResumeModelSettings::PreserveSideConversation => (None, None, None),
     };

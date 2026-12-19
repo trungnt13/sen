@@ -184,10 +184,11 @@ pub(super) async fn prepare_saved(
             Ok(thread) if thread.status == ThreadStatus::NotLoaded => {
                 ResumeModelSettings::PreserveSideConversation
             }
+            Ok(_) => ResumeModelSettings::PreserveAfterRead,
             Err(error) if App::is_terminal_thread_read_error(&error) => {
                 return Err(error);
             }
-            _ => ResumeModelSettings::PreserveExistingThread,
+            Err(_) => ResumeModelSettings::PreserveExistingThread,
         };
         prepare(&mut view, settings, config, child, mode).await
     }

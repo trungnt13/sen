@@ -230,7 +230,7 @@ async fn command_start_before_message_completion_does_not_duplicate_preamble() -
                 &mut app_server,
                 thread_id,
                 snapshot,
-                /*resume_restored_queue*/ false,
+                /*selection*/ None,
             )
             .await?;
             while let Ok(event) = app_events.try_recv() {

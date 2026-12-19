@@ -891,6 +891,11 @@ impl CodexThread {
     /// Stops the active unfinished root turn without recording TurnAborted or
     /// TurnComplete, so another worker can recover its original turn ID.
     ///
+    /// Hosted roots return `UnsupportedTask` while recording input or accepting an
+    /// injection. Leave the turn running and retry suspension after delivery.
+    /// Hosted native runtimes only support handoff before admission, while their
+    /// opening input is still parked.
+    ///
     /// After stopping the root turn, fences new starts and initiates shutdown of all sessions
     /// sharing its local agent runtime. Descendant turns are interrupted and are not automatically
     /// recovered. Queued user input and outstanding approval, elicitation, or server-request
@@ -1452,10 +1457,9 @@ impl CodexThread {
         }
         Self::validate_item_retention(&items)?;
         let turn_context = self.session.history_injection_context().await?;
-        Ok(self
-            .session
+        self.session
             .inject_client_response_items(items, &turn_context)
-            .await)
+            .await
     }
 
     fn validate_item_retention(items: &[InjectedResponseItem]) -> CodexResult<()> {

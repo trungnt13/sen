@@ -159,6 +159,8 @@ pub(super) enum QueueDrain {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct ThreadComposerState {
+    /// Byte offset in a saved draft. Recalled or merged messages start at the end.
+    pub(super) cursor: Option<usize>,
     pub(super) quotes: Vec<String>,
     pub(super) quote_comments: Vec<QuoteComment>,
     pub(super) text: String,

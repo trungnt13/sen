@@ -1,6 +1,7 @@
 //! Install a conversation's chat widget and paint its saved history. Terminal-wide
 //! state, including the yank register and last-written title, follows focus into the new widget.
 
+use super::thread_attachment::SelectionMode;
 use super::*;
 use crate::streaming::commit_tick::CommitTickScope;
 
@@ -10,8 +11,8 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
-        snapshot: ThreadEventSnapshot,
-        resume_restored_queue: bool,
+        mut snapshot: ThreadEventSnapshot,
+        selection: Option<SelectionMode>,
     ) -> Result<()> {
         let mut config = self.config.clone();
         if !self.threads.side_threads.contains_key(&thread_id)
@@ -68,7 +69,19 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
-        self.replay_thread_snapshot(snapshot, resume_restored_queue);
+        // The channel owns the draft until screen preparation succeeds. Reconnect
+        // supplies its own reconciled input and must not resume the queue here.
+        if selection.is_some() {
+            let channel = &self.threads.thread_event_channels[&thread_id];
+            snapshot.input_state = channel
+                .store
+                .lock()
+                .await
+                .input_state
+                .take()
+                .or(self.agents_overview.input_states.remove(&thread_id));
+        }
+        self.replay_thread_snapshot(snapshot, selection == Some(SelectionMode::Live));
         self.app_event_tx
             .send(AppEvent::RestoreBackgroundTerminals(thread_id));
         archived_thread::show_cached_read_only_thread(self, thread_id);

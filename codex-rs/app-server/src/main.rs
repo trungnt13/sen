@@ -44,6 +44,8 @@ const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_C
 
 #[derive(Debug, clap::Subcommand)]
 enum ServerCommand {
+    /// Update this SEN package to the latest release.
+    Update,
     /// Manage the local app-server daemon.
     #[command(subcommand)]
     Daemon(DaemonAction),
@@ -207,6 +209,7 @@ fn main() -> anyhow::Result<()> {
         }
         validation.map_err(anyhow::Error::msg)?;
         match command {
+            Some(ServerCommand::Update) => return codex_arg0::update_current_package(),
             Some(ServerCommand::Daemon(action)) => {
                 println!("{}", action.run(&config_overrides).await?);
                 return Ok(());

@@ -580,7 +580,8 @@ impl TranscriptView {
         self.render_search(buf);
     }
 
-    pub(crate) fn discard_painted_rows(&mut self) {
+    pub(crate) fn trim_parked_cache(&mut self) {
+        self.cache.retain_shared_layouts();
         self.painted_rows = None;
     }
 
