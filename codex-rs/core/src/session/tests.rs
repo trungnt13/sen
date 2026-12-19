@@ -12501,13 +12501,13 @@ async fn abort_review_task_emits_exited_then_aborted_and_records_history() {
     );
 
     let history = sess.clone_history().await;
-    // Verify the `<turn_aborted>` marker is still recorded in history for the model.
+    // V2 records interruptions as neutral developer guidance, not user input.
     assert!(
         history.raw_items().any(|item| {
             let ResponseItem::Message { role, content, .. } = item else {
                 return false;
             };
-            if role != "user" {
+            if role != "developer" {
                 return false;
             }
             content.iter().any(|content_item| {
@@ -12515,6 +12515,7 @@ async fn abort_review_task_emits_exited_then_aborted_and_records_history() {
                     return false;
                 };
                 TurnAborted::matches_text(text)
+                    && text.contains(TurnAborted::INTERRUPTED_NEUTRAL_GUIDANCE)
             })
         }),
         "expected a model-visible turn aborted marker in history after interrupt"
