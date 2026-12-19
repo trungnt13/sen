@@ -119,7 +119,7 @@ impl Session {
                 .lock()
                 .await
                 .as_ref()
-                .and_then(|turn| turn.task.as_ref())
+                .and_then(|turn| turn.task())
                 .map(|task| task.turn_context.next_step_settings.load_full());
             if effort
                 .as_ref()

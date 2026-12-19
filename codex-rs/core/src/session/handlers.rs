@@ -121,11 +121,10 @@ impl PendingDeclines {
                     decision: decision @ ReviewDecision::Denied { .. },
                 }) => {
                     let active = session.active_turn.lock().await;
-                    let Some(turn) = active.as_ref().filter(|turn| {
-                        turn.task
-                            .as_ref()
-                            .is_some_and(|task| task.turn_context.same_execution(expected))
-                    }) else {
+                    let Some(turn) = active
+                        .as_ref()
+                        .filter(|turn| turn.task_for(expected).is_some())
+                    else {
                         break;
                     };
                     if let Some(pending) = turn.take_pending_approval(id, turn_id.as_deref()).await
@@ -187,8 +186,7 @@ pub async fn inter_agent_communication(
 ) {
     let trigger_turn = communication.trigger_turn;
     sess.input_queue
-        .enqueue_mailbox_communication(communication, start_options)
-        .await;
+        .enqueue_mailbox_communication(communication, start_options);
     crate::agent_communication::emit_agent_communication_receive(&sub_id);
     if trigger_turn
         || sess.features.enabled(Feature::WakeOnAgentMessages)
@@ -411,7 +409,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         let status = sess.agent_status.borrow();
         let turn_in_progress = active
             .as_ref()
-            .is_some_and(|turn| turn.task.is_some() || matches!(*status, AgentStatus::Running));
+            .is_some_and(|turn| turn.task().is_some() || matches!(*status, AgentStatus::Running));
         let msg = if turn_in_progress {
             EventMsg::Warning(WarningEvent { message })
         } else {
@@ -504,7 +502,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     }
     // No next turn will consume injections deferred behind a follow-up. Save
     // them before draining native mail or closing the rollout writer.
-    let injected = sess.input_queue.take_injected_mail().await;
+    let injected = sess.input_queue.take_injected_mail();
     if !injected.is_empty() {
         let context = sess.new_inject_items_context().await;
         sess.record_annotated_conversation_items(&context, context.model_info(), injected)
@@ -513,32 +511,21 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     // A draining host can reject an idle root's wake and then shut down normally.
     // Evicted workers must keep their mailbox for reload. Antigravity roots also
     // save unread worker results so a cold reopen delivers them on the next turn.
-    let agy_root_results = sess
-        .input_queue
-        .has_mailbox_items_matching(|mail| {
-            mail.recipient.is_root() && mail.is_terminal_result() && mail.awaits_result_write()
-        })
-        .await
-        && matches!(
-            codex_protocol::openai_models::NativeRuntime::for_model(
-                &sess.config_and_model().await.1
-            ),
-            Some((codex_protocol::openai_models::NativeRuntime::Agy, _))
-        );
+    let agy_root_results = sess.input_queue.has_mailbox_items_matching(|mail| {
+        mail.recipient.is_root() && mail.is_terminal_result() && mail.awaits_result_write()
+    }) && matches!(
+        codex_protocol::openai_models::NativeRuntime::for_model(&sess.config_and_model().await.1),
+        Some((codex_protocol::openai_models::NativeRuntime::Agy, _))
+    );
     if runtime.suspension_root().is_some()
         || agy_root_results
-        || sess
-            .input_queue
-            .has_mailbox_items_matching(|mail| {
-                mail.recipient.is_root()
-                    && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
-            })
-            .await
+        || sess.input_queue.has_mailbox_items_matching(|mail| {
+            mail.recipient.is_root() && mail.kind() == Some(AgentCommunicationKind::ParentMessage)
+        })
     {
         let pending: Vec<_> = sess
             .input_queue
             .drain_mailbox()
-            .await
             .into_iter()
             .map(|mail| mail.communication)
             .filter(crate::PendingAgentMessage::awaits_result_write)

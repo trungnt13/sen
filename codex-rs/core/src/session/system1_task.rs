@@ -4,13 +4,14 @@ use super::decision_log::DecisionDisposition;
 use super::session::Session;
 use super::step_settings::ResolvedStepSettings;
 use super::turn_context::TurnContext;
+use crate::state::TurnState;
 use codex_api::DecisionsClient;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::System1Error;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use std::sync::Arc;
 use std::sync::Weak;
-use tokio::sync::Notify;
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -36,7 +37,7 @@ pub(super) enum DecisionTarget {
         session: Weak<Session>,
         turn: Weak<TurnContext>,
         expected: Arc<ResolvedStepSettings>,
-        task_done: Arc<Notify>,
+        turn_state: Weak<Mutex<TurnState>>,
         generation: u64,
         native: bool,
     },
@@ -143,11 +144,11 @@ pub(super) async fn run_decision(
                 );
                 match &target {
                     DecisionTarget::Warmup { .. } => (DecisionApiOutcome::Success, DecisionDisposition::Warmup, effort, None),
-                    DecisionTarget::System1 { turn, expected, task_done, native, .. } => {
+                    DecisionTarget::System1 { turn, expected, turn_state, native, .. } => {
                         if let (Some(session), Some(turn), Some(effort)) = (session.upgrade(), turn.upgrade(), effort) {
                             let unchanged = expected.effective_reasoning_effort().as_ref() == Some(&effort);
                             let outcome = session.apply_system1_turn_settings(
-                                &turn, expected, task_done, &guard, effort.clone(),
+                                &turn, expected, turn_state, &guard, effort.clone(),
                             ).await;
                             let (disposition, error) = match outcome {
                                 TurnSettingsUpdateOutcome::Applied if *native => (DecisionDisposition::Selected, None),

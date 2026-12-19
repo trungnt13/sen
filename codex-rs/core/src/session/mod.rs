@@ -4,6 +4,7 @@ use crate::McpRefreshReason;
 use crate::PromptCacheKey;
 use crate::WithTurnExtensionData;
 use crate::runtime_auth::RuntimeAuthSlot;
+use crate::state::ActiveTurn;
 use codex_login::AuthOwner;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -326,6 +327,7 @@ pub(crate) mod turn;
 pub(crate) mod turn_context;
 mod turn_input;
 pub(crate) use turn_input::PendingWorkTurnReservation;
+pub(crate) mod turn_recording;
 mod turn_suspension;
 mod world_state;
 use self::code_mode_warning::unsupported_code_mode_warning;
@@ -3361,13 +3363,6 @@ impl Session {
     }
 
     pub(crate) async fn emit_turn_started(&self, turn_context: &TurnContext, task_kind: TaskKind) {
-        if turn_context
-            .extension_data
-            .get::<crate::tasks::HostTurnStarted>()
-            .is_some()
-        {
-            return;
-        }
         let model_context_window =
             if crate::external_runtime::is_native_model(&turn_context.model_info().slug) {
                 self.token_usage_info()
@@ -3955,7 +3950,7 @@ impl Session {
         let active = self.active_turn.lock().await;
         active
             .as_ref()
-            .and_then(|turn| turn.task.as_ref())
+            .and_then(ActiveTurn::task)
             .filter(|task| task.turn_context.sub_id == sub_id)
             .map(|task| Arc::clone(&task.turn_context))
     }
@@ -3964,7 +3959,7 @@ impl Session {
         &self,
     ) -> Option<(Arc<TurnContext>, CancellationToken)> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
+        let task = active.as_ref()?.task()?;
         Some((
             Arc::clone(&task.turn_context),
             task.cancellation_token.child_token(),
@@ -4227,7 +4222,7 @@ impl Session {
             if let Some(binding) = turn_binding
                 && active
                     .as_ref()
-                    .and_then(|turn| turn.task.as_ref())
+                    .and_then(ActiveTurn::task)
                     .is_none_or(|task| {
                         binding == NetworkApprovalTurn::Originating
                             && !task.turn_context.same_execution(turn_context)
@@ -4632,7 +4627,7 @@ impl Session {
     )> {
         let active = self.active_turn.lock().await;
         let active = active.as_ref()?;
-        let task = active.task.as_ref()?;
+        let task = active.task()?;
         let turn_context = Arc::clone(&task.turn_context);
         let settings = turn_context.next_step_settings.load_full();
         let strict_auto_review = turn_context.strict_auto_review_enabled();
@@ -4683,11 +4678,8 @@ impl Session {
         let pending = turn
             .take_pending_approval(approval_id, expected_turn_id)
             .await?;
-        // The turn servicing a yielded prompt can differ from its origin.
-        let serving = turn
-            .task
-            .as_ref()
-            .map(|task| Arc::clone(&task.turn_context));
+        // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
+        let serving = turn.task().map(|task| Arc::clone(&task.turn_context));
         Some((pending, serving))
     }
 
@@ -5128,16 +5120,7 @@ impl Session {
         immediate: Option<(Uuid, &StepPreparationTiming)>,
     ) {
         let selected = Instant::now();
-        let turn_state = {
-            let active_turn = self.active_turn.lock().await;
-            active_turn.as_ref().and_then(|active_turn| {
-                active_turn
-                    .task
-                    .as_ref()
-                    .filter(|task| task.turn_context.sub_id == step_context.turn.sub_id)
-                    .map(|_| Arc::clone(&active_turn.turn_state))
-            })
-        };
+        let turn_state = self.turn_state_for(&step_context.turn).await;
         let retained = turn_state.is_some();
         if let Some(turn_state) = turn_state {
             turn_state.lock().await.last_known_step_context = Some(Arc::clone(step_context));
@@ -7057,10 +7040,7 @@ impl Session {
                     }
                 }
             };
-            let turn_state = self
-                .input_queue
-                .turn_state_for_sub_id(&self.active_turn, &turn_context.sub_id)
-                .await;
+            let turn_state = self.turn_state_for(turn_context).await;
             if let Some(turn_state) = turn_state {
                 turn_state.lock().await.token_usage_by_model.record(
                     settings.selected_collaboration_mode().model(),
@@ -7348,17 +7328,6 @@ impl Session {
             additional_details: Some(additional_details),
         });
         self.send_event(turn_context, event).await;
-    }
-
-    pub(crate) async fn record_memory_citation_for_turn(&self, sub_id: &str) {
-        let turn_state = self
-            .input_queue
-            .turn_state_for_sub_id(&self.active_turn, sub_id)
-            .await;
-        let Some(turn_state) = turn_state else {
-            return;
-        };
-        turn_state.lock().await.has_memory_citation = true;
     }
 
     pub(crate) fn hooks(&self) -> Arc<Hooks> {

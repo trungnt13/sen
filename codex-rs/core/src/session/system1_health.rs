@@ -273,7 +273,7 @@ impl Session {
                 .lock()
                 .await
                 .as_ref()
-                .and_then(|turn| turn.task.as_ref())
+                .and_then(|turn| turn.task())
                 .map(|task| Arc::clone(&task.turn_context));
             let state = self.state.lock().await;
             if let Some(active) = active {

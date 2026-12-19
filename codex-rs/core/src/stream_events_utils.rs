@@ -140,9 +140,7 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
         |facts| facts.defers_mailbox_delivery_to_next_turn,
     );
     if defers_mailbox_delivery {
-        sess.input_queue
-            .defer_mailbox_delivery_to_next_turn(&sess.active_turn, &turn_context.sub_id)
-            .await;
+        sess.defer_mailbox_delivery_to_next_turn(turn_context).await;
     }
     mark_thread_memory_mode_polluted_if_external_context(sess, turn_context, item).await;
     let memory_usage_db = sess.services.state_db.as_ref().map(|db| db.memories());
@@ -153,9 +151,8 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     } else {
         record_stage1_output_usage_and_detect_memory_citation(memory_usage_db, item).await
     };
-    if has_memory_citation {
-        sess.record_memory_citation_for_turn(&turn_context.sub_id)
-            .await;
+    if has_memory_citation && let Some(state) = sess.turn_state_for(turn_context).await {
+        state.lock().await.has_memory_citation = true;
     }
 }
 
@@ -366,11 +363,7 @@ pub(crate) async fn handle_output_item_done(
                 call_trace::Receipt::ModelTurn(&ctx.step_context.turn.sub_id),
             );
             ctx.sess
-                .input_queue
-                .accept_mailbox_delivery_for_current_turn(
-                    &ctx.sess.active_turn,
-                    &ctx.step_context.turn.sub_id,
-                )
+                .accept_mailbox_delivery_for_current_turn(&ctx.step_context.turn)
                 .await;
 
             tracing::info!(
@@ -402,17 +395,13 @@ pub(crate) async fn handle_output_item_done(
                     == codex_config::config_toml::ResponseProcessMode::AfterCompleteResponse
                     && let Some(preempt) = &ctx.step_context.preempt
                 {
-                    if let Some(state) = ctx
-                        .sess
-                        .input_queue
-                        .turn_state_for_sub_id(&ctx.sess.active_turn, &ctx.step_context.turn.sub_id)
-                        .await
-                    {
-                        let state = state.lock().await;
-                        dispatch(!state.pending_input.has_user_input() && !preempt.is_cancelled())
-                    } else {
-                        dispatch(false)
-                    }
+                    let active = ctx.sess.active_turn.lock().await;
+                    let task = active
+                        .as_ref()
+                        .and_then(|turn| turn.task_for(&ctx.step_context.turn));
+                    dispatch(task.is_some_and(|task| {
+                        !task.pending_input.has_user_input() && !preempt.is_cancelled()
+                    }))
                 } else {
                     dispatch(true)
                 },

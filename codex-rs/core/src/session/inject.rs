@@ -6,6 +6,7 @@ use super::TurnInput as PendingTurnInput;
 use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
+use crate::state::ActiveTurn;
 use codex_features::Feature;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::AgentPath;
@@ -19,6 +20,7 @@ use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_thread_store::PersistContext;
+use std::collections::HashSet;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -183,39 +185,26 @@ impl Session {
     }
 
     /// Returns the input if there is no active turn to inject into.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
     pub(crate) async fn inject_if_running<T: Into<ResponseItemEnvelope>>(
         &self,
         input: Vec<T>,
     ) -> Result<(), Vec<T>> {
         let mut active = self.active_turn.lock().await;
-        match active.as_mut().filter(|turn| turn.finishing.is_none()) {
-            Some(active_turn) => {
-                self.input_queue
-                    .extend_pending_input_and_notify_for_turn_state(
-                        active_turn.turn_state.as_ref(),
-                        input
-                            .into_iter()
-                            .map(Into::into)
-                            .map(PendingTurnInput::ResponseItem)
-                            .collect(),
-                    )
-                    .await;
-                Ok(())
-            }
-            None => Err(input),
-        }
+        let Some(queue) = active.as_mut().and_then(ActiveTurn::input_mut) else {
+            return Err(input);
+        };
+        self.input_queue.enqueue_and_notify(
+            queue,
+            input
+                .into_iter()
+                .map(Into::into)
+                .map(PendingTurnInput::ResponseItem),
+        );
+        Ok(())
     }
 
     /// Applies client developer-message retention before queueing or recording items.
     /// Returns the recorded history sequence, or zero for queued input.
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "active turn checks and turn state updates must remain atomic"
-    )]
     pub(crate) async fn inject_client_response_items(
         &self,
         items: Vec<impl Into<ResponseItemEnvelope>>,
@@ -226,29 +215,61 @@ impl Session {
             .map(Into::into)
             .map(|item| self.annotate_client_response_item(item))
             .collect::<Vec<_>>();
-        let mut active = self.active_turn.lock().await;
-        if turn_context.config.multi_agent_v2.disable_native_tools
-            && self
-                .input_queue
-                .try_enqueue_after_followup(&mut items)
-                .await
-        {
-            return 0;
-        }
-        if let Some(active_turn) = active.as_mut().filter(|turn| turn.finishing.is_none()) {
-            self.input_queue
-                .extend_pending_input_and_notify_for_turn_state(
-                    active_turn.turn_state.as_ref(),
-                    items
-                        .into_iter()
-                        .map(PendingTurnInput::ResponseItem)
-                        .collect(),
-                )
-                .await;
-            return 0;
-        }
-        let finishing = active.as_ref().and_then(|turn| turn.finishing.clone());
-        drop(active);
+        let finishing = {
+            let hosted = turn_context.config.multi_agent_v2.disable_native_tools;
+            let (mut active, state) = if hosted {
+                let (active, state) = self.lock_active_with(&self.state).await;
+                (active, Some(state))
+            } else {
+                (self.active_turn.lock().await, None)
+            };
+            let mut mail_ids = HashSet::new();
+            if let Some(state) = state {
+                // Completion can move mail into history after the host's retry check.
+                // Check both owners while the active turn cannot change.
+                let turn = active.as_ref();
+                let history = &state.history;
+                items.retain(|item| match item.item.as_ref() {
+                    ResponseItem::AgentMessage { id: Some(id), .. } => {
+                        !turn.is_some_and(|turn| turn.injected_mail_ids.contains(id))
+                            && !history
+                                .raw_items()
+                                .rev()
+                                .any(|saved| saved.id() == Some(id))
+                            && mail_ids.insert(id.clone())
+                    }
+                    _ => true,
+                });
+                if items.is_empty() {
+                    return 0;
+                }
+            }
+            if hosted && self.input_queue.try_enqueue_after_followup(&mut items) {
+                if let Some(turn) = active.as_mut() {
+                    turn.injected_mail_ids.extend(mail_ids);
+                }
+                return 0;
+            }
+            // Keep hosted input with the mail that triggered this wake until a task
+            // owns it. Other reservations can already have earlier input queued.
+            let waking_for_mail = hosted
+                && active
+                    .as_ref()
+                    .is_some_and(|turn| turn.from_recorded_mail && turn.task().is_none());
+            if !waking_for_mail
+                && let Some(active_turn) = active.as_mut()
+                && let Some(queue) = active_turn.input_mut()
+            {
+                self.input_queue.enqueue_and_notify(
+                    queue,
+                    items.into_iter().map(PendingTurnInput::ResponseItem),
+                );
+                // Publish the IDs under the same lock, only after enqueue succeeds.
+                active_turn.injected_mail_ids.extend(mail_ids);
+                return 0;
+            }
+            active.as_ref().and_then(ActiveTurn::input_barrier)
+        };
         if let Some(finishing) = finishing {
             finishing.cancelled().await;
         }
@@ -340,7 +361,7 @@ impl Session {
             .lock()
             .await
             .as_ref()
-            .and_then(|turn| turn.finishing.clone());
+            .and_then(ActiveTurn::input_barrier);
         if let Some(finishing) = finishing {
             finishing.cancelled().await;
         }

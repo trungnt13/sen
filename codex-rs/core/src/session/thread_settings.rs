@@ -179,7 +179,7 @@ pub(super) async fn update(
         session.invalidate_system1();
     }
     let active_turn = session.active_turn.lock().await;
-    if let Some(task) = active_turn.as_ref().and_then(|active| active.task.as_ref()) {
+    if let Some(task) = active_turn.as_ref().and_then(|active| active.task()) {
         if updates_effort || updates_model {
             task.turn_context.reset_system1_stability();
         }
@@ -199,7 +199,7 @@ pub(super) async fn update(
     // restart. Reservations and finishing turns have no interrupted work to continue.
     if active_turn
         .as_ref()
-        .is_none_or(|active_turn| active_turn.task.is_none())
+        .is_none_or(|active_turn| active_turn.task().is_none())
     {
         session.state.lock().await.last_started_turn_id = None;
     }
