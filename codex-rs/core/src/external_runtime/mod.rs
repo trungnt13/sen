@@ -1,6 +1,7 @@
 //! Thread-scoped lifecycle for the official CLI's native conversation and tools.
 mod activity;
 mod agy_prewarm;
+use agy_prewarm::PrintSession;
 pub(crate) use agy_prewarm::prewarm_agy;
 mod bridge;
 mod completion;
@@ -536,25 +537,27 @@ async fn run_conversation(
             } else {
                 None
             };
-            let checkpoint_path = agy_prewarm::checkpoint_path(session, turn);
+            let checkpoint_path = Checkpoint::path(session, turn);
             let (lock, candidate) = match session.external_runtime.take_agy_prewarm().await {
-                Some((candidate, lock)) if candidate.matches_path(&checkpoint_path) => {
+                Some((candidate, lock))
+                    if candidate.options.workspace
+                        == checkpoint_path.with_extension("agy-workspace") =>
+                {
                     (lock, Some(candidate))
                 }
-                _ => (agy_prewarm::lock_session(&checkpoint_path)?, None),
+                _ => (Checkpoint::lock(&checkpoint_path)?, None),
             };
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
-            let (mut checkpoint, session_start, linkage) = match std::fs::read(&checkpoint_path) {
-                Ok(bytes) => {
-                    let checkpoint: Checkpoint = serde_json::from_slice(&bytes)
-                        .context("incompatible native session linkage; start a new chat")?;
+            let (mut checkpoint, session_start, linkage) = match Checkpoint::read(&checkpoint_path)?
+            {
+                Some(checkpoint) => {
                     let resume = SessionStart::Resume {
                         id: checkpoint.session_id.clone(),
                     };
                     (checkpoint, resume, Linkage::Saved)
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                None => {
                     let inherited = portable::inherited_prefix(original_history.annotated_items())?;
                     let local = original_history.raw_items().skip(inherited.len());
                     if has_prior_native_input(local)? {
@@ -612,7 +615,6 @@ async fn run_conversation(
                         linkage,
                     )
                 }
-                Err(error) => return Err(error.into()),
             };
             if agy {
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
@@ -730,16 +732,21 @@ async fn run_conversation(
             }
             let saved_path = matches!(linkage, Linkage::Saved).then_some(checkpoint_path.as_path());
             let (bridge, mut runtime) = if agy {
-                agy_prewarm::start(
-                    candidate,
+                let id = match session_start {
+                    SessionStart::New { .. } => None,
+                    SessionStart::Resume { id } => Some(id),
+                };
+                let print = PrintSession::start(
                     &prepared.step,
                     saved_path,
-                    session_start,
+                    id,
                     system_instructions,
+                    candidate,
                 )
                 .or_cancel(cancellation)
                 .await
-                .map_err(|_| anyhow::anyhow!("Antigravity turn was not submitted"))??
+                .map_err(|_| anyhow::anyhow!("Antigravity turn was not submitted"))??;
+                (print.bridge, RuntimeProcess::Agy(print.process))
             } else {
                 let max_wait = turn.config.multi_agent_v2.max_wait_timeout_ms;
                 let bridge = ExternalMessageBridge::start(

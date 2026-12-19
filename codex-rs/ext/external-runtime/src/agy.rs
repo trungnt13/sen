@@ -41,7 +41,7 @@ const WORKSPACE_DIRS: [(&str, u32); 4] = [
     (".git", 0o077),
 ];
 
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 pub struct AgyOptions {
     pub workspace: PathBuf,
     pub model: String,
@@ -62,7 +62,7 @@ pub struct AgyRuntime {
 
 impl AgyRuntime {
     #[tracing::instrument(skip_all)]
-    pub async fn spawn(options: AgyOptions) -> Result<Self> {
+    pub async fn spawn(options: &AgyOptions) -> Result<Self> {
         let model = options.model.as_str();
         ensure!(
             matches!(model, "gemini-4-hydrogen" | "gemini-4-neon"),

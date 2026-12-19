@@ -1,6 +1,10 @@
+use super::Session;
+use super::TurnContext;
 use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
+use super::native_runtime_directory;
 use crate::context::world_state::WorldStateSnapshot;
+use anyhow::Context;
 use codex_external_runtime::AgyRuntime;
 use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::CursorRuntime;
@@ -37,6 +41,33 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub(super) fn path(session: &Session, turn: &TurnContext) -> PathBuf {
+        native_runtime_directory(turn.config.codex_home.as_path())
+            .join(format!("{}.json", session.thread_id()))
+    }
+
+    pub(super) fn lock(path: &Path) -> anyhow::Result<File> {
+        std::fs::create_dir_all(path.parent().context("missing native runtime directory")?)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.try_lock()
+            .context("native session is already owned by another SEN process")?;
+        Ok(lock)
+    }
+
+    pub(super) fn read(path: &Path) -> anyhow::Result<Option<Self>> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .context("incompatible native session linkage; start a new chat"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(super) fn format_version_for(runtime: NativeRuntime) -> u8 {
         match runtime {
             NativeRuntime::Agy => 7,
@@ -227,7 +258,6 @@ impl ExternalSession {
         session: SessionStart,
         saved_checkpoint_path: Option<&Path>,
     ) -> anyhow::Result<RuntimeProcess> {
-        use anyhow::Context;
         let (runtime, model) =
             NativeRuntime::for_model(&checkpoint.model).context("not a native runtime model")?;
         anyhow::ensure!(

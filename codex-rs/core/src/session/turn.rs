@@ -1187,7 +1187,7 @@ async fn turn_diff_display_roots(step_context: &StepContext) -> Vec<(String, Pat
     display_roots
 }
 
-fn user_input_items<'a>(
+pub(crate) fn user_input_items<'a>(
     input: impl IntoIterator<Item = &'a TurnInput>,
 ) -> impl Iterator<Item = &'a ResolvedUserInput> {
     input
