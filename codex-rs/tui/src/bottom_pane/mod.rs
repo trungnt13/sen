@@ -323,7 +323,7 @@ pub(crate) struct BottomPane {
     /// Stack of views displayed instead of the composer (e.g. popups/modals).
     view_stack: Vec<Box<dyn BottomPaneView>>,
     drawn_sign_in: Option<AppLinkElicitationTarget>,
-    prompt_needs_redraw: bool,
+    pub(crate) prompt_needs_redraw: bool,
     pub(crate) key_chord_reset_requested: bool,
     pub(crate) key_chord_pending: bool,
     warnings_view: Option<warnings_view::WarningsView>,

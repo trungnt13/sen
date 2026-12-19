@@ -877,6 +877,11 @@ impl App {
         }
         if let TuiEvent::Key(key) = &mut event {
             *key = self.resolve_key_layout(tui, *key);
+            // A slow parent read can outlast the legacy close-key guard. Keep
+            // honoring releases and distinct presses while the reader is visible.
+            if self.closing_reader() {
+                self.chat_widget.resume_task_input();
+            }
             // Suppress a held chord completion before legacy Vim input splits Alt into Escape.
             if self.chat_widget.consume_view_transition_key_event(*key) {
                 return Ok(AppRunControl::Continue);
