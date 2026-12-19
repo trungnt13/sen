@@ -1203,17 +1203,27 @@ impl App {
             .list
             .primary_hint(ListAction::Cancel)
             .filter(|_| hint_focus.is_active() && !self.transcript_view.has_active_interaction());
-        let heading = back.map_or_else(
-            || "Watch only".to_owned(),
-            |hint| {
-                let action = if self.has_sidebar_link_history() {
-                    "close"
-                } else {
-                    "back to agents"
-                };
-                format!("{} {action} · Watch only", hint.display_label())
-            },
-        );
+        let heading = if self.saved_openings.agent.as_ref().is_some_and(|intent| {
+            matches!(
+                intent.destination,
+                super::agent_switch::Destination::ReturnToChooser(_)
+            )
+        }) {
+            let esc = crate::key_hint::plain(KeyCode::Esc).display_label();
+            format!("Switching chats… · {esc} to cancel")
+        } else {
+            back.map_or_else(
+                || "Watch only".to_owned(),
+                |hint| {
+                    let action = if self.has_sidebar_link_history() {
+                        "close"
+                    } else {
+                        "back to agents"
+                    };
+                    format!("{} {action} · Watch only", hint.display_label())
+                },
+            )
+        };
         Line::from(heading).dim().render(
             Rect {
                 height: area.height.min(1),
