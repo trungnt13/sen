@@ -81,8 +81,8 @@ For downstream updates, require a Latest release with both standard target sets.
 - Require a declared `execServer` and its exact regular executable in all three packages on both platforms. Reject incomplete packages.
 - Reject unsupported architectures. On Linux, select v3 when the glibc loader confirms full x86-64-v3 support and the v3 checksum manifest is uploaded. Otherwise require the portable musl archive and manifest. Portable Linux installs and runs without glibc. Preserve immutable assets, target-qualified package directories, and shared config/state. Do not fall back on missing or invalid assets for a selected v3 package.
 - Preserve `--release`, `CODEX_HOME`, `CODEX_INSTALL_DIR`, locking, and safe `current` selection. Store in `packages/asm-standalone`. For CLI installs, link both `sen` (primary) and `codex` (compatibility) to `current/bin/codex`. Preserve upstream packages/update markers and shared Codex config/state.
-- Only the owner installs externally. No OpenAI/CDN/legacy npm downloads, daemon-only installs, or `auto-update-version` writes. Do not port upstream standalone-release pruning. Preserve fork packages/layout.
-- Disable built-in update checks/prompts/commands/daemon loops regardless of settings/markers. CLI/daemon must not install/download upstream releases. Preserve ordinary daemon startup/restart separately.
+- Only the owner or an agent acting on their request updates an installation. No OpenAI/CDN/legacy npm downloads, daemon-only installs, or `auto-update-version` writes. Do not port upstream standalone-release pruning. Preserve fork packages/layout.
+- Allow explicit SEN package updates per the [fork guide](../../../../docs/porting-from-codex.md#release-and-installation). Disable automatic checks, prompts and daemon update loops regardless of settings/markers. CLI/daemon must not install/download upstream releases. Preserve ordinary daemon startup/restart separately.
 
 ## Build experiment
 
