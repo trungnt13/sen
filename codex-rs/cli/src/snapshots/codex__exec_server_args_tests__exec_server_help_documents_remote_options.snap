@@ -7,6 +7,7 @@ expression: help_text
 Usage: codex exec-server [OPTIONS] [COMMAND]
 
 Commands:
+  update   Update this SEN package to the latest release
   forward  Register an existing WebSocket exec-server as a remote environment
   help     Print this message or the help of the given subcommand(s)
 
@@ -21,12 +22,12 @@ Options:
       --enable <FEATURE>
           Enable a feature (repeatable)
 
+      --disable <FEATURE>
+          Disable a feature (repeatable)
+
       --strict-config
           Error out when config.toml contains fields that are not recognized by
           this version of Codex
-
-      --disable <FEATURE>
-          Disable a feature (repeatable)
 
       --linux-sandbox-pid-namespace <MODE>
           Linux PID namespace: isolate (default) or inherit. Inherit allows

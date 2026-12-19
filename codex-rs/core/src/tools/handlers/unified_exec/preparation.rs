@@ -334,7 +334,7 @@ impl<'a> ParsedExecCommand<'a> {
             turn_environment: turn_environment.clone(),
             resolved: resolved_command,
             raw_command: args.cmd,
-            yield_time_ms: args.yield_time_ms,
+            yield_time_ms: args.yield_time_ms.unwrap_or(10_000),
             max_output_tokens: args.max_output_tokens,
             completion_timeout,
             cwd,

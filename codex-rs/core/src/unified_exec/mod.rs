@@ -70,6 +70,7 @@ pub(crate) const MIN_YIELD_TIME_MS: u64 = 250;
 pub(crate) const WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS: u64 = 10_000;
 // Minimum yield time for an empty `write_stdin`.
 pub(crate) const MIN_EMPTY_YIELD_TIME_MS: u64 = 5_000;
+pub(crate) const DEFAULT_EMPTY_YIELD_TIME_MS: u64 = 120_000;
 pub(crate) const MAX_YIELD_TIME_MS: u64 = 30_000;
 pub(crate) const DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS: u64 = 1_800_000;
 
@@ -104,9 +105,24 @@ pub(crate) struct UnifiedExecContext {
     pub step_context: Arc<StepContext>,
     pub cancellation_token: CancellationToken,
     pub call_id: String,
+    pub terminal_wait_cell: Option<String>,
 }
 
 impl UnifiedExecContext {
+    fn track_terminal_wait(&self) -> Option<tokio_util::sync::DropGuard> {
+        let waits = self
+            .session
+            .services
+            .code_mode_service
+            .cell_waits(self.terminal_wait_cell.clone()?)?;
+        Some(
+            waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .track_terminal(),
+        )
+    }
+
     pub fn new(
         session: Arc<Session>,
         step_context: Arc<StepContext>,
@@ -118,6 +134,7 @@ impl UnifiedExecContext {
             step_context,
             cancellation_token,
             call_id,
+            terminal_wait_cell: None,
         }
     }
 }

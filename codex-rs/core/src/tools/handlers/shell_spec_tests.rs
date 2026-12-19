@@ -28,9 +28,9 @@ fn exec_command_tool_matches_expected_spec() {
             .to_string()
     };
     let yield_time_ms_description = if cfg!(windows) {
-        "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms."
+        "Maximum wait; returns early on exit. Default 10000 ms, range 10000-30000 ms on Windows. Launch independent commands together. Use short yields only to do other work or interact."
     } else {
-        "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms."
+        "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact."
     };
 
     let mut properties = BTreeMap::from([
@@ -150,7 +150,7 @@ fn write_stdin_tool_matches_expected_spec() {
         (
             "yield_time_ms".to_string(),
             JsonSchema::number(Some(
-                "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-1800000 ms. A completed process returns sooner.".to_string(),
+                "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-1800000 ms (default 120000 ms). For completion, use one long empty wait, not repeated short polls. It returns early on exit.".to_string(),
             )),
         ),
         (

@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::PUBLIC_TOOL_NAME;
-use super::output::ThreadWaits;
+use super::output::CellWaits;
 use super::submit_nested_tool;
 use super::telemetry::DispatchInterruption;
 use super::telemetry::NestedToolDispatchTrace;
@@ -58,7 +58,7 @@ pub(super) struct YieldedCell {
     call_id: String,
     cell_id: CellId,
     pub(super) collected: AtomicBool,
-    pub(super) waits: Arc<Mutex<ThreadWaits>>,
+    pub(super) waits: Arc<Mutex<CellWaits>>,
 }
 
 impl YieldedCell {
@@ -90,7 +90,7 @@ pub(super) struct StartingCell<'a> {
     broker: &'a CodeModeDispatchBroker,
     cell_id: &'a CellId,
     handed_off: bool,
-    pub(super) waits: Arc<Mutex<ThreadWaits>>,
+    pub(super) waits: Arc<Mutex<CellWaits>>,
 }
 
 impl StartingCell<'_> {
@@ -128,7 +128,7 @@ impl Drop for StartingCell<'_> {
 
 struct CellDispatchGate {
     // Exec and wait can receive the last response after the gate closes.
-    waits: Arc<Mutex<ThreadWaits>>,
+    waits: Arc<Mutex<CellWaits>>,
     yielded: Option<Arc<YieldedCell>>,
     ready: watch::Sender<bool>,
     // Callbacks may create the gate before exec attaches its origin. None means
@@ -138,7 +138,7 @@ struct CellDispatchGate {
 }
 
 impl super::CodeModeService {
-    pub(crate) fn desktop_waits(&self, cell_id: String) -> Option<Arc<Mutex<ThreadWaits>>> {
+    pub(crate) fn cell_waits(&self, cell_id: String) -> Option<Arc<Mutex<CellWaits>>> {
         let gates = self
             .dispatch_broker
             .dispatch_gates

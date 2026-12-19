@@ -262,6 +262,12 @@ impl SessionStartupPrewarmHandle {
         started_at: Instant,
     ) -> SessionStartupPrewarmResolution {
         match result {
+            Ok(Ok(session)) if !session.is_websocket_generation_active() => {
+                SessionStartupPrewarmResolution::Unavailable {
+                    status: "stale",
+                    prewarm_duration: None,
+                }
+            }
             Ok(Ok(prewarmed_session)) => SessionStartupPrewarmResolution::Ready(
                 FirstTurnClient::Ready(Box::new(prewarmed_session)),
             ),
@@ -337,7 +343,8 @@ impl Session {
             });
         }
 
-        if !self.services.model_client.responses_websocket_enabled() {
+        let Some(websocket_generation) = self.services.model_client.active_websocket_generation()
+        else {
             // Without websocket prewarm, resolve auth once so Agent Identity bootstrap can
             // register or engage this session's bearer fallback before the first user request.
             let model_client = self.services.model_client.clone();
@@ -347,7 +354,7 @@ impl Session {
                 }
             });
             return;
-        }
+        };
 
         let session_telemetry = self.services.session_telemetry.clone();
         let started_at = Instant::now();
@@ -376,9 +383,17 @@ impl Session {
                 if let Some(previous) = previous {
                     drop(previous.task.await);
                 }
-                let result =
-                    schedule_startup_prewarm_inner(startup_prewarm_session, input, &worker_request)
-                        .await;
+                let client_session = startup_prewarm_session
+                    .services
+                    .model_client
+                    .new_session_with_websocket_generation(Some(websocket_generation));
+                let result = schedule_startup_prewarm_inner(
+                    startup_prewarm_session,
+                    client_session,
+                    input,
+                    &worker_request,
+                )
+                .await;
                 let status = if result.is_ok() { "ready" } else { "failed" };
                 session_telemetry.record_startup_phase(
                     "startup_prewarm_total",
@@ -467,11 +482,14 @@ impl Session {
 
 async fn schedule_startup_prewarm_inner(
     session: Arc<Session>,
+    mut client_session: ModelClientSession,
     input: PrewarmInput,
     request: &WarmupRequest,
 ) -> CodexResult<ModelClientSession> {
+    if !client_session.is_websocket_generation_active() {
+        return Ok(client_session);
+    }
     let prewarm_started_at = Instant::now();
-    let mut client_session = session.services.model_client.new_session();
     let websocket_ready = client_session.is_websocket_prewarmed().await;
     // Count the decision before preparation can fail; fresh clients also need prewarm.
     session.services.session_telemetry.counter(
@@ -540,7 +558,6 @@ async fn schedule_startup_prewarm_inner(
         session.with_window_and_fork_metadata(handshake_metadata, window_number, context_window_id);
     // Start the handshake with the expected route while capturing tools.
     let fresh_chatgpt = request.socket_only.is_some();
-    let restoring = matches!(input, PrewarmInput::Restoring(_));
     let loaded_history = matches!(input, PrewarmInput::History);
     // Authentication can yield before the network dial. Keep CPU-heavy cached tool
     // capture from blocking the next handshake poll on the same task.
@@ -608,6 +625,10 @@ async fn schedule_startup_prewarm_inner(
             Ok((step_context, socket_only))
         },
     )?;
+    // A foreground compaction may have replaced this generation while tools loaded.
+    if !client_session.is_websocket_generation_active() {
+        return Ok(client_session);
+    }
     if socket_only && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip {
         session
             .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)
@@ -616,10 +637,6 @@ async fn schedule_startup_prewarm_inner(
         return Ok(client_session);
     }
 
-    // A 426 disables WebSockets for the session. Generation will prepare its own HTTP input.
-    if restoring && !session.services.model_client.responses_websocket_enabled() {
-        return Ok(client_session);
-    }
     let build_prompt_started_at = Instant::now();
     let prompt_input = if loaded_history {
         let snapshot = session.clone_history().await;
@@ -665,7 +682,7 @@ async fn schedule_startup_prewarm_inner(
     // Runtime admission and history uploads are never speculative.
     if startup_prompt.input.is_empty()
         && provider.runtime_auth().is_none()
-        && session.services.model_client.responses_websocket_enabled()
+        && client_session.is_websocket_generation_active()
         && request.turn_waiting.load(Ordering::Relaxed)
         && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip
     {

@@ -114,13 +114,14 @@ pub(super) fn execution_outcome(
 ) -> Result<proto::ExecutionOutcome, MissingCodeModeHostDuration> {
     let (cell_id, content_items, outcome, code_mode_host_duration) = match response {
         RuntimeResponse::Yielded {
+            timer_elapsed,
             cell_id,
             content_items,
             code_mode_host_duration,
         } => (
             cell_id,
             content_items,
-            proto::execution_outcome::Outcome::Yielded(proto::ExecutionYielded {}),
+            proto::execution_outcome::Outcome::Yielded(proto::ExecutionYielded { timer_elapsed }),
             code_mode_host_duration,
         ),
         RuntimeResponse::Terminated {

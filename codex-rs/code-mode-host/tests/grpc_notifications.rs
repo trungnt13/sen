@@ -212,6 +212,7 @@ async fn completed_waits_drain_pending_notifications_before_returning() -> Resul
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -287,6 +288,7 @@ async fn termination_cancels_pending_notifications() -> Result<()> {
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("1"),
             content_items: Vec::new(),

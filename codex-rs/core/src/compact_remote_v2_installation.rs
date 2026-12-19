@@ -157,6 +157,14 @@ async fn build_and_install_compaction(
             )),
         )
     } else {
+        // Model and audio retries remain inside this foreground request boundary.
+        if let Some(client) = client_session.as_deref() {
+            client.retry_websocket_at_request_start();
+        } else {
+            sess.services
+                .model_client
+                .retry_websocket_at_request_start();
+        }
         let attempt = run_remote_compact_v2_attempt(
             sess,
             step_context,

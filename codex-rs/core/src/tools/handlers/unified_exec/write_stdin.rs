@@ -1,5 +1,6 @@
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::AbortedToolOutput;
+use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -10,6 +11,8 @@ use crate::tools::registry::LiveEnvironmentResolver;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::sandboxing::ToolError;
 use crate::unified_exec::BackgroundTerminalTimeoutBounds;
+use crate::unified_exec::DEFAULT_EMPTY_YIELD_TIME_MS;
+use crate::unified_exec::MIN_YIELD_TIME_MS;
 use crate::unified_exec::UnifiedExecContext;
 use crate::unified_exec::UnifiedExecError;
 use crate::unified_exec::WriteStdinInteractionEvent;
@@ -28,8 +31,8 @@ struct WriteStdinArgs {
     reason: Option<String>,
     #[serde(default)]
     chars: String,
-    #[serde(default = "super::default_write_stdin_yield_time_ms")]
-    yield_time_ms: u64,
+    #[serde(default, deserialize_with = "super::explicit_yield_time_ms")]
+    yield_time_ms: Option<u64>,
     #[serde(default)]
     max_output_tokens: Option<usize>,
 }
@@ -107,12 +110,17 @@ impl WriteStdinHandler {
         };
         let preempt = step_context.preempt.clone();
         let started = std::time::Instant::now();
-        let context = UnifiedExecContext::new(
+        let mut context = UnifiedExecContext::new(
             session.clone(),
             step_context,
             cancellation_token,
             call_id.into(),
         );
+        if args.chars.is_empty()
+            && let ToolCallSource::CodeMode { cell_id, .. } = &invocation.source
+        {
+            context.terminal_wait_cell = Some(cell_id.clone());
+        }
         let result = session
             .services
             .unified_exec_manager
@@ -121,7 +129,11 @@ impl WriteStdinHandler {
                 WriteStdinRequest {
                     terminal: &terminal,
                     input: &args.chars,
-                    yield_time_ms: args.yield_time_ms,
+                    yield_time_ms: args.yield_time_ms.unwrap_or(if args.chars.is_empty() {
+                        DEFAULT_EMPTY_YIELD_TIME_MS
+                    } else {
+                        MIN_YIELD_TIME_MS
+                    }),
                     max_output_tokens: args.max_output_tokens,
                     truncation_policy: context
                         .step_context

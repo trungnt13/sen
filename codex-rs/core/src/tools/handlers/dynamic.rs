@@ -186,7 +186,7 @@ impl DynamicToolHandler {
         let output = if let (Some(reason), Some(namespace)) = (&reason, namespace) {
             let nested = match &invocation.source {
                 ToolCallSource::CodeMode { cell_id, .. } if desktop => {
-                    session.services.code_mode_service.desktop_waits(cell_id.clone())
+                    session.services.code_mode_service.cell_waits(cell_id.clone())
                 }
                 _ => None,
             };
