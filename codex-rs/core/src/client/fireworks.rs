@@ -20,9 +20,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 // Match the catalog-bound model, not the configured hostname: it can use a forwarding gateway.
-const DEEPSEEK_FLASH: &str = "accounts/fireworks/models/deepseek-v4p1-flash-1017";
+const DEEPSEEK_FLASH: &str = "accounts/fireworks/models/deepseek-v4p1-flash-1214";
 const DEEPSEEK_FLASH_ULTRAFAST: &str =
-    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast";
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast";
 
 pub(super) fn route(
     external_models: &ExternalModels,

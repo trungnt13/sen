@@ -4,6 +4,8 @@ Use this fork for Trung Ngo’s personal work. This guide governs fork intent, v
 
 Keep changes small and preserve published history. Resolve mechanical conflicts without asking. Ask before changing fork intent. Record current rules here, verification in the PR and outstanding upstream work in [#464](https://github.com/trungnt13/sen/issues/464). A rule is not proof of implementation or publication.
 
+**Do not let legacy resume compatibility block or complicate new changes.** It is an intentional, acceptable trade-off if some older sessions can no longer resume. Do not retain retired models, routes or adapters solely for resume. Note affected sessions in the PR rather than treating that limitation as a release blocker. Preserve saved history and never silently reroute it to another provider.
+
 [Development](#development-workflow) · [Sync](#upstream-sync) · [Compatibility](#shared-compatibility-gate) · [Releases](#platforms-and-ci) · [Runtime](#runtime-boundaries) · [System1](#system1) · [Context and tools](#context-and-tools) · [Agents](#agents-and-history) · [TUI](#tui-and-desktop)
 
 ## Development workflow
@@ -125,7 +127,7 @@ Apply even to conflict-free syncs and to any saved-cache or wire change. This do
 4. Before resume or warming, check cold timeline, search, turn, and item reads in separate private homes. Include fresh candidate-written history when writers change. Hand bounded saved history to an independent supported stock reader. Then check read/resume and warm-cache reuse. Cover affected paging directions, hidden-only rows, and cursor contracts. Where affected, check opted-in and opted-out SEN clients concurrently.
 5. Record actual backend and client executables, versions, hashes, hosts, and `CODEX_HOME`. Launcher versions do not prove backend identity. Resume-assisted reads do not prove cold reads or UI rendering. Record unchecked platforms and consumer boundaries. Provider turns and packaging or version checks do not prove interoperability.
 
-Block on missing required evidence or unresolved findings except for the narrow stock-reader exception below. Recheck relevant inputs if the base moves.
+Block on missing required evidence or unresolved findings except for the legacy resume trade-off above and the narrow stock-reader exception below. Recheck relevant inputs if the base moves.
 
 For stock-cache contamination from an older ASM writer, recover manually only. Verify the reader, host, version, hash and home. Stop all writers, back up the derived database and WAL/SHM, then quarantine and rebuild only that cache. Preserve canonical history and shared state. Never reuse the old writer against the recovered home.
 
@@ -161,7 +163,8 @@ Follow [sen-release](../.agents/skills/sen-release/SKILL.md) and its [release co
 - Reuse the pinned profile. For [PGO training](../.agents/skills/sen-release/references/linux.md#train-the-pgo-profile), require at least **0.5% lower median paired CPU time** on the same commit, repeatable above noise with equivalent work, identical settings and no material regression.
 - Publish each verified target independently: six `sen-*.tar.gz` archives and its `SHA256SUMS-<target>` marker last, covering those archives and the common installer. Publish on first readiness; mark Latest after both standard sets are ready. Require both standard native checks for main synchronization. Unless the owner explicitly approves a skip, v3 is required for completion, not for Latest or main sync.
 - [Installation](../README.md#install-or-update-sen) defaults to the full CLI package. Expose `sen` and a compatible `codex` link to the same executable. Server installs are independent: `app-server` installs the complete headless package as `sen-app-server`; `exec-server` installs `sen-exec-server` without Core, CLI, app-server or Code Mode host. All three include private `rg` and matching Linux `bwrap`. Do not start services or change CLI links on server install.
-- Use only verified target sets. Preserve historical ASM names and older Linux voice-package reads; do not ship the GNU voice sidecar or add legacy aliases to new releases. Disable built-in update checks, prompts, downloads and daemon update loops. Preserve ordinary daemon startup and restart.
+- Use only verified target sets. Preserve historical ASM names and older Linux voice-package reads; do not ship the GNU voice sidecar or add legacy aliases to new releases. Keep automatic checks, prompts, daemon update loops and upstream downloads disabled.
+- On request, `sen update`, `sen-app-server update` and `sen-exec-server update` use the embedded SEN installer to switch only the invoking package’s `current` link to a verified newer Latest release. Preserve running processes and visible links. The [sen-update skill](../codex-rs/skills/src/assets/samples/sen-update/SKILL.md) defaults to the shell host’s owning package (`SEN_PACKAGE_BIN`). Target other servers through existing authorized host access. Restart separately.
 
 ### Release dependencies and resource limits
 
@@ -402,7 +405,17 @@ Optional `allowed_agent_roles` in `[[skills.config]]` limits normal catalog visi
 
 ### Background terminal waits
 
-Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Clamp empty `write_stdin` polls. Show bounds in descriptions and finish early on exit. Keep initial/nonempty waits and Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
+Include orchestration and patch-literal safety guidance in Code Mode `exec` after the built-in or catalog description. Distinguish results needed together from those that can trigger immediate follow-up or require model judgment.
+
+Code Mode `exec` and `wait` share `features.code_mode.default_exec_yield_time_ms` (30 seconds by default). Keep explicit per-call limits, native bridge caps and terminal tool defaults separate.
+
+Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Default empty `write_stdin` polls to 120 seconds when `yield_time_ms` is omitted. Clamp both default and explicit waits to the configured bounds. Show bounds in descriptions and finish early on exit. Keep nonempty writes and explicit Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
+
+Explain early return on exit in terminal tool descriptions. Encourage independent work before one long completion wait, reserving short polls for interaction or decisions that depend on progress. Include this guidance in changed command-session context only when polling is available and a running session is not in use. Keep the model's choice of timeout and existing bounds.
+
+When an implicit Code Mode `exec` or `wait` timer yields without output during an explicit non-TTY resumable `exec_command` wait or an empty `write_stdin` poll, keep the same tool call pending. Reuse ordinary `wait` on the same cell while those collectors run. Only the terminal enforces its deadline. Preserve partial output, explicit yields (including those between observations), interruption, cancellation and native bridge limits. Do not restart work or wait on unrelated later calls. Check both productive overlap and final result delivery, not only model request counts.
+
+Benchmark round trips offline from existing session rollouts. Count `token_usage_record` entries per turn as responses with reported usage, not transport attempts. Use tool calls, results and timestamps to distinguish model-driven polling from waits inside a Code Mode cell.
 
 ### Wait and sleep intent reminders
 

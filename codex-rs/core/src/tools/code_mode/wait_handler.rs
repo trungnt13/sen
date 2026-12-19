@@ -12,11 +12,10 @@ use codex_extension_api::CodeModeCellTiming;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 
-use super::DEFAULT_WAIT_YIELD_TIME_MS;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
-use super::output::ThreadWaits;
+use super::output::CellWaits;
 use super::telemetry::CodeModeToolCallGuard;
 use super::telemetry::trace_id;
 use super::wait_spec::create_wait_tool;
@@ -29,16 +28,15 @@ pub struct CodeModeWaitHandler {
 struct ExecWaitArgs {
     reason: String,
     cell_id: String,
-    #[serde(default = "default_wait_yield_time_ms")]
-    yield_time_ms: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::handlers::unified_exec::explicit_yield_time_ms"
+    )]
+    yield_time_ms: Option<u64>,
     #[serde(default)]
     max_tokens: Option<usize>,
     #[serde(default)]
     terminate: bool,
-}
-
-fn default_wait_yield_time_ms() -> u64 {
-    DEFAULT_WAIT_YIELD_TIME_MS
 }
 
 fn parse_arguments<T>(arguments: &str) -> Result<T, FunctionCallError>
@@ -66,11 +64,16 @@ impl ToolExecutor<ToolInvocation> for CodeModeWaitHandler {
 
 impl CodeModeWaitHandler {
     pub(crate) fn new(
+        default_yield_time_ms: u64,
         description_override: Option<&str>,
         parameters_override: Option<&str>,
     ) -> Self {
         Self {
-            spec: create_wait_tool(description_override, parameters_override),
+            spec: create_wait_tool(
+                default_yield_time_ms,
+                description_override,
+                parameters_override,
+            ),
         }
     }
 
@@ -141,7 +144,8 @@ impl CodeModeWaitHandler {
                                 cell_id: cell_id.clone(),
                                 yield_time_ms: super::native_yield_time_ms(
                                     &step_context.settings.model_info,
-                                    args.yield_time_ms,
+                                    args.yield_time_ms
+                                        .unwrap_or(code_mode.default_exec_yield_time_ms),
                                 ),
                                 max_output_tokens: args.max_tokens,
                             },
@@ -153,6 +157,22 @@ impl CodeModeWaitHandler {
                     telemetry.finish(/*success*/ false);
                     FunctionCallError::RespondToModel(error)
                 })?;
+                let wait_response = if let Some(cell) = &yielded
+                    && !args.terminate
+                {
+                    code_mode
+                        .observe_terminal_wait(
+                            wait_response,
+                            &cell.waits,
+                            args.yield_time_ms,
+                            args.max_tokens,
+                            &step_context,
+                            started_at,
+                        )
+                        .await
+                } else {
+                    wait_response
+                };
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     // Dispatch already records failed waits. Re-parsing {"cell_id": 5} during
                     // replay used to abort the whole trace, and even a valid string can name
@@ -227,7 +247,7 @@ impl CodeModeWaitHandler {
                 let reminder = match &wait_response {
                     codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => yielded
                         .and_then(|cell| {
-                            ThreadWaits::reminder(
+                            CellWaits::reminder(
                                 &cell.waits,
                                 response,
                                 step_context.preempt.as_ref(),

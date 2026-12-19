@@ -211,6 +211,7 @@ async fn reconnected_execution_maps_started_and_initial_response_ids() {
 fn reconnected_wait_maps_live_and_missing_outcomes() {
     let public_id = CellId::new("g2:42".to_string());
     let yielded = RuntimeResponse::Yielded {
+        timer_elapsed: false,
         code_mode_host_duration: None,
         cell_id: CellId::new("42".to_string()),
         content_items: Vec::new(),
@@ -224,6 +225,7 @@ fn reconnected_wait_maps_live_and_missing_outcomes() {
     assert_eq!(
         public_wait_outcome(/*generation*/ 2, WaitOutcome::LiveCell(yielded)),
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: public_id.clone(),
             content_items: Vec::new(),
@@ -246,6 +248,7 @@ async fn cell_id_remapping_preserves_code_mode_host_duration() {
     let cell_id = CellId::new("42".to_string());
     let code_mode_host_duration = Some(Duration::from_nanos(/*nanos*/ 1_234_567));
     let response = RuntimeResponse::Yielded {
+        timer_elapsed: false,
         cell_id: cell_id.clone(),
         content_items: Vec::new(),
         code_mode_host_duration,
@@ -253,6 +256,7 @@ async fn cell_id_remapping_preserves_code_mode_host_duration() {
     let initial = response.clone();
     let started = StartedCell::from_future(cell_id, async move { Ok(initial) });
     let expected = RuntimeResponse::Yielded {
+        timer_elapsed: false,
         cell_id: CellId::new("g2:42".to_string()),
         content_items: Vec::new(),
         code_mode_host_duration,

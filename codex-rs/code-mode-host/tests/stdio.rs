@@ -336,6 +336,7 @@ async fn session_execution_limits_are_isolated_on_a_shared_process_host() {
     assert_eq!(
         response,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: response.code_mode_host_duration(),
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -358,6 +359,7 @@ async fn session_execution_limits_are_isolated_on_a_shared_process_host() {
     assert_eq!(
         actual,
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -487,6 +489,7 @@ text(result.value);
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("g2:3"),
             content_items: Vec::new(),
@@ -506,6 +509,7 @@ text(result.value);
     assert_eq!(
         actual,
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_id("g2:3"),
             content_items: Vec::new(),
@@ -562,6 +566,7 @@ async fn dropping_long_wait_releases_observer_before_next_wait() {
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: running_cell_id.clone(),
             content_items: Vec::new(),
@@ -603,6 +608,7 @@ async fn dropping_long_wait_releases_observer_before_next_wait() {
     assert_eq!(
         actual,
         WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: running_cell_id.clone(),
             content_items: Vec::new(),
@@ -669,6 +675,7 @@ return;
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: running_cell_id.clone(),
             content_items: vec![FunctionCallOutputContentItem::InputText {
@@ -1017,6 +1024,7 @@ async fn child_process_loss_cleans_up_and_rebuilds_the_shared_host() {
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_a.clone(),
             content_items: Vec::new(),
@@ -1041,6 +1049,7 @@ async fn child_process_loss_cleans_up_and_rebuilds_the_shared_host() {
     assert_eq!(
         actual,
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: actual.code_mode_host_duration(),
             cell_id: cell_b.clone(),
             content_items: Vec::new(),

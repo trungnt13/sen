@@ -218,6 +218,7 @@ async fn observation_timing_excludes_previous_requests_and_background_time() -> 
             .context("missing exec timing")?;
         assert!(duration >= Duration::from_millis(/*millis*/ 150));
         let yielded = RuntimeResponse::Yielded {
+            timer_elapsed: true,
             cell_id: cell_id.clone(),
             content_items: Vec::new(),
             code_mode_host_duration: Some(duration),
@@ -249,6 +250,7 @@ async fn observation_timing_excludes_previous_requests_and_background_time() -> 
             assert_eq!(
                 outcome,
                 WaitOutcome::LiveCell(RuntimeResponse::Yielded {
+                    timer_elapsed: true,
                     cell_id: cell_id.clone(),
                     content_items: Vec::new(),
                     code_mode_host_duration: Some(duration),

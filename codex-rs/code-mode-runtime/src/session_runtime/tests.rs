@@ -253,6 +253,7 @@ async fn drop_terminates_cells_when_the_registry_is_locked() {
     assert_eq!(
         started.initial_event().await,
         Ok(CellEvent::Yielded {
+            timer_elapsed: true,
             content_items: OutputCollector::Client(Vec::new()),
         })
     );

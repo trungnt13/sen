@@ -101,7 +101,7 @@ impl ContextualUserFragment for CommandSessionsState {
     }
 
     fn body(&self) -> ContentItem {
-        // Only harness-assigned IDs and fixed lifecycle labels belong in this
+        // Only harness-assigned IDs and fixed guidance belong in this
         // developer fragment. At most 16 entries keep it below 2 KiB.
         let mut parts = Vec::new();
         for (status, label) in [
@@ -132,6 +132,12 @@ impl ContextualUserFragment for CommandSessionsState {
         }
         if self.polling_unavailable {
             parts.push("write_stdin unavailable".to_string());
+        } else if self
+            .sessions
+            .values()
+            .any(|session| session.status == CommandSessionStatus::Running && !session.in_use)
+        {
+            parts.push("Do independent work before waiting. Use short waits when progress or interaction could change your next action. Otherwise, use one long write_stdin wait with a reason.".to_string());
         }
         input_text(parts.join(" | "))
     }
