@@ -18,6 +18,9 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 static MALLOC_CONF: &u8 = &b"narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0,tcache_max:4096\0"[0];
 
 fn main() -> anyhow::Result<()> {
+    // SAFETY: no runtime or helper threads have started.
+    unsafe { codex_arg0::discard_pane_credentials() };
+
     #[cfg(target_os = "linux")]
     codex_arg0::reexec_with_process_name("sen-exec-server");
     codex_build_info::initialize!();

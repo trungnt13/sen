@@ -227,6 +227,9 @@ const env = {
   ...process.env,
   CODEX_MANAGED_PACKAGE_ROOT: codexPackageRoot,
 };
+// Neither native launch path needs the terminal's pane credentials.
+delete env.OSC7577_TOKEN;
+delete env.PROGRAM_RESUME_TOKEN;
 delete env.CODEX_MANAGED_BY_NPM;
 delete env.CODEX_MANAGED_BY_BUN;
 delete env.CODEX_MANAGED_BY_PNPM;
