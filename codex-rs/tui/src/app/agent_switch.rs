@@ -421,7 +421,7 @@ impl App {
             child,
             Selection {
                 mode,
-                reattaching: true,
+                source: thread_attachment::SelectionSource::Attached,
             },
         )
         .await?;

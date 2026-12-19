@@ -12,6 +12,7 @@ use super::thread_attachment::ChannelMode;
 use super::thread_attachment::PreparedAttachment;
 use super::thread_attachment::Selection;
 use super::thread_attachment::SelectionMode;
+use super::thread_attachment::SelectionSource;
 use super::*;
 use crate::app_server_session::CloudThreadStart;
 use crate::app_server_session::ResumeModelSettings;
@@ -754,6 +755,13 @@ impl App {
     ) -> Result<()> {
         let reattaching = self.should_attach_live_thread_for_selection(thread_id)
             || (self.active_thread_id() == Some(thread_id) && self.chat_widget.is_read_only_view());
+        let source = if reattaching {
+            SelectionSource::Attached
+        } else if agent_settings == ResumeModelSettings::PreserveAfterRead {
+            SelectionSource::CachedAfterRead
+        } else {
+            SelectionSource::Cached
+        };
         let mode = if reattaching {
             match self
                 .attach_selected_thread(app_server, thread_id, agent_settings)
@@ -781,7 +789,7 @@ impl App {
         } else {
             SelectionMode::Live
         };
-        self.commit_thread_selection(tui, app_server, thread_id, Selection { mode, reattaching })
+        self.commit_thread_selection(tui, app_server, thread_id, Selection { mode, source })
             .await
     }
 
@@ -838,10 +846,8 @@ impl App {
         selection: Selection,
         previous_thread_id: Option<ThreadId>,
     ) -> Result<Option<SelectionMode>> {
-        let Selection {
-            mut mode,
-            reattaching,
-        } = selection;
+        let Selection { mut mode, source } = selection;
+        let reattaching = source == SelectionSource::Attached;
         self.thread_views.detach();
         let Some(channel) = self.threads.thread_event_channels.get(&thread_id) else {
             self.add_agents_overview_error(format!(
@@ -854,23 +860,49 @@ impl App {
             return Ok(None);
         };
         let store = Arc::clone(&channel.store);
-        let mut snapshot = store.lock().await.history_snapshot();
-        // A newly attached destination already has authoritative settings, including
-        // named profiles. Only cached or inferred sessions need a second check.
+        let mut history = store.lock().await;
+        // A newly attached destination already has authoritative settings.
         let fresh = reattaching
-            && mode == SelectionMode::Live
             && previous_thread_id != Some(thread_id)
-            && !snapshot.inferred_session
-            && snapshot.session.is_some();
-        let session_verified = fresh
-            || self
-                .refresh_snapshot_session_if_needed(
-                    app_server,
+            && !history.inferred_session
+            && history.session.is_some();
+        let mut session_verified = true;
+        if !fresh
+            && self.should_refresh_snapshot_session(
+                thread_id,
+                mode != SelectionMode::Live,
+                &history,
+            )
+        {
+            drop(history);
+            let settings = if source == SelectionSource::CachedAfterRead {
+                ResumeModelSettings::PreserveAfterRead
+            } else {
+                ResumeModelSettings::PreserveExistingThread
+            };
+            let result = app_server
+                .resume_thread(
+                    &self.local_settings,
+                    self.config.clone(),
                     thread_id,
-                    mode != SelectionMode::Live,
-                    &mut snapshot,
+                    settings,
                 )
                 .await;
+            history = store.lock().await;
+            match result {
+                Ok(started) => {
+                    self.apply_refreshed_snapshot_thread(thread_id, started, &mut history)
+                }
+                Err(err) => {
+                    tracing::warn!(%thread_id, error = %err, "failed to refresh thread session before replay");
+                    session_verified = false;
+                }
+            }
+        }
+        // Snapshot only the history we will replay, never the one about to be replaced.
+        let recap_progress = history.recap_progress();
+        let mut snapshot = history.history_snapshot();
+        drop(history);
         if snapshot.inferred_session && !session_verified {
             if let Some(previous_thread_id) = previous_thread_id {
                 self.activate_thread_channel(previous_thread_id).await;
@@ -896,16 +928,6 @@ impl App {
         if reattaching && !is_replay_only && session_verified {
             self.threads.pending_server_profiles.remove(&thread_id);
         }
-        // Refresh updates this store in place. Seed the recap from its updated turns.
-        let recap_progress = {
-            let mut store = store.lock().await;
-            if reattaching && let Some(session) = snapshot.session.as_ref() {
-                store.session = Some(session.clone());
-                store.inferred_session = snapshot.inferred_session;
-            }
-            store.recap_progress()
-        };
-
         self.recap.note_focus_gained();
         self.recap = recap::RecapState::default();
 
