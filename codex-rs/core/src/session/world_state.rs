@@ -348,12 +348,10 @@ impl Session {
                 step_context.token_budget.as_ref(),
             ));
         }
-        let guidance = step_context
-            .token_budget
-            .as_ref()
-            .and_then(|config| config.guidance_message.as_deref())
-            .filter(|_| token_budget_enabled);
-        world_state.add_section(ContextWindowGuidanceState::new(guidance));
+        let guidance = token_budget_enabled
+            .then(|| super::token_budget::window_guidance(step_context))
+            .flatten();
+        world_state.add_section(ContextWindowGuidanceState::new(guidance.as_deref()));
         let realtime = &step_context.realtime;
         world_state.add_section(RealtimeState::new(
             realtime.active,

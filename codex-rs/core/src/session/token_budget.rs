@@ -7,6 +7,8 @@ use crate::context::ContextualUserFragment;
 use codex_config::config_toml::ConfigToml;
 use codex_features::Feature;
 use codex_protocol::openai_models::ModelInfo;
+use codex_tools::ToolName;
+use std::borrow::Cow;
 
 /// Marks a thread with the native notes tools installed.
 pub struct HistoryNotesAvailable;
@@ -107,6 +109,42 @@ pub(super) fn resolve_token_budget(
         return configured_token_budget.cloned();
     }
     Some(budget)
+}
+
+/// Use local reset support and the native Board post tool as the routing signals.
+/// Keep this in the window guidance so a reset restores it without replaying posts.
+pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
+    let guidance = step.token_budget.as_ref()?.guidance_message.as_deref();
+    let turn = &step.turn;
+    if turn.context_window_action(&step.settings.model_info) != ContextWindowAction::ResetWithNotes
+        || turn
+            .config
+            .subagent_collaboration_disabled(&turn.session_source)
+    {
+        return guidance.map(Cow::Borrowed);
+    }
+
+    let post = ToolName::new(turn.config.multi_agent_v2.tool_namespace.clone(), "post");
+    if !step
+        .tool_router
+        .registered_tool(&post)
+        .is_some_and(|tool| !tool.runtime.is_third_party_tool())
+        || !step.tool_router.exposes_tool(&post)
+    {
+        return guidance.map(Cow::Borrowed);
+    }
+
+    const ROUTING: &str = "Use the Board for decisions, findings, ownership changes or blockers that affect peers. \
+         Keep posts self-contained; never publish private notes or paths. Posts and notes do not wake idle agents. \
+         Use direct messages when available for assignments or urgent action. \
+         Save full Board message_id and thread_id values in supporting notes and checkpoints. \
+         After reset, read cited evidence with read_post(message_id) and relevant updates with read_thread(thread_id). \
+         Call memo and recall directly, never through Code Mode. For authorized same-session evidence, \
+         use memo.search_contents with path_prefix=<author>/notes and query=<full message_id>.";
+    Some(match guidance {
+        Some(text) => Cow::Owned(format!("{text}\n\n{ROUTING}")),
+        None => Cow::Borrowed(ROUTING),
+    })
 }
 
 pub(super) fn apply_model_defaults(config: &mut Config, model_info: &ModelInfo) {
