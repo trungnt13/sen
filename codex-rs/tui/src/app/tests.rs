@@ -8042,16 +8042,16 @@ async fn side_parent_status_prioritizes_input_over_approval() -> Result<()> {
         Some(SideParentStatus::NeedsInput)
     );
 
-    app.enqueue_thread_notification(
-        parent_thread_id,
+    let resolved = |id| {
         ServerNotification::ServerRequestResolved(
             codex_app_server_protocol::ServerRequestResolvedNotification {
                 thread_id: parent_thread_id.to_string(),
-                request_id: AppServerRequestId::Integer(2),
+                request_id: AppServerRequestId::Integer(id),
             },
-        ),
-    )
-    .await?;
+        )
+    };
+    app.enqueue_thread_notification(parent_thread_id, resolved(/*id*/ 2))
+        .await?;
     assert_eq!(
         app.threads
             .side_threads
@@ -8060,16 +8060,8 @@ async fn side_parent_status_prioritizes_input_over_approval() -> Result<()> {
         Some(SideParentStatus::NeedsApproval)
     );
 
-    app.enqueue_thread_notification(
-        parent_thread_id,
-        ServerNotification::ServerRequestResolved(
-            codex_app_server_protocol::ServerRequestResolvedNotification {
-                thread_id: parent_thread_id.to_string(),
-                request_id: AppServerRequestId::Integer(1),
-            },
-        ),
-    )
-    .await?;
+    app.enqueue_thread_notification(parent_thread_id, resolved(/*id*/ 1))
+        .await?;
     assert_eq!(
         app.threads
             .side_threads
@@ -8121,8 +8113,6 @@ async fn side_parent_status_prioritizes_input_over_approval() -> Result<()> {
             .and_then(|state| state.parent_status),
         Some(SideParentStatus::NeedsInput)
     );
-    let input_footer = side_footer(&app);
-
     for _ in 0..64 {
         app.enqueue_thread_notification(
             parent_thread_id,
@@ -8135,6 +8125,10 @@ async fn side_parent_status_prioritizes_input_over_approval() -> Result<()> {
         )
         .await?;
     }
+    let input_footer = side_footer(&app);
+
+    app.enqueue_thread_notification(parent_thread_id, resolved(/*id*/ 2))
+        .await?;
     assert_eq!(
         app.threads
             .side_threads
@@ -8142,6 +8136,16 @@ async fn side_parent_status_prioritizes_input_over_approval() -> Result<()> {
             .and_then(|state| state.parent_status),
         Some(SideParentStatus::NeedsApproval)
     );
+    app.enqueue_thread_notification(
+        parent_thread_id,
+        agent_message_delta_notification(
+            parent_thread_id,
+            "turn-eviction",
+            "item-eviction",
+            &chunk,
+        ),
+    )
+    .await?;
     let approval_footer = side_footer(&app);
     assert!(
         app.threads
@@ -8154,16 +8158,8 @@ async fn side_parent_status_prioritizes_input_over_approval() -> Result<()> {
             .has_pending_thread_approvals()
     );
 
-    app.enqueue_thread_notification(
-        parent_thread_id,
-        agent_message_delta_notification(
-            parent_thread_id,
-            "turn-eviction",
-            "item-eviction",
-            &chunk,
-        ),
-    )
-    .await?;
+    app.enqueue_thread_notification(parent_thread_id, resolved(/*id*/ 1))
+        .await?;
     assert_eq!(
         app.threads
             .side_threads

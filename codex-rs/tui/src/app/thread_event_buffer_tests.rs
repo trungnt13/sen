@@ -64,7 +64,8 @@ fn exec_approval_request(
 #[test]
 fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
     let thread_id = ThreadId::new();
-    let mut store = ThreadEventStore::new(/*capacity*/ 6);
+    // One outstanding approval and six coalesced text chunks.
+    let mut store = ThreadEventStore::new(/*capacity*/ 7);
     let delta = |turn_id: &str, item_id: &str, text: &str| {
         ServerNotification::AgentMessageDelta(AgentMessageDeltaNotification {
             thread_id: thread_id.to_string(),
@@ -116,7 +117,7 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
             serde_json::to_value(delta("turn-2", "item-2", "next"))
                 .expect("delta should serialize"),
             serde_json::to_value(other_thread_delta).expect("delta should serialize"),
-            serde_json::to_value(approval).expect("request should serialize"),
+            serde_json::to_value(&approval).expect("request should serialize"),
             serde_json::to_value(delta("turn-2", "item-2", "after approval"))
                 .expect("delta should serialize"),
         ]
@@ -136,6 +137,7 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
     assert_eq!(
         snapshot_events(&store),
         vec![
+            serde_json::to_value(approval).expect("request should serialize"),
             serde_json::to_value(delta(
                 "turn-2",
                 "item-2",
@@ -151,7 +153,7 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
             serde_json::to_value(delta("turn-2", "item-2", "🙂")).expect("delta should serialize"),
         ]
     );
-    assert!(!store.has_pending_thread_approvals());
+    assert!(store.has_pending_thread_approvals());
 
     // A refreshed snapshot already includes earlier deltas. Later deltas for the same item
     // must still replay, even if buffering the live turn evicts an event before the boundary.
@@ -168,12 +170,13 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
     );
 
     let mut store = ThreadEventStore::new(/*capacity*/ THREAD_EVENT_CHANNEL_CAPACITY);
-    store.push_request(exec_approval_request(
+    let approval = exec_approval_request(
         thread_id,
         "turn-budget",
         "approval-budget",
         /*approval_id*/ None,
-    ));
+    );
+    store.push_request(approval.clone());
     for chunk in 0..65 {
         let fragment = format!("{chunk:08}");
         let notification = delta("turn-budget", "item-budget", &fragment);
@@ -184,18 +187,18 @@ fn thread_event_store_coalesces_only_adjacent_matching_agent_message_deltas() {
 
     assert_eq!(
         snapshot_events(&store),
-        (1..65)
-            .map(|chunk| {
+        std::iter::once(serde_json::to_value(approval).unwrap())
+            .chain((1..65).map(|chunk| {
                 serde_json::to_value(delta(
                     "turn-budget",
                     "item-budget",
                     &format!("{chunk:08}").repeat(MAX_COALESCED_AGENT_MESSAGE_DELTA_BYTES / 8),
                 ))
                 .expect("delta should serialize")
-            })
+            }))
             .collect::<Vec<_>>()
     );
-    assert!(!store.has_pending_thread_approvals());
+    assert!(store.has_pending_thread_approvals());
 
     let mut store = ThreadEventStore::new(/*capacity*/ 4);
     store.push_notification(turn_started_notification(thread_id, "turn-oversized"));

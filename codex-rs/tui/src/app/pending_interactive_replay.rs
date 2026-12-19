@@ -1,10 +1,12 @@
 //! Tracks unresolved interactive requests in the thread replay buffer.
 
+use super::ThreadBufferedEvent;
 use crate::app_command::AppCommand;
 use codex_app_server_protocol::RequestId as AppServerRequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::ThreadItemPayload;
+use std::collections::VecDeque;
 
 #[derive(Debug, Default)]
 pub(super) struct PendingInteractiveReplayState {
@@ -192,10 +194,24 @@ impl PendingInteractiveReplayState {
         }
     }
 
+    pub(super) fn eviction_index(&self, buffer: &VecDeque<ThreadBufferedEvent>) -> usize {
+        // Both lists are in arrival order. Match their common prefix in one pass,
+        // falling back to ID lookup if a request was delivered more than once.
+        let mut pending = self.requests.iter();
+        buffer
+            .iter()
+            .position(|event| {
+                let ThreadBufferedEvent::Request(request) = event else {
+                    return true;
+                };
+                pending.next().is_none_or(|(id, _)| id != request.id())
+                    && !self.requests.iter().any(|(id, _)| id == request.id())
+            })
+            .unwrap_or(0)
+    }
+
     pub(super) fn note_evicted_server_request(&mut self, request: &ServerRequest) {
-        if let Some(evicted) = PendingInteractiveRequest::from_server_request(request) {
-            self.requests.retain(|(_, request)| request != &evicted);
-        }
+        self.requests.retain(|(id, _)| id != request.id());
     }
 
     pub(super) fn should_replay_snapshot_request(&self, request: &ServerRequest) -> bool {
