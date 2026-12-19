@@ -6,6 +6,37 @@ use crate::branch_summary::PullRequestLookup;
 use crate::chatwidget::rate_limits::RATE_LIMIT_SWITCH_PROMPT_VIEW_ID;
 use codex_protocol::openai_models::ModelAccessPrograms;
 
+// An inactive draft restores both fields before replay. Keep it in sync even
+// when a session refresh subsumes the notification that changed the mode.
+impl ThreadInputState {
+    pub(crate) fn set_effective_collaboration_mode(&mut self, mode: CollaborationMode) {
+        install_collaboration_mode(
+            &mut self.current_collaboration_mode,
+            &mut self.active_collaboration_mask,
+            mode,
+        );
+    }
+}
+
+fn install_collaboration_mode(
+    current: &mut CollaborationMode,
+    mask: &mut Option<CollaborationModeMask>,
+    mode: CollaborationMode,
+) {
+    if mode.mode == ModeKind::Default {
+        *current = mode.clone();
+    }
+    let mode_kind = mode.mode;
+    let settings = mode.settings;
+    *mask = Some(CollaborationModeMask {
+        name: mode_kind.display_name().to_string(),
+        mode: Some(mode_kind),
+        model: Some(settings.model),
+        reasoning_effort: Some(settings.reasoning_effort),
+        developer_instructions: Some(settings.developer_instructions),
+    });
+}
+
 impl ChatWidget {
     pub(crate) fn set_daybreak_enabled(&mut self, enabled: bool) {
         self.daybreak_enabled = enabled && self.daybreak_feature_enabled();
@@ -746,21 +777,11 @@ impl ChatWidget {
             self.status_state.captured_step_reasoning = None;
             self.status_state.suppressed_system1_turn_id = self.turn_lifecycle.last_turn_id.clone();
         }
-        let mode_kind = mode.mode;
-        let settings = mode.settings;
-        if mode_kind == ModeKind::Default {
-            self.current_collaboration_mode = CollaborationMode {
-                mode: ModeKind::Default,
-                settings: settings.clone(),
-            };
-        }
-        self.active_collaboration_mask = Some(CollaborationModeMask {
-            name: mode_kind.display_name().to_string(),
-            mode: Some(mode_kind),
-            model: Some(settings.model.clone()),
-            reasoning_effort: Some(settings.reasoning_effort.clone()),
-            developer_instructions: Some(settings.developer_instructions),
-        });
+        install_collaboration_mode(
+            &mut self.current_collaboration_mode,
+            &mut self.active_collaboration_mask,
+            mode,
+        );
         self.update_collaboration_mode_indicator();
         self.refresh_model_dependent_surfaces();
     }

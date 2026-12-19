@@ -248,8 +248,18 @@ impl App {
                 store.reasoning_state.captured_step = None;
                 store.reasoning_state.suppressed_turn_id = store.latest_turn_id.clone();
             }
-            if let Some(session) = store.session.as_mut() {
+            let super::ThreadEventStore {
+                session,
+                input_state,
+                ..
+            } = &mut *store;
+            if let Some(session) = session {
                 apply_thread_settings_to_session(session, settings, &cwd);
+                if let Some(input) = input_state
+                    && let Some(mode) = session.collaboration_mode.as_deref()
+                {
+                    input.set_effective_collaboration_mode(mode.clone());
+                }
             }
         }
     }

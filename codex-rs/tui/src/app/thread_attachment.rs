@@ -43,11 +43,22 @@ pub(super) enum SelectionSource {
     Attached,
     Cached,
     CachedAfterRead,
+    Refreshed,
+    RefreshFailed,
 }
 
 pub(super) struct Selection {
     pub(super) mode: SelectionMode,
     pub(super) source: SelectionSource,
+}
+
+#[derive(Debug)]
+pub(crate) enum WarmResult {
+    Metadata(Result<codex_app_server_protocol::ThreadReadResponse>),
+    Refreshed {
+        result: Result<AppServerStartedThread>,
+        metadata: crate::app_server_session::AttachmentMetadata,
+    },
 }
 
 #[derive(Debug)]

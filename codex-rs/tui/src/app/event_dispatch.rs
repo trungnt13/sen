@@ -173,7 +173,7 @@ impl App {
                     | AppEvent::SideCreated { .. }
                     | AppEvent::SideChatRemovalFinished { .. }
                     | AppEvent::SideChatArchived { .. }
-                    | AppEvent::AgentMetadataRead { .. }
+                    | AppEvent::AgentSwitchPrepared { .. }
                     | AppEvent::SavedChatPrepared { .. } | AppEvent::SavedChatReleased { .. }
                     | AppEvent::StartQueuedSavedChat
                     | AppEvent::OpenSidebarAgent { .. }
@@ -3741,7 +3741,7 @@ impl App {
                     sidebar_close::forget_archived(self, tui, app_server, target).await?;
                 }
             }
-            AppEvent::AgentMetadataRead { request, result } => {
+            AppEvent::AgentSwitchPrepared { request, result } => {
                 Box::pin(self.finish_warm_switch(tui, app_server, request, *result)).await?;
             }
             AppEvent::SavedChatPrepared { target, request, result } => {

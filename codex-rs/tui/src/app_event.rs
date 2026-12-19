@@ -588,9 +588,9 @@ pub(crate) enum AppEvent {
         target: ThreadId,
     },
 
-    AgentMetadataRead {
+    AgentSwitchPrepared {
         request: Uuid,
-        result: Box<color_eyre::Result<codex_app_server_protocol::ThreadReadResponse>>,
+        result: Box<crate::app::thread_attachment::WarmResult>,
     },
     SavedChatPrepared {
         target: crate::app::sidebar_loading::Target,
