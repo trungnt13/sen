@@ -442,6 +442,10 @@ impl App {
             self.refresh_changed_agents_overview_threads(app_server_client);
         }
         match &notification {
+            // The overview has already seen these. Neither changes conversation history;
+            // routing them to the transcript would also restart an in-flight warm resume.
+            ServerNotification::ThreadSectionChanged(_)
+            | ServerNotification::ThreadAttachmentUpdated(_) => return,
             ServerNotification::ServerRequestResolved(notification) => {
                 let notification_thread_id =
                     codex_protocol::ThreadId::from_string(&notification.thread_id).ok();
