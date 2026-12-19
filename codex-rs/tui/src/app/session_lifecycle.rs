@@ -51,6 +51,12 @@ pub(super) enum ThreadAttachPresentation {
     SessionLineageAfterClear,
 }
 
+pub(super) enum OutgoingInput {
+    AlreadyHandled,
+    SaveDraft(ThreadId),
+    Overview,
+}
+
 pub(super) enum FreshSessionStart {
     NewConversation,
     PreserveCurrentView(Option<ThreadStartSource>),
@@ -1740,7 +1746,7 @@ impl App {
                 presentation,
                 initial_user_message,
                 account,
-                source_thread,
+                source_thread.map_or(OutgoingInput::AlreadyHandled, OutgoingInput::SaveDraft),
             )
             .await;
         drop(handoff);
@@ -1786,7 +1792,7 @@ impl App {
             presentation,
             initial_user_message,
             /*account*/ None,
-            /*source_thread*/ None,
+            OutgoingInput::AlreadyHandled,
         )
         .await
     }
@@ -1831,7 +1837,7 @@ impl App {
         presentation: ThreadAttachPresentation,
         initial_user_message: Option<crate::chatwidget::UserMessage>,
         account: Option<SessionAccount>,
-        source_thread: Option<ThreadId>,
+        outgoing: OutgoingInput,
     ) -> Result<()> {
         // Initial messages are for freshly attached primary threads only. Thread switches and
         // resume/fork flows pass `None` so they cannot replay old history and then auto-submit a new
@@ -1843,7 +1849,7 @@ impl App {
         ) {
             self.drain_outgoing_thread_events(/*reattached*/ None).await;
         }
-        if let Some(thread_id) = source_thread
+        if let OutgoingInput::SaveDraft(thread_id) = outgoing
             && (self
                 .threads
                 .overview
@@ -1889,6 +1895,34 @@ impl App {
         } else {
             AppEvent::ResetTranscriptForThreadSwitch
         });
+        if matches!(outgoing, OutgoingInput::Overview) {
+            // The outgoing queue is now drained and the screen handoff succeeded.
+            // Move the saved inputs before reset drops the channels or parks their streams.
+            let displayed = self.current_displayed_thread_id();
+            let voice = self.voice_owner_thread_id();
+            for (id, channel) in &self.threads.thread_event_channels {
+                if self.threads.side_threads.contains_key(id) {
+                    continue;
+                }
+                let mut store = channel.store.lock().await;
+                let input = if Some(*id) == voice {
+                    store.input_state.clone()
+                } else {
+                    store.input_state.take()
+                };
+                if let Some(input) = input {
+                    self.agents_overview.input_states.insert(*id, input);
+                }
+            }
+            if let Some(id) = displayed
+                && (self.active_thread_id() != displayed
+                    || !self.threads.thread_event_channels.contains_key(&id)
+                    || self.threads.side_threads.contains_key(&id))
+                && let Some(input) = self.chat_widget.capture_thread_input_state()
+            {
+                self.agents_overview.input_states.insert(id, input);
+            }
+        }
         self.reset_thread_event_state_for(Some(started.session.thread_id))
             .await;
         if started.session.forked_from_id.is_some() {

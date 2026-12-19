@@ -1237,11 +1237,6 @@ impl App {
                     if store.active_turn_id().is_some() {
                         previous_running_thread_ids.push(*thread_id);
                     }
-                    if let Some(input_state) = store.input_state.clone() {
-                        self.agents_overview
-                            .input_states
-                            .insert(*thread_id, input_state);
-                    }
                     let requests: Vec<_> = store
                         .pending_replay_requests()
                         .into_iter()
@@ -1263,14 +1258,6 @@ impl App {
                     previous_running_thread_ids.push(*thread_id);
                 }
             }
-            if let Some(active_thread_id) = self.current_displayed_thread_id()
-                && let Some(input_state) = self.chat_widget.capture_thread_input_state()
-            {
-                self.agents_overview
-                    .input_states
-                    .insert(active_thread_id, input_state);
-            }
-
             let thread_read = app_server.thread_read(root_thread_id, /*include_turns*/ false);
             let read_result = match startup_draft.as_deref_mut() {
                 Some(draft) => {
@@ -1490,15 +1477,16 @@ impl App {
             );
             self.file_search
                 .update_search_dir(self.config.cwd.to_path_buf());
-            if let Err(error) =
-                crate::boxed_future!(self.replace_chat_widget_with_app_server_thread(
-                    tui,
-                    app_server,
-                    resumed,
-                    presentation,
-                    /*initial_user_message*/ None,
-                ))
-                .await
+            if let Err(error) = crate::boxed_future!(self.replace_chat_widget_with_account(
+                tui,
+                app_server,
+                resumed,
+                presentation,
+                /*initial_user_message*/ None,
+                /*account*/ None,
+                super::session_lifecycle::OutgoingInput::Overview,
+            ))
+            .await
             {
                 self.add_agents_overview_error(format!("Failed to attach to task: {error}"));
                 return Ok(AppRunControl::Continue);

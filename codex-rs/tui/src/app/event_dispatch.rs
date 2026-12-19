@@ -1043,7 +1043,11 @@ impl App {
                                     ThreadAttachPresentation::SessionLineage,
                                     /*initial_user_message*/ None,
                                     /*account*/ None,
-                                    switching_model.then_some(thread_id),
+                                    if switching_model {
+                                        super::session_lifecycle::OutgoingInput::SaveDraft(thread_id)
+                                    } else {
+                                        super::session_lifecycle::OutgoingInput::AlreadyHandled
+                                    },
                                 )
                                 .await;
                             drop(handoff);
