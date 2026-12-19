@@ -74,7 +74,7 @@ impl HistoryEntry {
 
     /// Creates a text-only history entry and decodes persisted mention bindings.
     ///
-    /// Persistent history does not store attachments or original element metadata; selected task
+    /// Persistent history does not store attachments or original element metadata; selected mention
     /// elements are recovered from encoded links. Local in-session submissions should be
     /// recorded with the full `HistoryEntry` value built by the composer; using `new` for a local
     /// image or paste submission would make recall lose placeholder ownership.
@@ -85,7 +85,7 @@ impl HistoryEntry {
     pub(crate) fn new_with_at_mentions(text: String, at_mentions_enabled: bool) -> Self {
         let decoded = decode_history_mentions_with_at_mentions(&text, at_mentions_enabled);
         let text_elements = decoded
-            .task_mention_ranges
+            .mention_ranges
             .into_iter()
             .map(|range| TextElement::new(range.into(), /*placeholder*/ None))
             .collect();
@@ -94,15 +94,7 @@ impl HistoryEntry {
             text_elements,
             local_image_paths: Vec::new(),
             remote_image_urls: Vec::new(),
-            mention_bindings: decoded
-                .mentions
-                .into_iter()
-                .map(|mention| MentionBinding {
-                    sigil: mention.sigil,
-                    mention: mention.mention,
-                    path: mention.path,
-                })
-                .collect(),
+            mention_bindings: decoded.mentions,
             pending_pastes: Vec::new(),
         }
     }
@@ -159,8 +151,8 @@ pub(crate) struct ChatComposerHistory {
     /// Messages submitted by the user *during this UI session* (newest at END).
     /// Local entries retain full draft state (text elements, image paths, pending pastes, remote image URLs).
     local_history: Vec<HistoryEntry>,
-    /// Local entries seeded from resumed transcript replay.
-    replay_seeded_history: Vec<HistoryEntry>,
+    /// Indices into append-only local history. Do not retain a second copy of replayed prompts.
+    replay_indices: Vec<usize>,
 
     /// Persistent offsets fetched on demand, with `None` for malformed batch rows.
     fetched_history: HashMap<usize, Option<HistoryEntry>>,
@@ -282,7 +274,7 @@ impl ChatComposerHistory {
             persistent_log_id: None,
             persistent_entry_count: 0,
             local_history: Vec::new(),
-            replay_seeded_history: Vec::new(),
+            replay_indices: Vec::new(),
             fetched_history: HashMap::new(),
             history_cursor: None,
             pending_navigation_direction: None,
@@ -316,7 +308,7 @@ impl ChatComposerHistory {
         if had_configured_thread {
             self.local_history.clear();
         }
-        self.replay_seeded_history.clear();
+        self.replay_indices.clear();
         self.history_cursor = None;
         self.pending_navigation_direction = None;
         self.last_history_text = None;
@@ -342,8 +334,9 @@ impl ChatComposerHistory {
 
     pub fn record_replayed_submission(&mut self, entry: HistoryEntry) {
         let entry = entry.for_action(QueuedInputAction::Literal);
-        if self.record_local_submission_inner(entry.clone()) {
-            self.replay_seeded_history.push(entry);
+        let index = self.local_history.len();
+        if self.record_local_submission_inner(entry) {
+            self.replay_indices.push(index);
         }
     }
 
@@ -927,8 +920,16 @@ impl ChatComposerHistory {
     }
 
     fn persistent_entry_duplicates_local(&self, entry: &HistoryEntry) -> bool {
-        self.replay_seeded_history.iter().any(|local_entry| {
-            local_entry.text == entry.text && local_entry.mention_bindings == entry.mention_bindings
+        self.replay_indices.iter().any(|&index| {
+            let local = &self.local_history[index];
+            let mut elements = local.text_elements.iter();
+            local.text == entry.text
+                && local.mention_bindings == entry.mention_bindings
+                && (local.text_elements.is_empty()
+                    || entry
+                        .text_elements
+                        .iter()
+                        .all(|selected| elements.any(|e| e.byte_range == selected.byte_range)))
         })
     }
 }
@@ -1090,7 +1091,10 @@ mod tests {
             disabled,
             HistoryEntryResponse::Found(HistoryEntry {
                 text: "$sample and $figma".to_string(),
-                text_elements: Vec::new(),
+                text_elements: vec![
+                    TextElement::new((0..7).into(), /*placeholder*/ None),
+                    TextElement::new((12..18).into(), /*placeholder*/ None),
+                ],
                 local_image_paths: Vec::new(),
                 remote_image_urls: Vec::new(),
                 mention_bindings: vec![
@@ -1121,7 +1125,10 @@ mod tests {
             enabled,
             HistoryEntryResponse::Found(HistoryEntry {
                 text: "@sample and $figma".to_string(),
-                text_elements: Vec::new(),
+                text_elements: vec![
+                    TextElement::new((0..7).into(), /*placeholder*/ None),
+                    TextElement::new((12..18).into(), /*placeholder*/ None),
+                ],
                 local_image_paths: Vec::new(),
                 remote_image_urls: Vec::new(),
                 mention_bindings: vec![

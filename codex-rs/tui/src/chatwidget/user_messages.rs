@@ -709,47 +709,11 @@ pub(crate) fn mention_bindings_from_user_inputs(
                 .then_some(start)
         })
     };
-    let mut mention_bindings: Vec<MentionBinding> = items
-        .iter()
-        .filter_map(|item| match item {
-            UserInput::Skill { name, path } => Some(MentionBinding {
-                sigil: TOOL_MENTION_SIGIL,
-                mention: name.clone(),
-                path: path.to_string_lossy().into_owned(),
-            }),
-            UserInput::Mention { name, path } => {
-                let plugin_id = path.strip_prefix("plugin://");
-                let mention = if let Some(plugin_id) = plugin_id {
-                    plugin_id
-                        .split_once('@')
-                        .map(|(plugin_name, _)| plugin_name)
-                        .unwrap_or(plugin_id)
-                        .to_string()
-                } else if path.starts_with("app://") {
-                    codex_connectors::metadata::connector_mention_slug_from_name(name)
-                } else {
-                    name.clone()
-                };
-                let sigil = if plugin_id.is_some()
-                    && mention_start(PLUGIN_TEXT_MENTION_SIGIL, &mention).is_some()
-                {
-                    PLUGIN_TEXT_MENTION_SIGIL
-                } else {
-                    TOOL_MENTION_SIGIL
-                };
-                Some(MentionBinding {
-                    sigil,
-                    mention,
-                    path: path.clone(),
-                })
-            }
-            UserInput::Text { .. }
-            | UserInput::Image { .. }
-            | UserInput::LocalImage { .. }
-            | UserInput::Audio { .. }
-            | UserInput::LocalAudio { .. } => None,
-        })
-        .collect();
+    // Structured selections are grouped by kind, not text position. Consume each
+    // selected span once, in order, even when two targets use the same label.
+    let mut spans: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    let mut positioned = Vec::new();
+    let mut offset = 0;
     for item in items {
         let UserInput::Text {
             text,
@@ -759,53 +723,100 @@ pub(crate) fn mention_bindings_from_user_inputs(
             continue;
         };
         for element in text_elements {
-            if !crate::mention_codec::is_quoted_line(text, element.byte_range.start)
-                && let Some((mention, path, end)) =
-                    crate::task_mentions::parse_task_link(text, element.byte_range.start)
-                && end == element.byte_range.end
+            let range = &element.byte_range;
+            let Some(token) = text.get(range.start..range.end) else {
+                continue;
+            };
+            // Match quoted selections too. Restore discards the pair together
+            // so its target cannot move to the next unquoted occurrence.
+            if let Some((mention, path, end)) =
+                crate::task_mentions::parse_task_link(text, range.start)
+                && end == range.end
                 && element
                     .placeholder()
-                    .and_then(|placeholder| placeholder.strip_prefix('@'))
+                    .and_then(|value| value.strip_prefix('@'))
                     == Some(mention.as_str())
             {
-                mention_bindings.push(MentionBinding {
-                    sigil: '@',
-                    mention,
-                    path,
-                });
+                positioned.push((
+                    offset + range.start,
+                    MentionBinding {
+                        sigil: '@',
+                        mention,
+                        path,
+                    },
+                ));
+            } else if token.starts_with(['@', '$']) {
+                spans
+                    .entry(token)
+                    .or_default()
+                    .push_back(offset + range.start);
             }
         }
+        offset += text.len();
     }
-    mention_bindings.sort_by_key(|binding| {
-        let token = if crate::task_mentions::valid_thread_path(&binding.path).is_some() {
-            crate::task_mentions::format_task_link(&binding.mention, &binding.path)
-        } else {
-            format!("{}{}", binding.sigil, binding.mention)
+    for item in items {
+        let (mention, path, plugin_label) = match item {
+            UserInput::Skill { name, path } => {
+                (name.clone(), path.to_string_lossy().into_owned(), None)
+            }
+            UserInput::Mention { name, path } => {
+                if let Some(id) = codex_skills::plugin_config_name_from_path(path) {
+                    let slug = id.split_once('@').map_or(id, |(slug, _)| slug);
+                    (
+                        slug.to_string(),
+                        path.clone(),
+                        Some(crate::bottom_pane::plugin_mention_name(slug, name)),
+                    )
+                } else if path.starts_with("app://") {
+                    (
+                        codex_connectors::metadata::connector_mention_slug_from_name(name),
+                        path.clone(),
+                        None,
+                    )
+                } else {
+                    (name.clone(), path.clone(), None)
+                }
+            }
+            UserInput::Text { .. }
+            | UserInput::Image { .. }
+            | UserInput::LocalImage { .. }
+            | UserInput::Audio { .. }
+            | UserInput::LocalAudio { .. } => continue,
         };
-        let mut text_offset = 0;
-        items
-            .iter()
-            .find_map(|item| {
-                let UserInput::Text {
-                    text,
-                    text_elements,
-                } = item
-                else {
-                    return None;
-                };
-                let offset = text_offset;
-                text_offset += text.len();
-                text_elements.iter().find_map(|element| {
-                    (!crate::mention_codec::is_quoted_line(text, element.byte_range.start)
-                        && text.get(element.byte_range.start..element.byte_range.end)
-                            == Some(token.as_str()))
-                    .then_some(offset + element.byte_range.start)
-                })
-            })
-            .or_else(|| mention_start(binding.sigil, &binding.mention))
-            .unwrap_or(usize::MAX)
-    });
-    mention_bindings
+        // Unified plugin selections use @, while connectors and legacy
+        // selections use $. Older servers can group plugins ahead of connectors.
+        let matched = plugin_label
+            .as_deref()
+            .into_iter()
+            .flat_map(|label| [('@', label), ('@', mention.as_str()), ('$', label)])
+            .chain([('$', mention.as_str())])
+            .find_map(|(sigil, label)| {
+                let start = spans
+                    .get_mut(format!("{sigil}{label}").as_str())?
+                    .pop_front()?;
+                Some((start, sigil, label))
+            });
+        let (start, sigil, mention) = if let Some((start, sigil, label)) = matched {
+            (start, sigil, label.to_owned())
+        } else if plugin_label.is_some()
+            && let Some(start) = mention_start(PLUGIN_TEXT_MENTION_SIGIL, &mention)
+        {
+            (start, PLUGIN_TEXT_MENTION_SIGIL, mention)
+        } else {
+            let start = mention_start(TOOL_MENTION_SIGIL, &mention).unwrap_or(usize::MAX);
+            (start, TOOL_MENTION_SIGIL, mention)
+        };
+        positioned.push((
+            start,
+            MentionBinding {
+                sigil,
+                mention,
+                path,
+            },
+        ));
+    }
+    positioned.sort_by_key(|(start, _)| *start);
+    positioned.into_iter().map(|(_, binding)| binding).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

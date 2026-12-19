@@ -115,12 +115,13 @@
 //!
 //! The Up/Down history path is managed by [`ChatComposerHistory`]. It merges:
 //!
-//! - Persistent cross-session history (text-only storage; task links recover element ranges and
+//! - Persistent cross-session history (text-only storage; mention links recover element ranges and
 //!   mention bindings, but attachments cannot be restored).
 //! - Local in-session history (full text + text elements + local/remote image attachments).
 //!
 //! Plain-text history recall strips images and their placeholders.
-//! When recalling a persistent entry, encoded task links restore atomic elements and bindings.
+//! When recalling a persistent entry, encoded links restore atomic elements and bindings
+//! at their selected positions. Only older drafts without ranges need a label search.
 //! Blockquote lines stay literal and never receive restored mention bindings.
 //! Recall moves the cursor to the end. Question editors copy primary history on recall/search;
 //! draft capture cancels previews, and restoration resets traversal.
@@ -3134,36 +3135,41 @@ impl ChatComposer {
             return;
         }
 
-        let text = self.draft.textarea.text().to_string();
         let mut scan_from = 0usize;
         for binding in mention_bindings {
             let token = format!("{}{}", binding.sigil, binding.mention);
-            let range = if crate::task_mentions::valid_thread_path(&binding.path).is_some() {
-                self.draft
-                    .textarea
-                    .text_element_snapshots()
-                    .into_iter()
-                    .find(|element| {
-                        element.range.start >= scan_from
-                            && element.text == token
-                            && !crate::mention_codec::is_quoted_line(&text, element.range.start)
-                    })
-                    .map(|element| element.range)
+            let text = self.draft.textarea.text();
+            let range = self
+                .draft
+                .textarea
+                .text_element_ranges_overlapping(scan_from..text.len())
+                .find(|range| {
+                    range.start >= scan_from && text.get((*range).clone()) == Some(token.as_str())
+                })
+                .cloned();
+            let range = if range.is_none()
+                && crate::task_mentions::valid_thread_path(&binding.path).is_none()
+            {
+                find_next_mention_token_range(text, &token, scan_from)
             } else {
-                find_next_mention_token_range(text.as_str(), token.as_str(), scan_from)
+                range
             };
             let Some(range) = range else {
                 continue;
             };
 
-            let id = if let Some(id) = self.draft.textarea.add_element_range(range.clone()) {
-                Some(id)
-            } else {
-                self.draft
-                    .textarea
-                    .element_id_for_exact_range(range.clone())
-            };
-
+            // A selected token can become a quote after insertion. Consume its
+            // binding without transferring it to a later identical label.
+            if crate::mention_codec::is_quoted_line(text, range.start) {
+                scan_from = range.end;
+                self.draft.textarea.remove_element_range(range);
+                continue;
+            }
+            let id = self
+                .draft
+                .textarea
+                .element_id_for_exact_range(range.clone())
+                .or_else(|| self.draft.textarea.add_element_range(range.clone()));
             if let Some(id) = id {
                 self.draft.mention_bindings.insert(
                     id,
