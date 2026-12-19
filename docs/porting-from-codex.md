@@ -4,6 +4,8 @@ Use this fork for Trung Ngo’s personal work. This guide governs fork intent, v
 
 Keep changes small and preserve published history. Resolve mechanical conflicts without asking. Ask before changing fork intent. Record current rules here, verification in the PR and outstanding upstream work in [#464](https://github.com/trungnt13/sen/issues/464). A rule is not proof of implementation or publication.
 
+**Do not let legacy resume compatibility block or complicate new changes.** It is an intentional, acceptable trade-off if some older sessions can no longer resume. Do not retain retired models, routes or adapters solely for resume. Note affected sessions in the PR rather than treating that limitation as a release blocker. Preserve saved history and never silently reroute it to another provider.
+
 [Development](#development-workflow) · [Sync](#upstream-sync) · [Compatibility](#shared-compatibility-gate) · [Releases](#platforms-and-ci) · [Runtime](#runtime-boundaries) · [System1](#system1) · [Context and tools](#context-and-tools) · [Agents](#agents-and-history) · [TUI](#tui-and-desktop)
 
 ## Development workflow
@@ -125,7 +127,7 @@ Apply even to conflict-free syncs and to any saved-cache or wire change. This do
 4. Before resume or warming, check cold timeline, search, turn, and item reads in separate private homes. Include fresh candidate-written history when writers change. Hand bounded saved history to an independent supported stock reader. Then check read/resume and warm-cache reuse. Cover affected paging directions, hidden-only rows, and cursor contracts. Where affected, check opted-in and opted-out SEN clients concurrently.
 5. Record actual backend and client executables, versions, hashes, hosts, and `CODEX_HOME`. Launcher versions do not prove backend identity. Resume-assisted reads do not prove cold reads or UI rendering. Record unchecked platforms and consumer boundaries. Provider turns and packaging or version checks do not prove interoperability.
 
-Block on missing required evidence or unresolved findings except for the narrow stock-reader exception below. Recheck relevant inputs if the base moves.
+Block on missing required evidence or unresolved findings except for the legacy resume trade-off above and the narrow stock-reader exception below. Recheck relevant inputs if the base moves.
 
 For stock-cache contamination from an older ASM writer, recover manually only. Verify the reader, host, version, hash and home. Stop all writers, back up the derived database and WAL/SHM, then quarantine and rebuild only that cache. Preserve canonical history and shared state. Never reuse the old writer against the recovered home.
 
