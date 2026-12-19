@@ -98,9 +98,13 @@ impl LogicalLineSource {
     }
 
     pub(crate) fn styled_range(&self, range: Range<usize>) -> Line<'static> {
+        let first = self
+            .styles
+            .partition_point(|(span, _)| span.end <= range.start);
         Line::from(
-            self.styles
+            self.styles[first..]
                 .iter()
+                .take_while(|(span, _)| span.start < range.end)
                 .filter_map(|(style_range, style)| {
                     let start = style_range.start.max(range.start);
                     let end = style_range.end.min(range.end);
