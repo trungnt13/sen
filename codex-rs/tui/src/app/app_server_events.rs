@@ -367,6 +367,25 @@ impl App {
             return;
         }
         self.cancel_stale_tools(app_server_client.backend_id(), &notification);
+        // An archive change can race a prepared link even if the child has no
+        // picker entry. Leave its provisional subscription to the release fence.
+        if let ServerNotificationThreadTarget::Thread(id) = target
+            && matches!(
+                &notification,
+                ServerNotification::ThreadArchived(_)
+                    | ServerNotification::ThreadUnarchived(_)
+                    | ServerNotification::ThreadDeleted(_)
+            )
+            && self.saved_openings.agent.as_ref().is_some_and(|intent| {
+                intent.target.key() == (app_server_client.backend_id(), id)
+                    && matches!(
+                        intent.destination,
+                        super::agent_switch::Destination::Link(_)
+                    )
+            })
+        {
+            self.take_agent_switch();
+        }
         self.handle_agent_picker_visibility_notification(app_server_client, &notification);
         if let ServerNotificationThreadTarget::Thread(id) = target {
             if let ServerNotification::ThreadStatusChanged(change) = &notification {
