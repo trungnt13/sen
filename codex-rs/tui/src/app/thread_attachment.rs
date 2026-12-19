@@ -38,9 +38,16 @@ pub(super) enum SelectionMode {
     ReplayOnly,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectionSource {
+    Attached,
+    Cached,
+    CachedAfterRead,
+}
+
 pub(super) struct Selection {
     pub(super) mode: SelectionMode,
-    pub(super) reattaching: bool,
+    pub(super) source: SelectionSource,
 }
 
 #[derive(Debug)]
@@ -331,7 +338,11 @@ impl App {
                 } else {
                     SelectionMode::ReplayOnly
                 },
-                reattaching: live,
+                source: if live {
+                    SelectionSource::Attached
+                } else {
+                    SelectionSource::Cached
+                },
             },
         )
         .await
