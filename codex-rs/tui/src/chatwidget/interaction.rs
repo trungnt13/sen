@@ -140,9 +140,9 @@ impl ChatWidget {
         self.bottom_pane.view_transition_key_guard = Some(guard);
     }
 
-    /// Replay can buffer input after the read finishes but before Main is painted.
+    /// Replay can buffer input after the read finishes but before the new view is painted.
     /// Use the same first-frame drain as a replacement prompt.
-    pub(crate) fn protect_reader_return(&mut self) {
+    pub(crate) fn protect_reader_handoff(&mut self) {
         self.resume_task_input();
         self.bottom_pane.prompt_needs_redraw = true;
         self.request_redraw();
