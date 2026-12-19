@@ -571,7 +571,7 @@ pub async fn load_config_layers_state(
             .is_some()
     }) {
         startup_warnings.push(
-            "`[features].multi_agent` is deprecated. It still controls the V1 fallback. `[agents].enabled = false` disables subagent tools even when the model selects a subagent version, unless `[features].multi_agent_v2` is enabled.".to_string(),
+            "`[features].multi_agent` is deprecated. Use `[agents].enabled = false` to disable subagent tools and the automatic board.".to_string(),
         );
     }
     startup_warnings.extend(ignored_config_warning(

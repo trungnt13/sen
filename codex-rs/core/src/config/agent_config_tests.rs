@@ -898,13 +898,13 @@ subagent_usage_hint_text = "Subagent guidance."
 subagent_developer_instructions = "  Delegate carefully.  "
 preserve_fork_prefix = false
 multi_agent_mode_hint_text = "Custom mode guidance."
-tool_namespace = "agents"
+tool_namespace = "team"
 hide_spawn_agent_metadata = true
 expose_spawn_agent_model_overrides = false
-wait_agent_enabled = false
+wait_agent_enabled = true
 interrupt_at_item_boundary = true
 disable_native_tools = true
-disable_direct_message = true
+disable_direct_message = false
 message_board_in_memory = true
 non_code_mode_only = true
 
@@ -952,15 +952,15 @@ max_concurrent_threads_per_session = 9
     );
     assert_eq!(
         config.multi_agent_v2.tool_namespace.as_deref(),
-        Some("agents")
+        Some("team")
     );
     assert!(config.multi_agent_v2.hide_spawn_agent_metadata);
     assert!(!config.multi_agent_v2.preserve_fork_prefix);
     assert!(!config.multi_agent_v2.expose_spawn_agent_model_overrides);
-    assert!(!config.multi_agent_v2.wait_agent_enabled);
+    assert!(config.multi_agent_v2.wait_agent_enabled);
     assert!(config.multi_agent_v2.interrupt_at_item_boundary);
     assert!(config.multi_agent_v2.disable_native_tools);
-    assert!(config.multi_agent_v2.disable_direct_message);
+    assert!(!config.multi_agent_v2.disable_direct_message);
     assert!(config.multi_agent_v2.message_board_in_memory);
     assert!(config.multi_agent_v2.non_code_mode_only);
 
@@ -981,14 +981,22 @@ enabled = true
 
     assert_eq!(
         config.multi_agent_v2,
-        resolve_multi_agent_v2_config(&ConfigToml::default())
+        MultiAgentV2Config {
+            max_concurrent_threads_per_session: 3,
+            tool_namespace: Some("agents".to_string()),
+            hide_spawn_agent_metadata: false,
+            require_spawn_agent_model: true,
+            wait_agent_enabled: false,
+            disable_direct_message: true,
+            ..resolve_multi_agent_v2_config(&ConfigToml::default())
+        }
     );
     assert_eq!(
         (
             config.agent_max_threads,
             config.effective_agent_max_threads(MultiAgentVersion::V2)
         ),
-        (None, Some(3))
+        (None, Some(2))
     );
 
     Ok(())
@@ -1006,7 +1014,7 @@ max_concurrent_threads_per_session = 17
 
     let config = resolve_multi_agent_v2_config(&config_toml);
     let messages = ResolvedModelMessages::bundled().multi_agent();
-    assert!(config.wait_agent_enabled);
+    assert!(!config.wait_agent_enabled);
     for wait_agent_enabled in [true, false] {
         let mut config = config.clone();
         config.wait_agent_enabled = wait_agent_enabled;
@@ -1100,8 +1108,12 @@ fn multi_agent_v2_disabled_native_tools_omit_default_role_hints() {
 
 #[test]
 fn multi_agent_v2_exposes_model_overrides_by_default() {
-    let config_toml =
-        toml::from_str(r#"[features.multi_agent_v2]"#).expect("multi-agent v2 config should parse");
+    let config_toml = toml::from_str(
+        r#"require_spawn_agent_model = false
+[features.multi_agent_v2]
+"#,
+    )
+    .expect("multi-agent v2 config should parse");
 
     let mut config = resolve_multi_agent_v2_config(&config_toml);
     assert!(config.expose_spawn_agent_model_overrides);

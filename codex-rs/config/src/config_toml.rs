@@ -1030,7 +1030,7 @@ pub struct GoalsToml {
 #[schemars(deny_unknown_fields)]
 pub struct AgentsToml {
     /// Whether multi-agent tools are enabled. Defaults to true.
-    /// An enabled `features.multi_agent_v2` setting takes precedence.
+    /// False disables agent tools even when multi-agent V2 is enabled.
     pub enabled: Option<bool>,
     /// Maximum number of spawned agent threads that can be open concurrently per session.
     /// When unset, the selected multi-agent backend uses its default.

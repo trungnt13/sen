@@ -433,6 +433,7 @@ pub struct TurnContext {
     pub(crate) app_server_client_name: Option<String>,
     pub(crate) developer_instructions: Option<String>,
     pub(crate) multi_agent_version: MultiAgentVersion,
+    saved_multi_agent_version: Option<MultiAgentVersion>,
     pub(super) network: Option<NetworkProxy>,
     // TODO(anp): Reconcile this parallel turn snapshot with TurnEnvironment::sandbox_context
     // so owner-provided environment settings govern the remaining sandbox decisions.
@@ -565,6 +566,7 @@ impl TurnContext {
             app_server_client_name: self.app_server_client_name.clone(),
             developer_instructions: None,
             multi_agent_version: MultiAgentVersion::Disabled,
+            saved_multi_agent_version: None,
             network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
             #[allow(deprecated)]
@@ -1006,6 +1008,7 @@ impl TurnContext {
             app_server_client_name: self.app_server_client_name.clone(),
             developer_instructions: self.developer_instructions.clone(),
             multi_agent_version: self.multi_agent_version,
+            saved_multi_agent_version: self.saved_multi_agent_version,
             network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
             available_models,
@@ -1057,7 +1060,9 @@ impl TurnContext {
             model: self.model_info().slug.clone(),
             comp_hash: self.model_info().comp_hash.clone(),
             collaboration_mode,
-            multi_agent_version: Some(self.multi_agent_version),
+            multi_agent_version: self
+                .saved_multi_agent_version
+                .or(Some(self.multi_agent_version)),
             realtime_active: Some(self.realtime_active),
             cyber_access_program: self.cyber_access_program,
             effort: self.reasoning_effort().cloned(),
@@ -1222,7 +1227,6 @@ impl Session {
                 per_turn_config.async_compaction_threshold_percent = percent;
             }
         }
-        super::token_budget::apply_model_defaults(&mut per_turn_config, model_info);
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);
@@ -1338,6 +1342,7 @@ impl Session {
             app_server_client_name: session_configuration.app_server_client_name.clone(),
             developer_instructions: session_configuration.developer_instructions.clone(),
             multi_agent_version,
+            saved_multi_agent_version: self.saved_multi_agent_version,
             network,
             windows_sandbox_level: session_configuration.windows_sandbox_level,
             available_models,
