@@ -704,6 +704,23 @@ pub(super) fn normalize_whitespace_only_hyperlink_lines(
 }
 
 impl AgentMarkdownCell {
+    /// Move only the width-keyed Markdown render, not identity, copy text or image state.
+    /// Spoken artifacts and visualizations depend on mutable filesystem state.
+    pub(crate) fn reuse_replayed_render(&self, parked: &Self) {
+        if let (Some(current), Some(previous)) = (&self.rendered_lines, &parked.rendered_lines)
+            && !self.spoken_artifacts
+            && !parked.spoken_artifacts
+            && self.cwd.as_os_str() == parked.cwd.as_os_str()
+            && self.question_titles == parked.question_titles
+            && self.markdown_source == parked.markdown_source
+            && let Ok(mut target) = current.cached.try_lock()
+            && target.is_none()
+            && let Ok(mut source) = previous.cached.try_lock()
+        {
+            *target = source.take();
+        }
+    }
+
     fn render_lines(
         &self,
         width: u16,

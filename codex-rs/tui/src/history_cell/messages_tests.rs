@@ -271,9 +271,11 @@ fn finalized_markdown_reuses_rendered_transcript_lines() {
     let cell = AgentMarkdownCell::new("finalized **markdown**".to_string(), Path::new("/tmp"));
     let width = 48;
 
+    // Display and transcript use different list spacing. Prime the transcript entry last.
+    let displayed = cell.display_lines(width);
     assert_eq!(
         visible_lines(cell.transcript_hyperlink_lines(width)),
-        cell.display_lines(width)
+        displayed
     );
     replace_cached_lines(&cell, |_| {});
 
