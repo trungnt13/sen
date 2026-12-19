@@ -19,6 +19,13 @@ use tokio::sync::Mutex;
 use crate::backend::LocalBackend;
 use crate::requests::HistoryRole;
 
+mod windows;
+
+pub(super) enum HistoryScope {
+    Windows,
+    Items,
+}
+
 pub(super) type Selection = Box<dyn Iterator<Item = usize> + Send>;
 type WindowSummary = (Arc<str>, usize);
 
@@ -61,6 +68,7 @@ pub(super) struct HistoryIndex {
     pub(super) items: VecDeque<Arc<IndexedItem>>,
     pub(super) truncated: bool,
     windows: Vec<WindowSummary>,
+    unsaved_items: usize,
     bytes: usize,
 }
 
@@ -103,6 +111,7 @@ impl LocalBackend {
     pub(super) async fn scan_history<T: Send + 'static>(
         &self,
         thread: ThreadId,
+        scope: HistoryScope,
         output: T,
         select: impl Fn(&T, &HistoryIndex) -> Option<Selection> + Send + 'static,
         mut visit: impl FnMut(&mut T, HistoryRecord<'_>) + Send + 'static,
@@ -118,7 +127,11 @@ impl LocalBackend {
         let mut cached = slot
             .as_mut()
             .and_then(|slot| slot.take())
-            .filter(|cached| cached.thread == thread)
+            .filter(|cached| cached.thread == thread);
+        if cached.is_none() && slot.is_some() && matches!(scope, HistoryScope::Windows) {
+            cached = self.load_windows(thread).await;
+        }
+        let mut cached = cached
             // Only a truncated suffix needs preflight. Reuse its selection;
             // otherwise select on the blocking worker after validation.
             .and_then(|cached| {
@@ -183,6 +196,7 @@ impl LocalBackend {
                                 });
                                 visit(output, HistoryRecord::Item(&row));
                                 if let Some(index) = index {
+                                    index.unsaved_items += 1;
                                     index.bytes += row.bytes();
                                     index.items.push_back(row);
                                 }
@@ -202,13 +216,25 @@ impl LocalBackend {
                 _ => "Local context history is incomplete or unreadable",
             })?;
         let window = scan.window.clone();
+        let mut snapshot = None;
         if let (Some(mut slot), Some(checkpoint), Some(index)) = (slot, checkpoint, index) {
-            *slot = Some(CachedHistory {
+            let mut cached = CachedHistory {
                 thread,
                 checkpoint,
                 scan,
                 index,
-            });
+            };
+            // Batch index updates across appends. Unmatched tool outputs
+            // need their calls; wait rather than persisting call IDs or names.
+            if cached.index.unsaved_items >= 1024 && cached.scan.pending_tools.is_empty() {
+                snapshot = cached.window_snapshot();
+                cached.index.unsaved_items = 0;
+            }
+            *slot = Some(cached);
+        }
+        // Publish the in-memory result before any best-effort disk I/O.
+        if let Some(snapshot) = snapshot {
+            self.save_windows(thread, snapshot).await;
         }
         Ok((output, window))
     }

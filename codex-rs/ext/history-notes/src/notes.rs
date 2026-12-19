@@ -35,10 +35,15 @@ const SCHEMA: &str = "
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS notes_recent ON notes(session,thread,updated_at DESC,path);
     CREATE INDEX IF NOT EXISTS notes_thread ON notes(thread);
-    CREATE TABLE IF NOT EXISTS deleted_threads (id TEXT PRIMARY KEY NOT NULL);";
+    CREATE TABLE IF NOT EXISTS deleted_threads (id TEXT PRIMARY KEY NOT NULL);
+    CREATE TABLE IF NOT EXISTS window_index_v1 (
+        thread TEXT PRIMARY KEY NOT NULL, session TEXT NOT NULL, snapshot BLOB NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS window_index_session_v1 ON window_index_v1(session);";
 
 pub(crate) struct Notes {
     pool: SqlitePool,
+    pub(crate) window_pool: Option<SqlitePool>,
     pub(crate) history_cache: HistoryCache,
     _path: Option<codex_state::PrivateDbPath>,
 }
@@ -68,8 +73,12 @@ impl Notes {
             .await
             .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)?;
+        let window_pool = guard
+            .as_ref()
+            .map(|_| SqliteConfig::bounded_cache_pool(&pool));
         Ok(Self {
             pool,
+            window_pool,
             history_cache: Default::default(),
             _path: guard,
         })
@@ -118,6 +127,12 @@ pub(crate) async fn delete(sqlite: &SqliteConfig, threads: &[ThreadId]) -> Resul
     for id in threads {
         let id = id.to_string();
         sqlx::query("INSERT OR IGNORE INTO deleted_threads(id) VALUES (?)")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await
+            .map_err(storage_error)?;
+        sqlx::query("DELETE FROM window_index_v1 WHERE session=? OR thread=?")
+            .bind(&id)
             .bind(&id)
             .execute(&mut *tx)
             .await

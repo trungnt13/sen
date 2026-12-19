@@ -34,7 +34,7 @@ const MAX_CACHED_ANCESTORS: usize = 32;
 type AncestorRevision = (HistoryPosition, String);
 
 /// Proof of a successful scan of the selected rollout and its ancestors. No recovered content is stored here.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct MementoCheckpoint {
     thread: ThreadId,
     rollout: ThreadId,
