@@ -688,6 +688,22 @@ impl App {
     pub(super) async fn discard_closed_side_thread(&mut self, thread_id: ThreadId) {
         self.threads.abandoned_side_threads.insert(thread_id);
         self.discard_thread_local_state(thread_id).await;
+
+        // A batch of closed tabs can leave free pages inside glibc arenas.
+        // Reclaim once on the last close, never on a focus change or hide.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if self.threads.side_threads.is_empty()
+            && std::env::var_os("MALLOC_TRIM_THRESHOLD_").is_none()
+            && std::env::var_os("MALLOC_TOP_PAD_").is_none()
+            && std::env::var_os("GLIBC_TUNABLES").is_none()
+        {
+            tokio::task::spawn_blocking(|| {
+                // SAFETY: glibc permits trimming free pages concurrently with allocation.
+                unsafe {
+                    libc::malloc_trim(/*pad*/ 0)
+                };
+            });
+        }
     }
 
     pub(super) async fn discard_thread_local_state(&mut self, thread_id: ThreadId) {
