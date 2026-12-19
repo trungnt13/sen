@@ -11,6 +11,18 @@ const MAX_BUFFERED_AGENT_MESSAGE_DELTA_BYTES: usize = 256 * 1024;
 
 impl ThreadEventStore {
     pub(super) fn push_replay_notification(&mut self, notification: Cow<'_, ServerNotification>) {
+        // Live observers see every rename. Replay only needs the final title in
+        // each run, but a refresh can discard the prefix independently of the tail.
+        if let ServerNotification::ThreadNameUpdated(update) = notification.as_ref()
+            && self.attachment_prefix != Some(self.buffer.len())
+            && let Some(ThreadBufferedEvent::Notification(last)) = self.buffer.back_mut()
+            && let ServerNotification::ThreadNameUpdated(previous) = last.as_ref()
+            && previous.thread_id == update.thread_id
+        {
+            **last = notification.into_owned();
+            return;
+        }
+
         if let ServerNotification::AgentMessageDelta(delta) = notification.as_ref()
             && delta.delta.len() > MAX_BUFFERED_AGENT_MESSAGE_DELTA_BYTES
         {
