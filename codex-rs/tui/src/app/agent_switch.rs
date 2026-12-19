@@ -51,6 +51,7 @@ impl Ready {
 pub(super) enum Destination {
     Conversation,
     Chooser,
+    ReturnToChooser(ThreadId),
 }
 
 impl Destination {
@@ -64,6 +65,15 @@ impl Destination {
     ) -> Result<()> {
         match self {
             Self::Conversation => ready.select(app, tui, server, child).await,
+            Self::ReturnToChooser(agent) => {
+                // Keep both panes intact through replay, including failed selections.
+                if let Err(error) = Box::pin(ready.select(app, tui, server, child)).await {
+                    app.chat_widget.add_error_message(error.to_string());
+                }
+                app.finish_docked_return(child, agent);
+                tui.frame_requester().schedule_frame();
+                Ok(())
+            }
             Self::Chooser => {
                 app.open_sidebar_agent(tui, server, child, AgentOpening::Chooser(ready))
                     .await
@@ -150,7 +160,7 @@ impl App {
         }
         if let Some(pane) = self.threads.sidebars.get_mut(&self.sidebar_parent()) {
             pane.agents.pending_link = None;
-            if destination == Destination::Chooser {
+            if destination != Destination::Conversation {
                 // A previous saved-chat or file request no longer owns chooser focus.
                 pane.opening = None;
                 pane.focus_document_request = None;
@@ -182,11 +192,16 @@ impl App {
     pub(super) fn wants_agent(&self, target: Target, request: Option<Uuid>) -> bool {
         self.saved_openings.agent.as_ref().is_some_and(|intent| {
             intent.target == target
-                && (intent.destination == Destination::Conversation
-                    || (self.current_displayed_thread_id() == Some(target.parent)
+                && match intent.destination {
+                    Destination::Conversation => true,
+                    Destination::Chooser => self.current_displayed_thread_id() == Some(target.parent)
                         && self.chooser_focus().is_some()
                         && self.sidebar_chooser_available()
-                        && self.is_confirmed_sidebar_agent(target.parent, target.child)))
+                        && self.is_confirmed_sidebar_agent(target.parent, target.child),
+                    Destination::ReturnToChooser(agent) => target.child == target.parent
+                        && self.displayed_docked_agent() == Some((target.parent, agent))
+                        && !self.has_sidebar_link_history(),
+                }
                 && intent.request == request
                 && &intent.source == self.chat_widget.view_id()
         }) && !self.reconnect.offline
@@ -312,8 +327,13 @@ impl App {
             self.saved_openings.agent = None;
             return ControlFlow::Continue(());
         }
+        let returning = matches!(pending.destination, Destination::ReturnToChooser(_));
         // Never replay activation keys, shortcuts or pointer clicks into a different view.
         match event {
+            // The chooser has no composer. Never replay a paste into Main or
+            // let the initiating Escape repeat cancel its own return.
+            TuiEvent::Paste(_) if returning => {}
+            TuiEvent::Key(key) if returning && key.kind == KeyEventKind::Repeat => {}
             TuiEvent::Key(key) if key.kind != KeyEventKind::Release => {
                 if crate::key_hint::plain(KeyCode::Esc).is_press(*key)
                     || crate::key_hint::ctrl(KeyCode::Char('c')).is_press(*key)
@@ -330,7 +350,7 @@ impl App {
                         .adjacent_thread_id(Some(pending.target.child), direction);
                     self.take_agent_switch();
                     return ControlFlow::Break(selected);
-                } else if (key.modifiers - KeyModifiers::SHIFT).is_empty() {
+                } else if !returning && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
                     match key.code {
                         KeyCode::Char(c) => pending.draft.push(c),
                         KeyCode::Backspace => {
