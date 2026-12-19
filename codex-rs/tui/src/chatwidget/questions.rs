@@ -306,8 +306,8 @@ impl ChatWidget {
                         questions.accept_answer();
                     }
                 } else if self.bottom_pane.composer_draft_snapshot() != main {
-                    let cursor = main.cursor;
                     self.restore_composer_state(ThreadComposerState {
+                        cursor: Some(main.cursor),
                         quotes: main.quotes,
                         quote_comments: main.quote_comments,
                         text: main.text,
@@ -319,7 +319,6 @@ impl ChatWidget {
                         mention_bindings: main.mention_bindings,
                         pending_pastes: main.pending_pastes,
                     });
-                    self.bottom_pane.set_composer_cursor(cursor);
                 }
             }
         }

@@ -1,6 +1,5 @@
 ---
 source: exec-server-cli/src/exec_server_args_tests.rs
-assertion_line: 338
 expression: help
 ---
 [EXPERIMENTAL] Run the standalone exec-server service
@@ -8,6 +7,7 @@ expression: help
 Usage: codex-exec-server [OPTIONS] [COMMAND]
 
 Commands:
+  update   Update this SEN package to the latest release
   forward  Register an existing WebSocket exec-server as a remote environment
   help     Print this message or the help of the given subcommand(s)
 

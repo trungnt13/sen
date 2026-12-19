@@ -609,8 +609,8 @@ impl App {
             && live_attached
             && let Some(channel) = self.threads.thread_event_channels.remove(&thread_id)
         {
-            let store = channel.store.lock().await;
-            if let Some(input) = store.input_state.clone() {
+            let mut store = channel.store.lock().await;
+            if let Some(input) = store.input_state.take() {
                 self.agents_overview.input_states.insert(thread_id, input);
             }
             (store.recap_progress(), store.output_tps)
@@ -835,7 +835,7 @@ impl App {
             return Ok(None);
         };
         let store = Arc::clone(&channel.store);
-        let mut snapshot = store.lock().await.snapshot();
+        let mut snapshot = store.lock().await.history_snapshot();
         let session_verified = self
             .refresh_snapshot_session_if_needed(
                 app_server,
@@ -878,9 +878,6 @@ impl App {
             }
             store.recap_progress()
         };
-        snapshot.input_state = snapshot
-            .input_state
-            .or(self.agents_overview.input_states.remove(&thread_id));
 
         self.recap.note_focus_gained();
         self.recap = recap::RecapState::default();
@@ -921,7 +918,7 @@ impl App {
         if adopt_settings {
             self.clear_runtime_permission_overrides();
         }
-        self.render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)
+        self.render_thread_snapshot(tui, app_server, thread_id, snapshot, Some(mode))
             .await?;
         if adopt_settings {
             self.adopt_attached_permissions(thread_id);

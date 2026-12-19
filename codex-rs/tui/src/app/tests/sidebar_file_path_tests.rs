@@ -500,7 +500,15 @@ async fn parking_preserves_link_rows_under_the_current_preview_policy() -> Resul
             assert_eq!(parked, buffer_text(&restored));
             assert!(parked.contains("WATCH THIS LINE"));
             if reply.is_ascii() {
-                snapshots.push(parked.trim_end().to_owned());
+                // Compare raw buffers above, but snapshot the label and destination
+                // without the checkout-specific directory in each OSC 8 cell.
+                let visible = crate::terminal_hyperlinks::strip_osc8(parked.trim_end());
+                let target = if parked.contains("reference.md") {
+                    "reference.md"
+                } else {
+                    "none"
+                };
+                snapshots.push(format!("{visible}\n  link: {target}"));
             } else {
                 assert_eq!(parked.contains("docs"), !previews);
             }
@@ -508,13 +516,12 @@ async fn parking_preserves_link_rows_under_the_current_preview_policy() -> Resul
     }
     insta::assert_snapshot!(snapshots.join("\n---\n"), @"
     • See the guide.
-
       WATCH THIS LINE
+      link: none
     ---
-    • See the guide (./
-      reference.md).
-
+    • See the guide.
       WATCH THIS LINE
+      link: reference.md
     ");
     Ok(())
 }
