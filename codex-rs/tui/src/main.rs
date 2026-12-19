@@ -22,6 +22,9 @@ struct TopCli {
 }
 
 fn main() -> anyhow::Result<()> {
+    // SAFETY: no runtime or helper threads have started.
+    unsafe { codex_arg0::discard_pane_credentials() };
+
     if std::env::args_os().nth(/*n*/ 1).as_deref()
         == Some(std::ffi::OsStr::new("--asm-native-tools"))
     {

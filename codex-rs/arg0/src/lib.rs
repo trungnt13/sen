@@ -23,6 +23,42 @@ use tempfile::TempDir;
 mod update;
 pub use update::update_current_package;
 
+// SEN does not register terminal restore commands. Neither pane credential
+// belongs in helpers, daemon sessions or the environment of agent commands.
+const PANE_CREDENTIALS: [&str; 2] = ["OSC7577_TOKEN", "PROGRAM_RESUME_TOKEN"];
+
+/// Discard terminal-only credentials before dispatch, including native-tool entry points.
+///
+/// # Safety
+/// Call at single-threaded startup, before other code can access the environment.
+pub unsafe fn discard_pane_credentials() {
+    if PANE_CREDENTIALS
+        .iter()
+        .all(|key| std::env::var_os(key).is_none())
+    {
+        return;
+    }
+    for key in PANE_CREDENTIALS {
+        // SAFETY: the caller guarantees single-threaded startup.
+        unsafe { std::env::remove_var(key) };
+    }
+
+    // Linux exposes the original environment even after unsetenv. Replace the
+    // image without touching libc storage or changing argv[0] helper dispatch.
+    // Without procfs, children still inherit the cleaned environment.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+
+        let mut args = std::env::args_os();
+        let error = std::process::Command::new("/proc/self/exe")
+            .arg0(args.next().unwrap_or_default())
+            .args(args)
+            .exec();
+        eprintln!("WARNING: could not refresh Linux startup environment: {error}");
+    }
+}
+
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
 const LOCK_FILENAME: &str = ".lock";
@@ -372,7 +408,9 @@ where
             Err(dotenvy::Error::Io(err)) if err.kind() != std::io::ErrorKind::InvalidData => break,
             Err(_) => continue,
         };
-        if !key.to_ascii_uppercase().starts_with(ILLEGAL_ENV_VAR_PREFIX) {
+        let upper = key.to_ascii_uppercase();
+        if !upper.starts_with(ILLEGAL_ENV_VAR_PREFIX) && !PANE_CREDENTIALS.contains(&upper.as_str())
+        {
             // It is safe to call set_var() because our process is
             // single-threaded at this point in its execution.
             unsafe { std::env::set_var(&key, &value) };
