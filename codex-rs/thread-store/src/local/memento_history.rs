@@ -10,8 +10,9 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::ResponseItemEnvelope;
+use codex_rollout::RolloutForwardReader;
 use codex_rollout::RolloutItem;
-use codex_rollout::open_rollout_seekable_reader;
+use codex_rollout::open_rollout_forward_reader;
 use codex_rollout::parse_rollout_line_bytes;
 
 use super::LocalThreadStore;
@@ -75,15 +76,24 @@ impl LocalThreadStore {
         let result = tokio::task::spawn_blocking(move || {
             let mut active_window = None;
             for (rollout_id, path, cutoff) in segments {
-                let mut file = open_rollout_seekable_reader(&path, || stop.is_closed())?;
-                let end = match cutoff {
-                    Some(end) => end.end_byte_offset,
-                    None => complete_end(&mut file)?,
+                let mut source = open_rollout_forward_reader(&path, || stop.is_closed())?;
+                let compressed_to_eof =
+                    cutoff.is_none() && matches!(&source, RolloutForwardReader::Compressed(_));
+                let end = match (cutoff, &mut source) {
+                    (Some(end), _) => end.end_byte_offset,
+                    (None, RolloutForwardReader::Plain(file)) => {
+                        let end = complete_end(file)?;
+                        file.rewind()?;
+                        end
+                    }
+                    (None, RolloutForwardReader::Compressed(_)) => u64::MAX,
                 };
-                file.rewind()?;
-                let mut reader = BufReader::new(file.take(end));
+                let mut reader = BufReader::new(source.take(end));
                 let mut bytes = Vec::new();
                 reader.read_until(b'\n', &mut bytes)?;
+                if compressed_to_eof && !bytes.ends_with(b"\n") {
+                    return Err(io::Error::other("original history has no complete record"));
+                }
                 let line = parse_record(&bytes)?;
                 let RolloutItem::SessionMeta(meta) = line.item else {
                     return Err(io::Error::other("missing session header"));
@@ -132,6 +142,10 @@ impl LocalThreadStore {
                     }
                     bytes.clear();
                     if reader.read_until(b'\n', &mut bytes)? == 0 {
+                        break;
+                    }
+                    // A clean compressed EOF can leave the final JSONL record incomplete.
+                    if compressed_to_eof && !bytes.ends_with(b"\n") {
                         break;
                     }
                     let line = parse_record(&bytes)?;
