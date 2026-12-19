@@ -1,6 +1,7 @@
 //! Bounded normalized history reused only after a validated rollout checkpoint.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use codex_protocol::ThreadId;
@@ -18,13 +19,30 @@ use tokio::sync::Mutex;
 use crate::backend::LocalBackend;
 use crate::requests::HistoryRole;
 
-const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_INDEX_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ItemId(ThreadId, u64);
+
+impl ItemId {
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let (rollout, ordinal) = text.rsplit_once(':')?;
+        let id = Self(ThreadId::from_string(rollout).ok()?, ordinal.parse().ok()?);
+        (id.to_string() == text).then_some(id)
+    }
+}
+
+impl std::fmt::Display for ItemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.0, self.1)
+    }
+}
 
 pub(super) enum HistoryRecord<'a> {
     Prefix(&'a HistoryIndex),
     Window(&'a str, usize),
     Item {
-        id: &'a str,
+        id: ItemId,
         window: &'a str,
         item: &'a Arc<Item>,
     },
@@ -42,25 +60,44 @@ struct CachedHistory {
 
 #[derive(Default)]
 pub(super) struct HistoryIndex {
-    pub(super) items: Vec<IndexedItem>,
-    pub(super) by_id: HashMap<String, usize>,
+    pub(super) items: VecDeque<IndexedItem>,
+    truncated: bool,
     pub(super) windows: Vec<(String, usize)>,
     bytes: usize,
 }
 
 impl HistoryIndex {
-    fn fits(&self, scan: &Scan) -> bool {
-        self.bytes
+    fn trim(&mut self, scan: &Scan) -> bool {
+        while self
+            .bytes
             .saturating_add(scan.pending_bytes)
             .saturating_add(scan.window.as_ref().map_or(0, |(id, _)| id.capacity()))
-            <= MAX_INDEX_BYTES
+            > MAX_INDEX_BYTES
+        {
+            let Some(old) = self.items.pop_front() else {
+                return false;
+            };
+            self.truncated = true;
+            self.bytes -= old.bytes();
+        }
+        true
     }
 }
 
 pub(super) struct IndexedItem {
-    pub(super) id: String,
+    pub(super) id: ItemId,
     pub(super) window: String,
     pub(super) item: Arc<Item>,
+}
+
+impl IndexedItem {
+    fn bytes(&self) -> usize {
+        self.window.capacity()
+            + self.item.heap_bytes()
+            + 2 * size_of::<Self>()
+            + size_of::<Item>()
+            + 32
+    }
 }
 
 impl LocalBackend {
@@ -69,6 +106,7 @@ impl LocalBackend {
         &self,
         thread: ThreadId,
         output: T,
+        covers: impl FnOnce(&T, &HistoryIndex) -> bool + Send,
         mut visit: impl FnMut(&mut T, HistoryRecord<'_>) + Send + 'static,
     ) -> Result<(T, Option<(String, usize)>), String> {
         let manager = self.manager.upgrade().ok_or("Session has closed")?;
@@ -82,7 +120,10 @@ impl LocalBackend {
         let mut cached = slot
             .as_mut()
             .and_then(|slot| slot.take())
-            .filter(|cached| cached.thread == thread);
+            .filter(|cached| cached.thread == thread)
+            // A suffix can answer a query only when omitted rows cannot affect
+            // the result, including the lookahead needed for a continuation.
+            .filter(|cached| !cached.index.truncated || covers(&output, &cached.index));
         let previous = cached.as_ref().map(|cached| cached.checkpoint.clone());
         let ((output, scan, index), checkpoint) = store
             .scan_memento_history(
@@ -115,40 +156,39 @@ impl LocalBackend {
                                 index.windows.push((id, count));
                             }
                         }
-                        if index.as_ref().is_some_and(|index| !index.fits(scan)) {
+                        if index.as_mut().is_some_and(|index| !index.trim(scan)) {
                             *index = None;
                         }
                     }
-                    MementoHistoryRecord::Item { id, item } => {
+                    MementoHistoryRecord::Item {
+                        rollout_id,
+                        ordinal,
+                        item,
+                    } => {
                         if let Some(item) = scan.normalize(item)
                             && let Some((window, _)) = &scan.window
                         {
+                            let id = ItemId(rollout_id, ordinal);
                             let item = Arc::new(item);
                             visit(
                                 output,
                                 HistoryRecord::Item {
-                                    id: &id,
+                                    id,
                                     window,
                                     item: &item,
                                 },
                             );
                             if let Some(index) = index {
-                                index.bytes += 2 * id.capacity()
-                                    + window.capacity()
-                                    + item.heap_bytes()
-                                    + 2 * size_of::<IndexedItem>()
-                                    + 2 * size_of::<(String, usize)>()
-                                    + size_of::<Item>()
-                                    + 32;
-                                index.by_id.insert(id.clone(), index.items.len());
-                                index.items.push(IndexedItem {
+                                let row = IndexedItem {
                                     id,
                                     window: window.clone(),
                                     item,
-                                });
+                                };
+                                index.bytes += row.bytes();
+                                index.items.push_back(row);
                             }
                         }
-                        if index.as_ref().is_some_and(|index| !index.fits(scan)) {
+                        if index.as_mut().is_some_and(|index| !index.trim(scan)) {
                             *index = None;
                         }
                     }
@@ -247,16 +287,14 @@ impl Scan {
                     "system" => HistoryRole::System,
                     _ => return None,
                 };
-                let text = content
-                    .iter()
-                    .filter_map(|part| match part {
-                        ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
-                            Some(text.as_str())
-                        }
-                        ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let mut parts = Arc::unwrap_or_clone(content)
+                    .into_iter()
+                    .filter_map(ContentItem::into_text);
+                let mut text = parts.next()?;
+                for part in parts {
+                    text.push('\n');
+                    text.push_str(&part);
+                }
                 (role, text)
             }
             ResponseItem::AgentMessage {

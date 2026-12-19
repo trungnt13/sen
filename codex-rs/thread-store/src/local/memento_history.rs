@@ -46,7 +46,8 @@ pub enum MementoHistoryRecord {
     Uncached,
     Window(String),
     Item {
-        id: String,
+        rollout_id: ThreadId,
+        ordinal: u64,
         item: ResponseItemEnvelope,
     },
 }
@@ -308,7 +309,8 @@ impl LocalThreadStore {
                             visit(
                                 &mut output,
                                 MementoHistoryRecord::Item {
-                                    id: format!("{rollout_id}:{ordinal}"),
+                                    rollout_id,
+                                    ordinal,
                                     item,
                                 },
                             )
