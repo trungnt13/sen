@@ -1918,6 +1918,7 @@ async fn run_sampling_request(
     );
     sess.route_openai_request(&turn_context, client_session, /*rejection*/ None)
         .await?;
+    client_session.retry_websocket_at_request_start();
     let mut retry_state = ResponsesStreamRetryState::default();
     let mut initial_input = Some(input);
     let mut audio_recovery = crate::compact_audio::Recovery::default();
