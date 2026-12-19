@@ -9889,7 +9889,7 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
             latest_turn_id: None,
             input_state: None,
         },
-        /*resume_restored_queue*/ false,
+        /*selection*/ None,
     )
     .await?;
     assert_eq!(app.pending_thread_switch_resets, 1);

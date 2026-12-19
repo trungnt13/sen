@@ -302,12 +302,7 @@ impl ChatWidget {
             auxiliary: self
                 .active_cell_transcript_hyperlink_lines(width)
                 .unwrap_or_default(),
-            draft: {
-                let snapshot = self.bottom_pane.composer_recovery_snapshot();
-                let mut draft = Box::new(crate::bottom_pane::TextArea::new());
-                draft.set_text_with_elements(&snapshot.text, &snapshot.text_elements);
-                draft
-            },
+            draft: self.bottom_pane.side_draft_preview(),
             status_line: self.status_line_content().cloned(),
             work: self
                 .last_turn_id()
