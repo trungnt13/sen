@@ -205,10 +205,6 @@ impl LocalBackend {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the query owns the parameters used by its blocking scan"
-    )]
     async fn history_items(
         &self,
         thread: ThreadId,
@@ -283,7 +279,7 @@ impl ItemPage {
         if self.page.recent_first {
             let end = anchor.unwrap_or(index.items.len());
             // Every selected record before the anchor contributes at least one hit.
-            let candidates: Vec<_> = index.items[..end]
+            let mut candidates: Vec<_> = index.items[..end]
                 .iter()
                 .rev()
                 .filter(matches)
@@ -294,7 +290,8 @@ impl ItemPage {
                 })
                 .take(self.page.limit + 1)
                 .collect();
-            for row in candidates.into_iter().rev() {
+            candidates.reverse();
+            for row in candidates {
                 self.push(row.id.clone(), &row.window, Arc::clone(&row.item));
             }
         }

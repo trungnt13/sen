@@ -30,7 +30,7 @@ use crate::ThreadStoreResult;
 pub struct MementoCheckpoint {
     thread: ThreadId,
     rollout: ThreadId,
-    revision: String,
+    revision: Option<String>,
     window: String,
     next: u64,
     seen: bool,
@@ -148,7 +148,7 @@ impl LocalThreadStore {
                     revision.is_some() && old.thread == thread_id && old.rollout == rollout_id
                 });
                 if let Some(old) = prior
-                    && Some(&old.revision) == revision.as_ref()
+                    && old.revision == revision
                     && old.plain.map(|(length, _)| length) == (!compressed_to_eof).then_some(end)
                 {
                     // The matching revision is the snapshot for this query. A later
@@ -273,7 +273,7 @@ impl LocalThreadStore {
                             let id = checkpoint
                                 .window_id
                                 .as_ref()
-                                .and_then(|id| id.validated())
+                                .and_then(codex_protocol::ContextWindowId::validated)
                                 .map_or_else(
                                     || format!("local:{rollout_id}:{ordinal}"),
                                     |id| id.to_string(),
@@ -283,7 +283,7 @@ impl LocalThreadStore {
                                     && let Some(previous) = checkpoint
                                         .previous_window_id
                                         .as_ref()
-                                        .and_then(|id| id.validated())
+                                        .and_then(codex_protocol::ContextWindowId::validated)
                                     && active_window.as_ref().is_some_and(|active| {
                                         !active.starts_with("local:")
                                             && *active != previous.to_string()
@@ -338,7 +338,7 @@ impl LocalThreadStore {
                     checkpoint = Some(MementoCheckpoint {
                         thread: thread_id,
                         rollout: rollout_id,
-                        revision: revision.clone(),
+                        revision: Some(revision.clone()),
                         next,
                         window: window.clone(),
                         seen,
@@ -354,13 +354,17 @@ impl LocalThreadStore {
         let (output, mut checkpoint) = result
             .map_err(|_| history_error(io::Error::other("scan worker failed")))?
             .map_err(history_error)?;
-        if let (Some(path), Some(candidate)) = (leaf, &checkpoint) {
-            if super::history_revision::read(&path).await.as_ref() == Some(&candidate.revision) {
-                let coordination = self.live_writer_locks.coordination(thread_id).await;
-                *coordination.memento.lock().await = checkpoint.clone();
-            } else {
-                checkpoint = None;
+        if let (Some(path), Some(candidate)) = (leaf, &mut checkpoint) {
+            if super::history_revision::read(&path).await != candidate.revision {
+                // A tool's usage record can land during the scan. A plain snapshot
+                // still has a digest: require byte verification on its next use.
+                if candidate.plain.is_none() {
+                    return Ok((output, None));
+                }
+                candidate.revision = None;
             }
+            let coordination = self.live_writer_locks.coordination(thread_id).await;
+            *coordination.memento.lock().await = checkpoint.clone();
         }
         Ok((output, checkpoint))
     }
