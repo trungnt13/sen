@@ -253,6 +253,7 @@ impl AppServerSession {
             ResumeModelSettings::RestoreFromThread
             | ResumeModelSettings::Navigate
             | ResumeModelSettings::PreserveExistingThread
+            | ResumeModelSettings::PreserveAfterRead
             | ResumeModelSettings::Reconnect
             | ResumeModelSettings::PreserveSideConversation => None,
         };
@@ -330,11 +331,19 @@ impl AppServerSession {
         } else {
             None
         };
-        // Capture the receipt before the resume-time history boundary. Later results are delivered live.
-        self.unread_revisions.remove(&thread_id);
-        let metadata = Box::pin(self.thread_read(thread_id, /*include_turns*/ false))
-            .await
-            .ok();
+        // A picker read already froze this session's receipt. Legacy migration still
+        // needs a fresh check under the maintenance lock, as do permission overrides.
+        let metadata = if model_settings == ResumeModelSettings::PreserveAfterRead
+            && !cached_legacy
+            && !permission_overrides.confirm_preset
+        {
+            None
+        } else {
+            self.unread_revisions.remove(&thread_id);
+            Box::pin(self.thread_read(thread_id, /*include_turns*/ false))
+                .await
+                .ok()
+        };
         // Launch search is absent from the saved thread. Restore it on cold
         // reconnects and side-chat reopens, leaving other attachments untouched.
         if matches!(

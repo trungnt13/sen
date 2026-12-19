@@ -14,6 +14,7 @@ use super::thread_attachment::Selection;
 use super::thread_attachment::SelectionMode;
 use super::*;
 use crate::app_server_session::CloudThreadStart;
+use crate::app_server_session::ResumeModelSettings;
 use crate::app_server_session::SessionAccount;
 use crate::app_server_session::SideChatStorage;
 use crate::app_server_session::is_server_shutting_down_error;
@@ -338,12 +339,20 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> bool {
+        let result = app_server
+            .thread_read(thread_id, /*include_turns*/ false)
+            .await;
+        self.apply_agent_liveness(thread_id, result)
+    }
+
+    fn apply_agent_liveness(
+        &mut self,
+        thread_id: ThreadId,
+        result: Result<codex_app_server_protocol::Thread>,
+    ) -> bool {
         let existing_entry = self.threads.agent_navigation.get(&thread_id).cloned();
         let has_replay_channel = self.threads.thread_event_channels.contains_key(&thread_id);
-        match app_server
-            .thread_read(thread_id, /*include_turns*/ false)
-            .await
-        {
+        match result {
             Ok(thread) => {
                 let is_parent_owned = thread_blocks_direct_input(&thread);
                 let agent_path = source_agent_path(&thread.source);
@@ -432,6 +441,20 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> Result<bool> {
+        self.attach_selected_thread(
+            app_server,
+            thread_id,
+            ResumeModelSettings::PreserveExistingThread,
+        )
+        .await
+    }
+
+    async fn attach_selected_thread(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        agent_settings: ResumeModelSettings,
+    ) -> Result<bool> {
         if self
             .threads
             .thread_event_channels
@@ -444,7 +467,6 @@ impl App {
             return Ok(true);
         }
 
-        use crate::app_server_session::ResumeModelSettings;
         let saved_side = self
             .threads
             .side_threads
@@ -462,7 +484,7 @@ impl App {
             // Offscreen conversations reattach on selection after a daemon restart.
             ResumeModelSettings::Reconnect
         } else {
-            ResumeModelSettings::PreserveExistingThread
+            agent_settings
         };
         let prepared = super::thread_attachment::prepare(
             app_server,
@@ -696,22 +718,26 @@ impl App {
             && self.primary_thread_id == Some(thread_id)
             && self.active_side_parent_thread_id() == Some(thread_id)
             && !self.should_attach_live_thread_for_selection(thread_id);
-        if !(known_side
-            || live_parent
-            || self
-                .refresh_agent_picker_thread_liveness(app_server, thread_id)
-                .await)
-        {
-            self.add_agents_overview_error(format!(
-                "Agent thread {thread_id} is no longer available."
-            ));
-            return Ok(());
+        let mut agent_settings = ResumeModelSettings::PreserveExistingThread;
+        if !known_side && !live_parent {
+            let result = app_server
+                .thread_read(thread_id, /*include_turns*/ false)
+                .await;
+            if result.is_ok() {
+                agent_settings = ResumeModelSettings::PreserveAfterRead;
+            }
+            if !self.apply_agent_liveness(thread_id, result) {
+                self.add_agents_overview_error(format!(
+                    "Agent thread {thread_id} is no longer available."
+                ));
+                return Ok(());
+            }
         }
         let reattaching = self.should_attach_live_thread_for_selection(thread_id)
             || (self.active_thread_id() == Some(thread_id) && self.chat_widget.is_read_only_view());
         let mode = if reattaching {
             match self
-                .attach_live_thread_for_selection(app_server, thread_id)
+                .attach_selected_thread(app_server, thread_id, agent_settings)
                 .await
             {
                 Ok(true) => SelectionMode::Live,
