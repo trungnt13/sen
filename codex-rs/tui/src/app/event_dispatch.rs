@@ -3739,6 +3739,13 @@ impl App {
                     tui.frame_requester().schedule_frame();
                 }
             }
+            AppEvent::ReconnectedSideParentIdle(parent) => {
+                if self.reconnect.checking_side_parent == Some(parent.thread_id)
+                    && self.backend_registry.owner(parent.thread_id) == Some(parent.backend_id)
+                {
+                    self.observe_side_parent_status(parent.thread_id, &ThreadStatus::Idle);
+                }
+            }
             AppEvent::SideChatArchived { backend_id, target } => {
                 if backend_id == app_server.backend_id() {
                     sidebar_close::forget_archived(self, tui, app_server, target).await?;

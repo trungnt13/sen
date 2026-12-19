@@ -17,6 +17,8 @@ pub(super) enum ReconnectPresentation {
 
 #[derive(Default)]
 pub(super) struct ReconnectState {
+    // A status broadcast or selection supersedes the one-shot post-gap read.
+    pub(super) checking_side_parent: Option<ThreadId>,
     pub(super) offline: bool,
     pub(super) failed: bool,
     pub(super) presentation: ReconnectPresentation,
@@ -795,6 +797,25 @@ impl App {
             server.reconnect(app_server.request_handle(), sender);
         }
         self.reconnect.offline = false;
+        // The parent is not subscribed until selected. A second client could have
+        // resolved its approval while this connection missed the status change.
+        if let Some(side) = displayed.and_then(|id| self.threads.side_threads.get(&id))
+            && side.parent_status == Some(SideParentStatus::NeedsApproval)
+            && self.backend_registry.owner(side.parent_thread_id) == Some(reconnecting)
+        {
+            let parent = reconnecting.thread(side.parent_thread_id);
+            self.reconnect.checking_side_parent = Some(parent.thread_id);
+            let read = app_server.read_thread_metadata(parent.thread_id);
+            let tx = self.backend_completion_sender(reconnecting);
+            tokio::spawn(async move {
+                if let Ok(Ok(response)) =
+                    tokio::time::timeout(Duration::from_secs(/*secs*/ 5), read).await
+                    && response.thread.status == codex_app_server_protocol::ThreadStatus::Idle
+                {
+                    tx.send(AppEvent::ReconnectedSideParentIdle(parent));
+                }
+            });
+        }
         if self.chat_widget.refresh_config_panel(/*notice*/ None) {
             self.app_event_tx
                 .send(AppEvent::RefreshConfigReasoningSummary);
