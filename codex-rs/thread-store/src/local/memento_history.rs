@@ -5,7 +5,6 @@ use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
 use std::io::Seek;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use codex_protocol::ThreadId;
@@ -15,6 +14,7 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::ResponseItemEnvelope;
 use codex_rollout::RolloutForwardReader;
 use codex_rollout::RolloutItem;
+use codex_rollout::RolloutLine;
 use codex_rollout::RolloutPrefix;
 use codex_rollout::open_rollout_forward_reader;
 use codex_rollout::parse_rollout_line_bytes;
@@ -30,14 +30,8 @@ use crate::ThreadStoreResult;
 
 const MAX_CACHED_ANCESTORS: usize = 32;
 
-type Segment = (ThreadId, PathBuf, Option<HistoryPosition>);
-
-#[derive(PartialEq, Eq)]
-struct AncestorRevision {
-    rollout: ThreadId,
-    cutoff: HistoryPosition,
-    revision: String,
-}
+// A HistoryPosition already names the immutable rollout and both cutoffs.
+type AncestorRevision = (HistoryPosition, String);
 
 /// Proof of a successful scan of the selected rollout and its ancestors. No recovered content is stored here.
 #[derive(Clone)]
@@ -118,31 +112,28 @@ impl LocalThreadStore {
             }
         };
         let expected_paginated = meta.history_mode == ThreadHistoryMode::Paginated;
-        let segments: Vec<Segment> = match meta.history_mode {
-            ThreadHistoryMode::Legacy => vec![(resolved.rollout_id, resolved.path, None)],
-            ThreadHistoryMode::Paginated => self
-                .resolve_rollout_lineage(thread_id, Some(resolved.path))
-                .await?
-                .segments
-                .into_iter()
-                .map(|segment: RolloutLineageSegment| {
-                    (segment.rollout_id, segment.rollout_path, segment.end)
-                })
-                .collect(),
+        let leaf_rollout = resolved.rollout_id;
+        let leaf = resolved.path;
+        let ancestors = if expected_paginated && meta.history_base.is_some() {
+            let mut lineage = self
+                .resolve_rollout_lineage(thread_id, Some(leaf.clone()))
+                .await?;
+            // The final segment is the selected leaf, which has no cutoff.
+            lineage.segments.pop();
+            lineage.segments
+        } else {
+            Vec::new()
         };
-        let segments: Arc<[Segment]> = segments.into();
-        let Some(((leaf_rollout, leaf, None), ancestors)) = segments.split_last() else {
-            return Err(history_error(io::Error::other("missing history leaf")));
-        };
+        let ancestors = Arc::new(ancestors);
         let revisions: Option<Arc<[AncestorRevision]>> =
-            ancestor_revisions(ancestors).await.map(Arc::from);
+            ancestor_revisions(&ancestors).await.map(Arc::from);
         let revision = if revisions.is_some() {
-            super::history_revision::read(leaf).await
+            super::history_revision::read(&leaf).await
         } else {
             None
         };
-        let leaf_rollout = *leaf_rollout;
-        let scan_segments = Arc::clone(&segments);
+        let scan_ancestors = Arc::clone(&ancestors);
+        let scan_leaf = leaf.clone();
         let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
         let result = tokio::task::spawn_blocking(move || {
             if revision.is_none() {
@@ -162,55 +153,54 @@ impl LocalThreadStore {
                 return Ok((output, Some(old.clone())));
             }
             let cancelled = || stop.is_closed();
-            let mut append = None;
-            if let Some(old) = prior
-                && let Some((length, digest)) = old.plain
-                && let Some((_, leaf, _)) = scan_segments.last()
-            {
-                let mut source = open_rollout_forward_reader(leaf, cancelled)?;
-                if let RolloutForwardReader::Plain(file) = &mut source {
+            let mut source = open_rollout_forward_reader(&scan_leaf, cancelled)?;
+            let mut prefix = None;
+            let mut offset = 0;
+            let leaf_end = match &mut source {
+                RolloutForwardReader::Plain(file) => {
                     let end = complete_end(file)?;
                     file.rewind()?;
-                    let mut prefix = RolloutPrefix::default();
-                    if length <= end && prefix.resume(file, length, &digest)? {
-                        append = Some((source, end, length, prefix, old));
+                    if revision.is_some() {
+                        let fingerprint = prefix.insert(RolloutPrefix::default());
+                        if let Some((length, digest)) = prior.and_then(|old| old.plain)
+                            && length <= end
+                            && fingerprint.resume(file, length, &digest)?
+                        {
+                            offset = length;
+                        }
                     }
+                    end
                 }
-            }
+                RolloutForwardReader::Compressed(_) => u64::MAX,
+            };
+            let resume = prior.filter(|_| offset != 0);
+            let ancestors = scan_ancestors
+                .iter()
+                .filter(|_| resume.is_none())
+                .map(|segment| {
+                    let cutoff = segment
+                        .end
+                        .ok_or_else(|| io::Error::other("missing ancestor cutoff"))?;
+                    let reader = open_rollout_forward_reader(&segment.rollout_path, cancelled)?;
+                    Ok((segment.rollout_id, reader, Some(cutoff)))
+                });
+            let leaf = std::iter::once(Ok::<_, io::Error>((leaf_rollout, source, None)));
             let mut active_window = None;
-            let mut checkpoint = None;
             let mut seen = false;
-            for (position, (rollout_id, path, cutoff)) in scan_segments.iter().enumerate() {
-                let cutoff = *cutoff;
-                if cutoff.is_some() && append.is_some() {
-                    continue;
-                }
-                let (source, end, offset, prefix, resume) =
-                    if let Some((source, end, offset, prefix, old)) = append.take() {
-                        (source, end, offset, prefix, Some(old))
-                    } else {
-                        let mut source = open_rollout_forward_reader(path, cancelled)?;
-                        let end = match (cutoff, &mut source) {
-                            (Some(end), _) => end.end_byte_offset,
-                            (None, RolloutForwardReader::Plain(file)) => {
-                                let end = complete_end(file)?;
-                                file.rewind()?;
-                                end
-                            }
-                            (None, RolloutForwardReader::Compressed(_)) => u64::MAX,
-                        };
-                        (source, end, 0, RolloutPrefix::default(), None)
-                    };
+            let mut expected_base = None;
+            for segment in ancestors.chain(leaf) {
+                let (rollout_id, source, cutoff) = segment?;
+                let (length, fingerprint) = match cutoff {
+                    Some(end) => (end.end_byte_offset, None),
+                    None => (leaf_end - offset, prefix.take()),
+                };
                 let compressed_to_eof =
                     cutoff.is_none() && matches!(&source, RolloutForwardReader::Compressed(_));
-                let hash_plain = cutoff.is_none()
-                    && revision.is_some()
-                    && matches!(source, RolloutForwardReader::Plain(_));
                 let mut reader = BufReader::with_capacity(
                     /*capacity*/ 64 * 1024,
                     FingerprintedRead {
-                        source: source.take(end - offset),
-                        prefix: hash_plain.then_some(prefix),
+                        source: source.take(length),
+                        prefix: fingerprint,
                     },
                 );
                 let mut bytes = Vec::new();
@@ -221,28 +211,20 @@ impl LocalThreadStore {
                     // The previous scan reached the child's owned boundary.
                     (old.paginated, old.next, None)
                 } else {
-                    if compressed_to_eof {
-                        if !read_complete_rollout_record(&mut reader, &mut bytes)? {
-                            return Err(io::Error::other(
-                                "original history has no complete record",
-                            ));
-                        }
-                    } else {
-                        reader.read_until(b'\n', &mut bytes)?;
-                    }
-                    let line = parse_record(&bytes)?;
+                    let line = read_record(&mut reader, &mut bytes, compressed_to_eof)?
+                        .ok_or_else(|| {
+                            io::Error::other("original history has no complete record")
+                        })?;
                     let RolloutItem::SessionMeta(meta) = line.item else {
                         return Err(io::Error::other("missing session header"));
                     };
                     let paginated = meta.meta.history_mode == ThreadHistoryMode::Paginated;
-                    let expected_base = position
-                        .checked_sub(1)
-                        .and_then(|index| scan_segments[index].2);
                     if paginated != expected_paginated
                         || paginated && meta.meta.history_base != expected_base
                     {
                         return Err(io::Error::other("rollout ancestry changed during scan"));
                     }
+                    expected_base = cutoff;
                     // A fork can supply model context without granting access to the
                     // source thread's discarded windows. A same-owner revert is not a fork.
                     if meta.meta.id != thread_id {
@@ -294,17 +276,10 @@ impl LocalThreadStore {
                     if stop.is_closed() {
                         return Err(io::Error::other("scan cancelled"));
                     }
-                    if compressed_to_eof {
-                        if !read_complete_rollout_record(&mut reader, &mut bytes)? {
-                            break;
-                        }
-                    } else {
-                        bytes.clear();
-                        if reader.read_until(b'\n', &mut bytes)? == 0 {
-                            break;
-                        }
-                    }
-                    let line = parse_record(&bytes)?;
+                    let Some(line) = read_record(&mut reader, &mut bytes, compressed_to_eof)?
+                    else {
+                        break;
+                    };
                     if paginated && line.ordinal != Some(next) {
                         return Err(io::Error::other("noncontiguous rollout history"));
                     }
@@ -355,7 +330,7 @@ impl LocalThreadStore {
                             visit(
                                 &mut output,
                                 MementoHistoryRecord::Item {
-                                    rollout_id: *rollout_id,
+                                    rollout_id,
                                     ordinal,
                                     item,
                                 },
@@ -364,48 +339,46 @@ impl LocalThreadStore {
                         _ => {}
                     }
                 }
-                if let Some(cutoff) = cutoff
-                    && (reader.get_ref().source.limit() != 0
-                        || next != cutoff.end_ordinal_exclusive)
-                {
-                    return Err(io::Error::other("history ended before its cutoff"));
-                }
-                // Cutoffs bound ownership, not frame integrity. Check the compressed
-                // suffix without parsing, exposing or materializing its records.
-                if cutoff.is_some()
-                    && let RolloutForwardReader::Compressed(decoder) =
+                if let Some(cutoff) = cutoff {
+                    if reader.get_ref().source.limit() != 0 || next != cutoff.end_ordinal_exclusive
+                    {
+                        return Err(io::Error::other("history ended before its cutoff"));
+                    }
+                    // The cutoff bounds ownership, not compressed frame integrity.
+                    if let RolloutForwardReader::Compressed(decoder) =
                         reader.get_mut().source.get_mut()
-                {
-                    io::copy(decoder, &mut io::sink())?;
+                    {
+                        io::copy(decoder, &mut io::sink())?;
+                    }
+                    continue;
                 }
-                if cutoff.is_none() && start.is_some_and(|start| next < start) {
+                if start.is_some_and(|start| next < start) {
                     return Err(io::Error::other("history ended before the child boundary"));
                 }
-                if cutoff.is_none()
-                    && let (Some(revision), Some(window), Some(ancestors)) =
-                        (&revision, &active_window, &revisions)
-                {
-                    if hash_plain && reader.get_ref().source.limit() != 0 {
-                        return Err(io::Error::other("rollout shortened during scan"));
-                    }
-                    checkpoint = Some(MementoCheckpoint {
+                if !compressed_to_eof && reader.get_ref().source.limit() != 0 {
+                    return Err(io::Error::other("rollout shortened during scan"));
+                }
+                let checkpoint = match (revision, revisions, active_window) {
+                    (Some(revision), Some(ancestors), Some(window)) => Some(MementoCheckpoint {
                         thread: thread_id,
-                        rollout: *rollout_id,
-                        ancestors: Arc::clone(ancestors),
-                        revision: Some(revision.clone()),
+                        rollout: leaf_rollout,
+                        ancestors,
+                        revision: Some(revision),
+                        window,
                         next,
-                        window: window.clone(),
                         seen,
                         paginated,
                         plain: reader
                             .get_ref()
                             .prefix
                             .as_ref()
-                            .map(|prefix| (end, prefix.digest())),
-                    });
-                }
+                            .map(|prefix| (leaf_end, prefix.digest())),
+                    }),
+                    _ => None,
+                };
+                return Ok((output, checkpoint));
             }
-            Ok((output, checkpoint))
+            Err(io::Error::other("missing history leaf"))
         })
         .await;
         drop(keep_running);
@@ -413,13 +386,13 @@ impl LocalThreadStore {
             .map_err(|_| history_error(io::Error::other("scan worker failed")))?
             .map_err(history_error)?;
         if let Some(candidate) = &mut checkpoint {
-            if ancestor_revisions(ancestors).await.as_deref() != Some(candidate.ancestors.as_ref())
+            if ancestor_revisions(&ancestors).await.as_deref() != Some(candidate.ancestors.as_ref())
             {
                 // A parent can append past its child's immutable cutoff while
                 // reading. Keep the validated snapshot but do not republish it.
                 return Ok((output, None));
             }
-            if super::history_revision::read(leaf).await != candidate.revision {
+            if super::history_revision::read(&leaf).await != candidate.revision {
                 // A tool's usage record can land during the scan. A plain snapshot
                 // still has a digest: require byte verification on its next use.
                 if candidate.plain.is_none() {
@@ -451,26 +424,41 @@ impl<R: Read> Read for FingerprintedRead<R> {
     }
 }
 
-async fn ancestor_revisions(segments: &[Segment]) -> Option<Vec<AncestorRevision>> {
+async fn ancestor_revisions(segments: &[RolloutLineageSegment]) -> Option<Vec<AncestorRevision>> {
     if segments.len() > MAX_CACHED_ANCESTORS {
         return None;
     }
     let mut revisions = Vec::with_capacity(segments.len());
-    for (rollout, path, cutoff) in segments {
-        revisions.push(AncestorRevision {
-            rollout: *rollout,
-            cutoff: (*cutoff)?,
-            revision: super::history_revision::read(path).await?,
-        });
+    for segment in segments {
+        revisions.push((
+            segment.end?,
+            super::history_revision::read(&segment.rollout_path).await?,
+        ));
     }
     Some(revisions)
 }
 
-fn parse_record(bytes: &[u8]) -> io::Result<codex_rollout::RolloutLine> {
-    if !bytes.ends_with(b"\n") {
-        return Err(io::Error::other("incomplete rollout history record"));
+fn read_record(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    compressed_to_eof: bool,
+) -> io::Result<Option<RolloutLine>> {
+    if compressed_to_eof {
+        if !read_complete_rollout_record(reader, bytes)? {
+            return Ok(None);
+        }
+    } else {
+        bytes.clear();
+        if reader.read_until(b'\n', bytes)? == 0 {
+            return Ok(None);
+        }
+        if !bytes.ends_with(b"\n") {
+            return Err(io::Error::other("incomplete rollout history record"));
+        }
     }
-    parse_rollout_line_bytes(bytes).map_err(|_| io::Error::other("invalid rollout history record"))
+    parse_rollout_line_bytes(bytes)
+        .map(Some)
+        .map_err(|_| io::Error::other("invalid rollout history record"))
 }
 
 fn history_error(err: io::Error) -> ThreadStoreError {
