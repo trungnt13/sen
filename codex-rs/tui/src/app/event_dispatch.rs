@@ -173,6 +173,7 @@ impl App {
                     | AppEvent::SideCreated { .. }
                     | AppEvent::SideChatRemovalFinished { .. }
                     | AppEvent::SideChatArchived { .. }
+                    | AppEvent::AgentMetadataRead { .. }
                     | AppEvent::SavedChatPrepared { .. } | AppEvent::SavedChatReleased { .. }
                     | AppEvent::StartQueuedSavedChat
                     | AppEvent::OpenSidebarAgent { .. }
@@ -3739,6 +3740,9 @@ impl App {
                 if backend_id == app_server.backend_id() {
                     sidebar_close::forget_archived(self, tui, app_server, target).await?;
                 }
+            }
+            AppEvent::AgentMetadataRead { request, result } => {
+                Box::pin(self.finish_warm_switch(tui, app_server, request, *result)).await?;
             }
             AppEvent::SavedChatPrepared { target, request, result } => {
                 Box::pin(self.finish_saved_chat(tui, app_server, target, request, *result)).await?;
