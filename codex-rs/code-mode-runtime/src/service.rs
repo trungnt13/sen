@@ -526,7 +526,11 @@ fn runtime_response(
     max_output_tokens: Option<usize>,
 ) -> Result<RuntimeResponse, String> {
     match event {
-        runtime::CellEvent::Yielded { content_items } => Ok(RuntimeResponse::Yielded {
+        runtime::CellEvent::Yielded {
+            timer_elapsed,
+            content_items,
+        } => Ok(RuntimeResponse::Yielded {
+            timer_elapsed,
             cell_id: cell_id.clone(),
             content_items: rendered_items(content_items, output_truncation, max_output_tokens),
             code_mode_host_duration: None,

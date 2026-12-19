@@ -179,7 +179,7 @@ fn oversized_response_cell_ids_are_rejected() {
         cell_id: "x".repeat(grpc::MAX_IDENTIFIER_BYTES + 1),
         content_items: Vec::new(),
         outcome: Some(grpc::execution_outcome::Outcome::Yielded(
-            grpc::ExecutionYielded {},
+            grpc::ExecutionYielded::default(),
         )),
     };
 
@@ -204,7 +204,7 @@ fn invalid_output_enums_and_missing_oneofs_are_rejected() {
             })),
         }],
         outcome: Some(grpc::execution_outcome::Outcome::Yielded(
-            grpc::ExecutionYielded {},
+            grpc::ExecutionYielded::default(),
         )),
     };
 
@@ -222,10 +222,11 @@ fn host_timing_preserves_zero_and_nanosecond_precision() {
             content_items: Vec::new(),
             code_mode_host_duration_ns,
             outcome: Some(grpc::execution_outcome::Outcome::Yielded(
-                grpc::ExecutionYielded {},
+                grpc::ExecutionYielded::default(),
             )),
         };
         let expected = RuntimeResponse::Yielded {
+            timer_elapsed: false,
             cell_id: CellId::new("cell".to_string()),
             content_items: Vec::new(),
             code_mode_host_duration: Some(Duration::from_nanos(code_mode_host_duration_ns)),

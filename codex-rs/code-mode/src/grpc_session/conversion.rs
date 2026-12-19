@@ -119,7 +119,8 @@ pub(super) fn runtime_response(outcome: grpc::ExecutionOutcome) -> Result<Runtim
         .outcome
         .ok_or_else(|| "code-mode execution omitted its outcome".to_string())?
     {
-        grpc::execution_outcome::Outcome::Yielded(_) => RuntimeResponse::Yielded {
+        grpc::execution_outcome::Outcome::Yielded(yielded) => RuntimeResponse::Yielded {
+            timer_elapsed: yielded.timer_elapsed,
             cell_id,
             content_items,
             code_mode_host_duration,

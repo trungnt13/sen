@@ -3,6 +3,7 @@
 use super::CodeModeToolKind;
 use super::DEFERRED_NESTED_TOOLS_GUIDANCE;
 use super::DeferredToolDiscovery;
+use super::EXEC_ORCHESTRATION_GUIDANCE;
 use super::ImageDetailVisibility;
 use super::LEGACY_IMAGE_HELPER_DESCRIPTION;
 use super::MCP_TYPESCRIPT_PREAMBLE;
@@ -53,7 +54,7 @@ fn exec_override_renders_only_known_literal_placeholders() {
         assert_eq!(
             description,
             format!(
-                " \nDefaults to 10000 ms. 4567 ms.\n{image_helper}\n{{{{ unknown }}}} {{{{default_exec_yield_time_ms}}}}\t \n\n{DEFERRED_NESTED_TOOLS_GUIDANCE}\n\nShared MCP Types:\n```ts\n{MCP_TYPESCRIPT_PREAMBLE}\n```"
+                " \nDefaults to 10000 ms. 4567 ms.\n{image_helper}\n{{{{ unknown }}}} {{{{default_exec_yield_time_ms}}}}\t \n\n{EXEC_ORCHESTRATION_GUIDANCE}\n\n{DEFERRED_NESTED_TOOLS_GUIDANCE}\n\nShared MCP Types:\n```ts\n{MCP_TYPESCRIPT_PREAMBLE}\n```"
             ),
         );
         assert!(image_helper.starts_with(&format!("`{}`: ", definitions.helper_signatures)));
@@ -88,6 +89,7 @@ fn exec_override_preserves_empty_and_whitespace_only_text() {
             .0,
             [
                 description_override,
+                EXEC_ORCHESTRATION_GUIDANCE,
                 "No deferred tools; omit this.",
                 "Shared MCP Types:\n```ts\nNo MCP tools; omit this.\n```"
             ]
@@ -183,7 +185,7 @@ fn exec_override_preserves_runtime_sections() {
                 }),
             )
             .0,
-            expected,
+            format!("{EXEC_ORCHESTRATION_GUIDANCE}\n\n{expected}"),
         );
     }
 }
@@ -234,6 +236,11 @@ fn ranked_search_guidance_honors_overrides() {
                     ..Default::default()
                 }),
             );
+            let expected = if expected.is_empty() {
+                EXEC_ORCHESTRATION_GUIDANCE.to_string()
+            } else {
+                format!("{EXEC_ORCHESTRATION_GUIDANCE}\n\n{expected}")
+            };
             assert_eq!(description, expected);
         }
     }
@@ -330,6 +337,11 @@ fn nested_guidance_survives_catalog_changes_and_respects_overrides() {
             (Some(""), ""),
         ] {
             let prompt = render(&[], code_mode_only, guidance);
+            let expected = if expected.is_empty() {
+                EXEC_ORCHESTRATION_GUIDANCE.to_string()
+            } else {
+                format!("{EXEC_ORCHESTRATION_GUIDANCE}\n\n{expected}")
+            };
             assert_eq!(prompt, expected);
             assert_eq!(prompt, render(&deferred_tools, code_mode_only, guidance));
         }

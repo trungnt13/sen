@@ -6,8 +6,8 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it a plainte
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=766ca366a6a47885):
-        - namespace/functions; hash=3475a4b2d5da5143
+00:additional_tools/developer (1; hash=b0a7bfa46d8537ed):
+        - namespace/functions; hash=f6aab76187bd807b
           - custom/exec
           - function/wait
 01:message/developer:
@@ -48,8 +48,8 @@ Scenario: A V3 parent spawns a worker, checks its status, and sends it a plainte
 
 ## Window 2 (after request 6: input diverged at item 00)
 -- request 7 (turn) --
-00:additional_tools/developer (1; hash=2834cc076f2b7974):
-        - namespace/functions; hash=14ef6795252f5dd2
+00:additional_tools/developer (1; hash=a7968d86cd458e90):
+        - namespace/functions; hash=57d47a474ae3b49e
           - custom/exec
           - function/wait
 01:message/developer:

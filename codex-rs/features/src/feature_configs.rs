@@ -62,7 +62,7 @@ impl FeatureConfig for SendMessageToUserAsyncConfigToml {
 pub struct CodeModeConfigToml {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Default yield timeout for code-mode exec calls, in milliseconds.
+    /// Default yield timeout for code-mode exec and wait calls, in milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_exec_yield_time_ms: Option<u64>,
     /// Show handler duration, code-mode host duration, and harness overhead

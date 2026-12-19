@@ -285,6 +285,7 @@ async fn yields_and_resumes() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: vec![FunctionCallOutputContentItem::InputText {
@@ -385,6 +386,7 @@ async fn observed_natural_completion_wins_over_termination() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: false,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -458,6 +460,7 @@ async fn termination_cancels_pending_callbacks_before_responding() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -536,6 +539,7 @@ async fn repeated_termination_is_rejected_while_callback_cleanup_is_pending() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),
@@ -586,6 +590,7 @@ async fn second_observer_is_rejected_without_displacing_the_first() {
     assert_eq!(
         cell.initial_response().await.unwrap(),
         RuntimeResponse::Yielded {
+            timer_elapsed: true,
             code_mode_host_duration: None,
             cell_id: cell_id("1"),
             content_items: Vec::new(),

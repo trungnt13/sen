@@ -20,14 +20,23 @@ use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 
 #[derive(Default)]
-pub(crate) struct ThreadWaits {
+pub(crate) struct CellWaits {
+    pub(super) terminals: Vec<CancellationToken>,
     // Each live call holds its reason until it returns. None groups overflow.
     reasons: Vec<Arc<Option<WaitReason>>>,
     interrupt: Option<CancellationToken>,
     pub(crate) pending: Vec<ThreadId>,
 }
 
-impl ThreadWaits {
+impl CellWaits {
+    // The collector owns its guard through completion, interruption or cancellation.
+    pub(crate) fn track_terminal(&mut self) -> tokio_util::sync::DropGuard {
+        self.terminals.retain(|done| !done.is_cancelled());
+        let done = CancellationToken::new();
+        self.terminals.push(done.clone());
+        done.drop_guard()
+    }
+
     pub(crate) fn start(
         &mut self,
         reason: &WaitReason,

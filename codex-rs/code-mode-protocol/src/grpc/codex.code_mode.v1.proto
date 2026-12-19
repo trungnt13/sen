@@ -286,7 +286,10 @@ message ExecutionOutcome {
   }
 }
 
-message ExecutionYielded {}
+message ExecutionYielded {
+  // False for script yields, preemption, and hosts predating this field.
+  bool timer_elapsed = 1;
+}
 
 message ExecutionTerminated {}
 
