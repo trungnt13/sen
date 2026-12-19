@@ -68,11 +68,16 @@ impl ThreadEventStore {
         while self.buffer.len() > self.capacity
             || self.buffered_agent_message_delta_bytes > MAX_BUFFERED_AGENT_MESSAGE_DELTA_BYTES
         {
-            let Some(removed) = self.buffer.pop_front() else {
+            // History pressure must not dismiss a live prompt. Keep the hard cap
+            // even if the buffer contains nothing but unanswered requests.
+            let index = self.pending_interactive_replay.eviction_index(&self.buffer);
+            let Some(removed) = self.buffer.remove(index) else {
                 break;
             };
-            if let Some(prefix) = &mut self.attachment_prefix {
-                *prefix = prefix.saturating_sub(1);
+            if let Some(prefix) = &mut self.attachment_prefix
+                && index < *prefix
+            {
+                *prefix -= 1;
             }
             match removed {
                 ThreadBufferedEvent::Notification(notification) => {
