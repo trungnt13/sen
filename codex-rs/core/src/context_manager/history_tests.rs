@@ -4014,10 +4014,10 @@ fn audio_data_url_payload_does_not_dominate_custom_tool_call_output_estimate() {
 }
 
 #[test]
-fn malformed_audio_data_url_falls_back_to_whole_url_size_cost() {
+fn unreadable_inline_audio_cost_is_capped_at_one_full_recording() {
     let payload = "A".repeat(/*n*/ 100_000);
     let audio_url = format!("data:audio/wav;base64,{payload}");
-    let fallback_bytes = approx_bytes_for_tokens(approx_token_count(&audio_url)) as i64;
+    let fallback_bytes = approx_bytes_for_tokens(/*tokens*/ 12_000) as i64;
     let item = ResponseItem::Message {
         status: None,
         encrypted_content: None,
