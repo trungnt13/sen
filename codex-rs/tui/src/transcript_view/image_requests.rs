@@ -51,6 +51,19 @@ pub(super) struct TranscriptImages {
 }
 
 impl TranscriptImages {
+    pub(super) fn retain_shared_previews(&mut self) {
+        self.cache.retain(|(_, pixels)| {
+            let Some(preview) = &pixels.preview else {
+                return true; // Keep cached misses.
+            };
+            pixels.fitted.as_ref().is_some_and(|(_, image)| {
+                // A preview that already fits shares its raster with the fitted entry.
+                let owned = 1 + usize::from(Arc::ptr_eq(image, &preview.image));
+                Arc::strong_count(image) > owned
+            })
+        });
+    }
+
     fn get(&self, request: &Request) -> Option<&Pixels> {
         let (_, image) = self.cache.iter().find(|(key, _)| key == request)?;
         Some(image)

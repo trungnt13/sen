@@ -74,7 +74,7 @@ impl App {
         if key.is_some() {
             view.transcript_cells = std::mem::take(&mut self.transcript_cells);
             view.transcript_view = std::mem::take(&mut self.transcript_view);
-            view.transcript_view.discard_painted_rows();
+            view.transcript_view.trim_parked_cache();
             view.backtrack = std::mem::take(&mut self.backtrack);
             view.scrollback_has_older_history = self.scrollback_has_older_history;
         }

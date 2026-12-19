@@ -604,6 +604,14 @@ impl LayoutCache {
         self.get(cell, width, presentation, render).row_count() > 0
     }
 
+    // Visible rows and reading snapshots own their layouts independently. Keep those
+    // cache hits for the passive pane, but not a scrollback window per parked tab.
+    pub(super) fn retain_shared_layouts(&mut self) {
+        self.entries
+            .retain(|entry| Arc::strong_count(&entry.layout) > 1);
+        self.images.retain_shared_previews();
+    }
+
     pub(super) fn clear_summaries(&mut self) {
         self.entries.retain(|entry| !entry.presentation.summarized);
     }

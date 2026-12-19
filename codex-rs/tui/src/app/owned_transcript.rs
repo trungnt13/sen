@@ -403,6 +403,16 @@ impl App {
             &frames,
         );
         self.conversation_frame.sidebar = layout;
+        let passive = self
+            .conversation_frame
+            .side_pane()
+            .map(|pane| pane.passive_thread);
+        if let Some(previous) = std::mem::replace(&mut self.threads.last_passive, passive)
+            && Some(previous) != passive
+            && let Some(companion) = self.threads.side_companions.get_mut(&previous)
+        {
+            companion.view.trim_parked_cache();
+        }
         self.conversation_frame.chat_strip = strip;
         self.conversation_frame.restore_header = restore_header.map(|areas| areas[0]);
         self.conversation_frame.sidebar_input =

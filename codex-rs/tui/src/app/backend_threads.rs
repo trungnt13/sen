@@ -171,6 +171,8 @@ pub(super) struct BackendThreads {
     pub(super) sidebars: HashMap<Option<ThreadId>, sidebar::SidebarPane>,
     /// A parked parent view survives child cleanup until its own replay finishes.
     pub(super) side_companions: HashMap<ThreadId, SideCompanion>,
+    /// Frame geometry can reset before the next paint, including on root switches.
+    pub(super) last_passive: Option<ThreadId>,
     pub(super) abandoned_side_threads: HashSet<ThreadId>,
     pub(super) pending_realtime_speech_replay: HashMap<ThreadId, Vec<(String, ThreadItemPayload)>>,
     pub(super) pending_realtime_transcript_replay:
