@@ -34,6 +34,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::cursor_mail::Delivery;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::ToolPayload;
@@ -216,7 +217,11 @@ impl ExternalMessageBridge {
             }
             NativeRuntime::Agy => {
                 message_tools.retain(|tool| tool.name.namespace.is_none());
-                if message_tools.len() != mcp::CODE_MODE_TOOLS.len() {
+                if message_tools.len() != mcp::CODE_MODE_TOOLS.len()
+                    || !mcp::CODE_MODE_TOOLS
+                        .iter()
+                        .all(|name| message_tools.iter().any(|tool| tool.name.name == *name))
+                {
                     bail!("AGY requires ASM Code Mode exec and wait");
                 }
                 *self.state.message_tools.lock().await = Some(message_tools);
@@ -249,7 +254,7 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        // AGY discovers its tools during print startup, before binding the committed turn.
+        // AGY already published its bridge inventory before starting print mode.
         if self.state.runtime != NativeRuntime::Agy {
             self.publish_tools(&step).await?;
         }
@@ -458,7 +463,11 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
         return (StatusCode::CONFLICT, "ASM turn cancelled").into_response();
     }
     // Calls survive client disconnect until ASM cancels or drains the active turn.
-    match tokio::spawn(invoke_message_tool(turn, params, state.runtime))
+    // A detached call must not take new input for an abandoned HTTP response.
+    let disconnected = turn.cancel.child_token();
+    let _request = disconnected.clone().drop_guard();
+    let call = invoke_message_tool(turn, params, state.runtime, disconnected);
+    match tokio::spawn(call)
         .await
         .unwrap_or_else(|error| Err(error.into()))
     {
@@ -466,7 +475,7 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
         Err(error) => {
             let result =
                 json!({"isError":true,"content":[{"type":"text","text":error.to_string()}]});
-            bounded_tool_response(&result).unwrap_or_else(|error| {
+            bounded_tool_response(&result).map(|(response, _)| response).unwrap_or_else(|error| {
                 Json(json!({"isError":true,"content":[{"type":"text","text":error.to_string()}]}))
                     .into_response()
             })
@@ -474,7 +483,7 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
     }
 }
 
-fn bounded_tool_response(result: &Value) -> anyhow::Result<Response> {
+fn bounded_tool_response(result: &Value) -> anyhow::Result<(Response, u64)> {
     let has_image = result["content"]
         .as_array()
         .is_some_and(|content| content.iter().any(|item| item["type"] == "image"));
@@ -484,15 +493,13 @@ fn bounded_tool_response(result: &Value) -> anyhow::Result<Response> {
         MAX_CLAUDE_TEXT_RESULT_BYTES
     };
     let response = Json(result).into_response();
-    anyhow::ensure!(
-        response
-            .body()
-            .size_hint()
-            .upper()
-            .is_some_and(|size| size <= limit),
-        "Native tool result exceeds the transport budget"
-    );
-    Ok(response)
+    let remaining = response
+        .body()
+        .size_hint()
+        .upper()
+        .and_then(|size| limit.checked_sub(size))
+        .context("Native tool result exceeds the transport budget")?;
+    Ok((response, remaining))
 }
 
 fn bridge_tools(specs: &[ToolSpec]) -> anyhow::Result<Vec<MessageTool>> {
@@ -558,6 +565,7 @@ async fn invoke_message_tool(
     turn: Arc<BridgeTurn>,
     mut params: Value,
     native_runtime: NativeRuntime,
+    disconnected: CancellationToken,
 ) -> anyhow::Result<Response> {
     let _execution = tokio::select! {
         _ = tokio::time::sleep(AGY_ADMISSION_TIMEOUT), if native_runtime == NativeRuntime::Agy => {
@@ -621,7 +629,7 @@ async fn invoke_message_tool(
                     &json!({"isError":!success,"notDispatched":!success,"content":[{"type":"text","text":text}]}),
                 )
             };
-            let response = match to_response(&text, success) {
+            let (response, _) = match to_response(&text, success) {
                 Ok(response) => response,
                 Err(error) => {
                     text = format!("No tool was dispatched: {error}");
@@ -748,6 +756,13 @@ async fn invoke_message_tool(
         encrypted_function_args: None,
         native_call: Some(Arc::new(item)),
     };
+    let _input_watch = if native_runtime == NativeRuntime::Agy
+        && let Some(preempt) = &step.preempt
+    {
+        session.watch_user_input(&step.turn, preempt.clone()).await
+    } else {
+        None
+    };
     let runtime = ToolCallRuntime::new(
         Arc::clone(&session),
         Arc::clone(&step),
@@ -765,7 +780,7 @@ async fn invoke_message_tool(
     };
     let mut item = Arc::unwrap_or_clone(output.item);
     let result = convert_output(&item);
-    let (mut body, response) = match result.and_then(|body| {
+    let (mut body, (mut response, mut remaining)) = match result.and_then(|body| {
         let response = bounded_tool_response(&body)?;
         Ok((body, response))
     }) {
@@ -797,17 +812,38 @@ async fn invoke_message_tool(
         .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
         .await;
     if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
-        && mailbox.take_wake()
+        && !turn.stop.is_cancelled()
         && !turn.cancel.is_cancelled()
+        && (native_runtime != NativeRuntime::Agy || !disconnected.is_cancelled())
     {
-        mailbox
-            .append(
-                &session,
-                &step.turn,
-                super::cursor_mail::Delivery::Mail(&mut body),
-            )
-            .await?;
-        return bounded_tool_response(&body);
+        let woke = mailbox.take_wake();
+        let mut empty_wake = false;
+        if woke {
+            let count = body["content"].as_array().map(Vec::len);
+            mailbox
+                .append(&session, &step.turn, Delivery::Mail(&mut body))
+                .await?;
+            empty_wake = body["content"].as_array().map(Vec::len) == count;
+            (response, remaining) = bounded_tool_response(&body)?;
+        }
+        if native_runtime == NativeRuntime::Agy {
+            // Reserve space only after earlier mail. A failed steer must not hide a tool result.
+            let content = body["content"]
+                .as_array_mut()
+                .context("Missing ASM tool result content")?;
+            let before = content.len();
+            let delivery = Delivery::AgySteers {
+                content,
+                remaining,
+                disconnected: &disconnected,
+                empty_wake,
+            };
+            if let Err(error) = mailbox.append(&session, &step.turn, delivery).await {
+                tracing::warn!(%error, "Antigravity steering callback failed");
+            } else if content.len() != before {
+                (response, _) = bounded_tool_response(&body)?;
+            }
+        }
     }
     Ok(response)
 }
