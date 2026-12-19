@@ -139,9 +139,20 @@ impl App {
             }
             return true;
         }
-        if let Err(error) = Box::pin(self.select_agent_thread(tui, server, root)).await {
+        if let Err(error) = Box::pin(self.pick_agent_into(
+            tui,
+            server,
+            root,
+            super::agent_switch::Destination::ReturnToChooser(agent),
+        ))
+        .await
+        {
             self.chat_widget.add_error_message(error.to_string());
         }
+        true
+    }
+
+    pub(super) fn finish_docked_return(&mut self, root: ThreadId, agent: ThreadId) {
         if self.current_displayed_thread_id() == Some(root) {
             self.threads.side_companions.remove(&agent);
             let pane = self.sidebar_mut();
@@ -152,8 +163,6 @@ impl App {
             pane.close_agents();
             pane.show(SidebarContent::Chooser, PaneFocus::Sidebar);
         }
-        tui.frame_requester().schedule_frame();
-        true
     }
 
     pub(super) fn displayed_docked_agent(&self) -> Option<(ThreadId, ThreadId)> {

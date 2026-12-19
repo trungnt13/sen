@@ -879,18 +879,26 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         TuiEvent::Key(KeyCode::Enter.into())
     ))
     .await?;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while app.saved_openings.agent.is_some() {
-            let event = app
-                .saved_openings
-                .next_event(&mut rx)
-                .await
-                .expect("agent preparation");
-            crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
-        }
-        Ok::<_, color_eyre::Report>(())
-    })
-    .await??;
+    async fn finish_switch(
+        app: &mut crate::app::App,
+        tui: &mut crate::tui::Tui,
+        server: &mut crate::app_server_session::AppServerSession,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::app_event::AppEvent>,
+    ) -> color_eyre::Result<()> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while app.saved_openings.agent.is_some() {
+                let event = app
+                    .saved_openings
+                    .next_event(rx)
+                    .await
+                    .expect("agent preparation");
+                crate::boxed_future!(app.handle_event(tui, server, event)).await?;
+            }
+            Ok::<_, color_eyre::Report>(())
+        })
+        .await?
+    }
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.docked_agent(), Some((root, child)));
     while let Ok(event) = rx.try_recv() {
         crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
@@ -1074,6 +1082,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         .await?;
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
         .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.chooser_focus(), Some(PaneFocus::Sidebar));
     let pane = app.sidebar().unwrap();
     assert_eq!(
