@@ -504,6 +504,20 @@ impl SqliteConfig {
         Ok(pool)
     }
 
+    /// Isolate best-effort writes from the owning file database's connections.
+    /// Keep its initialization hooks, including rollback journal sync policy,
+    /// but let SQLite retry contention for only 10 ms on this connection.
+    pub fn bounded_cache_pool(pool: &SqlitePool) -> SqlitePool {
+        pool.options()
+            .clone()
+            .max_connections(/*max*/ 1)
+            .connect_lazy_with(
+                (*pool.connect_options())
+                    .clone()
+                    .busy_timeout(Duration::from_millis(10)),
+            )
+    }
+
     /// Open a private database that lasts for the lifetime of this pool.
     pub async fn open_in_memory_pool() -> Result<SqlitePool, Error> {
         // Keep the sole connection alive. Disabling the checkout ping also keeps

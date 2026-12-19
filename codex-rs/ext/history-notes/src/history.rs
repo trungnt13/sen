@@ -21,6 +21,7 @@ mod index;
 pub(crate) use index::HistoryCache;
 use index::HistoryIndex;
 use index::HistoryRecord;
+use index::HistoryScope;
 use index::IndexedItem;
 use index::Item;
 use index::ItemId;
@@ -44,6 +45,7 @@ impl Handle<HistoryListWindows> for LocalBackend {
         let (mut page, current_window) = self
             .scan_history(
                 thread,
+                HistoryScope::Windows,
                 page,
                 |_, _| Some(Box::new(std::iter::empty())),
                 |page, record| {
@@ -137,6 +139,7 @@ impl Handle<HistoryReadItem> for LocalBackend {
         let (found, _) = self
             .scan_history(
                 thread,
+                HistoryScope::Items,
                 /*output*/ None,
                 move |_, index| {
                     index
@@ -231,11 +234,17 @@ impl LocalBackend {
             deferred_bytes: 0,
         };
         let (mut items, _) = self
-            .scan_history(thread, items, ItemPage::select, |items, record| {
-                if let HistoryRecord::Item(row) = record {
-                    items.push(row);
-                }
-            })
+            .scan_history(
+                thread,
+                HistoryScope::Items,
+                items,
+                ItemPage::select,
+                |items, record| {
+                    if let HistoryRecord::Item(row) = record {
+                        items.push(row);
+                    }
+                },
+            )
             .await?;
         // Dense queries can still require scanning a full page of large bodies.
         let result = tokio::task::spawn_blocking(move || {
