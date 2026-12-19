@@ -5,14 +5,20 @@ use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
 use std::io::Seek;
+use std::sync::Arc;
 
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::ResponseItemEnvelope;
+use codex_rollout::RolloutForwardReader;
 use codex_rollout::RolloutItem;
-use codex_rollout::open_rollout_seekable_reader;
+use codex_rollout::RolloutLine;
+use codex_rollout::RolloutPrefix;
+use codex_rollout::open_rollout_forward_reader;
 use codex_rollout::parse_rollout_line_bytes;
+use codex_rollout::read_complete_rollout_record;
 
 use super::LocalThreadStore;
 use super::live_writer;
@@ -22,25 +28,71 @@ use super::thread_rollout_resolver;
 use crate::ThreadStoreError;
 use crate::ThreadStoreResult;
 
+const MAX_CACHED_ANCESTORS: usize = 32;
+
+// A HistoryPosition already names the immutable rollout and both cutoffs.
+type AncestorRevision = (HistoryPosition, String);
+
+/// Proof of a successful scan of the selected rollout and its ancestors. No recovered content is stored here.
+#[derive(Clone)]
+pub struct MementoCheckpoint {
+    thread: ThreadId,
+    rollout: ThreadId,
+    ancestors: Arc<[AncestorRevision]>,
+    revision: Option<String>,
+    window: String,
+    next: u64,
+    seen: bool,
+    paginated: bool,
+    plain: Option<(u64, [u8; 32])>,
+}
+
 /// One record in the thread's own recoverable context history.
 pub enum MementoHistoryRecord {
+    /// The caller can replay its index for the supplied checkpoint before visiting the tail.
+    Resume,
+    /// This source cannot produce a reusable checkpoint. Stream without indexing.
+    Uncached,
     Window(String),
     Item {
-        id: String,
+        rollout_id: ThreadId,
+        ordinal: u64,
         item: ResponseItemEnvelope,
     },
 }
 
 impl LocalThreadStore {
+    /// Validate the complete history before allowing reset, including any newly written tail.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub async fn memento_history_readable(&self, thread_id: ThreadId) -> ThreadStoreResult<bool> {
+        let coordination = self.live_writer_locks.coordination(thread_id).await;
+        let checkpoint = coordination.memento.lock().await.clone();
+        let seen_before = checkpoint.as_ref().is_some_and(|prior| prior.seen);
+        let (seen, _) = self
+            .scan_memento_history(
+                thread_id,
+                checkpoint,
+                /*output*/ false,
+                move |seen, record| match record {
+                    MementoHistoryRecord::Resume => *seen = seen_before,
+                    MementoHistoryRecord::Window(_) | MementoHistoryRecord::Uncached => {}
+                    MementoHistoryRecord::Item { .. } => *seen = true,
+                },
+            )
+            .await?;
+        Ok(seen)
+    }
+
     /// Visits persisted context history in order, without retaining its payloads.
     /// The caller must authorize the target thread before scanning.
     #[tracing::instrument(level = "trace", skip_all)]
     pub async fn scan_memento_history<T: Send + 'static>(
         &self,
         thread_id: ThreadId,
+        previous: Option<MementoCheckpoint>,
         mut output: T,
         mut visit: impl FnMut(&mut T, MementoHistoryRecord) + Send + 'static,
-    ) -> ThreadStoreResult<T> {
+    ) -> ThreadStoreResult<(T, Option<MementoCheckpoint>)> {
         let resolved = {
             let _guard = self.live_writer_locks.lock(thread_id).await;
             if let Ok((recorder, _, _)) = live_writer::live_writer_parts(self, thread_id).await {
@@ -59,82 +111,175 @@ impl LocalThreadStore {
                     .meta
             }
         };
-        let segments = match meta.history_mode {
-            ThreadHistoryMode::Legacy => vec![(resolved.rollout_id, resolved.path, None)],
-            ThreadHistoryMode::Paginated => self
-                .resolve_rollout_lineage(thread_id, Some(resolved.path))
-                .await?
-                .segments
-                .into_iter()
-                .map(|segment: RolloutLineageSegment| {
-                    (segment.rollout_id, segment.rollout_path, segment.end)
-                })
-                .collect(),
+        let expected_paginated = meta.history_mode == ThreadHistoryMode::Paginated;
+        let leaf_rollout = resolved.rollout_id;
+        let leaf = resolved.path;
+        let ancestors = if expected_paginated && meta.history_base.is_some() {
+            let mut lineage = self
+                .resolve_rollout_lineage(thread_id, Some(leaf.clone()))
+                .await?;
+            // The final segment is the selected leaf, which has no cutoff.
+            lineage.segments.pop();
+            lineage.segments
+        } else {
+            Vec::new()
         };
+        let ancestors = Arc::new(ancestors);
+        let revisions: Option<Arc<[AncestorRevision]>> =
+            ancestor_revisions(&ancestors).await.map(Arc::from);
+        let revision = if revisions.is_some() {
+            super::history_revision::read(&leaf).await
+        } else {
+            None
+        };
+        let scan_ancestors = Arc::clone(&ancestors);
+        let scan_leaf = leaf.clone();
         let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
         let result = tokio::task::spawn_blocking(move || {
+            if revision.is_none() {
+                visit(&mut output, MementoHistoryRecord::Uncached);
+            }
+            let prior = previous.as_ref().filter(|old| {
+                revision.is_some()
+                    && old.thread == thread_id
+                    && old.rollout == leaf_rollout
+                    && revisions.as_deref() == Some(old.ancestors.as_ref())
+            });
+            if let Some(old) = prior
+                && old.revision == revision
+            {
+                // The exact revision already proves the prior byte boundary.
+                visit(&mut output, MementoHistoryRecord::Resume);
+                return Ok((output, Some(old.clone())));
+            }
+            let cancelled = || stop.is_closed();
+            let mut source = open_rollout_forward_reader(&scan_leaf, cancelled)?;
+            let mut prefix = None;
+            let mut offset = 0;
+            let leaf_end = match &mut source {
+                RolloutForwardReader::Plain(file) => {
+                    let end = complete_end(file)?;
+                    file.rewind()?;
+                    if revision.is_some() {
+                        let fingerprint = prefix.insert(RolloutPrefix::default());
+                        if let Some((length, digest)) = prior.and_then(|old| old.plain)
+                            && length <= end
+                            && fingerprint.resume(file, length, &digest)?
+                        {
+                            offset = length;
+                        }
+                    }
+                    end
+                }
+                RolloutForwardReader::Compressed(_) => u64::MAX,
+            };
+            let resume = prior.filter(|_| offset != 0);
+            let ancestors = scan_ancestors
+                .iter()
+                .filter(|_| resume.is_none())
+                .map(|segment| {
+                    let cutoff = segment
+                        .end
+                        .ok_or_else(|| io::Error::other("missing ancestor cutoff"))?;
+                    let reader = open_rollout_forward_reader(&segment.rollout_path, cancelled)?;
+                    Ok((segment.rollout_id, reader, Some(cutoff)))
+                });
+            let leaf = std::iter::once(Ok::<_, io::Error>((leaf_rollout, source, None)));
             let mut active_window = None;
-            for (rollout_id, path, cutoff) in segments {
-                let mut file = open_rollout_seekable_reader(&path, || stop.is_closed())?;
-                let end = match cutoff {
-                    Some(end) => end.end_byte_offset,
-                    None => complete_end(&mut file)?,
+            let mut seen = false;
+            let mut expected_base = None;
+            for segment in ancestors.chain(leaf) {
+                let (rollout_id, source, cutoff) = segment?;
+                let (length, fingerprint) = match cutoff {
+                    Some(end) => (end.end_byte_offset, None),
+                    None => (leaf_end - offset, prefix.take()),
                 };
-                file.rewind()?;
-                let mut reader = BufReader::new(file.take(end));
+                let compressed_to_eof =
+                    cutoff.is_none() && matches!(&source, RolloutForwardReader::Compressed(_));
+                let mut reader = BufReader::with_capacity(
+                    /*capacity*/ 64 * 1024,
+                    FingerprintedRead {
+                        source: source.take(length),
+                        prefix: fingerprint,
+                    },
+                );
                 let mut bytes = Vec::new();
-                reader.read_until(b'\n', &mut bytes)?;
-                let line = parse_record(&bytes)?;
-                let RolloutItem::SessionMeta(meta) = line.item else {
-                    return Err(io::Error::other("missing session header"));
-                };
-                // A fork can supply model context without granting access to the
-                // source thread's discarded windows. A same-owner revert is not a fork.
-                if meta.meta.id != thread_id {
-                    continue;
-                }
-                let paginated = meta.meta.history_mode == ThreadHistoryMode::Paginated;
-                // Copied forks can retain source windows under the destination
-                // header, even after a legacy rollout is migrated to paginated.
-                if meta.meta.forked_from_id.is_some()
-                    && (!paginated
-                        || (meta.meta.history_base.is_none()
-                            && meta.meta.subagent_history_start_ordinal.is_none()))
-                {
-                    return Err(io::Error::other("fork has no owned history boundary"));
-                }
-                let first = meta
-                    .meta
-                    .history_base
-                    .map_or(0, |base| base.end_ordinal_exclusive);
-                if paginated && line.ordinal != Some(first) {
-                    return Err(io::Error::other("invalid history header ordinal"));
-                }
-                let mut next = first
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("history ordinal overflow"))?;
-                if active_window.is_none() {
-                    let id = meta
+                let (paginated, mut next, start) = if let Some(old) = resume {
+                    active_window = Some(old.window.clone());
+                    seen = old.seen;
+                    visit(&mut output, MementoHistoryRecord::Resume);
+                    // The previous scan reached the child's owned boundary.
+                    (old.paginated, old.next, None)
+                } else {
+                    let line = read_record(&mut reader, &mut bytes, compressed_to_eof)?
+                        .ok_or_else(|| {
+                            io::Error::other("original history has no complete record")
+                        })?;
+                    let RolloutItem::SessionMeta(meta) = line.item else {
+                        return Err(io::Error::other("missing session header"));
+                    };
+                    let paginated = meta.meta.history_mode == ThreadHistoryMode::Paginated;
+                    if paginated != expected_paginated
+                        || paginated && meta.meta.history_base != expected_base
+                    {
+                        return Err(io::Error::other("rollout ancestry changed during scan"));
+                    }
+                    expected_base = cutoff;
+                    // A fork can supply model context without granting access to the
+                    // source thread's discarded windows. A same-owner revert is not a fork.
+                    if meta.meta.id != thread_id {
+                        if cutoff.is_none() {
+                            return Err(io::Error::other("history leaf belongs to another thread"));
+                        }
+                        if let RolloutForwardReader::Compressed(mut decoder) =
+                            reader.into_inner().source.into_inner()
+                        {
+                            io::copy(&mut decoder, &mut io::sink())?;
+                        }
+                        continue;
+                    }
+                    // Copied forks can retain source windows under the destination
+                    // header, even after a legacy rollout is migrated to paginated.
+                    if meta.meta.forked_from_id.is_some()
+                        && (!paginated
+                            || (meta.meta.history_base.is_none()
+                                && meta.meta.subagent_history_start_ordinal.is_none()))
+                    {
+                        return Err(io::Error::other("fork has no owned history boundary"));
+                    }
+                    let first = meta
                         .meta
-                        .context_window
-                        .as_ref()
-                        .and_then(|window| window.window_id.validated())
-                        .map_or_else(
-                            || format!("local:{rollout_id}:initial"),
-                            |id| id.to_string(),
-                        );
-                    active_window = Some(id.clone());
-                    visit(&mut output, MementoHistoryRecord::Window(id));
-                }
+                        .history_base
+                        .map_or(0, |base| base.end_ordinal_exclusive);
+                    if paginated && line.ordinal != Some(first) {
+                        return Err(io::Error::other("invalid history header ordinal"));
+                    }
+                    let next = first
+                        .checked_add(1)
+                        .ok_or_else(|| io::Error::other("history ordinal overflow"))?;
+                    if active_window.is_none() {
+                        let id = meta
+                            .meta
+                            .context_window
+                            .as_ref()
+                            .and_then(|window| window.window_id.validated())
+                            .map_or_else(
+                                || format!("local:{rollout_id}:initial"),
+                                |id| id.to_string(),
+                            );
+                        active_window = Some(id.clone());
+                        visit(&mut output, MementoHistoryRecord::Window(id));
+                    }
+                    (paginated, next, meta.meta.subagent_history_start_ordinal)
+                };
                 loop {
                     if stop.is_closed() {
                         return Err(io::Error::other("scan cancelled"));
                     }
-                    bytes.clear();
-                    if reader.read_until(b'\n', &mut bytes)? == 0 {
+                    let Some(line) = read_record(&mut reader, &mut bytes, compressed_to_eof)?
+                    else {
                         break;
-                    }
-                    let line = parse_record(&bytes)?;
+                    };
                     if paginated && line.ordinal != Some(next) {
                         return Err(io::Error::other("noncontiguous rollout history"));
                     }
@@ -142,11 +287,7 @@ impl LocalThreadStore {
                     next = next
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("history ordinal overflow"))?;
-                    if meta
-                        .meta
-                        .subagent_history_start_ordinal
-                        .is_some_and(|start| ordinal < start)
-                    {
+                    if start.is_some_and(|start| ordinal < start) {
                         continue;
                     }
                     match line.item {
@@ -154,7 +295,7 @@ impl LocalThreadStore {
                             let id = checkpoint
                                 .window_id
                                 .as_ref()
-                                .and_then(|id| id.validated())
+                                .and_then(codex_protocol::ContextWindowId::validated)
                                 .map_or_else(
                                     || format!("local:{rollout_id}:{ordinal}"),
                                     |id| id.to_string(),
@@ -164,7 +305,7 @@ impl LocalThreadStore {
                                     && let Some(previous) = checkpoint
                                         .previous_window_id
                                         .as_ref()
-                                        .and_then(|id| id.validated())
+                                        .and_then(codex_protocol::ContextWindowId::validated)
                                     && active_window.as_ref().is_some_and(|active| {
                                         !active.starts_with("local:")
                                             && *active != previous.to_string()
@@ -184,45 +325,140 @@ impl LocalThreadStore {
                         } => {
                             return Err(io::Error::other("history contains a legacy rollback"));
                         }
-                        RolloutItem::ResponseItem(item) => visit(
-                            &mut output,
-                            MementoHistoryRecord::Item {
-                                id: format!("{rollout_id}:{ordinal}"),
-                                item,
-                            },
-                        ),
+                        RolloutItem::ResponseItem(item) => {
+                            seen = true;
+                            visit(
+                                &mut output,
+                                MementoHistoryRecord::Item {
+                                    rollout_id,
+                                    ordinal,
+                                    item,
+                                },
+                            )
+                        }
                         _ => {}
                     }
                 }
-                if let Some(cutoff) = cutoff
-                    && (reader.get_ref().limit() != 0 || next != cutoff.end_ordinal_exclusive)
-                {
-                    return Err(io::Error::other("history ended before its cutoff"));
+                if let Some(cutoff) = cutoff {
+                    if reader.get_ref().source.limit() != 0 || next != cutoff.end_ordinal_exclusive
+                    {
+                        return Err(io::Error::other("history ended before its cutoff"));
+                    }
+                    // The cutoff bounds ownership, not compressed frame integrity.
+                    if let RolloutForwardReader::Compressed(decoder) =
+                        reader.get_mut().source.get_mut()
+                    {
+                        io::copy(decoder, &mut io::sink())?;
+                    }
+                    continue;
                 }
-                if cutoff.is_none()
-                    && meta
-                        .meta
-                        .subagent_history_start_ordinal
-                        .is_some_and(|start| next < start)
-                {
+                if start.is_some_and(|start| next < start) {
                     return Err(io::Error::other("history ended before the child boundary"));
                 }
+                if !compressed_to_eof && reader.get_ref().source.limit() != 0 {
+                    return Err(io::Error::other("rollout shortened during scan"));
+                }
+                let checkpoint = match (revision, revisions, active_window) {
+                    (Some(revision), Some(ancestors), Some(window)) => Some(MementoCheckpoint {
+                        thread: thread_id,
+                        rollout: leaf_rollout,
+                        ancestors,
+                        revision: Some(revision),
+                        window,
+                        next,
+                        seen,
+                        paginated,
+                        plain: reader
+                            .get_ref()
+                            .prefix
+                            .as_ref()
+                            .map(|prefix| (leaf_end, prefix.digest())),
+                    }),
+                    _ => None,
+                };
+                return Ok((output, checkpoint));
             }
-            Ok(output)
+            Err(io::Error::other("missing history leaf"))
         })
         .await;
         drop(keep_running);
-        result
+        let (output, mut checkpoint) = result
             .map_err(|_| history_error(io::Error::other("scan worker failed")))?
-            .map_err(history_error)
+            .map_err(history_error)?;
+        if let Some(candidate) = &mut checkpoint {
+            if ancestor_revisions(&ancestors).await.as_deref() != Some(candidate.ancestors.as_ref())
+            {
+                // A parent can append past its child's immutable cutoff while
+                // reading. Keep the validated snapshot but do not republish it.
+                return Ok((output, None));
+            }
+            if super::history_revision::read(&leaf).await != candidate.revision {
+                // A tool's usage record can land during the scan. A plain snapshot
+                // still has a digest: require byte verification on its next use.
+                if candidate.plain.is_none() {
+                    return Ok((output, None));
+                }
+                candidate.revision = None;
+            }
+            let coordination = self.live_writer_locks.coordination(thread_id).await;
+            *coordination.memento.lock().await = checkpoint.clone();
+        }
+        Ok((output, checkpoint))
     }
 }
 
-fn parse_record(bytes: &[u8]) -> io::Result<codex_rollout::RolloutLine> {
-    if !bytes.ends_with(b"\n") {
-        return Err(io::Error::other("incomplete rollout history record"));
+// Hash complete, bounded rollout bytes before splitting them into JSONL records.
+// A failed parse never publishes the fingerprint, even if the buffer read ahead.
+struct FingerprintedRead<R> {
+    source: R,
+    prefix: Option<RolloutPrefix>,
+}
+
+impl<R: Read> Read for FingerprintedRead<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.source.read(buffer)?;
+        if let Some(prefix) = &mut self.prefix {
+            prefix.update(&buffer[..count]);
+        }
+        Ok(count)
     }
-    parse_rollout_line_bytes(bytes).map_err(|_| io::Error::other("invalid rollout history record"))
+}
+
+async fn ancestor_revisions(segments: &[RolloutLineageSegment]) -> Option<Vec<AncestorRevision>> {
+    if segments.len() > MAX_CACHED_ANCESTORS {
+        return None;
+    }
+    let mut revisions = Vec::with_capacity(segments.len());
+    for segment in segments {
+        revisions.push((
+            segment.end?,
+            super::history_revision::read(&segment.rollout_path).await?,
+        ));
+    }
+    Some(revisions)
+}
+
+fn read_record(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    compressed_to_eof: bool,
+) -> io::Result<Option<RolloutLine>> {
+    if compressed_to_eof {
+        if !read_complete_rollout_record(reader, bytes)? {
+            return Ok(None);
+        }
+    } else {
+        bytes.clear();
+        if reader.read_until(b'\n', bytes)? == 0 {
+            return Ok(None);
+        }
+        if !bytes.ends_with(b"\n") {
+            return Err(io::Error::other("incomplete rollout history record"));
+        }
+    }
+    parse_rollout_line_bytes(bytes)
+        .map(Some)
+        .map_err(|_| io::Error::other("invalid rollout history record"))
 }
 
 fn history_error(err: io::Error) -> ThreadStoreError {

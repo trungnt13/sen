@@ -300,11 +300,11 @@ impl App {
                     .visible_threads()
                     .iter()
                     .any(|(id, _)| id == agent)
-                    && let Err(error) = Box::pin(self.open_sidebar_agent(
+                    && let Err(error) = Box::pin(self.pick_agent_into(
                         tui,
                         server,
                         *agent,
-                        super::sidebar_visibility::AgentOpening::Manual,
+                        super::agent_switch::Destination::Chooser,
                     ))
                     .await
                 {
