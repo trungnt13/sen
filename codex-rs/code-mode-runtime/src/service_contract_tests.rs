@@ -224,7 +224,6 @@ async fn yielded_cells_retain_their_own_delegate_until_closed() {
     let actual = service
         .wait(
             WaitRequest {
-                continue_observation: false,
                 max_output_tokens: None,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
@@ -297,7 +296,6 @@ async fn yields_and_resumes() {
     let actual = service
         .wait(
             WaitRequest {
-                continue_observation: false,
                 max_output_tokens: None,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
@@ -602,7 +600,6 @@ async fn second_observer_is_rejected_without_displacing_the_first() {
     let first_observer = service
         .begin_wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -614,7 +611,6 @@ async fn second_observer_is_rejected_without_displacing_the_first() {
         service
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: cell_id("1"),
                     yield_time_ms: 60_000,
                     max_output_tokens: None,

@@ -15,7 +15,7 @@ use codex_tools::ToolSpec;
 use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
-use super::output::ThreadWaits;
+use super::output::CellWaits;
 use super::telemetry::CodeModeToolCallGuard;
 use super::telemetry::trace_id;
 use super::wait_spec::create_wait_tool;
@@ -141,7 +141,6 @@ impl CodeModeWaitHandler {
                     code_mode
                         .wait(
                             codex_code_mode::WaitRequest {
-                                continue_observation: false,
                                 cell_id: cell_id.clone(),
                                 yield_time_ms: super::native_yield_time_ms(
                                     &step_context.settings.model_info,
@@ -158,18 +157,21 @@ impl CodeModeWaitHandler {
                     telemetry.finish(/*success*/ false);
                     FunctionCallError::RespondToModel(error)
                 })?;
-                let wait_response = if args.terminate {
-                    wait_response
-                } else {
+                let wait_response = if let Some(cell) = &yielded
+                    && !args.terminate
+                {
                     code_mode
                         .observe_terminal_wait(
                             wait_response,
+                            &cell.waits,
                             args.yield_time_ms,
                             args.max_tokens,
                             &step_context,
                             started_at,
                         )
                         .await
+                } else {
+                    wait_response
                 };
                 if let codex_code_mode::WaitOutcome::LiveCell(response) = &wait_response {
                     // Dispatch already records failed waits. Re-parsing {"cell_id": 5} during
@@ -245,7 +247,7 @@ impl CodeModeWaitHandler {
                 let reminder = match &wait_response {
                     codex_code_mode::WaitOutcome::LiveCell(response) if !args.terminate => yielded
                         .and_then(|cell| {
-                            ThreadWaits::reminder(
+                            CellWaits::reminder(
                                 &cell.waits,
                                 response,
                                 step_context.preempt.as_ref(),

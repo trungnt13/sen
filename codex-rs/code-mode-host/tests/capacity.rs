@@ -156,7 +156,6 @@ async fn assert_shared_capacity(
         let result = session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id,
                     yield_time_ms: 60_000,
                     max_output_tokens: None,

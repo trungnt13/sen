@@ -109,7 +109,6 @@ async fn assert_partial_results(provider: &dyn CodeModeSessionProvider) {
             let WaitOutcome::LiveCell(next) = session
                 .wait(
                     WaitRequest {
-                        continue_observation: false,
                         cell_id: cell_id.clone(),
                         yield_time_ms: 10,
                         max_output_tokens: None,
@@ -135,7 +134,6 @@ async fn assert_partial_results(provider: &dyn CodeModeSessionProvider) {
         let completed = session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: cell_id.clone(),
                     yield_time_ms: 5_000,
                     max_output_tokens: None,

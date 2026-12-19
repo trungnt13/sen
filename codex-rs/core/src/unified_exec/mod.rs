@@ -109,14 +109,18 @@ pub(crate) struct UnifiedExecContext {
 }
 
 impl UnifiedExecContext {
-    fn track_terminal_wait(
-        &self,
-        deadline: tokio::time::Instant,
-    ) -> Option<tokio_util::sync::DropGuard> {
-        self.session
+    fn track_terminal_wait(&self) -> Option<tokio_util::sync::DropGuard> {
+        let waits = self
+            .session
             .services
             .code_mode_service
-            .track_terminal_wait(self.terminal_wait_cell.as_deref()?, deadline)
+            .cell_waits(self.terminal_wait_cell.clone()?)?;
+        Some(
+            waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .track_terminal(),
+        )
     }
 
     pub fn new(

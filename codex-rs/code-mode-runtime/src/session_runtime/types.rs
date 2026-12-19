@@ -38,7 +38,6 @@ pub(crate) enum ObserveMode {
 
 /// A signal may end an observation early without cancelling the cell.
 pub(crate) struct Observation {
-    pub(crate) continue_observation: bool,
     pub(crate) mode: ObserveMode,
     pub(crate) yield_signal: CancellationToken,
 }
@@ -46,7 +45,6 @@ pub(crate) struct Observation {
 impl ObserveMode {
     pub(crate) fn with_yield_signal(self, yield_signal: CancellationToken) -> Observation {
         Observation {
-            continue_observation: false,
             mode: self,
             yield_signal,
         }

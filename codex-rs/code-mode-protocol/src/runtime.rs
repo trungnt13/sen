@@ -36,9 +36,6 @@ pub struct SharedExecuteRequest {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WaitRequest {
-    /// Continue the timer-expired observation, including script yields during handoff.
-    #[serde(default)]
-    pub continue_observation: bool,
     pub cell_id: CellId,
     pub yield_time_ms: u64,
     /// Limit for this observation in Server mode; ignored in Client mode.

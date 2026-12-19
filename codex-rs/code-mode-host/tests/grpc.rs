@@ -433,7 +433,6 @@ async fn grpc_early_yield_preserves_cell_and_later_waits() -> Result<()> {
     let wait_signal = CancellationToken::new();
     let mut wait = session.wait(
         WaitRequest {
-            continue_observation: false,
             cell_id: cell_id.clone(),
             yield_time_ms: 60_000,
             max_output_tokens: None,
@@ -455,7 +454,6 @@ async fn grpc_early_yield_preserves_cell_and_later_waits() -> Result<()> {
         TEST_TIMEOUT,
         session.wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: cell_id.clone(),
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -507,7 +505,6 @@ async fn shutdown_immediately_rejects_new_operations() -> Result<()> {
         session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: cell_id("missing"),
                     yield_time_ms: 1,
                     max_output_tokens: None,
@@ -567,7 +564,6 @@ async fn cancelling_execution_before_admission_keeps_the_session_usable() -> Res
             match session
                 .wait(
                     WaitRequest {
-                        continue_observation: false,
                         cell_id: abandoned_cell.clone(),
                         yield_time_ms: 1,
                         max_output_tokens: None,
@@ -629,7 +625,6 @@ async fn dropping_a_started_cell_off_runtime_terminates_its_buffered_remote_exec
             match session
                 .wait(
                     WaitRequest {
-                        continue_observation: false,
                         cell_id: abandoned_cell.clone(),
                         yield_time_ms: 1,
                         max_output_tokens: None,
@@ -659,7 +654,6 @@ async fn dropping_a_started_cell_off_runtime_terminates_its_buffered_remote_exec
             match session
                 .wait(
                     WaitRequest {
-                        continue_observation: false,
                         cell_id: abandoned_cell.clone(),
                         yield_time_ms: 1,
                         max_output_tokens: None,
@@ -873,7 +867,6 @@ async fn concurrent_wait_rejects_without_displacing_the_active_observer() -> Res
     let first_wait = start_active_wait(
         Arc::clone(&session),
         WaitRequest {
-            continue_observation: false,
             cell_id: running_cell.clone(),
             yield_time_ms: 100,
             max_output_tokens: None,
@@ -886,7 +879,6 @@ async fn concurrent_wait_rejects_without_displacing_the_active_observer() -> Res
             Duration::from_secs(/*secs*/ 1),
             session.wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: running_cell.clone(),
                     yield_time_ms: 60_000,
                     max_output_tokens: None,
@@ -966,7 +958,6 @@ async fn dropping_a_wait_retires_its_observer_before_the_next_wait() -> Result<(
     let first_wait = start_active_wait(
         Arc::clone(&session),
         WaitRequest {
-            continue_observation: false,
             cell_id: running_cell.clone(),
             yield_time_ms: 60_000,
             max_output_tokens: None,
@@ -980,7 +971,6 @@ async fn dropping_a_wait_retires_its_observer_before_the_next_wait() -> Result<(
         TEST_TIMEOUT,
         session.wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: running_cell.clone(),
                 yield_time_ms: 1,
                 max_output_tokens: None,
@@ -1226,7 +1216,6 @@ async fn sessions_enforce_independent_yield_limits() -> Result<()> {
         TEST_TIMEOUT,
         limited.wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -1416,7 +1405,6 @@ async fn cached_session_recovers_after_a_remote_host_restarts() -> Result<()> {
     let interrupted_wait = start_active_wait(
         Arc::clone(&session),
         WaitRequest {
-            continue_observation: false,
             cell_id: old_cell_id.clone(),
             yield_time_ms: 60_000,
             max_output_tokens: None,
@@ -1473,7 +1461,6 @@ async fn cached_session_recovers_after_a_remote_host_restarts() -> Result<()> {
     let queued = session.execute(rejected, delegate.clone(), /*preempt*/ None);
     let queued_wait = session.wait(
         WaitRequest {
-            continue_observation: false,
             cell_id: old_cell_id.clone(),
             yield_time_ms: 1,
             max_output_tokens: None,
@@ -1591,7 +1578,6 @@ async fn cached_session_recovers_after_a_remote_host_restarts() -> Result<()> {
     let actual = session
         .wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: replacement_cell_id.clone(),
                 yield_time_ms: 1,
                 max_output_tokens: None,
@@ -1625,7 +1611,6 @@ async fn cached_session_recovers_after_a_remote_host_restarts() -> Result<()> {
     let stale_wait = session
         .wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: old_cell_id.clone(),
                 yield_time_ms: 1,
                 max_output_tokens: None,

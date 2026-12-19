@@ -752,7 +752,7 @@ impl UnifiedExecProcessManager {
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;
         let elicitations = &context.session.services.elicitations;
         let delivery = (!attribution_interrupted).then(|| elicitations.tool_results.subscribe());
-        let terminal_wait = context.track_terminal_wait(deadline);
+        let terminal_wait = context.track_terminal_wait();
         let collected_output = if let Some(completion) = completion.as_mut() {
             let output = Self::collect_one_shot_output(
                 &process,
@@ -1153,7 +1153,7 @@ impl UnifiedExecProcessManager {
         };
         let start = Instant::now();
         let deadline = start + Duration::from_millis(yield_time_ms);
-        let terminal_wait = context.track_terminal_wait(deadline);
+        let terminal_wait = context.track_terminal_wait();
         let preempt = if request.input.is_empty() {
             context.step_context.preempt.as_ref()
         } else {

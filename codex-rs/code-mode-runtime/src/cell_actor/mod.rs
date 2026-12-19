@@ -130,9 +130,9 @@ async fn run_cell<H: CellHost>(
     let callback_cancellation_token = cancellation_token.child_token();
     let mut pending_tool_call_ids = Vec::new();
     let mut pending_frontier_ready = false;
-    // A caller can reattach after a timer expires with a nested tool in
-    // flight. Coalesce script yields in that gap without pausing JavaScript
-    // or displacing a completed result.
+    // Keep an explicit yield that races reattachment after a timer. A
+    // committed result still wins via route_observation above the handoff.
+    let mut timer_handoff = false;
     let mut pending_script_yield = false;
     let mut yield_signal = Some(initial_observer.observation.yield_signal.clone());
     let mut termination = false;
@@ -214,8 +214,8 @@ async fn run_cell<H: CellHost>(
                     let _ = response_tx.send(Err(CellError::Busy));
                     continue;
                 }
+                timer_handoff = false;
                 if std::mem::take(&mut pending_script_yield)
-                    && observation.continue_observation
                     && matches!(mode, ObserveMode::YieldAfter(_))
                 {
                     send_yield(&mut output, response_tx, /*timer_elapsed*/ false);
@@ -261,6 +261,7 @@ async fn run_cell<H: CellHost>(
                 yield_timer = None;
                 yield_signal = None;
                 if let Some(observer) = observer.take() {
+                    timer_handoff = timer_elapsed;
                     send_yield(&mut output, observer.response_tx, timer_elapsed);
                 }
             }
@@ -371,7 +372,7 @@ async fn run_cell<H: CellHost>(
                             yield_timer = None;
                             yield_signal = None;
                             send_yield(&mut output, observer.response_tx, /*timer_elapsed*/ false);
-                        } else if observer.is_none() {
+                        } else if timer_handoff {
                             pending_script_yield = true;
                         }
                     }

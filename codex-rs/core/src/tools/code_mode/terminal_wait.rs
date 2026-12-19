@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -8,6 +10,7 @@ use futures::future::join_all;
 use tokio_util::sync::CancellationToken;
 
 use super::CodeModeService;
+use super::output::CellWaits;
 use crate::session::step_context::StepContext;
 
 fn timer_yield(outcome: &WaitOutcome) -> Option<&codex_code_mode::CellId> {
@@ -28,24 +31,29 @@ impl CodeModeService {
     pub(super) async fn observe_terminal_wait(
         &self,
         mut outcome: WaitOutcome,
+        waits: &Mutex<CellWaits>,
         requested_ms: Option<u64>,
         max_output_tokens: Option<usize>,
         step: &StepContext,
         started: Instant,
     ) -> WaitOutcome {
-        let Some(cell_id) = timer_yield(&outcome) else {
-            return outcome;
-        };
-        if requested_ms.is_some() || super::is_agy(&step.settings.model_info) {
+        if requested_ms.is_some()
+            || super::is_agy(&step.settings.model_info)
+            || timer_yield(&outcome).is_none()
+        {
             return outcome;
         }
 
-        // Snapshot only waits outstanding at this boundary. Subsequent JS
-        // cannot keep extending the same observation indefinitely.
-        let waits = self.terminal_waits(cell_id);
-        let Some(deadline) = waits.iter().map(|(deadline, _)| *deadline).max() else {
+        // Snapshot only the current collectors. Later calls in this cell
+        // must not keep this observation alive.
+        let waits = waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .terminals
+            .clone();
+        if waits.iter().all(CancellationToken::is_cancelled) {
             return outcome;
-        };
+        }
         let signal = step
             .preempt
             .as_ref()
@@ -57,26 +65,19 @@ impl CodeModeService {
         // On early exit allow JS to deliver the result, but don't lend the
         // rest of a long terminal timeout to unrelated work.
         let finished = async {
-            join_all(waits.iter().map(|(_, done)| done.cancelled())).await;
+            join_all(waits.iter().map(CancellationToken::cancelled)).await;
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
         tokio::pin!(finished);
         while let Some(cell_id) = timer_yield(&outcome)
             && !signal.is_cancelled()
-            && waits.iter().any(|(_, done)| !done.is_cancelled())
         {
-            // Elicitation can pause the collector past its original deadline.
-            // Its lifetime, not a second fixed timer, determines completion.
-            let remaining = deadline
-                .checked_duration_since(tokio::time::Instant::now())
-                .unwrap_or(Duration::from_secs(30));
+            // The collector owns its deadline, including pauses. Use the
+            // standard cadence internally, even for a very short initial yield.
             let pending = self.wait(
                 WaitRequest {
-                    continue_observation: true,
                     cell_id: cell_id.clone(),
-                    yield_time_ms: u64::try_from(remaining.as_millis())
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(1_000),
+                    yield_time_ms: codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS,
                     max_output_tokens,
                 },
                 Some(signal.clone()),

@@ -224,7 +224,6 @@ async fn completed_waits_drain_pending_notifications_before_returning() -> Resul
         waiting
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: cell_id("1"),
                     yield_time_ms: 5_000,
                     max_output_tokens: None,

@@ -127,7 +127,6 @@ async fn huge_output_is_bounded_and_yield_drain_starts_a_new_budget() {
     let response = session
         .wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id,
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -303,7 +302,6 @@ async fn wait_preserves_diagnostics_across_output_budgets() {
             }) = session
                 .wait(
                     WaitRequest {
-                        continue_observation: false,
                         cell_id,
                         yield_time_ms: 60_000,
                         max_output_tokens: Some(max_output_tokens),

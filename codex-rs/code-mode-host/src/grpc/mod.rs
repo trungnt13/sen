@@ -343,7 +343,6 @@ impl GrpcCodeModeHost {
         )?;
         let registration = WaitRegistration::new(Arc::clone(&session), request.wait_id)?;
         let request = WaitRequest {
-            continue_observation: request.continue_observation,
             cell_id: CellId::new(request.cell_id),
             yield_time_ms: request.yield_time_ms,
             max_output_tokens,

@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::PUBLIC_TOOL_NAME;
-use super::output::ThreadWaits;
+use super::output::CellWaits;
 use super::submit_nested_tool;
 use super::telemetry::DispatchInterruption;
 use super::telemetry::NestedToolDispatchTrace;
@@ -58,7 +58,7 @@ pub(super) struct YieldedCell {
     call_id: String,
     cell_id: CellId,
     pub(super) collected: AtomicBool,
-    pub(super) waits: Arc<Mutex<ThreadWaits>>,
+    pub(super) waits: Arc<Mutex<CellWaits>>,
 }
 
 impl YieldedCell {
@@ -90,7 +90,7 @@ pub(super) struct StartingCell<'a> {
     broker: &'a CodeModeDispatchBroker,
     cell_id: &'a CellId,
     handed_off: bool,
-    pub(super) waits: Arc<Mutex<ThreadWaits>>,
+    pub(super) waits: Arc<Mutex<CellWaits>>,
 }
 
 impl StartingCell<'_> {
@@ -128,58 +128,17 @@ impl Drop for StartingCell<'_> {
 
 struct CellDispatchGate {
     // Exec and wait can receive the last response after the gate closes.
-    waits: Arc<Mutex<ThreadWaits>>,
+    waits: Arc<Mutex<CellWaits>>,
     yielded: Option<Arc<YieldedCell>>,
     ready: watch::Sender<bool>,
     // Callbacks may create the gate before exec attaches its origin. None means
     // no origin is attached; Some retains the original item and window across
     // waits, even if the best-effort item lookup found no ID.
     originating_call: Option<ToolCallOrigin>,
-    terminal_waits: Vec<(tokio::time::Instant, CancellationToken)>,
 }
 
 impl super::CodeModeService {
-    // Register the actual clamped collection deadline, not command startup or
-    // approval time. Dropping the collector retires the wait on every exit path.
-    pub(crate) fn track_terminal_wait(
-        &self,
-        cell_id: &str,
-        deadline: tokio::time::Instant,
-    ) -> Option<tokio_util::sync::DropGuard> {
-        let mut gates = self
-            .dispatch_broker
-            .dispatch_gates
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let gate = gates.get_mut(&CellId::new(cell_id.to_owned()))?;
-        gate.terminal_waits.retain(|(_, done)| !done.is_cancelled());
-        let done = CancellationToken::new();
-        gate.terminal_waits.push((deadline, done.clone()));
-        Some(done.drop_guard())
-    }
-
-    pub(super) fn terminal_waits(
-        &self,
-        cell_id: &CellId,
-    ) -> Vec<(tokio::time::Instant, CancellationToken)> {
-        let gates = self
-            .dispatch_broker
-            .dispatch_gates
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        gates
-            .get(cell_id)
-            .map(|gate| {
-                gate.terminal_waits
-                    .iter()
-                    .filter(|(_, done)| !done.is_cancelled())
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn desktop_waits(&self, cell_id: String) -> Option<Arc<Mutex<ThreadWaits>>> {
+    pub(crate) fn cell_waits(&self, cell_id: String) -> Option<Arc<Mutex<CellWaits>>> {
         let gates = self
             .dispatch_broker
             .dispatch_gates
@@ -217,7 +176,6 @@ impl CodeModeDispatchBroker {
                 ready: watch::channel(false).0,
                 yielded: None,
                 originating_call: None,
-                terminal_waits: Vec::new(),
             });
         gate.originating_call = originating_call;
         gate.ready.send_replace(true);
@@ -429,7 +387,6 @@ fn dispatch_gate(
             ready: watch::channel(false).0,
             yielded: None,
             originating_call: None,
-            terminal_waits: Vec::new(),
         })
         .ready
         .clone()

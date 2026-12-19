@@ -267,7 +267,6 @@ async fn routing_metadata_is_scoped_to_each_session_on_a_shared_provider() -> Re
         let outcome = session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: id.clone(),
                     yield_time_ms: 1,
                     max_output_tokens: None,

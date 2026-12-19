@@ -197,7 +197,6 @@ async fn execute_to_terminal(
                 response = match session
                     .wait(
                         WaitRequest {
-                            continue_observation: false,
                             cell_id,
                             yield_time_ms: 60_000,
                             max_output_tokens: None,
@@ -264,7 +263,6 @@ async fn interrupt_yields_observations_without_stopping_the_cell() {
     let signal = CancellationToken::new();
     signal.cancel(); // The interrupt may precede host admission.
     let request = WaitRequest {
-        continue_observation: false,
         cell_id: cell_id.clone(),
         yield_time_ms: 60_000,
         max_output_tokens: None,
@@ -284,7 +282,6 @@ async fn interrupt_yields_observations_without_stopping_the_cell() {
         Duration::from_secs(5),
         session.wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id,
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -349,7 +346,6 @@ async fn session_execution_limits_are_isolated_on_a_shared_process_host() {
         Duration::from_secs(5),
         limited.wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: cell_id("1"),
                 yield_time_ms: 60_000,
                 max_output_tokens: None,
@@ -502,7 +498,6 @@ text(result.value);
     let actual = session
         .wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: cell_id("g2:3"),
                 yield_time_ms: 1,
                 max_output_tokens: None,
@@ -584,7 +579,6 @@ async fn dropping_long_wait_releases_observer_before_next_wait() {
         wait_session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: wait_cell_id,
                     yield_time_ms: 60_000,
                     max_output_tokens: None,
@@ -601,7 +595,6 @@ async fn dropping_long_wait_releases_observer_before_next_wait() {
         Duration::from_secs(2),
         session.wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: running_cell_id.clone(),
                 yield_time_ms: 1,
                 max_output_tokens: None,
@@ -697,7 +690,6 @@ return;
         wait_session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: wait_cell_id,
                     yield_time_ms: 60_000,
                     max_output_tokens: None,
@@ -1070,7 +1062,6 @@ async fn child_process_loss_cleans_up_and_rebuilds_the_shared_host() {
         wait_a_session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: wait_a_cell,
                     yield_time_ms: 60_000,
                     max_output_tokens: None,
@@ -1085,7 +1076,6 @@ async fn child_process_loss_cleans_up_and_rebuilds_the_shared_host() {
         wait_b_session
             .wait(
                 WaitRequest {
-                    continue_observation: false,
                     cell_id: wait_b_cell,
                     yield_time_ms: 60_000,
                     max_output_tokens: None,
@@ -1186,7 +1176,6 @@ async fn child_process_loss_cleans_up_and_rebuilds_the_shared_host() {
     let stale_error = session_b
         .wait(
             WaitRequest {
-                continue_observation: false,
                 cell_id: cell_b.clone(),
                 yield_time_ms: 1,
                 max_output_tokens: None,

@@ -230,8 +230,6 @@ message ExecutionStarted {
 }
 
 message WaitRequest {
-  // Internal handoff, not a new model-visible observation.
-  bool continue_observation = 6;
   string session_id = 1;
   string cell_id = 2;
   string wait_id = 3;
