@@ -6,8 +6,8 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=2101c6181bf21169):
-        - namespace/functions; hash=6d775e669cf02cc9
+00:additional_tools/developer (1; hash=679a31bdfcbddfe1):
+        - namespace/functions; hash=2a43a52fa47676fd
           - custom/exec
           - function/wait
 01:message/developer:
@@ -48,8 +48,8 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 
 ## Window 2 (after request 6: input diverged at item 00)
 -- request 7 (turn) --
-00:additional_tools/developer (1; hash=ff1ce6e3cc3ae8ce):
-        - namespace/functions; hash=ea514e4399f08db6
+00:additional_tools/developer (1; hash=6b7349531c92c856):
+        - namespace/functions; hash=85fcfbde634f3b3a
           - custom/exec
           - function/wait
 01:message/developer:

@@ -53,6 +53,7 @@ const EXEC_HELPERS_TEMPLATE: &str = r#"- Global helpers:
 const LEGACY_ALL_TOOLS: &str =
     "- `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description }` entries.";
 const SIGNATURE_ALL_TOOLS: &str = "- `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description, signature }` entries.";
+const EXEC_ORCHESTRATION_GUIDANCE: &str = "Start independent calls concurrently in functions.exec. Use await Promise.allSettled([...]) when all results are needed together. Otherwise, process results as they arrive. Execute known dependent actions immediately; use text() and yield_control() when a result requires model judgment. Never wrap patch text containing backticks or ${...} in a JS template literal.";
 const EXEC_YIELD_CONTROL_GUIDANCE: &str = "- `yield_control()`: yields the accumulated output to the model immediately while the script keeps running.";
 const WAIT_DESCRIPTION_TEMPLATE: &str = r#"- Use `wait` only after `exec` returns `Script running with cell ID ...`.
 - `cell_id` identifies the running `exec` cell to resume.
@@ -367,6 +368,7 @@ pub fn build_exec_tool_description_and_definitions(
         }
         sections.push(helpers);
     }
+    sections.push(EXEC_ORCHESTRATION_GUIDANCE.to_string());
     // The helper name is ALL_TOOLS in both formats. Only tag the new shape so
     // existing legacy snapshots keep their original refresh key on resume.
     if incremental_exec_enabled && catalog_format == crate::ToolCatalogFormat::Structured {
