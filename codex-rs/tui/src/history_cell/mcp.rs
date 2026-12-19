@@ -180,6 +180,10 @@ impl McpToolCallCell {
         self.animations_enabled = false;
     }
 
+    fn pending_label(&self) -> &'static str {
+        if self.frozen { "Started" } else { "Calling" }
+    }
+
     fn result_kind(&self) -> McpResultKind {
         if self.invocation.is_computer_activity()
             || (is_node_repl_backed_server(&self.invocation.server) && self.invocation.tool == "js")
@@ -212,7 +216,7 @@ impl McpToolCallCell {
         let header_text = if status.is_some() {
             "Called"
         } else {
-            "Calling"
+            self.pending_label()
         };
 
         let title = self
@@ -405,7 +409,10 @@ impl HistoryCell for McpToolCallCell {
     }
 
     fn tool_call_summary(&self) -> Option<ToolCallSummary> {
-        if self.success() == Some(false) || self.invocation.is_computer_activity() {
+        if (self.frozen && self.result.is_none())
+            || self.success() == Some(false)
+            || self.invocation.is_computer_activity()
+        {
             return None;
         }
         if self.invocation.is_claude_activity() {
@@ -471,7 +478,7 @@ impl HistoryCell for McpToolCallCell {
         let verb = match self.success() {
             Some(true) => "Called",
             Some(false) => "Failed",
-            None => "Calling",
+            None => self.pending_label(),
         };
         let mut label = format!("{verb} {}", self.compact_tool_name());
         if let Some(progress) = &self.progress {
@@ -509,7 +516,7 @@ impl HistoryCell for McpToolCallCell {
         let header_text = if self.success().is_some() {
             "Called"
         } else {
-            "Calling"
+            self.pending_label()
         };
         let mut lines = vec![Line::from(format!(
             "{header_text} {}",

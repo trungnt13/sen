@@ -17,7 +17,20 @@ use std::collections::HashMap;
 impl App {
     pub(super) fn disconnect_backend(&mut self, owner: BackendId) {
         self.backend_registry.disconnect(owner);
+        let belongs = |id| self.backend_registry.owner(id) == Some(owner);
+        for (&id, companion) in &mut self.threads.side_companions {
+            if belongs(id) {
+                companion.disconnect();
+            }
+        }
         for pane in self.threads.sidebars.values_mut() {
+            for origin in &mut pane.link_history {
+                if origin.agent.is_some_and(belongs)
+                    && let Some(reader) = &mut origin.reader
+                {
+                    reader.disconnect();
+                }
+            }
             for doc in pane
                 .documents
                 .values_mut()

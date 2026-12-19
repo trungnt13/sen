@@ -118,6 +118,7 @@ pub(crate) struct ExecCall {
 pub(crate) struct ExecCell {
     pub(crate) group: ActivityGroup<ExecCall>,
     animations_enabled: bool,
+    pub(super) frozen: bool,
 }
 
 impl ExecCell {
@@ -125,6 +126,7 @@ impl ExecCell {
         Self {
             group: ActivityGroup::new(vec![call]),
             animations_enabled,
+            frozen: false,
         }
     }
 
@@ -243,6 +245,11 @@ impl ExecCell {
 
     pub(crate) fn freeze_snapshot(&mut self) {
         self.animations_enabled = false;
+        self.frozen = true;
+    }
+
+    pub(super) fn pending_label(&self, live: &'static str) -> &'static str {
+        if self.frozen { "Started" } else { live }
     }
 
     pub(crate) fn iter_calls(&self) -> impl Iterator<Item = &ExecCall> {

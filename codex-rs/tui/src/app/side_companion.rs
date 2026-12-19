@@ -129,6 +129,15 @@ impl SideCompanion {
         }
     }
 
+    // A disconnected pane cannot keep reporting live work. Preserve its history,
+    // draft and scroll position until selection reconciles the turn with the server.
+    pub(super) fn disconnect(&mut self) {
+        self.display.work = None;
+        if let Some(cell) = &mut self.display.active {
+            cell.freeze_tool_snapshot();
+        }
+    }
+
     pub(super) fn apply_notification(
         &mut self,
         notification: &ServerNotification,

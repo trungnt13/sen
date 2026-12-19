@@ -414,6 +414,18 @@ impl Renderable for Box<dyn HistoryCell> {
 }
 
 impl dyn HistoryCell {
+    /// Keep completed calls and partial output, without claiming a live subscription.
+    pub(crate) fn freeze_tool_snapshot(&mut self) {
+        if let Some(exec) = self
+            .as_any_mut()
+            .downcast_mut::<crate::exec_cell::ExecCell>()
+        {
+            exec.freeze_snapshot();
+        } else if let Some(tool) = self.as_any_mut().downcast_mut::<ActiveMcpCalls>() {
+            tool.freeze_snapshot();
+        }
+    }
+
     pub(crate) fn as_any(&self) -> &dyn Any {
         self
     }
