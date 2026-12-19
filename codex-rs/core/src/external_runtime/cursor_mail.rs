@@ -8,8 +8,8 @@ use super::input_prefix;
 use super::materialize_native_inputs;
 use crate::session::TurnInput;
 use crate::session::session::Session;
-use crate::session::turn::record_pending_input;
 use crate::session::turn_context::TurnContext;
+use crate::session::turn_recording::record_pending_input;
 use anyhow::Context;
 use anyhow::ensure;
 use codex_protocol::items::TurnItem;
@@ -71,11 +71,6 @@ impl NativeMailbox {
         turn: &Arc<TurnContext>,
         mut delivery: Delivery<'_>,
     ) -> anyhow::Result<()> {
-        let state = session
-            .input_queue
-            .turn_state_for_sub_id(&session.active_turn, &turn.sub_id)
-            .await
-            .context("Native mailbox turn has stopped")?;
         let mut progress = self.progress.lock().await;
         ensure!(
             progress.batches == 0 || progress.input_prefix.is_some(),
@@ -84,9 +79,13 @@ impl NativeMailbox {
         let start = progress.input_count;
         let pending = match delivery {
             Delivery::Steer { order, confirmed } => {
-                let entry = state
+                let entry = session
+                    .active_turn
                     .lock()
                     .await
+                    .as_mut()
+                    .and_then(|slot| slot.task_for_mut(turn))
+                    .context("Native mailbox turn has stopped")?
                     .pending_input
                     .take_text_steer(order)
                     .context("Cursor steer no longer owns the queue head")?;
@@ -124,7 +123,7 @@ impl NativeMailbox {
                 }
                 vec![entry]
             }
-            Delivery::Mail(_) => session.input_queue.take_current_turn_mail(&state).await,
+            Delivery::Mail(_) => session.take_current_turn_mail(turn).await?,
         };
         if let Delivery::Mail(body) = &mut delivery {
             if pending.is_empty() {

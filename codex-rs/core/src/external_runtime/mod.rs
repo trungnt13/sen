@@ -66,9 +66,8 @@ use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::session::Session;
-use crate::session::turn::record_pending_input;
 use crate::session::turn_context::TurnContext;
-use crate::state::TaskKind;
+use crate::session::turn_recording::record_pending_input;
 use crate::tasks::SessionTaskResult;
 
 pub(crate) const AGY_MCP_TIMEOUT_SECONDS: u64 = 1_800;
@@ -225,7 +224,6 @@ async fn run_turn_start(
     cancellation: CancellationToken,
     continuation: Option<codex_external_runtime::ClaudeContinuation>,
 ) -> SessionTaskResult {
-    session.emit_turn_started(&turn, TaskKind::Regular).await;
     let preparation = session
         .emit_turn_start_lifecycle(
             &turn,
@@ -434,7 +432,8 @@ async fn run_conversation(
         let needs_pending_input = input.is_empty();
         if let Some(context) = turn.extension_data.remove::<SubmittedAdditionalContext>() {
             if needs_pending_input {
-                crate::session::turn::record_context_only_prompt(session, turn, &context).await;
+                crate::session::turn_recording::record_context_only_prompt(session, turn, &context)
+                    .await;
             }
             let mut items = context::submitted_additional_context(session, turn, &context);
             items.append(input);
@@ -444,15 +443,9 @@ async fn run_conversation(
         // Drain deferred mailbox items on the first prompt so they ride with user input.
         if needs_pending_input || first_prompt {
             if needs_pending_input {
-                session
-                    .input_queue
-                    .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
-                    .await;
+                session.accept_mailbox_delivery_for_current_turn(turn).await;
             }
-            let (pending, _) = session
-                .input_queue
-                .get_pending_input(&session.active_turn)
-                .await;
+            let pending = session.take_for_sampling(turn).await?;
             input.extend(materialize_native_inputs(session, turn, pending));
         }
         if page_context != codex_config::PageContextPolicy::Inherit {
@@ -1092,13 +1085,8 @@ async fn run_conversation(
                     (false, tokio::sync::watch::channel(false).1)
                 }
             };
-            let turn_state = session
-                .input_queue
-                .turn_state_for_sub_id(&session.active_turn, &turn.sub_id)
-                .await;
             let (mut activity, mut pending_activity) = session
-                .input_queue
-                .subscribe_activity(turn_state.as_deref())
+                .subscribe_input_activity(|ctx| ctx.same_execution(turn))
                 .await;
             let (steering_tx, steering_rx) = tokio::sync::mpsc::channel(1);
             let result = {
@@ -1133,7 +1121,9 @@ async fn run_conversation(
                         }, if (cursor_ready || steering && *mid_turn_delivery.borrow()) && steering_tx.capacity() > 0 && !cancellation.is_cancelled() => {
                             pending_activity = None;
                             if cursor_ready {
-                                if let Some(state) = &turn_state && let Some((order, text)) = state.lock().await.pending_input.front_text_steer() {
+                                let active = session.active_turn.lock().await;
+                                if let Some(task) = active.as_ref().and_then(|slot| slot.task_for(turn))
+                                    && let Some((order, text)) = task.pending_input.front_text_steer() {
                                     steering_tx.try_send(codex_external_runtime::Prompt::Text(text.to_owned())).context("Cursor steering channel stopped")?;
                                     stream.pending_steer = Some(order);
                                     stream.submitted_steering_count += 1;
@@ -1276,10 +1266,11 @@ async fn run_conversation(
             return Ok(last_message);
         }
         drop(lease);
-        let (pending, _) = session
-            .input_queue
-            .get_pending_input(&session.active_turn)
-            .await;
+        // A stop after the idle checkpoint must not discard a reusable native process.
+        let pending = session
+            .take_for_sampling(turn)
+            .await
+            .map_err(|_| ConfirmedInterrupt)?;
         if pending.is_empty() {
             return Ok(last_message);
         }

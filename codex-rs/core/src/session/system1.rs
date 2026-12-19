@@ -697,21 +697,14 @@ impl Session {
             {
                 return None;
             }
-            let task_done = {
-                let Ok(active) = self.active_turn.try_lock() else {
+            let turn_state = {
+                let active = self.active_turn.try_lock().ok()?;
+                let slot = active.as_ref()?;
+                let task = slot.task_for(turn)?;
+                if task.cancellation_token.is_cancelled() {
                     return None;
-                };
-                active
-                    .as_ref()
-                    .and_then(|active| active.task.as_ref())
-                    .and_then(|task| {
-                        (Arc::ptr_eq(&task.turn_context, turn)
-                            && !task.cancellation_token.is_cancelled())
-                        .then(|| Arc::clone(&task.done))
-                    })
-            };
-            let Some(task_done) = task_done else {
-                return None;
+                }
+                Arc::downgrade(&slot.turn_state)
             };
             let Some(evidence) = turn.extension_data.get::<StdMutex<System1Evidence>>() else {
                 return None;
@@ -890,7 +883,7 @@ impl Session {
                             session: Arc::downgrade(self),
                             turn: Arc::downgrade(turn),
                             expected,
-                            task_done,
+                            turn_state,
                             generation: session.generation.load(Ordering::Acquire),
                             native: native_efforts.is_some(),
                         },

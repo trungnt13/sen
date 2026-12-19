@@ -148,10 +148,7 @@ pub(super) async fn complete_response(
     let terminal_answer = stream.final_answer.is_some()
         || (native_runtime != NativeRuntime::ClaudeCode && has_result);
     if !drains_mail_at_idle && terminal_answer {
-        session
-            .input_queue
-            .defer_mailbox_delivery_to_next_turn(&session.active_turn, &turn.sub_id)
-            .await;
+        session.defer_mailbox_delivery_to_next_turn(turn).await;
     }
     Ok(stream.final_answer)
 }

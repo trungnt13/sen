@@ -13,7 +13,9 @@ use crate::config::Config;
 use crate::config::ConstraintResult;
 use crate::environment_selection::validate_environment_ids_and_cwds;
 use crate::exec_policy::AllowPrefixRules;
+use crate::state::ActiveTurn;
 use crate::state::RunningTask;
+use crate::state::TurnState;
 use codex_features::Feature;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::openai_models::CatalogModel;
@@ -25,7 +27,8 @@ use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use std::sync::Arc;
-use tokio::sync::Notify;
+use std::sync::Weak;
+use tokio::sync::Mutex;
 
 mod confirmed;
 pub(crate) use confirmed::ProposedSettings;
@@ -122,10 +125,10 @@ fn check_legacy_model_safety(
 }
 
 /// The running task and the settings its next model request will use.
-/// A later task may reuse the turn context, but has its own completion signal.
 pub(crate) struct LiveTurn {
     pub(crate) turn: Arc<TurnContext>,
-    task_done: Arc<Notify>,
+    // A later task can reuse the context, but each slot installs at most one task.
+    turn_state: Weak<Mutex<TurnState>>,
     pub(crate) current: Arc<ResolvedStepSettings>,
     pub(crate) subagent_limit: Option<usize>,
 }
@@ -138,10 +141,13 @@ impl LiveTurn {
             && current.settings.reasoning_effort == chat.settings.reasoning_effort
     }
 
-    pub(super) fn matches(&self, task: &RunningTask) -> bool {
-        Arc::ptr_eq(&self.task_done, &task.done)
-            && Arc::ptr_eq(&self.turn, &task.turn_context)
-            && !task.cancellation_token.is_cancelled()
+    pub(super) fn task<'a>(&self, active: &'a ActiveTurn) -> Option<&'a RunningTask> {
+        if self.turn_state.as_ptr() != Arc::as_ptr(&active.turn_state) {
+            return None;
+        }
+        active
+            .task()
+            .filter(|task| !task.cancellation_token.is_cancelled())
     }
 }
 
@@ -157,7 +163,8 @@ impl Session {
 
     pub(crate) async fn live_turn_settings(&self, turn_id: &str) -> Option<LiveTurn> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
+        let active = active.as_ref()?;
+        let task = active.task()?;
         let turn = &task.turn_context;
         if turn.sub_id != turn_id || task.cancellation_token.is_cancelled() {
             return None;
@@ -165,7 +172,7 @@ impl Session {
         // Read both values under the same lock used to apply a proposal.
         Some(LiveTurn {
             turn: Arc::clone(turn),
-            task_done: Arc::clone(&task.done),
+            turn_state: Arc::downgrade(&active.turn_state),
             current: turn.next_step_settings.load_full(),
             subagent_limit: match turn.multi_agent_version {
                 MultiAgentVersion::Disabled => None,
@@ -190,7 +197,7 @@ impl Session {
     ) -> TurnSettingsUpdateOutcome {
         let _guard = super::thread_settings::acquire_persistence_lock(self).await;
         self.apply_turn_settings_locked(
-            turn_id, update, /*expected_task_done*/ None, /*system1_guard*/ None,
+            turn_id, update, /*expected_turn_state*/ None, /*system1_guard*/ None,
         )
         .await
     }
@@ -200,7 +207,7 @@ impl Session {
         &self,
         turn: &TurnContext,
         expected: &Arc<ResolvedStepSettings>,
-        expected_task_done: &Arc<tokio::sync::Notify>,
+        expected_turn_state: &Weak<Mutex<TurnState>>,
         guard: &super::system1_task::System1DecisionGuard,
         effort: codex_protocol::openai_models::ReasoningEffort,
     ) -> TurnSettingsUpdateOutcome {
@@ -227,7 +234,7 @@ impl Session {
                         ..Default::default()
                     }
                 },
-                Some(expected_task_done),
+                Some(expected_turn_state),
                 Some(guard),
             ),
         )
@@ -245,16 +252,12 @@ impl Session {
         outcome
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "the final managed-policy check and active settings publication must remain atomic"
-    )]
     #[tracing::instrument(skip_all)]
     async fn apply_turn_settings_locked(
         &self,
         turn_id: &str,
         update: TurnSettingsUpdate,
-        expected_task_done: Option<&Arc<tokio::sync::Notify>>,
+        expected_turn_state: Option<&Weak<Mutex<TurnState>>>,
         system1_guard: Option<&super::system1_task::System1DecisionGuard>,
     ) -> TurnSettingsUpdateOutcome {
         let manual_model = system1_guard.is_none() && update.model.is_some();
@@ -277,7 +280,7 @@ impl Session {
         let Some(target) = self.live_turn_settings(turn_id).await else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         };
-        if expected_task_done.is_some_and(|expected| !Arc::ptr_eq(&target.task_done, expected)) {
+        if expected_turn_state.is_some_and(|expected| !Weak::ptr_eq(&target.turn_state, expected)) {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         }
         let turn_context = &target.turn;
@@ -356,13 +359,10 @@ impl Session {
         });
 
         // Confirm the task we originally targeted is still running.
-        let active = self.active_turn.lock().await;
-        let Some(task) = active.as_ref().and_then(|active| active.task.as_ref()) else {
+        let (active, state) = self.lock_active_with(&self.state).await;
+        let Some(task) = active.as_ref().and_then(|active| target.task(active)) else {
             return TurnSettingsUpdateOutcome::TargetUnavailable;
         };
-        if !target.matches(task) {
-            return TurnSettingsUpdateOutcome::TargetUnavailable;
-        }
         // Client submissions are serialized, but a confirmed tool call can
         // publish while another update is resolving its model outside the lock.
         if !Arc::ptr_eq(current, &task.turn_context.next_step_settings.load()) {
@@ -380,7 +380,6 @@ impl Session {
         // Managed requirements can change during model lookup. Keep the live authorization and
         // safety checks together with applying the update under state and active_turn; no model
         // lookup or other preparation runs under these locks.
-        let state = self.state.lock().await;
         if system1_guard.is_some_and(|guard| {
             self.shutting_down.is_cancelled()
                 || guard.freshness.is_cancelled()

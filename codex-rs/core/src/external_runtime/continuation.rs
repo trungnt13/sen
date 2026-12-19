@@ -9,11 +9,9 @@ use crate::tasks::SessionTask;
 use crate::tasks::SessionTaskResult;
 use anyhow::Context;
 use codex_external_runtime::ClaudeContinuation;
-use codex_protocol::error::CodexErr;
 use codex_protocol::openai_models::NativeRuntime;
-use codex_user_input::ResolvedUserInput;
+use codex_protocol::turn_input::TurnInputSubmission;
 use std::sync::Arc;
-use std::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -71,18 +69,20 @@ async fn start(session: &Arc<Session>, continuation: ClaudeContinuation) {
         .await;
     turn.turn_metadata_state
         .set_turn_trigger("native_background".to_owned());
-    session
-        .start_task_with_reservation(
+    let result = session
+        .register_task(
             turn,
             Vec::new(),
-            NativeContinuationTask(Mutex::new(Some(continuation))),
-            Some(Arc::clone(&reservation)),
+            NativeContinuationTask(continuation),
+            Some(&reservation),
         )
         .await;
-    session.clear_taskless_turn(&reservation).await;
+    if matches!(result, TurnInputSubmission::NotSubmitted { .. }) {
+        session.clear_taskless_turn(&reservation).await;
+    }
 }
 
-struct NativeContinuationTask(Mutex<Option<ClaudeContinuation>>);
+struct NativeContinuationTask(ClaudeContinuation);
 
 impl SessionTask for NativeContinuationTask {
     fn kind(&self) -> TaskKind {
@@ -94,33 +94,13 @@ impl SessionTask for NativeContinuationTask {
 
     #[tracing::instrument(skip_all)]
     async fn run(
-        self: Arc<Self>,
+        self,
         session: Arc<Session>,
         ctx: Arc<TurnContext>,
         _input: Vec<TurnInput>,
         cancellation_token: CancellationToken,
     ) -> SessionTaskResult {
-        let continuation = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| {
-                CodexErr::InvalidRequest("native continuation already consumed".to_owned())
-            })?;
-        super::run_turn_start(
-            session,
-            ctx,
-            Vec::new(),
-            cancellation_token,
-            Some(continuation),
-        )
-        .await
-    }
-
-    #[tracing::instrument(skip_all)]
-    async fn abort(&self, session: Arc<Session>, _ctx: Arc<TurnContext>) {
-        super::abort(&session).await;
+        super::run_turn_start(session, ctx, Vec::new(), cancellation_token, Some(self.0)).await
     }
 }
 
@@ -165,13 +145,8 @@ pub(super) async fn run(
             anyhow::bail!("Claude continuation attached to a different runtime")
         }
     };
-    let turn_state = session
-        .input_queue
-        .turn_state_for_sub_id(&session.active_turn, &turn.sub_id)
-        .await;
     let (mut activity, mut pending_activity) = session
-        .input_queue
-        .subscribe_activity(turn_state.as_deref())
+        .subscribe_input_activity(|ctx| ctx.same_execution(turn))
         .await;
 
     let result = loop {
@@ -249,10 +224,11 @@ pub(super) async fn run(
     if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());
     }
-    let (pending, _) = session
-        .input_queue
-        .get_pending_input(&session.active_turn)
-        .await;
+    // A stop after the idle checkpoint must not discard a reusable native process.
+    let pending = session
+        .take_for_sampling(turn)
+        .await
+        .map_err(|_| super::ConfirmedInterrupt)?;
     if !pending.is_empty() {
         let mut pending = super::materialize_native_inputs(session, turn, pending);
         return super::run_conversation(session, turn, &mut pending, cancellation).await;
@@ -285,32 +261,7 @@ pub(super) async fn submit_steering(
         }
         SteeringSubmission::Foreground(_) => None,
     };
-    session
-        .input_queue
-        .accept_mailbox_delivery_for_current_turn(&session.active_turn, &turn.sub_id)
-        .await;
-    let (pending, _) = session
-        .input_queue
-        .get_pending_input(&session.active_turn)
-        .await;
-    if pending.iter().any(|entry| {
-        matches!(&entry.input,
-            TurnInput::UserInput { content, .. } if content.iter().any(|part| matches!(part,
-                ResolvedUserInput::Skill { .. }
-                    | ResolvedUserInput::Mention { .. }
-            ))
-        )
-    }) {
-        if let Some(active) = session.active_turn.lock().await.as_ref() {
-            session
-                .input_queue
-                .extend_pending_input_for_turn_state(&active.turn_state, pending)
-                .await;
-        } else {
-            anyhow::bail!("Claude selection input lost its active turn before deferral");
-        }
-        return Ok(false);
-    }
+    let pending = session.take_for_native_steering(turn).await?;
     let mut pending = super::materialize_native_inputs(session, turn, pending);
     if page_context != codex_config::PageContextPolicy::Inherit {
         let history = session.clone_history().await;
