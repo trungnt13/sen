@@ -361,6 +361,7 @@ impl App {
         let has_replay_channel = self.threads.thread_event_channels.contains_key(&thread_id);
         match result {
             Ok(thread) => {
+                self.observe_side_parent_status(thread_id, &thread.status);
                 let is_parent_owned = thread_blocks_direct_input(&thread);
                 let agent_path = source_agent_path(&thread.source);
                 let is_running = matches!(

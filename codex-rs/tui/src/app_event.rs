@@ -583,6 +583,7 @@ pub(crate) enum AppEvent {
         action: SideChatRemoval,
         result: Result<(), String>,
     },
+    ReconnectedSideParentIdle(crate::backend_id::ThreadKey),
     SideChatArchived {
         backend_id: crate::backend_id::BackendId,
         target: ThreadId,

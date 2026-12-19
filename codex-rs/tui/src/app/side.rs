@@ -426,7 +426,40 @@ impl App {
         }
     }
 
+    // A real request on a new subscription outranks a delayed metadata read.
+    // Idle does not rule out an unanswered nonblocking question.
+    pub(super) fn observe_side_parent_status(
+        &mut self,
+        parent: ThreadId,
+        status: &codex_app_server_protocol::ThreadStatus,
+    ) {
+        if self.reconnect.checking_side_parent == Some(parent) {
+            self.reconnect.checking_side_parent = None;
+        }
+        if *status == codex_app_server_protocol::ThreadStatus::Idle
+            && !self.threads.side_threads.is_empty()
+            && let Some(channel) = self.threads.thread_event_channels.get(&parent)
+            && channel.attachment() == ThreadEventAttachment::ReplayOnly
+            && channel
+                .store
+                .try_lock()
+                .is_ok_and(|store| store.side_parent_pending_status().is_none())
+        {
+            self.clear_side_parent_status_if(parent, |status| {
+                status == SideParentStatus::NeedsApproval
+            });
+        }
+    }
+
     pub(super) fn clear_side_parent_action_status(&mut self, parent_thread_id: ThreadId) {
+        self.clear_side_parent_status_if(parent_thread_id, SideParentStatus::is_actionable);
+    }
+
+    fn clear_side_parent_status_if(
+        &mut self,
+        parent_thread_id: ThreadId,
+        clear: impl Fn(SideParentStatus) -> bool,
+    ) {
         let mut changed = false;
         for state in self
             .threads
@@ -434,10 +467,7 @@ impl App {
             .values_mut()
             .filter(|state| state.parent_thread_id == parent_thread_id)
         {
-            if state
-                .parent_status
-                .is_some_and(SideParentStatus::is_actionable)
-            {
+            if state.parent_status.is_some_and(&clear) {
                 state.parent_status = None;
                 changed = true;
             }
