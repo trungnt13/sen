@@ -53,7 +53,11 @@ impl App {
             child,
             backend_id: server.backend_id(),
         };
-        let cached = self.threads.thread_event_channels.contains_key(&child)
+        let channel = self.threads.thread_event_channels.get(&child);
+        let restoring = child != parent
+            && channel.is_some_and(|c| c.attachment() == ThreadEventAttachment::DisconnectedAgent);
+        let cached = channel.is_some()
+            && !restoring
             && !self.saved_openings.busy(target.backend_id.thread(child));
         if (child == parent && (!cached || self.active_side_parent_thread_id() == Some(parent)))
             || self.current_displayed_thread_id() == Some(child)
@@ -132,12 +136,21 @@ impl App {
         }
         if target.backend_id != server.backend_id()
             || !self.wants_agent(target, /*request*/ None)
-            || self.threads.thread_event_channels.contains_key(&child)
             || !self.can_select_thread()
         {
             self.take_agent_switch();
             return;
         }
+        let channel = self.threads.thread_event_channels.get(&child);
+        if channel.is_some_and(|c| {
+            c.attachment() != ThreadEventAttachment::DisconnectedAgent
+                || child == target.parent
+                || c.archived
+        }) {
+            self.take_agent_switch();
+            return;
+        }
+        let restoring = channel.is_some();
         let request = Uuid::new_v4();
         if let Some(intent) = &mut self.saved_openings.agent {
             intent.request = Some(request);
@@ -150,18 +163,19 @@ impl App {
         let tx = self.saved_openings.tx.clone();
         tokio::spawn(async move {
             let read = view.thread_read(child, /*include_turns*/ false).await;
-            let result = if read.as_ref().is_err_and(App::is_terminal_thread_read_error) {
-                Err(format!("Agent thread {child} is no longer available."))
-            } else {
-                let mode = if read.is_ok() {
-                    ResumeModelSettings::PreserveAfterRead
+            let result =
+                if !restoring && read.as_ref().is_err_and(App::is_terminal_thread_read_error) {
+                    Err(format!("Agent thread {child} is no longer available."))
                 } else {
-                    ResumeModelSettings::PreserveExistingThread
+                    let mode = if read.is_ok() {
+                        ResumeModelSettings::PreserveAfterRead
+                    } else {
+                        ResumeModelSettings::PreserveExistingThread
+                    };
+                    thread_attachment::prepare(&mut view, &settings, &config, child, mode)
+                        .await
+                        .map_err(|err| format!("Failed to attach to agent thread {child}: {err}"))
                 };
-                thread_attachment::prepare(&mut view, &settings, &config, child, mode)
-                    .await
-                    .map_err(|err| format!("Failed to attach to agent thread {child}: {err}"))
-            };
             tx.send(AppEvent::SavedChatPrepared {
                 target,
                 request,
@@ -255,7 +269,7 @@ impl App {
         child: ThreadId,
         prepared: PreparedAttachment,
         updates: &thread_attachment::SubscriptionUpdates,
-        pending: Switch,
+        pending: Option<Switch>,
     ) -> Result<()> {
         let archived = matches!(
             &prepared,
@@ -285,6 +299,19 @@ impl App {
             Some(false) => self.threads.agent_navigation.mark_stopped(child),
             None => {}
         }
+        let Some(pending) = pending else {
+            // The new connection confirmed this agent's permissions, even if the
+            // user canceled focus. Do not change the displayed thread's overrides.
+            if live {
+                self.threads.pending_server_profiles.remove(&child);
+                self.threads
+                    .overview
+                    .requested_permission_profiles
+                    .remove(&child);
+            }
+            self.refresh_pending_thread_approvals().await;
+            return Ok(());
+        };
         let mode = if live {
             SelectionMode::Live
         } else {

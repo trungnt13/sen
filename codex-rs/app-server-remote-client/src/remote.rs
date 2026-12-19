@@ -600,6 +600,11 @@ impl RemoteAppServerClient {
             .await
     }
 
+    /// Number of events already queued by the socket reader, excluding RPC replies.
+    pub fn queued_event_count(&self) -> usize {
+        self.event_rx.queued_events()
+    }
+
     pub async fn next_event(&mut self) -> Option<AppServerEvent> {
         self.event_rx.recv().await
     }

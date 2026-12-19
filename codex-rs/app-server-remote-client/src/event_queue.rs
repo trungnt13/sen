@@ -93,6 +93,10 @@ impl<E: Event> Sender<E> {
 }
 
 impl<E: Event> Receiver<E> {
+    pub(crate) fn queued_events(&self) -> usize {
+        self.rx.len()
+    }
+
     pub async fn recv(&mut self) -> Option<E> {
         let mut event = self.rx.recv().await?;
         if let Some((key, message)) = progress(&mut event) {

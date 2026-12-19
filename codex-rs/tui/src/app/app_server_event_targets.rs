@@ -4,6 +4,26 @@ use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
 use codex_protocol::ThreadId;
 
+/// Only these prompts can be reissued by a new subscription. Verification
+/// challenges belong to their original connection and must not be discarded.
+pub(super) fn replayable_prompt(request: &ServerRequest) -> bool {
+    match request {
+        ServerRequest::McpServerElicitationRequest { params, .. } => !matches!(
+            params.request,
+            codex_app_server_protocol::McpServerElicitationRequest::UserVerification { .. }
+        ),
+        ServerRequest::CommandExecutionRequestApproval { .. }
+        | ServerRequest::FileChangeRequestApproval { .. }
+        | ServerRequest::PermissionsRequestApproval { .. }
+        | ServerRequest::ToolRequestUserInput { .. } => true,
+        ServerRequest::DynamicToolCall { .. }
+        | ServerRequest::ChatgptAuthTokensRefresh { .. }
+        | ServerRequest::AttestationGenerate { .. }
+        | ServerRequest::ApplyPatchApproval { .. }
+        | ServerRequest::ExecCommandApproval { .. } => false,
+    }
+}
+
 pub(super) fn server_request_thread_id(request: &ServerRequest) -> Option<ThreadId> {
     match request {
         ServerRequest::CommandExecutionRequestApproval { params, .. } => {

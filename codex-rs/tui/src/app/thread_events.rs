@@ -121,6 +121,8 @@ pub(super) struct FeedbackThreadEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ThreadEventAttachment {
     Live,
+    /// Previously visited agent whose stream was lost with the old connection.
+    DisconnectedAgent,
     ReplayOnly,
     ExternalWriter,
 }
@@ -921,6 +923,12 @@ pub(super) struct ThreadEventChannel {
     pub(super) archived: bool,
 }
 
+impl ThreadEventAttachment {
+    pub(super) fn is_replay_only(self) -> bool {
+        matches!(self, Self::ReplayOnly | Self::DisconnectedAgent)
+    }
+}
+
 impl ThreadEventChannel {
     pub(super) fn new(capacity: usize) -> Self {
         Self::with_store(Arc::new(Mutex::new(ThreadEventStore::new(capacity))))
@@ -941,6 +949,10 @@ impl ThreadEventChannel {
     pub(super) fn mark_live(&mut self) {
         self.recovered_cloud_history = false;
         self.attachment = ThreadEventAttachment::Live;
+    }
+
+    pub(super) fn mark_disconnected_agent(&mut self) {
+        self.attachment = ThreadEventAttachment::DisconnectedAgent;
     }
 
     pub(super) fn mark_replay_only(&mut self) {

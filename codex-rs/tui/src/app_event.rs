@@ -599,6 +599,7 @@ pub(crate) enum AppEvent {
         result: Box<crate::app::thread_attachment::Prepared>,
     },
     SavedChatReleased {
+        unsubscribed: bool,
         target: crate::app::sidebar_loading::Target,
         request: uuid::Uuid,
     },

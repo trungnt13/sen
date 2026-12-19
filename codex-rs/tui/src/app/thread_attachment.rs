@@ -99,7 +99,7 @@ pub(super) enum ChannelMode<'a> {
 /// Owns the input buffer and unsubscribe request for one attachment attempt.
 pub(super) struct Incoming {
     pub(super) received: SubscriptionUpdates,
-    created_channel: bool,
+    pub(super) created_channel: bool,
     store: Arc<Mutex<ThreadEventStore>>,
     release: BoxFuture<'static, Result<()>>,
 }
@@ -154,7 +154,8 @@ impl Incoming {
             app.threads.thread_event_channels.get(&child),
             target.backend_id,
         );
-        self.store.lock().await.attachment_prefix = None;
+        let mut store = self.store.lock().await;
+        let prefix = store.attachment_prefix.take();
         let claimed = app
             .threads
             .thread_event_channels
@@ -175,13 +176,47 @@ impl Incoming {
                 .overview
                 .dispatched_requests
                 .contains_key(&child);
+        // An unsuccessful restore must not leave requests from the provisional
+        // subscription in a read-only transcript. Keep the prior draft and history.
         if same_channel
+            && !self.created_channel
+            && app.threads.thread_event_channels[&child].attachment()
+                == ThreadEventAttachment::DisconnectedAgent
+            && !claimed
+            && !app.threads.side_threads.contains_key(&child)
+            && let Some(mut prefix) = prefix
+        {
+            let ThreadEventStore {
+                buffer,
+                pending_interactive_replay,
+                ..
+            } = &mut *store;
+            let previous_len = buffer.len();
+            buffer.retain(|event| {
+                if prefix > 0 {
+                    prefix -= 1;
+                } else if let ThreadBufferedEvent::Request(request) = event
+                    && super::app_server_event_targets::replayable_prompt(request)
+                {
+                    pending_interactive_replay.note_evicted_server_request(request);
+                    app.threads
+                        .pending_app_server_requests
+                        .resolve_notification(&child.to_string(), request.id());
+                    return false;
+                }
+                true
+            });
+            if buffer.len() != previous_len {
+                drop(store);
+                app.refresh_side_parent_status_from_store(child).await;
+            }
+        } else if same_channel
             && self.created_channel
             && !claimed
             && !app.threads.side_threads.contains_key(&child)
         {
             // A later resume can replay the same still-pending approval after we give up this buffer.
-            for request in self.store.lock().await.pending_replay_requests() {
+            for request in store.pending_replay_requests() {
                 app.threads
                     .pending_app_server_requests
                     .resolve_notification(&child.to_string(), request.id());

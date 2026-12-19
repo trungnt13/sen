@@ -1,6 +1,8 @@
 //! Owns backend sessions independently of the displayed conversation's UI state.
 //! Polling is fair and cancellation-safe; closing one stream never closes another.
 
+use super::app_server_event_targets::replayable_prompt;
+use super::app_server_event_targets::server_request_thread_id;
 use super::resume_preparation::BackendSettings;
 use crate::AppServerTarget;
 use crate::app_server_session::AppServerSession;
@@ -12,6 +14,7 @@ use crate::legacy_core::config::Config;
 use crate::local_settings::LocalSettings;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ServerNotification;
+use codex_protocol::ThreadId;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -68,9 +71,19 @@ struct SessionEntry {
     session: AppServerSession,
     listening: bool,
     pending_events: VecDeque<AppServerSessionEvent>,
+    released_requests: Vec<(ThreadId, usize)>,
     side_startup: Vec<AppServerSessionEvent>,
     // The displayed session keeps its input states in the App.
     parked_inputs: HashMap<codex_protocol::ThreadId, crate::chatwidget::ThreadInputState>,
+}
+
+fn interactive_target(event: &AppServerSessionEvent) -> Option<ThreadId> {
+    match &event.event {
+        AppServerEvent::ServerRequest(request) if replayable_prompt(request) => {
+            server_request_thread_id(request)
+        }
+        _ => None,
+    }
 }
 
 /// A session's stable position in an append-only backend collection.
@@ -111,6 +124,7 @@ impl BackendSessions {
             session,
             listening: true,
             pending_events: VecDeque::new(),
+            released_requests: Vec::new(),
             side_startup: Vec::new(),
             parked_inputs: HashMap::new(),
         });
@@ -256,6 +270,22 @@ impl BackendSessions {
             }));
     }
 
+    /// A remote unsubscribe reply can overtake requests already queued on the
+    /// socket. Ignore only that prefix, even if a retry starts before we drain it.
+    pub(super) fn discard_released_requests(&mut self, key: crate::backend_id::ThreadKey) {
+        let Some(slot) = self.slot(key.backend_id) else {
+            return;
+        };
+        let entry = &mut self.entries[slot.0];
+        entry
+            .pending_events
+            .retain(|event| interactive_target(event) != Some(key.thread_id));
+        let queued = entry.session.queued_remote_event_count();
+        if queued != 0 {
+            entry.released_requests.push((key.thread_id, queued));
+        }
+    }
+
     pub(super) fn defer_side_startup(&mut self, event: AppServerSessionEvent) {
         if let Some(slot) = self.slot(event.backend_id) {
             self.entries[slot.0].side_startup.push(event);
@@ -269,6 +299,7 @@ impl BackendSessions {
             .find(|entry| entry.session.backend_id() == owner)
         {
             entry.listening = true;
+            entry.released_requests.clear();
             entry.pending_events.clear();
             entry.side_startup.clear();
         }
@@ -297,6 +328,19 @@ impl BackendSessions {
                     else {
                         continue;
                     };
+                    if !entry.released_requests.is_empty() {
+                        let target = event.as_ref().and_then(interactive_target);
+                        let mut discard = false;
+                        entry.released_requests.retain_mut(|(thread, remaining)| {
+                            discard |= Some(*thread) == target;
+                            *remaining -= 1;
+                            *remaining != 0
+                        });
+                        if discard {
+                            cx.waker().wake_by_ref();
+                            continue;
+                        }
+                    }
                     event
                 };
                 let event = match event {

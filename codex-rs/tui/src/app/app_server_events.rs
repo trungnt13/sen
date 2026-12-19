@@ -3,6 +3,7 @@
 
 use super::App;
 use super::ThreadBufferedEvent;
+use super::ThreadEventAttachment;
 use super::app_server_event_targets::ServerNotificationThreadTarget;
 use super::app_server_event_targets::server_notification_thread_target;
 use super::app_server_event_targets::server_request_thread_id;
@@ -983,6 +984,16 @@ impl App {
                 app_server_client.backend_id(),
             )
             .await;
+            return;
+        }
+        // An unsubscribe reply can overtake previously queued requests. This detached
+        // channel cannot answer them; resume reissues requests still pending at attach.
+        if let Some(id) = thread_id
+            && super::app_server_event_targets::replayable_prompt(request)
+            && let Some(channel) = self.threads.thread_event_channels.get(&id)
+            && channel.attachment() == ThreadEventAttachment::DisconnectedAgent
+            && !self.saved_openings.preparing(id, Some(channel))
+        {
             return;
         }
         if self
