@@ -856,7 +856,9 @@ impl Session {
                 tools: state.persisted_dynamic_tools.to_vec(),
             })),
             observation_clock_floor_ms: None,
-            multi_agent_version: self.multi_agent_version(),
+            multi_agent_version: self
+                .saved_multi_agent_version
+                .or(self.multi_agent_version()),
             last_started_turn_id: state.last_started_turn_id.clone(),
             turn_attribution: state.turn_attribution.clone(),
             previous_turn_settings: state.previous_turn_settings(),
