@@ -1003,6 +1003,11 @@ impl ChatWidget {
         if let Some(error) = provider_error {
             self.show_provider_error(error, /*rejected_message_id*/ None);
         }
+        if !self.can_show_question_editor()
+            && let Some(questions) = &mut self.bottom_pane.questions
+        {
+            questions.set_expanded(/*expanded*/ false);
+        }
         self.refresh_pending_input_preview();
         self.request_redraw();
     }

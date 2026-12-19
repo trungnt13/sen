@@ -302,11 +302,11 @@ impl Default for GhostSnapshotConfig {
 /// the context window.
 pub(crate) const AGENTS_MD_MAX_BYTES: usize = DEFAULT_PROJECT_DOC_MAX_BYTES; // 32 KiB
 pub(crate) const DEFAULT_AGENT_MAX_THREADS: Option<usize> = Some(6);
-pub(crate) const DEFAULT_MULTI_AGENT_V2_MAX_CONCURRENT_THREADS_PER_SESSION: usize = 4;
+pub(crate) const DEFAULT_MULTI_AGENT_V2_MAX_CONCURRENT_THREADS_PER_SESSION: usize = 3;
 pub(crate) const DEFAULT_MULTI_AGENT_V2_MIN_WAIT_TIMEOUT_MS: i64 = 10_000;
 pub(crate) const DEFAULT_MULTI_AGENT_V2_MAX_WAIT_TIMEOUT_MS: i64 = 3600 * 1000;
 pub(crate) const DEFAULT_MULTI_AGENT_V2_DEFAULT_WAIT_TIMEOUT_MS: i64 = 30_000;
-const DEFAULT_MULTI_AGENT_V2_TOOL_NAMESPACE: &str = "collaboration";
+const DEFAULT_MULTI_AGENT_V2_TOOL_NAMESPACE: &str = "agents";
 
 pub(crate) const HARD_MIN_MULTI_AGENT_V2_TIMEOUT_MS: i64 = 0;
 pub(crate) const HARD_MAX_MULTI_AGENT_V2_TIMEOUT_MS: i64 =
@@ -1099,6 +1099,7 @@ pub struct Config {
 
     /// Whether multi-agent tools are enabled through `[agents]`.
     pub agents_enabled: bool,
+    explicit_multi_agent_v2: bool,
 
     /// User-configured maximum number of spawned agent threads per session.
     pub agent_max_threads: Option<usize>,
@@ -1621,16 +1622,16 @@ impl MultiAgentV2Config {
             preserve_fork_prefix: true,
             multi_agent_mode_hint_text: None,
             tool_namespace: Some(DEFAULT_MULTI_AGENT_V2_TOOL_NAMESPACE.to_string()),
-            hide_spawn_agent_metadata: true,
+            hide_spawn_agent_metadata: false,
             expose_spawn_agent_environment_ids: false,
             expose_spawn_agent_model_overrides: true,
             expose_spawn_agent_service_tier: false,
-            require_spawn_agent_model: false,
+            require_spawn_agent_model: true,
             subagent_model_list: None,
-            wait_agent_enabled: true,
+            wait_agent_enabled: false,
             interrupt_at_item_boundary: false,
             disable_native_tools: false,
-            disable_direct_message: false,
+            disable_direct_message: true,
             message_board_in_memory: false,
             message_board_remote: None,
             non_code_mode_only: false,
@@ -1982,42 +1983,23 @@ impl Config {
             && reviewer_provider_id == OPENAI_PROVIDER_ID
     }
 
-    pub(crate) fn multi_agent_version_override(
-        &self,
-        selected: Option<MultiAgentVersion>,
-    ) -> Option<MultiAgentVersion> {
-        if self.features.enabled(Feature::MultiAgentV2) {
-            // This feature enables the shared runtime. Honor a more specific tool version.
-            Some(
-                selected
-                    .filter(|version| version.uses_v2_runtime())
-                    .unwrap_or(MultiAgentVersion::V2),
-            )
-        } else if !self.agents_enabled {
-            Some(MultiAgentVersion::Disabled)
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn multi_agent_version_from_features(&self) -> MultiAgentVersion {
-        self.multi_agent_version_override(/*selected*/ None)
-            .unwrap_or_else(|| {
-                if self.features.enabled(Feature::Collab) {
-                    MultiAgentVersion::V1
-                } else {
-                    MultiAgentVersion::Disabled
-                }
-            })
+        self.multi_agent_version_for_model(/*selected*/ None)
     }
 
     pub(crate) fn multi_agent_version_for_model(
         &self,
-        model_multi_agent_version: Option<MultiAgentVersion>,
+        selected: Option<MultiAgentVersion>,
     ) -> MultiAgentVersion {
-        self.multi_agent_version_override(model_multi_agent_version)
-            .or(model_multi_agent_version)
-            .unwrap_or_else(|| self.multi_agent_version_from_features())
+        if !self.agents_enabled || !self.features.enabled(Feature::MultiAgentV2) {
+            return MultiAgentVersion::Disabled;
+        }
+        // The default must not upgrade a legacy rollout. Explicit V2 still can.
+        match selected {
+            Some(MultiAgentVersion::V1) if self.explicit_multi_agent_v2 => MultiAgentVersion::V2,
+            Some(version) => version,
+            None => MultiAgentVersion::V2,
+        }
     }
 
     pub(crate) fn effective_agent_max_threads(
@@ -3252,7 +3234,9 @@ fn resolve_multi_agent_v2_config(config_toml: &ConfigToml) -> MultiAgentV2Config
         expose_spawn_agent_environment_ids,
         expose_spawn_agent_model_overrides,
         expose_spawn_agent_service_tier,
-        require_spawn_agent_model: config_toml.require_spawn_agent_model.unwrap_or_default(),
+        require_spawn_agent_model: config_toml
+            .require_spawn_agent_model
+            .unwrap_or(default.require_spawn_agent_model),
         subagent_model_list: config_toml.subagent_model_list.clone(),
         wait_agent_enabled,
         interrupt_at_item_boundary,
@@ -3275,7 +3259,7 @@ pub(crate) fn resolve_token_budget_config(
     let token_budget_config = token_budget_toml_config(config_toml.features.as_ref());
     let use_history_notes_extension = token_budget_config
         .and_then(|config| config.use_history_notes_extension)
-        .unwrap_or_default();
+        .unwrap_or(true);
     let reminder_threshold_tokens =
         token_budget_config.and_then(|config| config.reminder_threshold_tokens);
     let reminder_message_template = token_budget_config
@@ -4447,6 +4431,9 @@ impl Config {
                 .unwrap_or_default(),
         };
         let code_mode = resolve_code_mode_config(&cfg);
+        let explicit_multi_agent_v2 = cfg.features.as_ref()
+            .and_then(|features| features.multi_agent_v2.as_ref())
+            .and_then(FeatureToml::enabled) == Some(true);
         let multi_agent_v2 = resolve_multi_agent_v2_config(&cfg);
         let token_budget = resolve_token_budget_config(&cfg, &features)?;
         let rollout_budget = resolve_rollout_budget_config(&cfg, &features)?;
@@ -4622,7 +4609,7 @@ impl Config {
             .agents
             .as_ref()
             .and_then(|agents| agents.enabled)
-            .unwrap_or(true);
+            .unwrap_or_else(|| explicit_multi_agent_v2 || features.enabled(Feature::Collab));
         let agent_max_threads = cfg
             .agents
             .as_ref()
@@ -5232,6 +5219,7 @@ impl Config {
                 .collect(),
             tool_output_token_limit: cfg.tool_output_token_limit,
             agents_enabled,
+            explicit_multi_agent_v2,
             agent_max_threads,
             agent_default_subagent_model,
             agent_default_subagent_reasoning_effort,

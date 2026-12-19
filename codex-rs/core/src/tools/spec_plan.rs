@@ -186,6 +186,7 @@ pub(crate) fn build_tool_router(
         None => Arc::clone(&session.tool_policy),
     };
     step_store.insert_arc(Arc::clone(&tool_policy));
+    step_store.insert(turn_context.multi_agent_version);
     let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));
     if tool_policy.dynamic_tools_only {
         // Removing a built-in at runtime could expose a previously shadowed client handler.
@@ -1464,7 +1465,7 @@ fn standalone_web_search_enabled(turn_context: &TurnContext, model_info: &ModelI
 
 fn tool_environment_mode(environments: &TurnEnvironmentSnapshot) -> ToolEnvironmentMode {
     // Keep environment selectors stable as selected attachments change readiness.
-    ToolEnvironmentMode::from_count(environments.environments.len())
+    ToolEnvironmentMode::from_count(environments.registrations().len())
 }
 
 fn should_include_windows_shell_guidance(environments: &TurnEnvironmentSnapshot) -> bool {

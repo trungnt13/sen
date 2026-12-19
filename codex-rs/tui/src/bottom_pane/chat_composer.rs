@@ -1807,6 +1807,10 @@ impl ChatComposer {
         self.placeholder_text = placeholder;
     }
 
+    pub(super) fn blocks_direct_input(&self) -> bool {
+        self.blocks_direct_input
+    }
+
     pub(crate) fn set_parent_owned_thread(&mut self) {
         self.blocks_direct_input = true;
         self.sync_slash_argument_popup(/*allow*/ true);
@@ -5059,7 +5063,11 @@ impl ChatComposer {
             let gray = crate::terminal_palette::best_color((128, 128, 128));
             if gray != Color::Reset {
                 block = block
-                    .borders(Borders::TOP | Borders::BOTTOM)
+                    .borders(if options.question_preview {
+                        Borders::BOTTOM
+                    } else {
+                        Borders::TOP | Borders::BOTTOM
+                    })
                     .border_style(gray);
             }
         }

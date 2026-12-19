@@ -191,16 +191,15 @@ async fn token_budget_context_is_only_emitted_with_full_context() -> Result<()> 
     Ok(())
 }
 
-#[test_case("OpenAI", "/backend-api/codex", None, true, true; "codex_backend")]
-#[test_case("OpenAI", "/backend-api/codex", None, false, false; "unsupported_model")]
-#[test_case("OpenAI", "/backend-api/codex", Some("test-provider-token"), true, true; "provider_credentials")]
+#[test_case("OpenAI", "/backend-api/codex", None, true; "codex_backend")]
+#[test_case("OpenAI", "/backend-api/codex", None, false; "unsupported_model")]
+#[test_case("OpenAI", "/backend-api/codex", Some("test-provider-token"), true; "provider_credentials")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn experimental_context_without_local_notes_keeps_summary_compaction(
     provider_name: &'static str,
     base_path: &'static str,
     bearer_token: Option<&'static str>,
     supports_context: bool,
-    expected_enabled: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -239,10 +238,7 @@ async fn experimental_context_without_local_notes_keeps_summary_compaction(
             .any(|name| name == "new_context"),
         false
     );
-    assert_eq!(
-        !token_budget_contexts(&request).is_empty(),
-        expected_enabled
-    );
+    assert!(!token_budget_contexts(&request).is_empty());
 
     Ok(())
 }
@@ -365,9 +361,9 @@ async fn token_budget_uses_model_message_defaults() -> Result<()> {
         tool_names(&request)
             .iter()
             .any(|name| name == "get_context_remaining"),
-        "model defaults should activate token budget"
+        "the default token budget should expose the remaining-context counter"
     );
-    assert!(token_budget_contexts(&request).is_empty());
+    assert!(!token_budget_contexts(&request).is_empty());
     let developer_texts = request.message_input_texts("developer");
     assert!(
         !developer_texts
@@ -441,6 +437,10 @@ async fn token_budget_reminder_emits_after_crossing_compaction_threshold() -> Re
     let test = test_codex()
         .with_config(|config| {
             config.model_context_window = Some(10_000);
+            config
+                .features
+                .disable(Feature::ContextManagement)
+                .expect("exercise the counter without experimental context management");
             config.token_budget = Some(TokenBudgetConfig {
                 reminder_threshold_tokens: Some(2_000),
                 ..TokenBudgetConfig::default()
@@ -504,6 +504,10 @@ async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Resu
     let test = test_codex()
         .with_config(|config| {
             config.model_context_window = Some(10_000);
+            config
+                .features
+                .disable(Feature::ContextManagement)
+                .expect("exercise the counter without experimental context management");
             config
                 .features
                 .enable(Feature::TokenBudget)

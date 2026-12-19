@@ -118,6 +118,9 @@ fn configure_multi_agent_v2_with_role(
         .features
         .enable(Feature::MultiAgentV2)
         .expect("test config should allow feature update");
+    config.multi_agent_v2.tool_namespace = Some(COLLABORATION_NAMESPACE.to_string());
+    config.multi_agent_v2.require_spawn_agent_model = false;
+    config.multi_agent_v2.disable_direct_message = false;
     config.multi_agent_v2.subagent_developer_instructions =
         Some(SUBAGENT_DEVELOPER_INSTRUCTIONS.to_string());
     // Keep the root, worker, grandchild, and sibling resident until explicit shutdown.
@@ -152,6 +155,8 @@ async fn cold_followups_inherit_environments_from_the_parent() -> Result<()> {
                 .enable(feature)
                 .expect("enable test feature");
         }
+        config.multi_agent_v2.tool_namespace = Some(COLLABORATION_NAMESPACE.to_string());
+        config.multi_agent_v2.require_spawn_agent_model = false;
         config.agent_max_depth = 2;
         config.multi_agent_v2.max_concurrent_threads_per_session = 4;
     };

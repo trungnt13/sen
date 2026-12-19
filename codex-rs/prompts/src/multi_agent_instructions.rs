@@ -10,13 +10,18 @@ use codex_protocol::models::input_text;
 const DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT: &str = "Only set `model` or `reasoning_effort` when explicitly requested by the user, applicable `AGENTS.md` instructions, or skill instructions.";
 const DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT: &str =
     "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
-const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task. Use `interrupt_agent` to interrupt a running turn.
+const V2_COORDINATION_USAGE_HINT: &str = r#"Before using `spawn_agent` to start workers, use `list_agents` to check their status and `followup_task` to reuse an existing child with relevant scope and warmed context for the new task. Use `interrupt_agent` to interrupt a running turn.
 
 If the board is available, use `post` for updates that should not start work; add `agents_to_notify` to notify specific agents.
 
-In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime exposes a tool as direct-only, use its listed direct entry point. Do not assume a fixed namespace.
+"#;
+const CODE_MODE_USAGE_HINT: &str = r#"In Code Mode, call these tools through `exec` using their exact names under `tools`. If the runtime exposes a tool as direct-only, use its listed direct entry point. Do not assume a fixed namespace.
 
-All agents share the same directory. In detail:
+"#;
+const DIRECT_ONLY_USAGE_HINT: &str = r#"Call the agent runtime's tools only as direct tool calls using the recipients shown in their tool definitions, not from Code Mode `exec`.
+
+"#;
+const DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT: &str = r#"All agents share the same directory. In detail:
 - All agents have access to the same container and filesystem as you.
 - All agents use the same current working directory.
 - As a result, edits made by one agent are immediately visible to all other agents.
@@ -34,6 +39,7 @@ pub enum MultiAgentRoleInstructions {
         version: codex_protocol::protocol::MultiAgentVersion,
         base: String,
         omit_update_plan_instructions: bool,
+        tools_in_code_mode: bool,
         wait_agent_enabled: bool,
         expose_model_overrides: bool,
     },
@@ -82,6 +88,7 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 version,
                 base,
                 omit_update_plan_instructions,
+                tools_in_code_mode,
                 wait_agent_enabled,
                 expose_model_overrides,
             } => {
@@ -95,14 +102,18 @@ impl ContextualUserFragment for MultiAgentRoleInstructions {
                 } else {
                     String::new()
                 };
-                let shared = if *version == codex_protocol::protocol::MultiAgentVersion::V3 {
-                    "Agents share the working directory and can see each other's edits.\n\nUse `followup_task` to assign more work to an existing child. If the board is available, use `post` for passive updates.\n"
+                let mut text = if *version == codex_protocol::protocol::MultiAgentVersion::V3 {
+                    let shared = "Agents share the working directory and can see each other's edits.\n\nUse `followup_task` to assign more work to an existing child. If the board is available, use `post` for passive updates.\n";
+                    format!("{base}\n{shared}\n{wait_agent_guidance}")
                 } else {
-                    DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT
+                    let routing = if *tools_in_code_mode {
+                        CODE_MODE_USAGE_HINT
+                    } else {
+                        DIRECT_ONLY_USAGE_HINT
+                    };
+                    format!("{base}\n{V2_COORDINATION_USAGE_HINT}{routing}{DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT}\n{wait_agent_guidance}")
                 };
-                let mut text = format!("{base}\n{shared}\n{wait_agent_guidance}")
-                    .trim_end()
-                    .to_owned();
+                text.truncate(text.trim_end().len());
                 if *expose_model_overrides {
                     text.push_str("\n\n");
                     text.push_str(DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT);

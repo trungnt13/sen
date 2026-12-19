@@ -35,6 +35,7 @@ use crate::startup_draft::StartupDraftPump;
 use codex_app_server_protocol::SessionSource;
 use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
+use codex_app_server_protocol::ThreadStatus as Status;
 use codex_protocol::protocol::SubAgentSource;
 use std::collections::VecDeque;
 use tokio::sync::oneshot;
@@ -62,6 +63,10 @@ impl PendingArchive {
 
 #[derive(Default)]
 pub(super) struct OverviewThreads {
+    /// Tasks discovered in history or observed doing work, even before a preview arrives.
+    pub(super) established_tasks: HashSet<ThreadId>,
+    /// Unsent input belongs to this window and may be cleared without starting work.
+    draft_tasks: HashSet<ThreadId>,
     /// Missing metadata records a local resume until the next metadata refresh.
     pub(super) threads: HashMap<ThreadId, Option<Thread>>,
     pub(super) search_matches: HashMap<ThreadId, Thread>,
@@ -87,6 +92,8 @@ pub(super) struct OverviewThreads {
     pub(super) requested_permission_profiles: HashMap<ThreadId, PermissionProfileSelection>,
     /// Keep new tasks subscribed and reusable until a first turn makes them resumable.
     pub(super) blank_sessions: HashMap<ThreadId, crate::app_server_session::AppServerStartedThread>,
+    /// Empty editors we left. Defer cleanup until the switch and any pin change finish.
+    pub(super) pending_blank_releases: HashMap<ThreadKey, BlankRelease>,
     /// The launch session to release on a successful switch if it is still a blank.
     pub(super) unused_startup_thread: Option<(BackendId, ThreadId)>,
     /// A host switch carries this choice with the draft, but only its original backend can use it.
@@ -95,7 +102,80 @@ pub(super) struct OverviewThreads {
     pub(super) dispatched_requests: HashMap<ThreadId, Vec<BufferedServerRequest>>,
 }
 
+/// Keep the subscription and editor together until the owning connection releases it.
+#[derive(Default)]
+pub(super) enum BlankRelease {
+    #[default]
+    Queued,
+    Unsubscribing(futures::future::BoxFuture<'static, Result<()>>),
+    RetryAfter(Option<ThreadKey>),
+    Released,
+}
+
+pub(super) fn has_task_status(status: &Status) -> bool {
+    matches!(status, Status::Active { .. } | Status::SystemError)
+}
+
+pub(super) fn has_task_content(thread: &Thread) -> bool {
+    !thread.preview.trim().is_empty()
+        || !thread.name.as_deref().unwrap_or_default().trim().is_empty()
+        || !thread.turns.is_empty()
+        || thread.forked_from_id.is_some()
+        || thread.section.is_some()
+        || has_task_status(&thread.status)
+}
+
 impl OverviewThreads {
+    // Like CloudRows::next, keep the RPC across select! calls. Cancelling the entry
+    // also prevents a late completion from discarding a newly active editor.
+    pub(super) async fn wait_for_blank_release(&mut self, current: Option<ThreadKey>) {
+        use std::task::Poll;
+
+        std::future::poll_fn(|cx| {
+            for (key, release) in &mut self.pending_blank_releases {
+                if let BlankRelease::Unsubscribing(request) = release
+                    && let Poll::Ready(result) = request.as_mut().poll(cx)
+                {
+                    *release = match result {
+                        Ok(()) => {
+                            self.blank_sessions.remove(&key.thread_id);
+                            BlankRelease::Released
+                        },
+                        Err(error) => {
+                            tracing::warn!(thread_id = %key.thread_id, %error, "failed to unsubscribe blank thread");
+                            BlankRelease::RetryAfter(current)
+                        }
+                    };
+                    return Poll::Ready(());
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    // Loaded sessions also include other windows' empty editors.
+    pub(super) fn should_retain(&self, id: ThreadId, thread: &Thread) -> bool {
+        !is_overview_root(thread)
+            || has_task_content(thread)
+            || self.established_tasks.contains(&id)
+            || self.threads.contains_key(&id)
+            || self.blank_sessions.contains_key(&id)
+    }
+
+    pub(super) fn update_draft(&mut self, id: ThreadId, has_draft: bool) -> bool {
+        if has_draft && !self.established_tasks.contains(&id) {
+            self.draft_tasks.insert(id)
+        } else {
+            self.draft_tasks.remove(&id)
+        }
+    }
+
+    pub(super) fn listed(&self, id: ThreadId) -> Option<&Thread> {
+        let row = self.threads.get(&id).and_then(Option::as_ref);
+        row.or_else(|| self.search_matches.get(&id))
+    }
+
     pub(super) fn start_archive(
         &mut self,
         key: ThreadKey,
@@ -176,6 +256,7 @@ pub(super) struct AgentsOverviewState {
     pub(super) pending_refresh_backends: VecDeque<BackendId>,
     pub(super) pin_refresh_requested: bool,
     pub(super) active_refresh_thread_ids: HashSet<ThreadId>,
+    pub(super) retry_reads: HashMap<BackendId, HashSet<ThreadId>>,
     pub(super) pins_by_backend: std::collections::BTreeMap<BackendId, Option<Vec<ThreadId>>>,
     pub(super) pending_pin_change: Option<(Uuid, BackendId)>,
     pub(super) refresh_task: Option<tokio::task::JoinHandle<()>>,
@@ -397,6 +478,7 @@ impl App {
                                     && seen.insert(*id)
                             })
                             .inspect(|&id| {
+                                self.threads.overview.established_tasks.insert(id);
                                 self.threads
                                     .overview
                                     .retain_listed_startup(refresh_backend_id, id)
@@ -411,6 +493,12 @@ impl App {
                     self.agents_overview.initialized.insert(refresh_backend_id);
                 }
                 if let Some(mut discovery) = refresh.discovery {
+                    let local = discovery.listed_local_tasks.drain(..);
+                    for id in local.chain(discovery.fresh_cloud_page_ids.iter().copied()) {
+                        if self.backend_registry.observe(refresh_backend_id, id) {
+                            self.threads.overview.established_tasks.insert(id);
+                        }
+                    }
                     if let Some(id) = discovery.listed_startup.take() {
                         self.threads
                             .overview
@@ -443,6 +531,11 @@ impl App {
                         .discovery
                         .insert(refresh_backend_id, discovery);
                 }
+                let prior = self
+                    .agents_overview
+                    .retry_reads
+                    .remove(&refresh_backend_id)
+                    .unwrap_or_default();
                 for (thread_id, thread) in refresh.threads {
                     // A buffered dashboard page may predate the archived search result.
                     if self.threads.overview.removed_threads.contains(&thread_id)
@@ -450,8 +543,9 @@ impl App {
                     {
                         continue;
                     }
-                    if thread.is_some()
-                        && !self.backend_registry.observe(refresh_backend_id, thread_id)
+                    if let Some((row, ..)) = &thread
+                        && (!self.threads.overview.should_retain(thread_id, row)
+                            || !self.backend_registry.observe(refresh_backend_id, thread_id))
                     {
                         continue;
                     }
@@ -493,6 +587,9 @@ impl App {
                                 .or_default()
                                 .latest_prompt = latest_prompt;
                         }
+                        if has_task_content(&thread) {
+                            self.threads.overview.established_tasks.insert(thread_id);
+                        }
                         thread.turns.clear();
                         self.threads
                             .overview
@@ -510,7 +607,20 @@ impl App {
                             self.threads.turn_agent_counts.running.remove(&thread_id);
                         }
                     } else {
-                        self.threads.overview.threads.entry(thread_id).or_default();
+                        // Retry a missing row once. Other failures wait for a normal refresh.
+                        let pending = &mut self.agents_overview.pending_refresh_backends;
+                        if self.threads.overview.listed(thread_id).is_none()
+                            && !prior.contains(&thread_id)
+                            && !pending.contains(&refresh_backend_id)
+                        {
+                            pending.push_back(refresh_backend_id);
+                        }
+                        let queue = self
+                            .agents_overview
+                            .retry_reads
+                            .entry(refresh_backend_id)
+                            .or_default();
+                        queue.insert(thread_id);
                     }
                 }
             }
@@ -785,6 +895,10 @@ impl App {
         }
     }
 
+    pub(super) fn has_overview_draft(&self) -> bool {
+        self.chat_widget.has_unsent_input() || self.chat_widget.has_pending_submission()
+    }
+
     pub(super) fn agents_overview_view(
         &self,
         mut threads: Vec<Thread>,
@@ -877,7 +991,28 @@ impl App {
             let Ok(thread_id) = ThreadId::from_string(&root.id) else {
                 continue;
             };
-            if self.threads.overview.hidden_threads.contains(&thread_id) {
+            let overview = &self.threads.overview;
+            let key = self.thread_view_key(thread_id);
+            let has_draft = if self.current_displayed_thread_id() == Some(thread_id) {
+                self.has_overview_draft()
+            } else {
+                let saved = self.agents_overview.input_states.get(&thread_id);
+                overview.draft_tasks.contains(&thread_id)
+                    || saved.is_some_and(ThreadInputState::has_unsent_input)
+            };
+            let visible = has_task_content(root)
+                || overview.established_tasks.contains(&thread_id)
+                || self
+                    .agents_overview
+                    .pins_by_backend
+                    .get(&key.backend_id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|pins| pins.contains(&thread_id))
+                || has_draft
+                || voice_session == Some(&root.session_id)
+                || children.contains_key(&root.id)
+                || self.side_thread_for_parent(thread_id).is_some();
+            if !visible || overview.hidden_threads.contains(&thread_id) {
                 continue;
             }
             let backend_id = self

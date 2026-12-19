@@ -174,7 +174,7 @@ async fn multi_agent_warns_for_explicit_user_and_project_settings() -> std::io::
             .iter()
             .any(|warning| {
                 warning.contains(
-                    "`[features].multi_agent` is deprecated. It still controls the V1 fallback.",
+                    "`[features].multi_agent` is deprecated. Use `[agents].enabled = false` to disable subagent tools and the automatic board.",
                 )
             });
         assert_eq!(

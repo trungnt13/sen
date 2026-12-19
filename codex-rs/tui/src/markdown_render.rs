@@ -52,6 +52,7 @@ use crate::render::line_utils::line_to_static;
 use crate::style::accent_color;
 use crate::style::table_separator_style;
 use crate::terminal_hyperlinks::HyperlinkLine;
+use crate::terminal_hyperlinks::LinkSource;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::markdown_destination;
 use crate::terminal_hyperlinks::remap_wrapped_line;
@@ -89,6 +90,8 @@ pub(crate) use local_links::SourceLocation;
 pub(crate) use local_links::is_markdown_file;
 pub(crate) use local_links::sidebar_file_link;
 mod math;
+mod question_preview;
+pub(crate) use question_preview::question_preview;
 pub(crate) mod preferences;
 mod source_tables;
 mod streaming;
@@ -520,7 +523,7 @@ pub(crate) fn render_markdown_lines_with_list_spacing(
 #[derive(Clone, Debug)]
 struct LinkState {
     destination: String,
-    source: usize,
+    source: LinkSource,
     verbatim_destination: bool,
     style_label: bool,
     has_visible_label: bool,
@@ -1469,8 +1472,10 @@ impl<'a, 'policy> Writer<'a, 'policy> {
                 span,
                 self.link.as_ref().map(|link| link.destination.as_str()),
             );
-            if let Some(link) = annotated.hyperlinks.last_mut() {
-                link.markdown_source = self.link.as_ref().map(|link| link.source);
+            if let Some(link) = annotated.hyperlinks.last_mut()
+                && let Some(state) = &self.link
+            {
+                link.source = state.source.clone();
             }
             annotated
         };
@@ -2391,7 +2396,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         // style while comparing the same visible text as for formatted local paths.
         let verbatim_destination = !style_label && !is_local_path_like_link(&dest_url);
         self.link = Some(LinkState {
-            source,
+            source: LinkSource::markdown(source),
             verbatim_destination,
             style_label,
             has_visible_label: false,
@@ -2499,7 +2504,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
     }
 
     // Annotate the full target once, even when its label contains multiple styled spans.
-    fn annotate_document_target(&mut self, path: FileLink, source: usize, width: usize) {
+    fn annotate_document_target(&mut self, path: FileLink, source: LinkSource, width: usize) {
         let (line, columns) = if let Some(cell) = self
             .table_state
             .as_mut()
@@ -2515,7 +2520,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         if let Some(line) = line {
             let end = columns.measure(line, span_width);
             let mut link = TerminalHyperlink::document(end - width..end, path);
-            link.markdown_source = Some(source);
+            link.source = source;
             line.hyperlinks.push(link);
         }
     }
@@ -2532,12 +2537,14 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         let width = span_width(&span);
         let mut line = HyperlinkLine::new(Line::from(span));
         let mut link = TerminalHyperlink::document(0..width, path);
-        link.markdown_source = self.link.as_ref().map(|link| link.source);
+        if let Some(state) = &self.link {
+            link.source = state.source.clone();
+        }
         line.hyperlinks.push(link);
         line
     }
 
-    fn push_link_target(&mut self, span: Span<'static>, destination: &str, source: usize) {
+    fn push_link_target(&mut self, span: Span<'static>, destination: &str, source: LinkSource) {
         if let Some(link) = sidebar_file_link(destination) {
             let width = span_width(&span);
             self.push_inline_span(span);
@@ -2547,11 +2554,16 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.push_markdown_link_target(span, destination, source);
     }
 
-    fn push_markdown_link_target(&mut self, span: Span<'static>, destination: &str, source: usize) {
+    fn push_markdown_link_target(
+        &mut self,
+        span: Span<'static>,
+        destination: &str,
+        source: LinkSource,
+    ) {
         let mut target = HyperlinkLine::default();
         target.push_markdown_span(span, Some(destination));
         if let Some(link) = target.hyperlinks.last_mut() {
-            link.markdown_source = Some(source);
+            link.source = source;
         }
         if let Some(cell) = self
             .table_state
@@ -2805,14 +2817,16 @@ impl<'a, 'policy> Writer<'a, 'policy> {
                 let start = self.source_columns.measure(line, source_span_width);
                 let previous = line.hyperlinks.len();
                 line.push_linked_span(span, start, destination);
-                if let Some(link) = line.hyperlinks.get_mut(previous) {
-                    link.markdown_source = self.link.as_ref().map(|link| link.source);
+                if let Some(link) = line.hyperlinks.get_mut(previous)
+                    && let Some(state) = &self.link
+                {
+                    link.source = state.source.clone();
                 }
             } else if let Some(link) = self.link.as_ref() {
                 let mut annotated = HyperlinkLine::new(Line::default());
                 annotated.push_markdown_span(span, Some(&link.destination));
                 if let Some(hyperlink) = annotated.hyperlinks.last_mut() {
-                    hyperlink.markdown_source = Some(link.source);
+                    hyperlink.source = link.source.clone();
                 }
                 self.display_columns.append_annotated(line, annotated);
             } else {
@@ -2851,8 +2865,10 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         } else if let Some(destination) = destination {
             let mut annotated = HyperlinkLine::new(Line::default());
             annotated.push_markdown_span(span, Some(destination));
-            if let Some(hyperlink) = annotated.hyperlinks.last_mut() {
-                hyperlink.markdown_source = self.link.as_ref().map(|link| link.source);
+            if let Some(hyperlink) = annotated.hyperlinks.last_mut()
+                && let Some(link) = &self.link
+            {
+                hyperlink.source = link.source.clone();
             }
             annotated
         } else if self.link.is_some() || self.in_code_block {
@@ -2862,6 +2878,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
                 span,
                 self.styles.link,
                 self.is_hidden_link_destination,
+                source,
                 preferences::document_links_enabled()
                     .then(|| self.input.get(..source).unwrap_or_default()),
             )

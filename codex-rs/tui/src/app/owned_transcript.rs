@@ -839,8 +839,10 @@ impl App {
                 frame.cursor_position = None;
                 self.conversation_frame.close_buttons = buttons;
             }
-            if let Some(area) = self.hover_target_area(hover_mouse, frame.buffer) {
-                super::link_hover::paint_hover_foreground(area, frame.buffer);
+            if let Some(areas) = self.hover_target_areas(hover_mouse, frame.buffer) {
+                for area in areas {
+                    super::link_hover::paint_hover_foreground(area, frame.buffer);
+                }
             }
             if let Some(center) = center {
                 self.paint_command_center(frame, center, available, &frames, center_hints);
@@ -1145,7 +1147,7 @@ impl App {
         prepared.paint_foreground(frame, chat_widget, view, &bottom, bottom_area);
         let animating =
             view.is_following() && active_key.is_some_and(|key| key.animation_tick.is_some());
-        let loading = view.is_loading_history() && motion == MotionMode::Animated;
+        let loading = view.loading_in_footer() && motion == MotionMode::Animated;
         PaintedConversation {
             image_range: first_image..frame.image_placements.len(),
             bottom_area,
@@ -1270,7 +1272,7 @@ impl App {
         thread_view.chat_widget.note_rendered_width(area.width);
         let first_image = frame.image_placements.len();
         frame.image_placements.extend(view.image_placements());
-        let tick = (view.is_loading_history()
+        let tick = (view.loading_in_footer()
             || (view.is_following()
                 && self
                     .chat_widget
@@ -1433,7 +1435,21 @@ impl App {
             };
         }
         if matches!(event, TuiEvent::Draw) {
-            if self.tick_transcript_selection() {
+            // Input refreshes layout before hit testing. Advance only on scheduled draws.
+            let advance = |view: &mut ThreadView| {
+                view.transcript_view
+                    .advance_history_scroll(&view.transcript_cells)
+            };
+            let side = self.conversation_frame.side_pane();
+            let passive = side
+                .map(|panes| panes.passive_thread)
+                .and_then(|id| self.history_page_target(id))
+                .is_some_and(|(mut pane, _)| {
+                    let (view, cells) = pane.transcript();
+                    view.advance_history_scroll(cells)
+                });
+            let focused = advance(self.thread_views.current_mut());
+            if self.tick_transcript_selection() || focused || passive {
                 tui.frame_requester()
                     .schedule_frame_in(crate::tui::TARGET_FRAME_INTERVAL);
             }

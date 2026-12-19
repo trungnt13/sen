@@ -1841,6 +1841,7 @@ async fn check_resumed_backend_handoff(running: bool) -> Result<()> {
         .await?;
     app.backend_registry
         .register_started(destination_id, &resumed)?;
+    app.threads.overview.established_tasks.insert(resumed_id);
     app.threads
         .overview
         .threads

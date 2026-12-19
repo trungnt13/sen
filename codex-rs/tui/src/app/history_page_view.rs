@@ -103,7 +103,7 @@ impl PassivePane<'_> {
         }
     }
 
-    /// Returns whether the page exhausted the history needed by an inline backtrack overlay.
+    /// Returns the prepended range and whether the inline backtrack overlay should close.
     pub(super) fn insert_older_page(
         &mut self,
         mut overlay: Option<&mut Overlay>,
@@ -112,7 +112,7 @@ impl PassivePane<'_> {
         split_insertion: Option<usize>,
         turns: &[Turn],
         has_older: bool,
-    ) -> bool {
+    ) -> (Range<usize>, bool) {
         let images = split_insertion.and_then(|index| {
             if split_images.is_empty() {
                 return None;
@@ -141,7 +141,7 @@ impl PassivePane<'_> {
                     "No previous message to edit.".to_string(),
                     /*hint*/ None,
                 );
-                return close_overlay;
+                return (inserted, close_overlay);
             }
             if thread.backtrack.overlay_preview_active {
                 thread.update_backtrack_selection(thread.backtrack.nth_user_message, overlay);
@@ -151,7 +151,7 @@ impl PassivePane<'_> {
                 }
             }
         }
-        false
+        (inserted, false)
     }
 
     /// Returns whether removing a prompt canceled an inline backtrack overlay.
