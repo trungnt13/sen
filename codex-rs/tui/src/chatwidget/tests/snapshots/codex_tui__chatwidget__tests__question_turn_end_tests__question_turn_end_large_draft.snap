@@ -2,16 +2,9 @@
 source: tui/src/chatwidget/tests/question_turn_end_tests.rs
 expression: "normalize_snapshot_paths(render_bottom_popup(&chat, 80))"
 ---
-› $tool existing draft
+  Questions · 3 of 3
+  Which way?
 
-  > Which style?
+  [Pasted Content 2400 chars]
 
-  Over-ear
-
-  > What budget?
-
-  Under 250
-
-  [Pasted Content 2413 chars]
-
-  sol56 def·/tmp/project
+  enter submit   ⌃] skip   ⇧→ prev question

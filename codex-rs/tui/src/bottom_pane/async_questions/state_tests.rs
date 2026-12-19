@@ -18,6 +18,7 @@ fn editor() -> AsyncQuestions {
         RuntimeKeymap::defaults(),
     );
     editor.append(
+        "turn",
         "message",
         &[
             question("First", /*options*/ None),
@@ -37,10 +38,10 @@ fn taking_pending_drafts_preserves_order_expands_pastes_and_skips_blank_drafts()
     editor.navigate(/*forward*/ true);
     editor.handle_key_event(KeyEvent::from(KeyCode::Char('2')));
     editor.handle_paste(" other answer ".into());
-    editor.append("blank", &[question("Blank?", /*options*/ None)]);
+    editor.append("turn", "blank", &[question("Blank?", /*options*/ None)]);
 
     assert_eq!(
-        editor.take_pending_drafts(),
+        editor.take_pending_drafts("turn"),
         vec![
             format!("> First\n>\n\n{}", large_answer.trim()),
             "> Second\n\nother answer".to_string()
@@ -60,7 +61,7 @@ fn taking_pending_drafts_bounds_question_titles_without_truncating_answers() {
         editor.handle_paste(answer.clone());
 
         assert_eq!(
-            editor.take_pending_drafts(),
+            editor.take_pending_drafts("turn"),
             vec![format!(
                 "> {}…\n\n{}",
                 character.repeat(retained_count),
@@ -83,10 +84,10 @@ fn replay_preserves_drafts_and_does_not_reopen_handled_questions() {
             restored.state = QuestionState::default();
         }
         restored.restore(saved.clone());
-        restored.append("message", &[question("First", /*options*/ None)]);
+        restored.append("turn", "message", &[question("First", /*options*/ None)]);
         assert_eq!(restored.capture(), saved);
         restored.accept_answer();
-        restored.append("message", &[question("First", /*options*/ None)]);
+        restored.append("turn", "message", &[question("First", /*options*/ None)]);
         assert_eq!(restored.unanswered_count(), 0);
     }
 }
@@ -99,7 +100,7 @@ fn arrival_preserves_vim_undo_and_navigation_flushes_buffered_input() {
     editor.handle_key_event(KeyEvent::from(KeyCode::Char('i')));
     editor.handle_paste("draft".into());
     editor.handle_key_event(KeyEvent::from(KeyCode::Esc));
-    editor.append("new", &[question("New", /*options*/ None)]);
+    editor.append("turn", "new", &[question("New", /*options*/ None)]);
     editor.handle_key_event(KeyEvent::from(KeyCode::Char('u')));
     assert_eq!(editor.composer.current_text(), "");
     editor.handle_key_event(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
@@ -497,6 +498,7 @@ fn question_wrapped_options_and_other_share_the_text_indent() {
     editor.go_next_or_submit();
     assert!(editor.submission.take().is_some());
     editor.append(
+        "turn",
         "many",
         &[question("Bounded", Some(vec!["x".repeat(41); 1000]))],
     );
@@ -690,6 +692,7 @@ fn answered_questions_do_not_reopen_when_history_precedes_local_drafts() {
     restored.state = QuestionState::default();
     restored.resolve_answers(&[r#"["request_user_input_async","message",0]"#.into()]);
     restored.append(
+        "turn",
         "message",
         &[
             question("First", /*options*/ None),
@@ -709,7 +712,11 @@ fn answered_questions_do_not_reopen_when_history_precedes_local_drafts() {
 fn oversized_question_ids_keep_questions_answerable_without_echoing_the_id() {
     let mut editor = editor();
     editor.clear_pending();
-    editor.append(&"x".repeat(1024), &[question("Question", /*options*/ None)]);
+    editor.append(
+        "turn",
+        &"x".repeat(1024),
+        &[question("Question", /*options*/ None)],
+    );
     assert_eq!(editor.unanswered_count(), 1);
     editor.set_expanded(/*expanded*/ true);
     editor.handle_paste("Answer".into());

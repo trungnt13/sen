@@ -1441,6 +1441,11 @@ impl ChatWidget {
             && !self.review.is_review_mode
             && self.last_rendered_user_message_display.as_ref() != Some(&display)
         {
+            // Only a new ordinary remote message supersedes retained answers.
+            // Local echoes, answer receipts and voice handoffs are not new prompts.
+            if display.replies.is_empty() && !self.is_realtime_delegated_reasoning_turn(turn_id) {
+                self.dismiss_questions(|_, _| true);
+            }
             self.on_user_message_display(display);
         }
         if let Some(client_id) = client_id

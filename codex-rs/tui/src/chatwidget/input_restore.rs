@@ -903,7 +903,7 @@ impl ChatWidget {
                     .as_ref()
                     .is_some_and(|state| state.agent_turn_running));
         if let Some(input_state) = input_state {
-            self.bottom_pane.restore_questions(input_state.questions);
+            self.restore_questions(input_state.questions);
             self.initial_user_message = input_state.initial_user_message;
             self.input_queue.startup_submission = input_state.startup_submission;
             if self.input_queue.startup_submission.is_some() {

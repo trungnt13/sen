@@ -537,6 +537,7 @@ impl ChatWidget {
 
     pub(super) fn handle_non_retry_error(
         &mut self,
+        turn_id: &str,
         message: String,
         codex_error_info: Option<AppServerCodexErrorInfo>,
     ) {
@@ -549,7 +550,7 @@ impl ChatWidget {
         let question_drafts = if self.thread_usage.replaying_turn_completion {
             None
         } else {
-            self.take_question_drafts()
+            self.take_question_drafts(turn_id)
         };
         if codex_error_info == Some(AppServerCodexErrorInfo::MisalignmentPolicyViolation) {
             self.on_misalignment_policy_violation();

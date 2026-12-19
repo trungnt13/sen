@@ -2239,7 +2239,7 @@ impl App {
             &snapshot.turns,
             snapshot.events.iter(),
         );
-        let recovered_input = snapshot
+        let mut recovered_input = snapshot
             .input_state
             .as_ref()
             .is_some_and(|input| {
@@ -2252,6 +2252,23 @@ impl App {
             ThreadInputStateRestoreMode {
                 preserve_in_flight_turn: true,
             },
+        );
+        // Replay receipts and completion against saved questions even when the queue
+        // itself must wait for the full set of message confirmations.
+        if let Some(input) = &mut recovered_input {
+            self.chat_widget.restore_questions(input.questions.take());
+        }
+        self.chat_widget.reconcile_question_history(
+            &snapshot.turns,
+            snapshot.events.iter().filter_map(|event| {
+                if let ThreadBufferedEvent::Notification(notification) = event
+                    && let ServerNotification::ItemCompleted(item) = notification.as_ref()
+                {
+                    Some(item)
+                } else {
+                    None
+                }
+            }),
         );
         if !snapshot.turns.is_empty() {
             self.thread_views

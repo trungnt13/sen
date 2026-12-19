@@ -1,4 +1,4 @@
-//! Live terminal turns recover open and collapsed question drafts into the composer.
+//! Successful turns retain question drafts; failed and interrupted turns recover them.
 
 use super::*;
 use crate::bottom_pane::QueuedInputAction;
@@ -7,6 +7,7 @@ use pretty_assertions::assert_eq;
 
 fn questions(chat: &mut ChatWidget, message_id: &str, title: &str) {
     chat.add_async_questions(
+        "turn",
         message_id,
         &[AsyncUserInputQuestion {
             title: title.into(),
@@ -42,7 +43,7 @@ async fn question_turn_end_escapes_command_drafts_before_submission() {
             chat.bottom_pane
                 .set_composer_text(draft.into(), Vec::new(), Vec::new());
 
-            handle_turn_completed(&mut chat, "turn", /*duration_ms*/ None);
+            handle_turn_interrupted(&mut chat, "turn");
             let expected = format!("{escaped}\n\n> Which way?\n\nanswer");
             let submitted_text = expected.trim().to_string();
             assert_eq!(chat.bottom_pane.composer_text(), expected);
@@ -78,7 +79,7 @@ async fn question_turn_end_escapes_command_drafts_before_submission() {
 }
 
 #[tokio::test]
-async fn question_turn_end_appends_open_drafts_in_order_once() {
+async fn question_turn_end_keeps_open_drafts_in_order() {
     let (mut chat, _rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());
     chat.show_welcome_banner = false;
@@ -100,19 +101,23 @@ async fn question_turn_end_appends_open_drafts_in_order_once() {
     chat.bottom_pane.handle_paste("  Over-ear  ".into());
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
     chat.bottom_pane.handle_paste("Under 250".into());
+    questions(&mut chat, "large", "Which way?");
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    let large_answer = "long answer ".repeat(/*n*/ 200);
+    chat.bottom_pane.handle_paste(large_answer.clone());
+    chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
     chat.handle_key_event(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
     chat.handle_key_event(KeyEvent::from(KeyCode::Char('e')));
 
-    let recovered =
-        "$tool existing draft\n\n> Which style?\n\nOver-ear\n\n> What budget?\n\nUnder 250";
-    handle_turn_completed(&mut chat, "ended-turn", /*duration_ms*/ None);
+    let main_draft = "$tool existing draft";
+    handle_turn_completed(&mut chat, "turn", /*duration_ms*/ None);
     assert_eq!(
         (
             chat.bottom_pane.composer_text(),
             chat.bottom_pane.composer_text_elements(),
             chat.bottom_pane.question_editor().unanswered_count()
         ),
-        (recovered.into(), vec![element], 0)
+        (main_draft.into(), vec![element], 3)
     );
     assert!(ops.try_recv().is_err());
     insta::assert_snapshot!(
@@ -120,22 +125,28 @@ async fn question_turn_end_appends_open_drafts_in_order_once() {
         normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80))
     );
 
-    handle_turn_completed(&mut chat, "ended-turn", /*duration_ms*/ None);
-    assert_recovered_draft(&mut chat, recovered);
-
-    questions(&mut chat, "large", "Which way?");
+    handle_turn_completed(&mut chat, "turn", /*duration_ms*/ None);
+    assert_eq!(chat.bottom_pane.question_editor().unanswered_count(), 3);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
+    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("Over-ear"));
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
-    let large_answer = "long answer ".repeat(/*n*/ 200);
-    chat.bottom_pane.handle_paste(large_answer.clone());
-    handle_turn_completed(&mut chat, "ended-turn", /*duration_ms*/ None);
-    assert_eq!(
-        chat.bottom_pane.composer_text_with_pending(),
-        format!("{recovered}\n\n> Which way?\n\n{}", large_answer.trim())
-    );
-    assert_eq!(chat.bottom_pane.composer_pending_pastes().len(), 1);
+    chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+    assert_eq!(chat.bottom_pane.composer_text_with_pending(), main_draft);
     insta::assert_snapshot!(
         "question_turn_end_large_draft",
         normalize_snapshot_paths(render_bottom_popup(&chat, /*width*/ 80))
+    );
+    chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
+    let Op::UserTurn { items, .. } = ops.try_recv().unwrap() else {
+        panic!("expected user turn");
+    };
+    assert_eq!(
+        crate::async_question_reply::parse_input(&items).unwrap(),
+        vec![crate::async_question_reply::AsyncQuestionReply {
+            question_item_id: r#"["request_user_input_async","large",0]"#.into(),
+            question: "Which way?".into(),
+            answer: large_answer.trim().into(),
+        }]
     );
 }
 
@@ -200,7 +211,13 @@ async fn question_turn_end_recovers_collapsed_drafts_on_completion_and_failure()
         assert_eq!(chat.bottom_pane.composer_text(), "earlier prompt");
         assert!(!chat.bottom_pane.no_modal_or_popup_active());
         chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
-        assert_recovered_draft(&mut chat, "main\n\n> Which way?\n\nanswer");
+        if status == AppServerTurnStatus::Completed {
+            assert_eq!(chat.bottom_pane.composer_text(), "main");
+            chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+            assert!(render_bottom_popup(&chat, /*width*/ 80).contains("answer"));
+        } else {
+            assert_recovered_draft(&mut chat, "main\n\n> Which way?\n\nanswer");
+        }
         assert!(ops.try_recv().is_err());
     }
 }
@@ -308,7 +325,7 @@ async fn question_turn_end_keeps_multiline_question_and_answer_as_text() {
         .handle_paste("  First answer line\n\nLast answer line  ".into());
     chat.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT));
 
-    handle_turn_completed(&mut chat, "turn", /*duration_ms*/ None);
+    handle_turn_interrupted(&mut chat, "turn");
     let recovered = "> First line\n>\n> Last line?\n\nFirst answer line\n\nLast answer line";
     assert_eq!(
         (

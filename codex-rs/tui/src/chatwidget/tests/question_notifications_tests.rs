@@ -64,9 +64,10 @@ async fn async_question_notifications_respect_settings_and_ignore_empty_batches(
     ] {
         let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
         chat.local_settings.tui.notification_settings.notifications = settings;
-        chat.add_async_questions("empty", &[]);
+        chat.add_async_questions("turn", "empty", &[]);
         assert!(chat.pending_notification.is_none());
         chat.add_async_questions(
+            "turn",
             "question",
             &[AsyncUserInputQuestion {
                 title: "Which way?".into(),
@@ -90,12 +91,12 @@ async fn async_question_notification_summarizes_batches_and_bounds_long_titles()
             options: None,
         },
     ];
-    chat.add_async_questions("batch", &questions);
+    chat.add_async_questions("turn", "batch", &questions);
     insta::assert_snapshot!(
         chat.pending_notification.take().unwrap().display(),
         @"Question: 2 questions requested"
     );
-    chat.add_async_questions("single", &questions[..1]);
+    chat.add_async_questions("turn", "single", &questions[..1]);
     insta::assert_snapshot!(
         chat.pending_notification.take().unwrap().display(),
         @"Question: Which environment should we..."
@@ -113,6 +114,7 @@ async fn async_question_notification_expires_when_turn_ends() {
         let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
         handle_turn_started(&mut chat, "turn");
         chat.add_async_questions(
+            "turn",
             "question",
             &[AsyncUserInputQuestion {
                 title: "Which way?".into(),
@@ -123,7 +125,7 @@ async fn async_question_notification_expires_when_turn_ends() {
             ServerNotification::TurnCompleted(TurnCompletedNotification {
                 thread_id: "thread".into(),
                 turn: app_server_turn(
-                    "ended-turn",
+                    "turn",
                     status.clone(),
                     /*duration_ms*/ None,
                     /*error*/ None,

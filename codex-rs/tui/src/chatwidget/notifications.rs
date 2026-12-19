@@ -33,7 +33,7 @@ pub(crate) enum Notification {
     EditApprovalRequested { subject: String },
     ElicitationRequested { server_name: String },
     PlanModePrompt { title: String },
-    AsyncQuestion { title: String },
+    AsyncQuestion { title: String, message_id: String },
 }
 
 impl Notification {
@@ -55,7 +55,7 @@ impl Notification {
             Notification::PlanModePrompt { title } => {
                 format!("Plan mode prompt: {title}")
             }
-            Notification::AsyncQuestion { title } => {
+            Notification::AsyncQuestion { title, .. } => {
                 format!("Question: {title}")
             }
         }

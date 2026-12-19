@@ -2334,6 +2334,17 @@ impl App {
                             },
                         );
                     }
+                    // Manual resume replays history before installing the parked input.
+                    if self.chat_widget.needs_question_answer_history()
+                        && let Some(channel) =
+                            self.threads.thread_event_channels.get(&resumed_thread_id)
+                    {
+                        let store = Arc::clone(&channel.store);
+                        let store = store.lock().await;
+                        self.chat_widget
+                            .reconcile_question_history(&store.turns, std::iter::empty());
+                        self.chat_widget.prune_recovered_answers();
+                    }
                     if let Some(settings) = pending_settings {
                         self.chat_widget.on_thread_settings_updated(settings);
                     }
