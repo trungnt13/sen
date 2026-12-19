@@ -411,7 +411,7 @@ impl App {
             )
             .await;
         }
-        let startup_restored = self.track_agents_overview_notification(&notification);
+        let refresh_overview = self.track_agents_overview_notification(&notification);
         self.track_turn_agents(&notification);
         if let ServerNotification::ThreadSettingsUpdated(settings) = &notification
             && let Ok(thread_id) = ThreadId::from_string(&settings.thread_id)
@@ -422,7 +422,7 @@ impl App {
         {
             input.pending_thread_settings = Some(settings.clone());
         }
-        if startup_restored
+        if refresh_overview
             || matches!(
                 &notification,
                 ServerNotification::ThreadStarted(_)

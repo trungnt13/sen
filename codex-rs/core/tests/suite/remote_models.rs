@@ -7,6 +7,7 @@ use codex_login::CodexAuth;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::built_in_model_providers;
 use codex_models_manager::CatalogModel;
+use codex_models_manager::EtagHint;
 use codex_models_manager::ModelOrigin;
 use codex_models_manager::ModelsManagerConfig;
 use codex_models_manager::bundled_models_response;
@@ -1002,6 +1003,7 @@ async fn remote_models_remote_model_uses_unified_exec() -> Result<()> {
         multi_agent_tools_in_code_mode: None,
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
+        model_etag: None,
         pathless_host_skills: None,
         priority: 1,
         additional_speed_tiers: Vec::new(),
@@ -1285,6 +1287,7 @@ async fn remote_models_apply_legacy_instructions(auth: CodexAuth) -> Result<()> 
         multi_agent_tools_in_code_mode: None,
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
+        model_etag: None,
         pathless_host_skills: None,
         priority: 1,
         additional_speed_tiers: Vec::new(),
@@ -1882,6 +1885,7 @@ fn test_remote_model_with_policy(
         multi_agent_tools_in_code_mode: None,
         code_mode_all_tools_schema: None,
         compress_skill_paths: None,
+        model_etag: None,
         pathless_host_skills: None,
         priority,
         additional_speed_tiers: Vec::new(),
@@ -2081,7 +2085,7 @@ async fn failed_catalog_refresh_preserves_tool_search_on_the_next_turn() -> Resu
     let manager = test.thread_manager.get_models_manager();
     manager
         .refresh_if_new_etag(
-            "changed-etag".into(),
+            EtagHint::Catalog("changed-etag".into()),
             codex_core::test_support::default_http_client_factory(),
         )
         .await;

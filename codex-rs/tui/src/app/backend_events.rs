@@ -74,7 +74,7 @@ impl App {
                 self.cancel_agents_overview_refresh(event.backend_id);
                 self.reset_agents_overview_discovery(event.backend_id);
             }
-            let mut startup_restored = false;
+            let mut refresh_overview = false;
             if let Some(notification) = notification
                 && let ServerNotificationThreadTarget::Thread(thread_id) =
                     server_notification_thread_target(notification)
@@ -123,6 +123,10 @@ impl App {
                 ) {
                     parked_inputs.remove(&thread_id);
                 }
+                let establishes = super::agents_overview_threads::establishes_task(notification);
+                if establishes {
+                    self.backend_registry.observe(event.backend_id, thread_id);
+                }
                 if self.backend_registry.owner(thread_id) == Some(event.backend_id) {
                     if let ServerNotification::ItemCompleted(item) = notification
                         && let ThreadItemPayload::UserMessage {
@@ -134,14 +138,17 @@ impl App {
                         input.reconcile_confirmed_messages(std::slice::from_ref(client_id));
                     }
                     if lifecycle_changed
+                        || establishes
                         || self.threads.overview.is_unused_startup(thread_id)
                         || matches!(
                             notification,
                             ServerNotification::ThreadStatusChanged(_)
+                                | ServerNotification::ThreadSectionChanged(_)
+                                | ServerNotification::ThreadNameUpdated(_)
                                 | ServerNotification::ThreadReadStateChanged(_)
                         )
                     {
-                        startup_restored = self.track_agents_overview_notification(notification);
+                        refresh_overview = self.track_agents_overview_notification(notification);
                         self.repaint_agents_overview();
                     }
                     if let ServerNotification::ThreadStatusChanged(status) = notification {
@@ -164,7 +171,7 @@ impl App {
                     self.deliver_background_voice_notification(thread_id, notification);
                 }
             }
-            if lifecycle_changed || startup_restored {
+            if lifecycle_changed || refresh_overview {
                 self.refresh_changed_agents_overview_threads(app_server);
             } else if inventory_invalidated
                 && self.overview_selected_index().is_some()

@@ -113,6 +113,7 @@ async fn model_switch_refreshes_catalog_role() -> Result<()> {
     .await;
     let test = test_codex()
         .with_model_info_override("gpt-5.2", |model_info| {
+            model_info.multi_agent_tools_in_code_mode = Some(false);
             model_info
                 .model_messages
                 .as_mut()
@@ -126,6 +127,7 @@ async fn model_switch_refreshes_catalog_role() -> Result<()> {
             });
         })
         .with_model_info_override("gpt-5.4", |model_info| {
+            model_info.multi_agent_tools_in_code_mode = Some(true);
             model_info
                 .model_messages
                 .as_mut()
@@ -168,6 +170,9 @@ async fn model_switch_refreshes_catalog_role() -> Result<()> {
                 })
                 .expect("catalog root role should be a standalone marked developer message")
         });
+    let warning = "only as direct tool calls";
+    assert!(!developer_messages[first_role_position][0].contains(warning));
+    assert!(developer_messages[second_role_position][0].contains(warning));
     assert!(
         first_role_position < second_role_position,
         "catalog root roles should be appended in order: {developer_messages:?}"

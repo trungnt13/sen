@@ -42,6 +42,7 @@ fn bare_link_styling_preserves_tabs_and_unicode() {
         "界\t(https://example.com). لا src/a.ts:2-3".bold(),
         Style::new().fg(accent_color()).underlined(),
         &|_| true,
+        /*source*/ 0,
         Some(""),
     );
     assert_eq!(

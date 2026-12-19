@@ -8,6 +8,7 @@ fn catalog_role_updates_when_the_role_changes() {
         version: codex_protocol::protocol::MultiAgentVersion::V2,
         base: base.to_string(),
         omit_update_plan_instructions: false,
+        tools_in_code_mode: true,
         wait_agent_enabled: false,
         expose_model_overrides: false,
     };

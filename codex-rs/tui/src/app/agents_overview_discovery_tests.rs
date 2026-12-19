@@ -287,6 +287,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
     app.backend_registry.connect(&foreground);
     let local_ids = [ThreadId::new(), ThreadId::new()];
     attach_thread(&mut app, local_ids[0]);
+    app.bind_thread_view(Some(local_ids[0]));
     for ((id, name), offset) in local_ids
         .into_iter()
         .zip(["Newer Local saved task", "Older Local saved task"])
@@ -342,6 +343,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
     let (cloud, mut commands, _server_events) =
         overview_session_stub(cloud_owner, ThreadParamsMode::Cloud);
     app.backend_registry.connect(&cloud);
+    let (reads, mut detached_reads) = mpsc::unbounded_channel();
     let serve = tokio::spawn(async move {
         let mut list_calls = 0;
         let mut attached = false;
@@ -404,6 +406,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
                         if attached && params.thread_id == saved.id {
                             Ok(json!({"thread": &saved}))
                         } else {
+                            reads.send(params.thread_id).unwrap();
                             Err(JSONRPCErrorError {
                                 code: -32603,
                                 message:
@@ -498,6 +501,20 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
     });
     insta::assert_snapshot!("mixed_local_and_cloud_overview", rendered);
     assert!(app.agents_overview.has_more(&app.backend_registry));
+
+    {
+        // A status change targets a retained task outside the latest page. A later
+        // pin refresh should not retry the read while the task is detached.
+        assert_eq!(detached_reads.try_recv(), Ok(thread_id.to_string()));
+        app.threads.overview.refresh_thread_ids.insert(thread_id);
+        app.refresh_changed_agents_overview_threads(&cloud);
+        finish_overview_refresh(&mut app, &cloud, &mut events).await;
+        assert_eq!(detached_reads.try_recv(), Ok(thread_id.to_string()));
+        app.refresh_changed_agents_overview_threads(&cloud);
+        finish_overview_refresh(&mut app, &cloud, &mut events).await;
+        assert!(detached_reads.is_empty());
+        assert!(app.agents_overview.visible_thread_ids.contains(&thread_id));
+    }
 
     // Reopening from either backend finds Cloud tasks and preserves the Show more cursor.
     for (displayed, exhausted) in [(&foreground, false), (&cloud, true)] {
@@ -964,6 +981,55 @@ async fn navigation_without_an_unsubscribe_keeps_the_cloud_page() -> Result<()> 
     ));
     app.agents_overview.refresh_task.take().unwrap().abort();
     Ok(())
+}
+
+#[tokio::test]
+async fn failed_cloud_blank_release_waits_for_navigation() {
+    use futures::FutureExt;
+
+    let mut app = make_test_app().await;
+    let owner = BackendId::new();
+    let (cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    app.app_server_backend_id = Some(owner);
+    app.backend_registry.connect(&cloud);
+    let mut backends = BackendSessions::new(cloud);
+    let id = ThreadId::new();
+    assert!(app.backend_registry.observe(owner, id));
+    app.threads.overview.blank_sessions.insert(
+        id,
+        AppServerStartedThread {
+            session: test_thread_session(id, app.config.cwd.to_path_buf()),
+            turns: Vec::new(),
+            blocks_direct_input: false,
+            task_tools_available: false,
+        },
+    );
+    app.threads.overview.unused_startup_thread = Some((owner, id));
+    for result in [Err(std::io::Error::other("busy")), Ok(Ok(json!(null)))] {
+        app.primary_thread_id = Some(ThreadId::new());
+        app.bind_thread_view(app.primary_thread_id);
+        let mut release = Box::pin(app.release_abandoned_startup(&mut backends));
+        assert!(release.as_mut().now_or_never().is_none());
+        let command = commands.try_recv().expect("release on navigation");
+        assert!(
+            matches!(command.operation, CloudOperation::UnsubscribeIfIdle { thread_id, .. }
+            if thread_id == id.to_string())
+        );
+        let failed = result.is_err();
+        command.response.send(result).unwrap();
+        release.await;
+        assert_eq!(
+            app.threads.overview.blank_sessions.contains_key(&id),
+            failed
+        );
+        assert!(
+            app.release_abandoned_startup(&mut backends)
+                .now_or_never()
+                .is_some()
+        );
+        assert!(commands.is_empty());
+    }
+    assert!(app.threads.overview.pending_blank_releases.is_empty());
 }
 
 #[tokio::test]

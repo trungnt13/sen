@@ -1599,9 +1599,14 @@ See the Codex keymap documentation for supported actions and examples."
                         ),
                     ));
                 }
-                if managed_worktree.is_none() {
-                    app.release_abandoned_startup(&mut backends).await;
+                if managed_worktree.is_some()
+                    && let Some((_, id)) = app.threads.overview.unused_startup_thread.take()
+                {
+                    // The startup session owns the explicitly requested worktree.
+                    app.threads.overview.established_tasks.insert(id);
+                    app.repaint_agents_overview();
                 }
+                box_future(|| app.release_abandoned_startup(&mut backends)).await;
                 let displayed_session = backends.displayed;
                 let displayed_owner = backends.displayed_owner();
                 app.refresh_model_policy(backends.session_at(displayed_session));
@@ -1828,7 +1833,9 @@ See the Codex keymap documentation for supported actions and examples."
                     .await;
                 let title_refresh = app.chat_widget.terminal_title_next_refresh;
                 let has_queued_thread_events = app.ready_thread_event().is_some();
+                let current_root = app.primary_thread_id.map(|id| app.thread_view_key(id));
                 let control = select! {
+                    () = app.threads.overview.wait_for_blank_release(current_root) => AppRunControl::Continue,
                     // Leave the previous frame visible and let other app work run between batches.
                     Some(transition) = std::future::ready(app.pending_input_drain), if app.pending_input_drain.is_some() => {
                         app.finish_thread_input_drain(tui, transition);
