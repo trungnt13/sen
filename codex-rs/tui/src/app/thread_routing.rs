@@ -2053,8 +2053,21 @@ impl App {
             self.threads.agent_navigation.mark_parent_owned(thread_id);
         }
         store.replay_may_have_output |= store.turns != started.turns;
+        // A metadata-only resume does not resend usage. Keep the last report
+        // only if it still describes the newest turn in the refreshed history.
+        let usage = started.turns.last().and_then(|turn| {
+            let index = store.buffer.iter().rposition(|event| {
+                matches!(event, ThreadBufferedEvent::Notification(notification)
+                    if matches!(notification.as_ref(), ServerNotification::ThreadTokenUsageUpdated(update)
+                        if update.turn_id == turn.id))
+            })?;
+            store.buffer.remove(index)
+        });
         store.set_session(started.session, started.turns);
         store.rebase_buffer_after_session_refresh();
+        if let Some(usage) = usage {
+            store.push_buffered_event(usage);
+        }
     }
 
     /// Apply queued events up to the next frame deadline.

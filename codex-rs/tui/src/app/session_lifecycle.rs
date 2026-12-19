@@ -861,13 +861,16 @@ impl App {
         };
         let store = Arc::clone(&channel.store);
         let mut history = store.lock().await;
-        // A newly attached destination already has authoritative settings.
-        let fresh = reattaching
+        // A warm refresh has already run, or a new attachment has authoritative settings.
+        let skip_refresh = matches!(
+            source,
+            SelectionSource::Refreshed | SelectionSource::RefreshFailed
+        ) || reattaching
             && previous_thread_id != Some(thread_id)
             && !history.inferred_session
             && history.session.is_some();
-        let mut session_verified = true;
-        if !fresh
+        let mut session_verified = source != SelectionSource::RefreshFailed;
+        if !skip_refresh
             && self.should_refresh_snapshot_session(
                 thread_id,
                 mode != SelectionMode::Live,

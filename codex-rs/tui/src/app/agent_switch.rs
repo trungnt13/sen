@@ -11,10 +11,10 @@ use super::thread_attachment::Target;
 use super::*;
 use crate::app_server_session::ResumeModelSettings;
 use crate::backend_id::ThreadViewId;
-use codex_app_server_protocol::ThreadReadResponse;
 use std::ops::ControlFlow;
-use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
+
+mod warm;
 
 pub(super) struct Switch {
     pub(super) target: Target,
@@ -22,45 +22,7 @@ pub(super) struct Switch {
     source: ThreadViewId,
     draft: String,
     pasted: bool,
-    warm: Option<WarmRead>,
-}
-
-// A metadata request owns no subscription. Cancellation must leave the existing
-// event stream and any approvals on it intact.
-struct WarmRead {
-    store: std::sync::Weak<Mutex<ThreadEventStore>>,
-    _task: AbortOnDropHandle<()>,
-    stale: bool,
-}
-
-impl Switch {
-    pub(super) fn observe(
-        &mut self,
-        owner: crate::backend_id::BackendId,
-        id: ThreadId,
-        notification: &ServerNotification,
-    ) {
-        if self.target.key() == (owner, id)
-            && let Some(read) = &mut self.warm
-            && matches!(
-                notification,
-                ServerNotification::ThreadClosed(_)
-                    | ServerNotification::ThreadStarted(_)
-                    | ServerNotification::ThreadStatusChanged(
-                        codex_app_server_protocol::ThreadStatusChangedNotification {
-                            status: codex_app_server_protocol::ThreadStatus::NotLoaded,
-                            ..
-                        }
-                    )
-                    | ServerNotification::ThreadSettingsUpdated(_)
-                    | ServerNotification::ThreadReadStateChanged(_)
-                    | ServerNotification::TurnStarted(_)
-                    | ServerNotification::TurnCompleted(_)
-            )
-        {
-            read.stale = true;
-        }
-    }
+    warm: Option<warm::WarmRead>,
 }
 
 impl AgentNavigationDirection {
@@ -132,93 +94,6 @@ impl App {
             self.start_waiting_agent(server).await;
         }
         tui.frame_requester().schedule_frame();
-        Ok(())
-    }
-
-    fn start_warm_read(&mut self, server: &mut AppServerSession, child: ThreadId) {
-        let request = Uuid::new_v4();
-        let store = Arc::downgrade(&self.threads.thread_event_channels[&child].store);
-        let tx = self.saved_openings.tx.clone();
-        let read = server.read_thread_metadata(child);
-        let task = tokio::spawn(async move {
-            tx.send(AppEvent::AgentMetadataRead {
-                request,
-                result: Box::new(read.await),
-            });
-        });
-        let intent = self
-            .saved_openings
-            .agent
-            .as_mut()
-            .expect("pending selection");
-        intent.request = Some(request);
-        intent.warm = Some(WarmRead {
-            store,
-            _task: AbortOnDropHandle::new(task),
-            stale: false,
-        });
-    }
-
-    pub(super) async fn finish_warm_switch(
-        &mut self,
-        tui: &mut tui::Tui,
-        server: &mut AppServerSession,
-        request: Uuid,
-        result: Result<ThreadReadResponse>,
-    ) -> Result<()> {
-        let Some(intent) = self
-            .saved_openings
-            .agent
-            .as_ref()
-            .filter(|s| s.request == Some(request))
-        else {
-            return Ok(());
-        };
-        let target = intent.target;
-        let child = target.child;
-        let Some(read) = &intent.warm else {
-            return Ok(());
-        };
-        let stale = read.stale;
-        if server.backend_id() != target.backend_id
-            || !self.wants_agent(target, Some(request))
-            || self.saved_openings.busy(target.backend_id.thread(child))
-            || !self
-                .threads
-                .thread_event_channels
-                .get(&child)
-                .is_some_and(|channel| {
-                    read.store.ptr_eq(&Arc::downgrade(&channel.store))
-                        && !channel.archived
-                        && channel.attachment() == ThreadEventAttachment::Live
-                })
-            || !self.can_select_thread()
-        {
-            self.take_agent_switch();
-            return Ok(());
-        }
-        // Do not overwrite a newer close, receipt or turn boundary with a delayed read.
-        if stale {
-            self.start_warm_read(server, child);
-            return Ok(());
-        }
-        let Some(pending) = self.take_agent_switch() else {
-            return Ok(());
-        };
-        let settings = if result.is_ok() {
-            ResumeModelSettings::PreserveAfterRead
-        } else {
-            ResumeModelSettings::PreserveExistingThread
-        };
-        let thread = result.map(|response| {
-            server.remember_read_state(child, response.read_state);
-            response.thread
-        });
-        if self.apply_agent_liveness(child, thread) {
-            self.select_after_liveness(tui, server, child, settings)
-                .await?;
-            self.apply_switch_draft(child, pending);
-        }
         Ok(())
     }
 
