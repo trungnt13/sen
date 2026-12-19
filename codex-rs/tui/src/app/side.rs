@@ -439,7 +439,7 @@ impl App {
         if *status == codex_app_server_protocol::ThreadStatus::Idle
             && !self.threads.side_threads.is_empty()
             && let Some(channel) = self.threads.thread_event_channels.get(&parent)
-            && channel.attachment() == ThreadEventAttachment::ReplayOnly
+            && channel.attachment().is_replay_only()
             && channel
                 .store
                 .try_lock()
@@ -1269,7 +1269,7 @@ pub(super) async fn interrupt_for_close(
             if method == "turn/interrupt"
                 && source.code == -32600
                 && (source.message == "no active turn to interrupt"
-                    || (attachment == Some(ThreadEventAttachment::ReplayOnly)
+                    || (attachment.is_some_and(ThreadEventAttachment::is_replay_only)
                         && source.message == format!("thread not found: {thread}"))) =>
         {
             Ok(())

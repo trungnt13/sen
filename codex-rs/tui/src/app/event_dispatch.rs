@@ -3757,7 +3757,7 @@ impl App {
             AppEvent::SavedChatPrepared { target, request, result } => {
                 Box::pin(self.finish_saved_chat(tui, app_server, target, request, *result)).await?;
             }
-            AppEvent::SavedChatReleased { target, request } => {
+            AppEvent::SavedChatReleased { target, request, .. } => {
                 self.finish_saved_release(target, request);
             }
             AppEvent::StartQueuedSavedChat => {

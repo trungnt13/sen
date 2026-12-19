@@ -1862,6 +1862,13 @@ See the Codex keymap documentation for supported actions and examples."
                     }
                     Some(event) = app.saved_openings.next_event(&mut app_event_rx) => {
                         let Some(event) = app.route_queued_event(tui, backends.session_at(displayed_session), event, &mut app_event_rx) else { continue };
+                        if let AppEvent::SavedChatReleased { target, request, unsubscribed: true } = &event
+                            && app.saved_openings.releasing(*target, *request)
+                            && app.threads.thread_event_channels.get(&target.child).is_some_and(|channel|
+                                channel.attachment() == ThreadEventAttachment::DisconnectedAgent)
+                        {
+                            backends.discard_released_requests(target.backend_id.thread(target.child));
+                        }
                         if let AppEvent::ArchiveFinished { backend_id, thread_id, result: Ok(()), .. } = &event
                             && *backend_id != displayed_owner
                             && let Some(slot) = backends.slot(*backend_id)

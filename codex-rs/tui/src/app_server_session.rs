@@ -1318,6 +1318,13 @@ impl AppServerSession {
             .map_err(|err| bootstrap_request_error("account/read failed", err))
     }
 
+    pub(crate) fn queued_remote_event_count(&self) -> usize {
+        match &self.connection_owner {
+            Some(AppServerClient::Remote(client)) => client.queued_event_count(),
+            Some(AppServerClient::InProcess(_) | AppServerClient::Cloud(_)) | None => 0,
+        }
+    }
+
     pub(crate) async fn next_event(&mut self) -> Option<AppServerSessionEvent> {
         let event = self.connection_owner.as_mut()?.next_event().await?;
         if let codex_app_server_client::AppServerEvent::ServerNotification(notification) = &event {
