@@ -122,7 +122,8 @@
 //! Plain-text history recall strips images and their placeholders.
 //! When recalling a persistent entry, encoded task links restore atomic elements and bindings.
 //! Blockquote lines stay literal and never receive restored mention bindings.
-//! Recall moves the cursor to the end. Question editors copy primary history on recall/search;
+//! Recall moves the cursor to the end. Switching conversations restores the draft cursor
+//! after incorporating any buffered typing. Question editors copy primary history on recall/search;
 //! draft capture cancels previews, and restoration resets traversal.
 //! Ctrl+R searches history in the footer and previews matches in the composer.
 //! Typing and pasting edit the active search query, including large pastes and image paths.

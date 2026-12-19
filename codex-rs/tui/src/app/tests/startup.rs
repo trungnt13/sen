@@ -1007,7 +1007,7 @@ async fn unattended_modals_survive_unfinished_terminal_input() -> Result<()> {
         &mut app_server,
         thread_id,
         snapshot,
-        /*resume_restored_queue*/ false,
+        /*selection*/ None,
     )
     .await?;
     assert!(app.chat_widget.has_active_modal());
@@ -2063,7 +2063,7 @@ async fn ignore_same_thread_resume_allows_retrying_read_only_view() -> Result<()
             latest_turn_id: None,
             input_state: None,
         },
-        /*resume_restored_queue*/ false,
+        /*selection*/ None,
     )
     .await?;
     assert!(app.chat_widget.is_external_writer_view());

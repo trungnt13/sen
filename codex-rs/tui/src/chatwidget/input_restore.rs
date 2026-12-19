@@ -753,6 +753,7 @@ impl ChatWidget {
 
     pub(super) fn restore_composer_state(&mut self, composer: ThreadComposerState) {
         let ThreadComposerState {
+            cursor,
             quotes,
             quote_comments,
             text,
@@ -778,6 +779,8 @@ impl ChatWidget {
         self.bottom_pane.set_composer_pending_pastes(pending_pastes);
         if let Some(command) = disconnected_command {
             self.bottom_pane.restore_disconnected_command(command);
+        } else if let Some(cursor) = cursor {
+            self.bottom_pane.set_composer_cursor(cursor);
         }
     }
 
@@ -793,6 +796,7 @@ impl ChatWidget {
             mention_bindings,
         } = user_message;
         ThreadComposerState {
+            cursor: None,
             quotes: Vec::new(),
             quote_comments: Vec::new(),
             text,
@@ -810,6 +814,7 @@ impl ChatWidget {
         self.cancel_image_submission();
         let draft = self.bottom_pane.composer_recovery_snapshot();
         let composer = ThreadComposerState {
+            cursor: Some(draft.cursor),
             quotes: draft.quotes,
             quote_comments: draft.quote_comments,
             text: draft.text,

@@ -726,9 +726,7 @@ impl App {
         {
             self.recap.seed_from_turns(&snapshot.turns, Instant::now());
             if let Err(err) = self
-                .render_thread_snapshot(
-                    tui, app_server, id, snapshot, /*resume_restored_queue*/ false,
-                )
+                .render_thread_snapshot(tui, app_server, id, snapshot, /*selection*/ None)
                 .await
             {
                 if discard_replaced_view_input

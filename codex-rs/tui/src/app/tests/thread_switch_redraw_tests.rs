@@ -48,7 +48,7 @@ async fn owned_thread_switch_preserves_frame_until_current_history_finishes() ->
             latest_turn_id: None,
             input_state: None,
         },
-        /*resume_restored_queue*/ false,
+        /*selection*/ None,
     )
     .await?;
     assert!(app.awaiting_thread_switch_replay(&tui));
