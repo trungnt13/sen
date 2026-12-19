@@ -100,6 +100,24 @@ impl InputQueueEntry {
     pub(crate) fn input_and_context(&self) -> (&TurnInput, Option<&SubmittedAdditionalContext>) {
         (&self.input, self.additional_context.as_ref())
     }
+
+    fn text_steer(&self) -> Option<(u64, &str)> {
+        let Self {
+            input: TurnInput::UserInput {
+                content, metadata, ..
+            },
+            additional_context: None,
+        } = self
+        else {
+            return None;
+        };
+        let [text] = content.as_slice() else {
+            return None;
+        };
+        let text = text.as_text()?;
+        (!text.trim().is_empty() && metadata.realtime_handoff_id.is_none())
+            .then_some((metadata.acceptance_order?, text))
+    }
 }
 
 impl From<TurnInput> for InputQueueEntry {
@@ -691,7 +709,7 @@ impl Session {
 
     /// Only one request samples this turn at a time. Dropping the returned handle
     /// stops listening even if a tool keeps a clone of the token.
-    pub(super) async fn watch_user_input(
+    pub(crate) async fn watch_user_input(
         &self,
         context: &TurnContext,
         interrupt: CancellationToken,
@@ -750,25 +768,36 @@ impl TurnInputQueue {
     }
 
     pub(crate) fn front_text_steer(&self) -> Option<(u64, &str)> {
-        let InputQueueEntry {
-            input: TurnInput::UserInput {
-                content, metadata, ..
-            },
-            additional_context: None,
-        } = self.items.first()?
-        else {
-            return None;
-        };
-        let [text] = content.as_slice() else {
-            return None;
-        };
-        let text = text.as_text()?;
-        (!text.trim().is_empty() && metadata.realtime_handoff_id.is_none())
-            .then_some((metadata.acceptance_order?, text))
+        self.items.first()?.text_steer()
     }
 
     pub(crate) fn take_text_steer(&mut self, order: u64) -> Option<InputQueueEntry> {
         (self.front_text_steer()?.0 == order).then(|| self.items.remove(/*index*/ 0))
+    }
+
+    pub(crate) fn take_user_text_steer_prefix(
+        &mut self,
+        mut fits: impl FnMut(&str) -> bool,
+    ) -> Vec<InputQueueEntry> {
+        let count = self
+            .items.iter()
+            .take_while(|entry| {
+                matches!(&entry.input, TurnInput::UserInput { metadata, .. } if metadata.origin.is_user())
+                    && entry.text_steer().is_some_and(|(_, text)| fits(text))
+            })
+            .count();
+        let inputs = self.items.drain(..count).collect();
+        if count > 0
+            && self
+                .items
+                .iter()
+                .all(|entry| entry.input.is_queue_only_mail())
+        {
+            self.notified_activity =
+                (!self.items.is_empty()).then_some(InputQueueActivity::Mailbox);
+            self.queued_steer = None;
+        }
+        inputs
     }
 
     pub(crate) fn has_user_input(&self) -> bool {

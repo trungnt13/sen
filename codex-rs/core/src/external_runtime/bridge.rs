@@ -34,6 +34,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::cursor_mail::Delivery;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::tools::context::ToolPayload;
@@ -216,7 +217,11 @@ impl ExternalMessageBridge {
             }
             NativeRuntime::Agy => {
                 message_tools.retain(|tool| tool.name.namespace.is_none());
-                if message_tools.len() != mcp::CODE_MODE_TOOLS.len() {
+                if message_tools.len() != mcp::CODE_MODE_TOOLS.len()
+                    || !mcp::CODE_MODE_TOOLS
+                        .iter()
+                        .all(|name| message_tools.iter().any(|tool| tool.name.name == *name))
+                {
                     bail!("AGY requires ASM Code Mode exec and wait");
                 }
                 *self.state.message_tools.lock().await = Some(message_tools);
@@ -249,7 +254,7 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        // AGY discovers its tools during print startup, before binding the committed turn.
+        // AGY already published its bridge inventory before starting print mode.
         if self.state.runtime != NativeRuntime::Agy {
             self.publish_tools(&step).await?;
         }
@@ -458,9 +463,17 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
         return (StatusCode::CONFLICT, "ASM turn cancelled").into_response();
     }
     // Calls survive client disconnect until ASM cancels or drains the active turn.
-    match tokio::spawn(invoke_message_tool(turn, params, state.runtime))
-        .await
-        .unwrap_or_else(|error| Err(error.into()))
+    // A detached call must not take new input for an abandoned HTTP response.
+    let disconnected = turn.cancel.child_token();
+    let _request = disconnected.clone().drop_guard();
+    match tokio::spawn(invoke_message_tool(
+        turn,
+        params,
+        state.runtime,
+        disconnected,
+    ))
+    .await
+    .unwrap_or_else(|error| Err(error.into()))
     {
         Ok(response) => response,
         Err(error) => {
@@ -475,14 +488,7 @@ async fn dispatch_tool(state: &BridgeState, params: Value) -> Response {
 }
 
 fn bounded_tool_response(result: &Value) -> anyhow::Result<Response> {
-    let has_image = result["content"]
-        .as_array()
-        .is_some_and(|content| content.iter().any(|item| item["type"] == "image"));
-    let limit = if has_image {
-        MAX_IMAGE_RESULT_BYTES as u64
-    } else {
-        MAX_CLAUDE_TEXT_RESULT_BYTES
-    };
+    let limit = tool_response_limit(result);
     let response = Json(result).into_response();
     anyhow::ensure!(
         response
@@ -493,6 +499,17 @@ fn bounded_tool_response(result: &Value) -> anyhow::Result<Response> {
         "Native tool result exceeds the transport budget"
     );
     Ok(response)
+}
+
+fn tool_response_limit(result: &Value) -> u64 {
+    if result["content"]
+        .as_array()
+        .is_some_and(|content| content.iter().any(|item| item["type"] == "image"))
+    {
+        MAX_IMAGE_RESULT_BYTES as u64
+    } else {
+        MAX_CLAUDE_TEXT_RESULT_BYTES
+    }
 }
 
 fn bridge_tools(specs: &[ToolSpec]) -> anyhow::Result<Vec<MessageTool>> {
@@ -558,6 +575,7 @@ async fn invoke_message_tool(
     turn: Arc<BridgeTurn>,
     mut params: Value,
     native_runtime: NativeRuntime,
+    disconnected: CancellationToken,
 ) -> anyhow::Result<Response> {
     let _execution = tokio::select! {
         _ = tokio::time::sleep(AGY_ADMISSION_TIMEOUT), if native_runtime == NativeRuntime::Agy => {
@@ -748,6 +766,13 @@ async fn invoke_message_tool(
         encrypted_function_args: None,
         native_call: Some(Arc::new(item)),
     };
+    let _input_watch = if native_runtime == NativeRuntime::Agy
+        && let Some(preempt) = &step.preempt
+    {
+        session.watch_user_input(&step.turn, preempt.clone()).await
+    } else {
+        None
+    };
     let runtime = ToolCallRuntime::new(
         Arc::clone(&session),
         Arc::clone(&step),
@@ -796,16 +821,29 @@ async fn invoke_message_tool(
     session
         .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
         .await;
-    if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
-        && mailbox.take_wake()
-        && !turn.cancel.is_cancelled()
-    {
+    let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>() else {
+        return Ok(response);
+    };
+    if turn.cancel.is_cancelled() || turn.stop.is_cancelled() {
+        return Ok(response);
+    }
+    if native_runtime == NativeRuntime::Agy {
+        if disconnected.is_cancelled() {
+            return Ok(response);
+        }
+        return mcp::append_mailbox_response(
+            &session,
+            &step.turn,
+            &mailbox,
+            body,
+            response,
+            &disconnected,
+        )
+        .await;
+    }
+    if mailbox.take_wake() {
         mailbox
-            .append(
-                &session,
-                &step.turn,
-                super::cursor_mail::Delivery::Mail(&mut body),
-            )
+            .append(&session, &step.turn, Delivery::Mail(&mut body))
             .await?;
         return bounded_tool_response(&body);
     }

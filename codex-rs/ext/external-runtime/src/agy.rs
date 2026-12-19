@@ -22,6 +22,7 @@ use profile::link_native_login;
 use profile::require_absent;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -276,7 +277,64 @@ async fn confirm_init(
                 .is_some_and(|cwd| Path::new(cwd) == workspace),
         "Antigravity did not confirm the requested model, agent, and workspace"
     );
+    verify_tool_inventory(&init["tools"])?;
     Ok(id.to_owned())
+}
+
+// Print 1.6.1 advertises the CLI catalog before it connects to MCP. This
+// is a drift check, not an attestation of the tools sent to the model.
+fn verify_tool_inventory(tools: &Value) -> Result<()> {
+    const CATALOG: &str = "
+ask_custom_permission ask_permission ask_question browser_click_element
+browser_drag_pixel_to_pixel browser_get_dom browser_get_network_request browser_input
+browser_list_network_requests browser_mouse_down browser_mouse_up browser_move_mouse
+browser_press_key browser_refresh_page browser_resize_window browser_scroll
+browser_scroll_dom browser_select_option browser_subagent call_mcp_tool
+capture_browser_console_logs capture_browser_screenshot click_browser_pixel command_status
+define_subagent delete_knowledge execute_browser_javascript find_by_name finish
+generate_image grep_search invoke_subagent list_browser_pages list_dir list_permissions
+list_plugin_accounts list_resources manage_inbox manage_subagents manage_task
+multi_replace_file_content notebook_edit notebook_execution open_browser_url
+read_browser_page read_resource read_url_content replace_file_content run_command
+run_workflow schedule search_marketplace search_web sed_file send_command_input send_message
+view_file wait wait_5_seconds write_to_file
+";
+    let reported = tools
+        .as_array()
+        .context("Antigravity print init omitted its tool inventory")?;
+    let names = reported
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<BTreeSet<_>>>()
+        .context("Invalid Antigravity tool name")?;
+    ensure!(
+        names.len() == reported.len() && !names.contains(""),
+        "Invalid Antigravity tool inventory"
+    );
+    // Current versions report only the generic MCP dispatcher. If a
+    // version lists individual MCP tools, require exactly our eager pair.
+    let mcp = names
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("mcp_"))
+        .collect::<Vec<_>>();
+    let valid = match mcp.as_slice() {
+        [] => names.contains("call_mcp_tool"),
+        ["mcp_asm_exec", "mcp_asm_wait"] => true,
+        _ => false,
+    };
+    ensure!(
+        valid,
+        "Antigravity reported an unexpected MCP tool inventory; check the SEN bridge"
+    );
+    let expected: BTreeSet<_> = CATALOG.split_ascii_whitespace().collect();
+    for name in names
+        .difference(&expected)
+        .filter(|name| !name.starts_with("mcp_"))
+    {
+        tracing::warn!(tool = ?name, "Antigravity advertised an unexpected native tool at startup");
+    }
+    Ok(())
 }
 
 #[tracing::instrument(skip_all)]

@@ -696,7 +696,7 @@ async fn run_conversation(
                     )
                     .await?;
             } else if agy {
-                // Antigravity discovers the eager bridge tools during native startup.
+                // Check the eager bridge separately: print init can list only native tools.
                 bridge.publish_tools(&prepared.step).await?;
             }
             let message = match native_runtime {
@@ -1174,6 +1174,9 @@ async fn run_conversation(
                     break (result, stream);
                 }
                 Err(error) => {
+                    if agy && let Some(mailbox) = turn.extension_data.remove::<NativeMailbox>() {
+                        mailbox.warn_unconfirmed_agy_steer(session, turn).await;
+                    }
                     let mut replay = error
                         .downcast_ref::<CursorReplay>()
                         .copied()
