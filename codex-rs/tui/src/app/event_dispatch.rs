@@ -1561,7 +1561,7 @@ impl App {
             AppEvent::CodexOp(AppCommand::ListSkills { cwd, force_reload: true })
                 if self.awaiting_thread_switch_replay(tui)
                     && let Some(thread_id) = self.active_thread_id()
-                    && self.side_pair_key(thread_id).is_some()
+                    && (self.side_pair_key(thread_id).is_some() || self.primary_thread_id != Some(thread_id))
                     && !self.thread_unavailable(thread_id) =>
             {
                 // Session replay refreshes skill metadata. Let focus paint while that RPC is pending.
@@ -3687,8 +3687,7 @@ impl App {
                 }
             }
             AppEvent::SelectAgentThread(thread_id) => {
-                self.select_agent_thread(tui, app_server, thread_id)
-                    .await?;
+                Box::pin(self.pick_agent(tui, app_server, thread_id)).await?;
             }
             AppEvent::StartSide {
                 parent_thread_id,
@@ -3748,6 +3747,7 @@ impl App {
                 self.finish_saved_release(target, request);
             }
             AppEvent::StartQueuedSavedChat => {
+                Box::pin(self.start_waiting_agent(app_server)).await;
                 if let Some(target) = self.waiting_saved_chat()
                     && target.backend_id == app_server.backend_id()
                 {

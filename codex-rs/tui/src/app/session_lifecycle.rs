@@ -345,7 +345,7 @@ impl App {
         self.apply_agent_liveness(thread_id, result)
     }
 
-    fn apply_agent_liveness(
+    pub(super) fn apply_agent_liveness(
         &mut self,
         thread_id: ThreadId,
         result: Result<codex_app_server_protocol::Thread>,
@@ -677,6 +677,14 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) -> Result<()> {
+        self.take_agent_switch();
+        // An in-flight attachment has a provisional buffer, not a replayable session.
+        if self
+            .saved_openings
+            .busy(app_server.backend_id().thread(thread_id))
+        {
+            return Ok(());
+        }
         if let Err(error) = self.check_thread_owner(app_server.backend_id().thread(thread_id)) {
             self.add_agents_overview_error(error.to_string());
             return Ok(());
@@ -836,14 +844,22 @@ impl App {
         };
         let store = Arc::clone(&channel.store);
         let mut snapshot = store.lock().await.history_snapshot();
-        let session_verified = self
-            .refresh_snapshot_session_if_needed(
-                app_server,
-                thread_id,
-                mode != SelectionMode::Live,
-                &mut snapshot,
-            )
-            .await;
+        // A newly attached destination already has authoritative settings, including
+        // named profiles. Only cached or inferred sessions need a second check.
+        let fresh = reattaching
+            && mode == SelectionMode::Live
+            && previous_thread_id != Some(thread_id)
+            && !snapshot.inferred_session
+            && snapshot.session.is_some();
+        let session_verified = fresh
+            || self
+                .refresh_snapshot_session_if_needed(
+                    app_server,
+                    thread_id,
+                    mode != SelectionMode::Live,
+                    &mut snapshot,
+                )
+                .await;
         if snapshot.inferred_session && !session_verified {
             if let Some(previous_thread_id) = previous_thread_id {
                 self.activate_thread_channel(previous_thread_id).await;

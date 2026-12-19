@@ -698,6 +698,7 @@ impl App {
         external_models: Arc<codex_models_manager::ExternalModels>,
     ) {
         let outgoing = backends.displayed_owner();
+        self.take_agent_switch();
         self.saved_openings.abandon();
         self.capture_session_inputs(outgoing).await;
         for channel in self.threads.thread_event_channels.values_mut() {

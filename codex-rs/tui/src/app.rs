@@ -199,6 +199,7 @@ mod agent_message_consolidation;
 mod agent_navigation;
 mod agent_picker;
 mod agent_status_feed;
+mod agent_switch;
 #[cfg(any(unix, windows))]
 mod agents_overview;
 mod agents_overview_actions;
@@ -880,6 +881,16 @@ impl App {
             if self.chat_widget.consume_view_transition_key_event(*key) {
                 return Ok(AppRunControl::Continue);
             }
+        }
+        if self.saved_openings.agent.is_some()
+            && let std::ops::ControlFlow::Break(selection) = self.agent_switch_input(&mut event)
+        {
+            // Retarget before polling input again. Queuing another event would let
+            // typeahead reach the outgoing composer between selection requests.
+            if let Some(thread_id) = selection {
+                Box::pin(self.pick_agent(tui, app_server, thread_id)).await?;
+            }
+            return Ok(AppRunControl::Continue);
         }
         if matches!(event, TuiEvent::Draw) && tui::mouse_capture_disabled() {
             self.sidebar_press = None;

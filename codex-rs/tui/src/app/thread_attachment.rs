@@ -45,6 +45,7 @@ pub(super) struct Selection {
 
 #[derive(Debug)]
 pub(crate) struct Prepared {
+    pub(super) agent_read: Option<Box<Result<Thread>>>,
     pub(super) result: Result<PreparedAttachment, String>,
     pub(super) metadata: crate::app_server_session::AttachmentMetadata,
     pub(super) close_check: Result<bool, String>,
@@ -203,6 +204,7 @@ pub(super) async fn prepare_saved(
     );
     let metadata = view.take_attachment_metadata(child);
     Prepared {
+        agent_read: None,
         result,
         metadata,
         close_check: Ok(false),

@@ -357,6 +357,10 @@ impl AgentNavigationState {
             .collect()
     }
 
+    pub(super) fn is_visible(&self, id: ThreadId) -> bool {
+        self.threads.contains_key(&id) && !self.picker_excluded_threads.contains(&id)
+    }
+
     pub(crate) fn visible_threads(&self) -> Vec<(ThreadId, &AgentPickerThreadEntry)> {
         self.ordered_threads()
             .into_iter()
@@ -440,9 +444,7 @@ impl AgentNavigationState {
                 }
             };
             let thread_id = self.order[idx];
-            (self.threads.contains_key(&thread_id)
-                && !self.picker_excluded_threads.contains(&thread_id))
-            .then_some(thread_id)
+            self.is_visible(thread_id).then_some(thread_id)
         })
     }
 
