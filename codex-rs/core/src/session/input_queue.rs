@@ -199,6 +199,8 @@ pub(crate) struct InputQueue {
     controller: Option<(ThreadId, Arc<dyn AgentControl>, watch::Receiver<bool>)>,
     mailbox_pending_mails: StdMutex<VecDeque<PendingMailboxCommunication>>,
     publication: Semaphore,
+    /// Serialize hosted retry checks through idle history writes, outside the turn lock.
+    pub(super) hosted_injection: Mutex<()>,
     pub(super) pending_work_wake: Notify,
 }
 
@@ -257,6 +259,7 @@ impl InputQueue {
             controller: None,
             mailbox_pending_mails: StdMutex::new(VecDeque::new()),
             publication: Semaphore::new(/*permits*/ 1),
+            hosted_injection: Mutex::new(()),
             pending_work_wake: Notify::new(),
         }
     }
