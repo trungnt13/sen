@@ -593,21 +593,22 @@ impl Session {
     pub(crate) async fn take_for_native_steering(
         &self,
         context: &TurnContext,
-    ) -> CodexResult<Vec<InputQueueEntry>> {
+    ) -> Vec<InputQueueEntry> {
         let mut active = self.active_turn.lock().await;
-        let task = active
-            .as_mut()
-            .and_then(|turn| turn.task_for_mut(context))
-            .ok_or(CodexErr::TurnAborted)?;
+        let Some(task) = active.as_mut().and_then(|turn| turn.task_for_mut(context)) else {
+            // Stop can detach the task after the steering branch wakes. Keep
+            // polling Claude for interrupt acknowledgement and confirmed idle.
+            return Vec::new();
+        };
         task.pending_input.mail_deferred = false;
         if task.pending_input.items.iter().any(|entry| {
             matches!(&entry.input, TurnInput::UserInput { content, .. }
                 if content.iter().any(|part| matches!(part,
                     ResolvedUserInput::Skill { .. } | ResolvedUserInput::Mention { .. })))
         }) {
-            return Ok(Vec::new());
+            return Vec::new();
         }
-        Ok(self.input_queue.take_eligible(task))
+        self.input_queue.take_eligible(task)
     }
 
     pub(crate) async fn take_current_turn_mail(

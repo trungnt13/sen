@@ -261,7 +261,10 @@ pub(super) async fn submit_steering(
         }
         SteeringSubmission::Foreground(_) => None,
     };
-    let pending = session.take_for_native_steering(turn).await?;
+    let pending = session.take_for_native_steering(turn).await;
+    if pending.is_empty() {
+        return Ok(false);
+    }
     let mut pending = super::materialize_native_inputs(session, turn, pending);
     if page_context != codex_config::PageContextPolicy::Inherit {
         let history = session.clone_history().await;
