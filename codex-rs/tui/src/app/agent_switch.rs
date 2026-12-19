@@ -52,9 +52,15 @@ pub(super) enum Destination {
     Conversation,
     Chooser,
     ReturnToChooser(ThreadId),
+    // A link may come from the passive transcript, not the focused widget.
+    Link(ThreadId),
 }
 
 impl Destination {
+    pub(super) fn is_reader_navigation(self) -> bool {
+        matches!(self, Self::ReturnToChooser(_) | Self::Link(_))
+    }
+
     pub(super) async fn select(
         self,
         app: &mut App,
@@ -73,6 +79,11 @@ impl Destination {
                 app.finish_docked_return(child, agent);
                 tui.frame_requester().schedule_frame();
                 Ok(())
+            }
+            Self::Link(_) => {
+                // Capture the return path only when the handoff actually starts.
+                app.follow_sidebar_link(tui, server, sidebar_visibility::Link::Agent(child, ready))
+                    .await
             }
             Self::Chooser => {
                 app.open_sidebar_agent(tui, server, child, AgentOpening::Chooser(ready))
@@ -141,9 +152,10 @@ impl App {
             && !self.saved_openings.busy(target.backend_id.thread(child));
         if (child == parent && (!cached || self.active_side_parent_thread_id() == Some(parent)))
             || self.current_displayed_thread_id() == Some(child)
-            || (cached
-                && (self.should_attach_live_thread_for_selection(child)
-                    || !self.threads.agent_navigation.is_visible(child)))
+            || (cached && self.should_attach_live_thread_for_selection(child))
+            // A confirmed transcript link can still open an archived child by ID.
+            || ((cached || matches!(destination, Destination::Link(_)))
+                && !self.threads.agent_navigation.is_visible(child))
             || self.threads.side_threads.contains_key(&child)
             || self.chat_widget.has_active_view()
             || self.reconnect.offline
@@ -183,17 +195,24 @@ impl App {
         if cached {
             self.start_warm_read(server, child);
         } else {
-            self.start_waiting_agent(server).await;
+            self.start_waiting_agent(tui, server).await;
         }
         tui.frame_requester().schedule_frame();
         Ok(())
     }
 
-    pub(super) fn wants_agent(&self, target: Target, request: Option<Uuid>) -> bool {
+    pub(super) fn wants_agent(
+        &self,
+        tui: &tui::Tui,
+        target: Target,
+        request: Option<Uuid>,
+    ) -> bool {
         self.saved_openings.agent.as_ref().is_some_and(|intent| {
             intent.target == target
                 && match intent.destination {
                     Destination::Conversation => true,
+                    Destination::Link(source) => self.sidebar_agent_link_root(tui, source) == Some(target.parent)
+                        && self.is_confirmed_sidebar_agent(target.parent, target.child),
                     Destination::Chooser => self.current_displayed_thread_id() == Some(target.parent)
                         && self.chooser_focus().is_some()
                         && self.sidebar_chooser_available()
@@ -226,7 +245,11 @@ impl App {
             && self.overlay.is_none()
     }
 
-    pub(super) async fn start_waiting_agent(&mut self, server: &mut AppServerSession) {
+    pub(super) async fn start_waiting_agent(
+        &mut self,
+        tui: &tui::Tui,
+        server: &mut AppServerSession,
+    ) {
         let Some(intent) = self
             .saved_openings
             .agent
@@ -241,7 +264,7 @@ impl App {
             return;
         }
         if target.backend_id != server.backend_id()
-            || !self.wants_agent(target, /*request*/ None)
+            || !self.wants_agent(tui, target, /*request*/ None)
             || !self.can_select_thread()
         {
             self.take_agent_switch();
@@ -327,13 +350,13 @@ impl App {
             self.saved_openings.agent = None;
             return ControlFlow::Continue(());
         }
-        let returning = matches!(pending.destination, Destination::ReturnToChooser(_));
+        let navigating = pending.destination.is_reader_navigation();
         // Never replay activation keys, shortcuts or pointer clicks into a different view.
         match event {
-            // The chooser has no composer. Never replay a paste into Main or
+            // A reader link or return is navigation, not a draft. Never replay a paste or
             // let the initiating Escape repeat cancel its own return.
-            TuiEvent::Paste(_) if returning => {}
-            TuiEvent::Key(key) if returning && key.kind == KeyEventKind::Repeat => {}
+            TuiEvent::Paste(_) if navigating => {}
+            TuiEvent::Key(key) if navigating && key.kind == KeyEventKind::Repeat => {}
             TuiEvent::Key(key) if key.kind != KeyEventKind::Release => {
                 if crate::key_hint::plain(KeyCode::Esc).is_press(*key)
                     || crate::key_hint::ctrl(KeyCode::Char('c')).is_press(*key)
@@ -350,7 +373,7 @@ impl App {
                         .adjacent_thread_id(Some(pending.target.child), direction);
                     self.take_agent_switch();
                     return ControlFlow::Break(selected);
-                } else if !returning && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
+                } else if !navigating && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
                     match key.code {
                         KeyCode::Char(c) => pending.draft.push(c),
                         KeyCode::Backspace => {

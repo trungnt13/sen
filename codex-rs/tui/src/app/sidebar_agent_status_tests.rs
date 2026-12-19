@@ -710,7 +710,11 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     );
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while app.current_displayed_thread_id() == Some(root) {
-            let event = rx.recv().await.expect("app event channel");
+            let event = app
+                .saved_openings
+                .next_event(&mut rx)
+                .await
+                .expect("app event channel");
             crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
         }
         Ok::<_, color_eyre::Report>(())
@@ -958,6 +962,8 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     while let Ok(event) = rx.try_recv() {
         crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
     }
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.current_displayed_thread_id(), Some(nested));
     assert_eq!(app.docked_agent(), Some((root, nested)));
     let screen = side_frame(&mut app, &mut tui, Size::new(140, 20))?;
@@ -997,6 +1003,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
         agent: nested,
     };
     Box::pin(app.handle_event(&mut tui, &mut server, nested_link(root))).await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.docked_agent(), Some((root, nested)));
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
@@ -1013,6 +1020,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     let document = app.open_preview(&mut tui, &mut server, "guide.md").await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     Box::pin(app.handle_event(&mut tui, &mut server, nested_link(root))).await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.displayed_docked_agent(), Some((root, nested)));
     app.close_sidebar_tab(&mut tui, &mut server, SidebarTab::Subagents)
@@ -1028,6 +1036,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
 
     // Closing the shared tab behind a document also dismisses the earlier agent.
     Box::pin(app.handle_event(&mut tui, &mut server, nested_link(child))).await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.displayed_docked_agent(), Some((root, nested)));
     let document = app.open_preview(&mut tui, &mut server, "guide.md").await?;

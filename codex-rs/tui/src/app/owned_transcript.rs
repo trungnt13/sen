@@ -1203,12 +1203,12 @@ impl App {
             .list
             .primary_hint(ListAction::Cancel)
             .filter(|_| hint_focus.is_active() && !self.transcript_view.has_active_interaction());
-        let heading = if self.saved_openings.agent.as_ref().is_some_and(|intent| {
-            matches!(
-                intent.destination,
-                super::agent_switch::Destination::ReturnToChooser(_)
-            )
-        }) {
+        let heading = if self
+            .saved_openings
+            .agent
+            .as_ref()
+            .is_some_and(|intent| intent.destination.is_reader_navigation())
+        {
             let esc = crate::key_hint::plain(KeyCode::Esc).display_label();
             format!("Switching chats… · {esc} to cancel")
         } else {

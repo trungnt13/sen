@@ -119,7 +119,7 @@ impl App {
         let stale = read.stale;
         let refreshing = read.refresh.is_some();
         if server.backend_id() != target.backend_id
-            || !self.wants_agent(target, Some(request))
+            || !self.wants_agent(tui, target, Some(request))
             || self.saved_openings.busy(target.backend_id.thread(child))
             || !self
                 .threads

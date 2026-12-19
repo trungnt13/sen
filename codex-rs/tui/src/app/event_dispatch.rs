@@ -3705,7 +3705,7 @@ impl App {
                     )
                     && self.sidebar_agent_link_root(tui, link.source) == Some(root.thread_id)
                 {
-                    Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(link.agent))).await?;
+                    Box::pin(self.pick_agent_into(tui, app_server, link.agent, agent_switch::Destination::Link(link.source))).await?;
                 }
             }
             AppEvent::SelectAgentThread(thread_id) => {
@@ -3773,7 +3773,7 @@ impl App {
                 self.finish_saved_release(target, request);
             }
             AppEvent::StartQueuedSavedChat => {
-                Box::pin(self.start_waiting_agent(app_server)).await;
+                Box::pin(self.start_waiting_agent(tui, app_server)).await;
                 if let Some(target) = self.waiting_saved_chat()
                     && target.backend_id == app_server.backend_id()
                 {
@@ -3790,7 +3790,7 @@ impl App {
                     && let Some(root) = self.sidebar_agent_link_root(tui, source)
                 {
                     if self.is_confirmed_sidebar_agent(root, agent) {
-                        Box::pin(self.follow_sidebar_link(tui, app_server, sidebar_visibility::Link::Agent(agent))).await?;
+                        Box::pin(self.pick_agent_into(tui, app_server, agent, agent_switch::Destination::Link(source))).await?;
                     } else if self.threads.agent_navigation.picker_refresh.as_ref().is_some_and(|refresh| refresh.root == root) {
                         // Resume can paint a link before its owning thread list returns.
                         self.sidebar_mut().agents.pending_link = Some(sidebar_subagents::PendingLink { backend, source, agent });

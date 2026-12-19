@@ -196,13 +196,13 @@ impl App {
         let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         let previous_content = pane.visible_content();
         let previous_agent = pane.agents.detail.replace(agent);
-        if !matches!(opening, AgentOpening::Link) {
+        if !matches!(opening, AgentOpening::Link(_)) {
             pane.link_history.clear();
         }
         pane.restore_content(SidebarContent::Subagents, PaneFocus::Sidebar);
         let ready = match opening {
-            AgentOpening::Chooser(ready) => ready,
-            AgentOpening::Manual | AgentOpening::Link => super::agent_switch::Ready::Select,
+            AgentOpening::Chooser(ready) | AgentOpening::Link(ready) => ready,
+            AgentOpening::Manual => super::agent_switch::Ready::Select,
         };
         let result = Box::pin(ready.select(self, tui, server, agent)).await;
         if self.current_displayed_thread_id() != Some(agent) {
