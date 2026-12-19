@@ -347,7 +347,6 @@ impl ChatWidget {
             .collect();
         let mut skill_names_lower: HashSet<String> = HashSet::new();
         let mut selected_skill_paths = HashSet::new();
-        let mut selected_plugin_ids: HashSet<String> = HashSet::new();
 
         if let Some(skills) = self.bottom_pane.skills() {
             skill_names_lower = skills
@@ -393,55 +392,37 @@ impl ChatWidget {
             }
         }
 
-        if let Some(plugins) = self.plugins_for_mentions() {
-            for binding in &mention_bindings {
-                let Some(plugin_config_name) = binding
-                    .path
-                    .strip_prefix("plugin://")
-                    .filter(|id| !id.is_empty())
-                else {
-                    continue;
-                };
-                if !selected_plugin_ids.insert(plugin_config_name.to_string()) {
-                    continue;
-                }
-                if let Some(plugin) = plugins
+        // Keep explicit targets in selection order, including distinct parameters
+        // for the same plugin. Replay pairs them with atomic labels in the text.
+        let plugins = self.plugins_for_mentions().unwrap_or_default();
+        let apps = self.connectors_for_mentions();
+        let mut selected_app_ids = HashSet::new();
+        for binding in &mention_bindings {
+            let name = if let Some(id) = codex_skills::plugin_config_name_from_path(&binding.path) {
+                plugins
                     .iter()
-                    .find(|plugin| plugin.config_name == plugin_config_name)
-                {
-                    items.push(UserInput::Mention {
-                        name: plugin.display_name.clone(),
-                        path: binding.path.clone(),
-                    });
-                }
+                    .find(|plugin| plugin.config_name == id)
+                    .map(|plugin| &plugin.display_name)
+            } else if let Some(id) = codex_skills::app_id_from_path(&binding.path)
+                && let Some(app) = apps.and_then(|apps| {
+                    apps.iter()
+                        .find(|app| app.id == id && is_app_mentionable(app))
+                })
+                && selected_app_ids.insert(app.id.clone())
+            {
+                Some(&app.name)
+            } else {
+                None
+            };
+            if let Some(name) = name {
+                items.push(UserInput::Mention {
+                    name: name.clone(),
+                    path: binding.path.clone(),
+                });
             }
         }
 
-        let mut selected_app_ids: HashSet<String> = HashSet::new();
-        if let Some(apps) = self.connectors_for_mentions() {
-            for binding in &mention_bindings {
-                let Some(app_id) = binding
-                    .path
-                    .strip_prefix("app://")
-                    .filter(|id| !id.is_empty())
-                else {
-                    continue;
-                };
-                if selected_app_ids.contains(app_id) {
-                    continue;
-                }
-                if let Some(app) = apps
-                    .iter()
-                    .find(|app| app.id == app_id && is_app_mentionable(app))
-                {
-                    selected_app_ids.insert(app_id.to_string());
-                    items.push(UserInput::Mention {
-                        name: app.name.clone(),
-                        path: binding.path.clone(),
-                    });
-                }
-            }
-
+        if let Some(apps) = apps {
             let app_mentions = find_app_mentions(&mentions, apps, &skill_names_lower);
             for app in app_mentions {
                 let slug = codex_connectors::metadata::connector_mention_slug(&app);
@@ -571,15 +552,6 @@ impl ChatWidget {
 
         // Persist the submitted text to cross-session message history. Mentions are encoded into
         // placeholder syntax so recall can reconstruct the mention bindings in a future session.
-        let encoded_mentions = submitted_message
-            .mention_bindings
-            .iter()
-            .map(|binding| LinkedMention {
-                sigil: binding.sigil,
-                mention: binding.mention.clone(),
-                path: binding.path.clone(),
-            })
-            .collect::<Vec<_>>();
         let history = match &history_record {
             UserMessageHistoryRecord::UserMessageText if !submitted_message.text.is_empty() => {
                 Some((
@@ -600,7 +572,11 @@ impl ChatWidget {
                 Some(text) => (text.as_str(), &[][..]),
                 None => (text.as_str(), elements),
             };
-            let mut entry = encode_history_mentions_at_elements(text, &encoded_mentions, elements);
+            let mut entry = encode_history_mentions_at_elements(
+                text,
+                &submitted_message.mention_bindings,
+                elements,
+            );
             // Cross-session history only stores text. Escape literal commands on recall.
             if matches!(history_record, UserMessageHistoryRecord::UserMessageText)
                 && crate::bottom_pane::slash_commands::is_goal_prompt(text)
