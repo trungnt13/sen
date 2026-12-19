@@ -14,6 +14,7 @@ pub(super) struct MarkdownRenderCache {
 pub(super) struct MarkdownRenderCacheKey {
     pub(super) width: u16,
     pub(super) list_spacing: ListSpacing,
+    rendering: codex_config::types::TuiRendering,
     pub(super) syntax_theme_revision: u64,
     pub(super) terminal_fg: Option<(u8, u8, u8)>,
     pub(super) terminal_bg: Option<(u8, u8, u8)>,
@@ -35,6 +36,7 @@ impl MarkdownRenderCache {
         let key = MarkdownRenderCacheKey {
             width,
             list_spacing,
+            rendering: crate::markdown_render::preferences::current(),
             syntax_theme_revision: crate::render::highlight::syntax_theme_revision(),
             terminal_fg: crate::terminal_palette::default_fg(),
             terminal_bg: crate::terminal_palette::default_bg(),

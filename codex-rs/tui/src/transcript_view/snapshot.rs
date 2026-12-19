@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::history_cell::AgentMarkdownCell;
 
 #[derive(Clone)]
 pub(super) struct ViewSnapshot {
@@ -115,6 +116,19 @@ impl TranscriptView {
         replay_may_have_output: bool,
         replayed_live: Option<ActiveCellTranscriptKey>,
     ) {
+        // The visible index is only a hint. Replay still determines the cells and order.
+        if self.is_following() && self.snapshot().is_none() {
+            for rows in self.visible.chunk_by(|a, b| a.index == b.index) {
+                let index = rows[0].index;
+                if let Some(old) = parked.get(index)
+                    && let Some(reply) = old.as_any().downcast_ref::<AgentMarkdownCell>()
+                    && let Some(new) = replayed.get(index)
+                    && let Some(current) = new.as_any().downcast_ref::<AgentMarkdownCell>()
+                {
+                    current.reuse_replayed_render(reply);
+                }
+            }
+        }
         if matches!(self.position, Position::Reading(_)) && self.snapshot().is_none() {
             self.held_reading = Some(self.capture_snapshot(parked));
         } else if self.is_following()
