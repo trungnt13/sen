@@ -25,7 +25,9 @@ use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-pub(super) const NO_NATIVE_MAIL: &str = "No mail is available for this callback. End the current response to receive any deferred input; do not wait again for it.";
+const DEFERRED_INPUT: &str =
+    "User input is queued. End this response to receive it in order; do not start another wait.";
+const NO_NATIVE_MAIL: &str = "No mail is available for this callback. End the current response to receive any deferred input; do not wait again for it.";
 
 pub(crate) struct NativeMailbox {
     runtime: NativeRuntime,
@@ -42,7 +44,8 @@ pub(super) enum Delivery<'a> {
     AgySteers {
         content: &'a mut Vec<Value>,
         remaining: u64,
-        cancellation: &'a CancellationToken,
+        disconnected: &'a CancellationToken,
+        empty_wake: bool,
     },
 }
 
@@ -140,22 +143,22 @@ impl NativeMailbox {
             Delivery::AgySteers {
                 content,
                 remaining,
-                cancellation,
+                disconnected,
+                empty_wake,
             } => {
                 let mut active = session.active_turn.lock().await;
                 let Some(task) = active.as_mut().and_then(|slot| slot.task_for_mut(turn)) else {
                     return Ok(());
                 };
-                if cancellation.is_cancelled() {
+                if disconnected.is_cancelled() {
                     return Ok(());
                 }
-                let inputs = task.pending_input.take_user_text_steer_prefix(|text| {
+                // Charge the encoded block and its array separator before dequeue.
+                let mut push = |label: &str, text: &str| {
                     if text.len() as u64 >= *remaining {
                         return false;
                     }
-                    let block =
-                        json!({"type":"text","text":format!("User steering from SEN:\n{text}")});
-                    // Reserve the encoded block and its array separator before dequeueing it.
+                    let block = json!({"type":"text","text":format!("{label}{text}")});
                     let Some(left) = remaining.checked_sub(block.to_string().len() as u64 + 1)
                     else {
                         return false;
@@ -163,12 +166,14 @@ impl NativeMailbox {
                     *remaining = left;
                     content.push(block);
                     true
-                });
-                if task.pending_input.has_user_input() {
-                    let reminder = json!({"type":"text","text":"User input is queued. End this response to receive it in order; do not start another wait."});
-                    if (reminder.to_string().len() as u64) < *remaining {
-                        content.push(reminder);
-                    }
+                };
+                let queue = &mut task.pending_input;
+                let inputs = queue
+                    .take_user_text_steer_prefix(|text| push("User steering from SEN:\n", text));
+                if queue.has_user_input() {
+                    push("", DEFERRED_INPUT);
+                } else if inputs.is_empty() && *empty_wake {
+                    push("", NO_NATIVE_MAIL);
                 }
                 inputs
             }
@@ -234,8 +239,8 @@ impl NativeMailbox {
         progress.input_prefix = Some(input_prefix(&messages)?);
         // Recording can outlive the HTTP request. Keep the steer in history
         // without replaying it on the next prompt.
-        if let Delivery::AgySteers { cancellation, .. } = delivery
-            && cancellation.is_cancelled()
+        if let Delivery::AgySteers { disconnected, .. } = delivery
+            && disconnected.is_cancelled()
         {
             drop(progress);
             self.warn_unconfirmed_agy_steer(session, turn).await;

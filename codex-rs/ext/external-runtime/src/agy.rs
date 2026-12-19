@@ -299,41 +299,31 @@ read_browser_page read_resource read_url_content replace_file_content run_comman
 run_workflow schedule search_marketplace search_web sed_file send_command_input send_message
 view_file wait wait_5_seconds write_to_file
 ";
-    let reported = tools
+    let expected: BTreeSet<_> = CATALOG.split_ascii_whitespace().collect();
+    let mut names = BTreeSet::new();
+    for tool in tools
         .as_array()
-        .context("Antigravity print init omitted its tool inventory")?;
-    let names = reported
-        .iter()
-        .map(Value::as_str)
-        .collect::<Option<BTreeSet<_>>>()
-        .context("Invalid Antigravity tool name")?;
-    ensure!(
-        names.len() == reported.len() && !names.contains(""),
-        "Invalid Antigravity tool inventory"
-    );
-    // Current versions report only the generic MCP dispatcher. If a
-    // version lists individual MCP tools, require exactly our eager pair.
+        .context("Antigravity print init omitted its tool inventory")?
+    {
+        let name = tool.as_str().context("Invalid Antigravity tool name")?;
+        ensure!(
+            !name.is_empty() && names.insert(name),
+            "Invalid Antigravity tool inventory"
+        );
+        if !name.starts_with("mcp_") && !expected.contains(name) {
+            tracing::warn!(tool = ?name, "Antigravity advertised an unexpected native tool at startup");
+        }
+    }
+    // Accept the generic dispatcher or exactly the eager SEN pair.
     let mcp = names
         .iter()
         .copied()
-        .filter(|name| name.starts_with("mcp_"))
-        .collect::<Vec<_>>();
-    let valid = match mcp.as_slice() {
-        [] => names.contains("call_mcp_tool"),
-        ["mcp_asm_exec", "mcp_asm_wait"] => true,
-        _ => false,
-    };
+        .filter(|name| name.starts_with("mcp_"));
     ensure!(
-        valid,
+        (mcp.clone().next().is_none() && names.contains("call_mcp_tool"))
+            || mcp.eq(["mcp_asm_exec", "mcp_asm_wait"]),
         "Antigravity reported an unexpected MCP tool inventory; check the SEN bridge"
     );
-    let expected: BTreeSet<_> = CATALOG.split_ascii_whitespace().collect();
-    for name in names
-        .difference(&expected)
-        .filter(|name| !name.starts_with("mcp_"))
-    {
-        tracing::warn!(tool = ?name, "Antigravity advertised an unexpected native tool at startup");
-    }
     Ok(())
 }
 

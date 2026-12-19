@@ -250,10 +250,7 @@ impl CodeModeWaitHandler {
                             CellWaits::reminder(
                                 &cell.waits,
                                 response,
-                                step_context
-                                    .preempt
-                                    .as_ref()
-                                    .filter(|_| !super::is_agy(&step_context.settings.model_info)),
+                                super::nested_preempt(&step_context),
                                 Some(&reason),
                             )
                         }),

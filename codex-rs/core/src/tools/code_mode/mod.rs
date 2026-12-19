@@ -166,13 +166,10 @@ impl CodeModeService {
             &step_context.settings.model_info,
             yield_time_ms,
         ));
-        let preempt = if is_agy(&step_context.settings.model_info) && step_context.preempt.is_some()
-        {
-            // AGY steering yields the MCP observation, not the nested tool calls.
-            Arc::make_mut(&mut step_context).preempt.take()
-        } else {
-            step_context.preempt.clone()
-        };
+        let preempt = step_context.preempt.clone();
+        if preempt.is_some() && nested_preempt(&step_context).is_none() {
+            Arc::make_mut(&mut step_context).preempt = None;
+        }
         let delegate = Arc::new(CodeModeCellDelegate {
             broker: Arc::clone(&self.dispatch_broker),
             step_context,
@@ -357,6 +354,13 @@ fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, reques
     } else {
         requested
     }
+}
+
+// AGY steering yields the outer observation, never the nested work.
+fn nested_preempt(step: &StepContext) -> Option<&CancellationToken> {
+    step.preempt
+        .as_ref()
+        .filter(|_| !is_agy(&step.settings.model_info))
 }
 
 fn is_agy(model: &codex_protocol::openai_models::ModelInfo) -> bool {

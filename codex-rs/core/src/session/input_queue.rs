@@ -100,24 +100,6 @@ impl InputQueueEntry {
     pub(crate) fn input_and_context(&self) -> (&TurnInput, Option<&SubmittedAdditionalContext>) {
         (&self.input, self.additional_context.as_ref())
     }
-
-    fn text_steer(&self) -> Option<(u64, &str)> {
-        let Self {
-            input: TurnInput::UserInput {
-                content, metadata, ..
-            },
-            additional_context: None,
-        } = self
-        else {
-            return None;
-        };
-        let [text] = content.as_slice() else {
-            return None;
-        };
-        let text = text.as_text()?;
-        (!text.trim().is_empty() && metadata.realtime_handoff_id.is_none())
-            .then_some((metadata.acceptance_order?, text))
-    }
 }
 
 impl From<TurnInput> for InputQueueEntry {
@@ -768,7 +750,25 @@ impl TurnInputQueue {
     }
 
     pub(crate) fn front_text_steer(&self) -> Option<(u64, &str)> {
-        self.items.first()?.text_steer()
+        Self::text_steer(self.items.first()?)
+    }
+
+    fn text_steer(entry: &InputQueueEntry) -> Option<(u64, &str)> {
+        let InputQueueEntry {
+            input: TurnInput::UserInput {
+                content, metadata, ..
+            },
+            additional_context: None,
+        } = entry
+        else {
+            return None;
+        };
+        let [text] = content.as_slice() else {
+            return None;
+        };
+        let text = text.as_text()?;
+        (!text.trim().is_empty() && metadata.realtime_handoff_id.is_none())
+            .then_some((metadata.acceptance_order?, text))
     }
 
     pub(crate) fn take_text_steer(&mut self, order: u64) -> Option<InputQueueEntry> {
@@ -783,7 +783,7 @@ impl TurnInputQueue {
             .items.iter()
             .take_while(|entry| {
                 matches!(&entry.input, TurnInput::UserInput { metadata, .. } if metadata.origin.is_user())
-                    && entry.text_steer().is_some_and(|(_, text)| fits(text))
+                    && Self::text_steer(entry).is_some_and(|(_, text)| fits(text))
             })
             .count();
         let inputs = self.items.drain(..count).collect();
