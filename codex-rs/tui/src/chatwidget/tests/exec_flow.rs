@@ -1362,6 +1362,12 @@ async fn bang_shell_enter_while_task_running_submits_run_user_shell_command() {
     drain_insert_history(&mut rx);
     while op_rx.try_recv().is_ok() {}
     handle_turn_started(&mut chat, "turn-1");
+    assert_matches!(
+        rx.try_recv(),
+        Ok(AppEvent::InsertHistoryCell(cell))
+            if matches!(cell.as_any().downcast_ref::<history_cell::TurnActivityBoundary>(),
+                Some(history_cell::TurnActivityBoundary::Begin(id)) if id == "turn-1")
+    );
 
     chat.bottom_pane
         .set_composer_text("!echo hi".to_string(), Vec::new(), Vec::new());

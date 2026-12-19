@@ -293,7 +293,19 @@ impl ChatWidget {
         process.recent_chunks.drain(..excess);
     }
 
+    pub(crate) fn is_repeated_user_shell_start(&self, item: &ThreadItemPayload) -> bool {
+        matches!(item, ThreadItemPayload::CommandExecution {
+            id,
+            source: ExecCommandSource::UserShell,
+            ..
+        } if self.running_commands.contains_key(id))
+    }
+
     pub(crate) fn handle_command_execution_started_now(&mut self, item: ThreadItemPayload) {
+        // Both starts can already be buffered before the first one renders.
+        if self.is_repeated_user_shell_start(&item) {
+            return;
+        }
         let ThreadItemPayload::CommandExecution {
             id,
             command,
