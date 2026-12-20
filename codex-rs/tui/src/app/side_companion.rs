@@ -55,6 +55,11 @@ impl SideAnswer {
 }
 
 impl SideCompanion {
+    pub(super) fn into_link_history(mut self) -> Box<Self> {
+        self.view.park_link_reader();
+        Box::new(self)
+    }
+
     pub(super) fn can_scroll_without_refresh(&self) -> bool {
         self.answer
             .as_ref()
