@@ -124,7 +124,7 @@ pub(crate) fn may_have_file_links(input: &str) -> bool {
     input.contains(['[', '<', '&']) || (input.contains([':', '#']) && input.contains(['-', '–']))
 }
 
-/// Collect document annotations without laying out simple paragraphs or lists. Only
+/// Collect document annotations without laying out formatted prose or lists. Only
 /// accept explicit links with visible labels: the prompt renderer may switch
 /// back to literal text for bare ranges, and tables can reorder destinations.
 pub(crate) fn paragraph_documents(
@@ -160,8 +160,28 @@ pub(crate) fn paragraph_documents(
     let mut resolved_url = false;
     while let Some(event) = events.next() {
         match event {
-            Event::Start(Tag::List(_) | Tag::Item)
-            | Event::End(TagEnd::List(_) | TagEnd::Item)
+            // These change styling or indentation, not document order. Link labels
+            // are consumed separately below and still require a single visible run.
+            Event::Start(
+                Tag::List(_)
+                | Tag::Item
+                | Tag::Heading { .. }
+                | Tag::BlockQuote
+                | Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough,
+            )
+            | Event::End(
+                TagEnd::List(_)
+                | TagEnd::Item
+                | TagEnd::Heading(_)
+                | TagEnd::BlockQuote
+                | TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough,
+            )
+            | Event::Rule
+            | Event::TaskListMarker(_)
             | Event::Code(_) => {
                 if resolved_url {
                     return None;
