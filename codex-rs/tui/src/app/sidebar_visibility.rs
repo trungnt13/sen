@@ -50,20 +50,29 @@ impl sidebar::SidebarPane {
         self.link_history.truncate(index + 1);
         self.link_history.pop()
     }
-
-    /// A delayed switch may only replace the surface that requested it.
-    pub(super) fn reader_tab_target(&self) -> Option<(ThreadId, Destination)> {
-        let agent = self.agents.detail?;
-        let destination = if self.hidden_content() == Some(SidebarContent::Subagents) {
-            Destination::RestoreReader
-        } else {
-            Destination::Tab(self.visible_content()?)
-        };
-        Some((agent, destination))
-    }
 }
 
 impl App {
+    /// A delayed switch may only replace the surface that requested it.
+    pub(super) fn reader_tab_target(&self) -> Option<(ThreadId, Destination)> {
+        let pane = self.sidebar()?;
+        let agent = pane.agents.detail?;
+        let destination = if pane.hidden_content() == Some(SidebarContent::Subagents) {
+            Destination::RestoreReader
+        } else {
+            Destination::Tab(pane.visible_content()?)
+        };
+        let current = self.current_displayed_thread_id();
+        if current == self.primary_thread_id
+            || matches!(destination, Destination::Tab(SidebarContent::Chat(side))
+                if current == Some(side) && self.active_side_parent_thread_id() == self.primary_thread_id)
+        {
+            Some((agent, destination))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn focused_pane(&self) -> PaneFocus {
         if self.sidebar_has_focus() {
             PaneFocus::Sidebar

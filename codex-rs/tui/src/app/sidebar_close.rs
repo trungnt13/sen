@@ -251,12 +251,21 @@ pub(super) async fn execute(
             Action::Archive => SidebarTab::Chat(parent),
         };
         let destination_thread = match next {
-            SidebarTab::Chat(id) => Some(id),
-            SidebarTab::Document(_) => Some(parent),
-            SidebarTab::Subagents => app.sidebar().and_then(|pane| pane.agents.detail),
-        };
-        let Some(destination_thread) = destination_thread else {
-            return Ok(());
+            SidebarTab::Chat(id) => id,
+            SidebarTab::Document(_) => parent,
+            SidebarTab::Subagents => {
+                let Some(agent) = app.sidebar().and_then(|pane| pane.agents.detail) else {
+                    return Ok(());
+                };
+                // Do not interrupt or unsubscribe the source until the reader owns focus.
+                return Box::pin(app.pick_agent_into(
+                    tui,
+                    server,
+                    agent,
+                    super::agent_switch::Destination::CloseSide(target),
+                ))
+                .await;
+            }
         };
         app.activate_sidebar_tab(tui, server, next).await?;
         if app.current_displayed_thread_id() != Some(destination_thread) {
@@ -266,6 +275,16 @@ pub(super) async fn execute(
             app.focus_returned_parent_composer(parent).await?;
         }
     }
+    start_removal(app, tui, server, target, action).await
+}
+
+pub(super) async fn start_removal(
+    app: &mut App,
+    tui: &mut tui::Tui,
+    server: &mut AppServerSession,
+    target: ThreadId,
+    action: Action,
+) -> Result<()> {
     let Some(side) = app.threads.side_threads.get_mut(&target) else {
         return Ok(());
     };

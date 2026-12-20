@@ -15,6 +15,7 @@ use super::thread_attachment::Target;
 use super::*;
 use crate::app_server_session::ResumeModelSettings;
 use crate::backend_id::ThreadViewId;
+use crate::sidebar_tab_strip::SidebarTab;
 use std::ops::ControlFlow;
 use uuid::Uuid;
 
@@ -61,7 +62,8 @@ pub(super) enum Destination {
     FocusSidebar,
     ReturnToChooser(ThreadId),
     CloseReader(ThreadId),
-    PreviousReader(crate::sidebar_tab_strip::SidebarTab),
+    CloseSide(ThreadId),
+    PreviousReader(SidebarTab),
     ReaderParent(ThreadId, ReaderFocus),
     // A link may come from the passive transcript, not the focused widget.
     Link(ThreadId),
@@ -74,6 +76,7 @@ impl Destination {
             Self::ReturnToChooser(_)
                 | Self::ReaderParent(_, _)
                 | Self::CloseReader(_)
+                | Self::CloseSide(_)
                 | Self::PreviousReader(_)
                 | Self::Link(_)
                 | Self::Tab(_)
@@ -136,13 +139,9 @@ impl Destination {
                 Box::pin(app.restore_previous_reader(tui, server, tab, child, ready)).await
             }
             Self::CloseReader(agent) => {
-                if let Err(error) = Box::pin(app.finish_sidebar_close(
-                    tui,
-                    server,
-                    crate::sidebar_tab_strip::SidebarTab::Subagents,
-                    ready,
-                ))
-                .await
+                if let Err(error) =
+                    Box::pin(app.finish_sidebar_close(tui, server, SidebarTab::Subagents, ready))
+                        .await
                 {
                     app.chat_widget.add_error_message(error.to_string());
                 }
@@ -156,7 +155,7 @@ impl Destination {
                 app.follow_sidebar_link(tui, server, sidebar_visibility::Link::Agent(child, ready))
                     .await
             }
-            Self::Tab(_) | Self::RestoreReader | Self::Chooser => {
+            Self::Tab(_) | Self::RestoreReader | Self::Chooser | Self::CloseSide(_) => {
                 let result = app
                     .open_sidebar_agent(tui, server, child, AgentOpening::Manual(ready))
                     .await;
@@ -164,6 +163,16 @@ impl Destination {
                     app.chat_widget.protect_reader_handoff();
                     if self == Self::RestoreReader {
                         app.zoomed_thread = None;
+                    } else if let Self::CloseSide(side) = self {
+                        result?;
+                        return sidebar_close::start_removal(
+                            app,
+                            tui,
+                            server,
+                            side,
+                            sidebar_close::Action::CloseTab,
+                        )
+                        .await;
                     }
                 } else if self == Self::RestoreReader {
                     let pane = app.sidebar_mut();
@@ -187,6 +196,7 @@ pub(super) struct Switch {
     visibility: Option<AgentPickerThreadVisibility>,
     draft: String,
     pasted: bool,
+    pub(super) close_hold: Option<Arc<()>>,
     warm: Option<warm::WarmRead>,
 }
 
@@ -208,6 +218,8 @@ impl App {
             matches!(
                 intent.destination,
                 Destination::CloseReader(_)
+                    | Destination::CloseSide(_)
+                    | Destination::Tab(SidebarContent::Chat(_))
                     | Destination::PreviousReader(_)
                     | Destination::ReaderParent(_, _)
                     | Destination::DockedReader
@@ -262,6 +274,8 @@ impl App {
             });
         if (child == parent && (!cached || self.active_side_parent_thread_id() == Some(parent)))
             || self.current_displayed_thread_id() == Some(child)
+            // A retained reader can predate picker rediscovery after a root switch.
+            || (!visible && matches!(destination, Destination::Tab(_) | Destination::RestoreReader | Destination::CloseSide(_)))
             || (hidden_link && restoring)
             || (cached
                 && !cached_archive
@@ -305,6 +319,9 @@ impl App {
             visibility,
             request: None,
             pasted: false,
+            // A finishing turn must not submit the queue just confirmed for discard.
+            close_hold: matches!(destination, Destination::CloseSide(_))
+                .then(|| self.chat_widget.pause_input_for_resume_handoff()),
             warm: None,
             source: self.chat_widget.view_id().clone(),
             draft: String::new(),
@@ -340,10 +357,14 @@ impl App {
                         && self.sidebar_chooser_available()
                         && self.is_confirmed_sidebar_agent(target.parent, target.child),
                     Destination::Tab(_) | Destination::RestoreReader =>
-                        self.current_displayed_thread_id() == Some(target.parent)
-                        && self.is_confirmed_sidebar_agent(target.parent, target.child)
-                        && self.sidebar().and_then(sidebar::SidebarPane::reader_tab_target)
-                            == Some((target.child, intent.destination)),
+                        self.is_confirmed_sidebar_agent(target.parent, target.child)
+                            && self.reader_tab_target() == Some((target.child, intent.destination)),
+                    Destination::CloseSide(side) =>
+                        self.current_displayed_thread_id() == Some(side)
+                            && self.is_confirmed_sidebar_agent(target.parent, target.child)
+                            && self.reader_tab_target() == Some((target.child, Destination::Tab(SidebarContent::Chat(side))))
+                            && self.sidebar().and_then(|pane| pane.recent_tab(Some(SidebarTab::Chat(side))))
+                                == Some(SidebarTab::Subagents),
                     Destination::DockedReader | Destination::FocusSidebar =>
                         self.current_displayed_thread_id() == Some(target.parent)
                         && self.docked_agent() == Some((target.parent, target.child))
@@ -456,9 +477,15 @@ impl App {
     }
 
     pub(super) fn take_agent_switch(&mut self) -> Option<Switch> {
-        let pending = self.saved_openings.agent.take()?;
+        let mut pending = self.saved_openings.agent.take()?;
         if &pending.source != self.chat_widget.view_id() {
             return None;
+        }
+        if let Some(hold) = pending.close_hold.take() {
+            // The scoped release reaches Side only if it stays selected.
+            self.chat_widget
+                .event_sender()
+                .send(AppEvent::ResumeQueuedInput(hold));
         }
         self.chat_widget.set_footer_hint_override(/*items*/ None);
         Some(pending)

@@ -1082,12 +1082,14 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert_eq!(app.current_displayed_thread_id(), Some(side));
     app.close_sidebar_tab(&mut tui, &mut server, SidebarTab::Chat(side))
         .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.current_displayed_thread_id(), Some(child));
     assert!(app.threads.side_threads[&side].close_request.is_some());
     while let Ok(event) = rx.try_recv() {
         crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
     }
 
+    side_frame(&mut app, &mut tui, Size::new(/*width*/ 140, /*height*/ 20))?;
     app.keymap.app.close_sidebar_tab = vec![crate::key_hint::plain(KeyCode::F(8))];
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,

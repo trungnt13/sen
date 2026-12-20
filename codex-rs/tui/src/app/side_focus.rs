@@ -195,16 +195,10 @@ impl App {
         tab: SidebarTab,
     ) -> Result<()> {
         if tab == SidebarTab::Subagents {
-            let Some(pane) = self.sidebar() else {
-                return Ok(());
-            };
-            // Closing a Side chat must select its replacement before committing the close.
-            if self.current_displayed_thread_id() == self.primary_thread_id
-                && let Some((agent, destination)) = pane.reader_tab_target()
-            {
+            if let Some((agent, destination)) = self.reader_tab_target() {
                 return Box::pin(self.pick_agent_into(tui, server, agent, destination)).await;
             }
-            if let Some(agent) = pane.agents.detail {
+            if let Some(agent) = self.sidebar().and_then(|pane| pane.agents.detail) {
                 return Box::pin(self.open_sidebar_agent(
                     tui,
                     server,
