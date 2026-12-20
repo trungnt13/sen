@@ -1,0 +1,18 @@
+SPEC CPU 2017 ChampSim Traces
+Dimitrios Chasapis (Barcelona Supercomputing Center), 2024-04-11
+https://doi.org/10.5281/zenodo.10960004
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+See LICENSE-CC-BY-4.0.
+
+The following four compressed trace outputs are redistributed unchanged:
+
+- 600.perlbench_s-210B.champsimtrace.xz
+- 648.exchange2_s-72B.champsimtrace.xz
+- 649.fotonik3d_s-1B.champsimtrace.xz
+- 657.xz_s-56B.champsimtrace.xz
+
+The dataset record explicitly licenses these traces. This does not grant
+rights in the SPEC CPU 2017 suite (including programs, benchmark inputs,
+validator and expected answers), which is not distributed here. See
+https://www.spec.org/cpu2017/Docs/licenses.html.

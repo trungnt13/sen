@@ -1,1 +1,4 @@
 /results/
+/tasks/*/.prepare-*/
+/tasks/*/environment/starter.pack
+/tasks/microarch-modeling/environment/data/traces/*.xz
