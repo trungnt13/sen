@@ -145,19 +145,26 @@ fn markdown_colors_keep_find_visible_when_the_heading_uses_all_emphasis() {
 
     set_syntax_theme(resolve_theme_by_name("catppuccin-latte", /*codex_home*/ None).unwrap());
     with_test_palette_for_level(/*colors*/ None, StdoutColorLevel::Ansi256, || {
-        for (source, query) in [
-            ("# *Build* `make`", "m"),
-            ("# *./script.sh [./script.sh](./script.sh)*", "script.sh"),
+        let cues = Modifier::REVERSED | Modifier::UNDERLINED;
+        for (source, query, occurrence, expected) in [
+            ("# *Build* `make`", "m", 0, cues),
+            // Compact file labels use link styling, not a generated code target.
+            (
+                "# *./script.sh [./script.sh](./script.sh)*",
+                "script.sh",
+                1,
+                Modifier::UNDERLINED,
+            ),
         ] {
-            let reply = AgentMarkdownCell::new(source.into(), &std::env::temp_dir());
+            let reply = AgentMarkdownCell::new(source.into(), std::path::Path::new("/workspace"));
             let area = Rect::new(0, 0, 40, 1);
             let lines = reply.retained_hyperlink_lines(area.width, /*detailed*/ false);
             let layout = TextLayout::new(lines, area.width);
             let mut buf = Buffer::empty(area);
             layout.render(area, &mut buf, /*start_row*/ 0);
-            let code = layout.column_for_offset(layout.text().rfind(query).unwrap());
-            let cues = Modifier::REVERSED | Modifier::UNDERLINED;
-            assert!(buf[(code, 0)].modifier.contains(cues));
+            let (start, _) = layout.text().match_indices(query).nth(occurrence).unwrap();
+            let column = layout.column_for_offset(start);
+            assert_eq!(buf[(column, 0)].modifier & cues, expected);
             for (start, _) in layout.text().match_indices(query) {
                 let mut found = buf.clone();
                 let hit = start..start + query.len();
