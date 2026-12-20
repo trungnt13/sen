@@ -1,4 +1,18 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-exec ../infra/run "$@"
+for opt do
+    if [ "$opt" = --prepare ] && [ "$#" != 1 ]; then
+        echo "--prepare must be used alone" >&2
+        exit 2
+    fi
+done
+if [ "${1-}" = --prepare ]; then
+    exec ../infra/run "$@"
+fi
+infra=$(cd ../infra && pwd)
+if ! [ -x "$infra/.venv/bin/python" ] || ! [ -s results/prepared.json ]; then
+    echo "Missing preparation. Run evals/harness/run --prepare first." >&2
+    exit 1
+fi
+exec "$infra/.venv/bin/python" "$infra/run.py" "$@"

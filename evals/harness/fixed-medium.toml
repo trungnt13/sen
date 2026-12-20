@@ -14,3 +14,6 @@ enabled = false
 
 [system1]
 enabled = false
+
+[shell_environment_policy]
+exclude = ["CODEX_API_KEY", "OPENAI_API_KEY"]

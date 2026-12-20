@@ -18,6 +18,20 @@ def validity(row):
     if row["status"] == "error":
         issues.append("error")
     meta = row["metadata"]
+    if "audit" in meta:
+        audit = meta["audit"]
+        events = audit.get("events", {})
+        tools = audit.get("tools", {})
+        if (
+            not events.get("records")
+            or events.get("malformed")
+            or events.get("calls", 0) > tools.get("calls", 0)
+            or tools.get("read_error")
+            or tools.get("truncated")
+            or tools.get("malformed")
+            or not meta.get("behavior")
+        ):
+            issues.append("incomplete audit")
     if meta.get("rerouted"):
         issues.append("rerouted")
     if meta.get("measurement_error"):

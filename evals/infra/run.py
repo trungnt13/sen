@@ -13,6 +13,7 @@ import tomllib
 from itertools import product
 from pathlib import Path
 
+from audit import scrub_payloads
 from grades import verifier_checks
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.tasks.client import TaskClient
@@ -24,6 +25,7 @@ from sen import system1_enabled
 ROOT = Path.cwd()
 RATES = tomllib.loads(Path(__file__).with_name("models.toml").read_text())
 SUITE = tomllib.loads((ROOT / "tasks.toml").read_text())
+LOCAL = SUITE.get("local", [])
 
 
 def digest(path):
@@ -73,10 +75,13 @@ def agents(args, parser):
             import_path="sen:Sen",
             model_name=model,
             skip_model_parsing=True,
+            model_api_key_name="CODEX_API_KEY" if LOCAL else None,
+            exclude_logs=["*"] if LOCAL else [],
             extra_allowed_hosts=SUITE.get("agent_hosts", []),
             # The in-container timer owns the deadline. Allow for shutdown and Docker I/O.
             override_timeout_sec=args.timeout + 5,
             kwargs={
+                **({"audit": True} if LOCAL else {}),
                 "binary": cli,
                 "timeout": args.timeout,
                 "hashes": hashes,
@@ -95,20 +100,12 @@ def agents(args, parser):
 def tasks_for_run(selection, directory, parser):
     public = SUITE.get("public", {})
     private = SUITE.get("private", {}).get("tasks", [])
-    repositories = SUITE.get("repositories", {})
-    groups = {key: a["tasks"] for key, a in repositories.items()}
-    groups.update(public=public, private=private, **SUITE.get("groups", {}))
+    groups = dict(public=public, private=private, **SUITE.get("groups", {}))
     names = dict.fromkeys(name for key in selection for name in groups.get(key, [key]))
     tasks = {}
-    sources = {n: repo for repo in repositories.values() for n in repo["tasks"]}
     for name in names:
-        if name in sources:
-            source = sources[name]
-            tasks[name] = TaskConfig(
-                git_url=f"https://github.com/{source['repo']}.git",
-                git_commit_id=source["revision"],
-                path=Path("tasks") / name,
-            )
+        if name in LOCAL:
+            tasks[name] = TaskConfig(path=ROOT / "tasks" / name)
         elif name in public:
             package, rev = public[name].split("@")
             tasks[name] = TaskConfig(name=package, ref=rev)
@@ -157,7 +154,7 @@ def outcome(result):
 
     agent = result.agent_result
     meta = agent.metadata if agent and agent.metadata else {}
-    elapsed = meta.get("seconds")
+    elapsed = meta.get("seconds", meta.get("timeout_seconds"))
     timing = result.agent_execution
     if elapsed is None and timing and timing.finished_at:
         elapsed = (timing.finished_at - timing.started_at).total_seconds()
@@ -165,7 +162,7 @@ def outcome(result):
 
 
 async def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--resume", type=int, help="Continue a stopped run with identical settings"
     )
@@ -199,10 +196,32 @@ async def main():
     parser.add_argument(
         "--tasks",
         nargs="+",
-        default=["public", "private", *SUITE.get("repositories", {})],
+        default=LOCAL or ["public", "private"],
         help="Task or group names from the suite manifest",
     )
+    if LOCAL:
+        parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
+    preparation = {}
+    if LOCAL:
+        from offline import prepared
+
+        if args.configs:
+            parser.error("Harness uses only the pinned OpenAI profile")
+        if args.prepare and args.check:
+            parser.error("--prepare must be used alone")
+        preparation = prepared(LOCAL, args.prepare)
+        if args.prepare:
+            return
+        if not args.check and (
+            args.env != ["CODEX_API_KEY"]
+            or not os.getenv("CODEX_API_KEY")
+            or os.getenv("SEN_EVAL_AUTH")
+        ):
+            parser.error(
+                "Harness requires --env CODEX_API_KEY only; unset SEN_EVAL_AUTH"
+            )
+
     if args.check and "repeats" in SUITE:
         args.repeats = 1
     if min(args.timeout, args.jobs, args.repeats) < 1:
@@ -214,6 +233,7 @@ async def main():
     plan = directory / "plan.json"
     settings = json.dumps(
         {
+            **({"preparation": preparation} if LOCAL else {}),
             "suite": SUITE,
             "tasks": args.tasks,
             "jobs": args.jobs,
@@ -229,29 +249,10 @@ async def main():
         directory.mkdir(parents=True)
     tasks = tasks_for_run(args.tasks, directory, parser)
     print(directory, flush=True)
-    # Fetch each remote task once before starting concurrent trials.
-    remote = {
-        name: task.get_task_id()
-        for name, task in tasks.items()
-        if task.is_git_task() or task.is_package_task()
-    }
-    if remote:
-        batch = await TaskClient().download_tasks(list(remote.values()))
-        for name, path in zip(remote, batch.paths, strict=True):
-            if edit := SUITE.get("dockerfile", {}).get(name):
-                local = directory / "tasks" / name
-                if not args.resume:
-                    shutil.copytree(path, local, symlinks=True)
-                    for phase in ("environment", "tests"):
-                        dockerfile = local / phase / "Dockerfile"
-                        source = dockerfile.read_text()
-                        if source.count(edit["replace"]) != 1:
-                            parser.error(f"{name}: expected one Dockerfile match")
-                        dockerfile.write_text(
-                            source.replace(edit["replace"], edit["with"])
-                            + edit["append"]
-                        )
-                tasks[name] = TaskConfig(path=local)
+    if not LOCAL:
+        remote = [t.get_task_id() for t in tasks.values() if t.is_package_task()]
+        if remote:
+            await TaskClient().download_tasks(remote)
     if not args.resume:
         plan.write_text(settings)
     limit = asyncio.Semaphore(args.jobs)
@@ -276,12 +277,19 @@ async def main():
             config = TrialConfig(
                 task=tasks[name], trials_dir=directory, agent=variants[i]
             )
+            if LOCAL:
+                config.environment.import_path = "offline:OfflineDocker"
+                config.environment.kwargs["image_ids"] = preparation["images"]
             checksum = None
             try:
                 trial = await Trial.create(config)
                 if not args.check:
                     trial.add_hook(TrialEvent.AGENT_END, trial.agent.collect)
-                result = await trial.run()
+                try:
+                    result = await trial.run()
+                finally:
+                    if LOCAL and not args.check:
+                        scrub_payloads(trial.paths.trial_dir)
                 checksum = result.task_checksum
                 status, elapsed, cost, meta = outcome(result)
                 if result.reward_valid and (

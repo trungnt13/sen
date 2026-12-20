@@ -29,6 +29,14 @@ FLAGS = (
     "retry_loop",
     "output_bloat",
 )
+TOKEN_FIELDS = (
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+    "total_tokens",
+)
 
 
 def records(path):
@@ -37,6 +45,16 @@ def records(path):
             if not line.endswith(b"\n"):  # Deadline interrupted an append.
                 break
             yield json.loads(line)
+
+
+def token_usage(value):
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: n
+        for key in TOKEN_FIELDS
+        if type(n := value.get(key)) is int and 0 <= n < 2**53
+    }
 
 
 def command_kind(command):
@@ -186,7 +204,7 @@ def result_info(output, waiting):
     return flags, poll, hash((stable, body))
 
 
-def trace(path):
+def trace(rows):
     steps = []
     calls = {}
     batch = []
@@ -196,7 +214,7 @@ def trace(path):
     seen = set()
     totals = Counter()
     prior = {}
-    for row in records(path):
+    for row in rows:
         if row["type"] not in ("response_item", "token_usage_record", "event_msg"):
             continue
         p = row["payload"]
@@ -207,7 +225,7 @@ def trace(path):
             if kind == "token_count" and p.get("info"):
                 window = p["info"].get("model_context_window") or window
                 # Older binaries only emit cumulative counts. Never count them as steps.
-                total = p["info"]["total_token_usage"]
+                total = token_usage(p["info"]["total_token_usage"])
                 for key, n in total.items():
                     totals[key] += max(0, n - prior.get(key, 0))
                 prior = total
@@ -262,7 +280,7 @@ def trace(path):
         if row["type"] != "token_usage_record" or p["response_id"] in seen:
             continue
         seen.add(p["response_id"])
-        u = p["usage"]
+        u = token_usage(p["usage"])
         usage.update(u)
         if window:
             peak = max(peak or 0, u["total_tokens"] / window)
@@ -336,32 +354,45 @@ def trace(path):
     }, usage or totals
 
 
-def events(path):
+def events(rows):
     meta = {"turns": 0}
-    for event in records(path):
-        if event["type"] == "thread.started":
-            meta["thread"] = str(UUID(event["thread_id"]))
-        if event["type"] == "turn.started":
+    for event in rows:
+        kind = event.get("type")
+        if kind == "thread.started" and isinstance(
+            thread := event.get("thread_id"), str
+        ):
+            try:
+                meta["thread"] = str(UUID(thread))
+            except ValueError:
+                continue
+        if kind == "turn.started":
             meta["turns"] += 1
-        if event["type"] == "turn.completed":
-            meta["usage"] = event["usage"]
-        item = event.get("item", {})
-        if item.get("type") == "error" and item["message"].startswith(
-            "model rerouted:"
+        if kind == "turn.completed" and (usage := token_usage(event.get("usage"))):
+            meta["usage"] = usage
+        item = event.get("item")
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "error"
+            and isinstance(message := item.get("message"), str)
+            and message.startswith("model rerouted:")
         ):
             meta["rerouted"] = True
     return meta
 
 
+def collect_trace(meta, rows):
+    summary, usage = trace(rows)
+    if summary["steps"]:
+        meta["behavior"] = summary
+    if usage and "usage" not in meta:
+        meta["partial_usage"] = usage
+
+
 def collect(root):
-    meta = events(root / "events.jsonl")
+    meta = events(records(root / "events.jsonl"))
     try:
         path = next((root / "home/sessions").rglob(f"rollout-*-{meta['thread']}.jsonl"))
-        summary, usage = trace(path)
-        if summary["steps"]:
-            meta["behavior"] = summary
-        if usage and "usage" not in meta:
-            meta["partial_usage"] = usage
+        collect_trace(meta, records(path))
     except Exception as exc:  # noqa: BLE001 - optional telemetry
         meta["trace_error"] = type(exc).__name__
     return meta

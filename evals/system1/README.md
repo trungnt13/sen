@@ -177,7 +177,7 @@ early failure can look cheap.
   Output bloat means at least 16 KiB of text or a truncation marker.
   Flags overlap and are diagnostic, not proof of waste.
 
-The [collector](../infra/steps.py) reads the trial's root rollout inside the
-container. SQLite metadata retains per-step labels, flags and counts, not
+System1 uses the [collector](../infra/steps.py) inside the container.
+The [harness](../harness/README.md#audit) also keeps private audit files. SQLite metadata retains per-step labels, flags and counts, not
 arguments or outputs. Timeouts use the observed prefix. Without Python 3 or
 response usage records, step metrics are unavailable.

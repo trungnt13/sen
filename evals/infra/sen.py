@@ -15,8 +15,9 @@ from uuid import UUID
 
 import certifi
 import lizard
+from audit import collect_audit, stream_events
 from harbor.agents.base import BaseAgent
-from steps import events
+from steps import events, records
 
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 SNAPSHOT = """import json, pathlib
@@ -67,8 +68,14 @@ class Sen(BaseAgent):
         env_names,
         rates,
         timeout,
+        audit=False,
+        model_api_key_name=None,
         **kwargs,
     ):
+        # Register the key name for Harbor output scrubbing, but supply the
+        # value ourselves via stdin, not an installed-agent connection.
+        if audit and model_api_key_name != "CODEX_API_KEY":
+            raise ValueError("Missing audit credential name")
         super().__init__(**kwargs)
         self.binary = Path(binary)
         self.hashes = hashes
@@ -78,6 +85,7 @@ class Sen(BaseAgent):
         self.env_names = env_names
         self.rates = rates
         self.timeout = timeout
+        self.audit = audit
 
     async def setup(self, environment):
         # Keep credentials out of TrialConfig, Docker command arguments and logs.
@@ -116,19 +124,20 @@ class Sen(BaseAgent):
             )
             if bundle.return_code:
                 await environment.upload_file(Path(certifi.where()), "/tmp/sen/ca.pem")
-            exports = Path(folder) / "env"
-            exports.write_text(
-                (
-                    "export CODEX_CA_CERTIFICATE=/tmp/sen/ca.pem\n"
-                    if bundle.return_code
-                    else ""
+            if not self.audit:
+                exports = Path(folder) / "env"
+                exports.write_text(
+                    (
+                        "export CODEX_CA_CERTIFICATE=/tmp/sen/ca.pem\n"
+                        if bundle.return_code
+                        else ""
+                    )
+                    + "".join(
+                        f"export {name}={shlex.quote(os.environ[name])}\n"
+                        for name in self.env_names
+                    )
                 )
-                + "".join(
-                    f"export {name}={shlex.quote(os.environ[name])}\n"
-                    for name in self.env_names
-                )
-            )
-            await environment.upload_file(exports, "/tmp/sen/env")
+                await environment.upload_file(exports, "/tmp/sen/env")
         if auth := os.getenv("SEN_EVAL_AUTH"):
             record = json.loads(Path(auth).read_text())
             if (record.get("tokens") or {}).get("refresh_token"):
@@ -163,16 +172,25 @@ class Sen(BaseAgent):
         )
         # Mark expected evidence before the command can time out.
         context.metadata = {"system1": {"missing": 1}} if self.decision_dir else {}
+        if self.audit:
+            context.metadata["audit"] = {}
         start = time.monotonic()
-        result = await environment.exec(
-            "set -e; . /tmp/sen/env; rm /tmp/sen/env; export CODEX_HOME=/tmp/sen/home; exec "
-            + cmd
-            + " > /tmp/sen/events.jsonl 2>/tmp/sen/stderr"
-        )
+        command = f"export CODEX_HOME=/tmp/sen/home; exec {cmd} 2>/tmp/sen/stderr"
+        if self.audit:
+            result = await stream_events(
+                environment, self.logs_dir, command, context.metadata
+            )
+        else:
+            result = await environment.exec(
+                "set -e; . /tmp/sen/env; rm /tmp/sen/env; "
+                + command
+                + " > /tmp/sen/events.jsonl"
+            )
         elapsed = time.monotonic() - start
         if result.return_code == 124 or (
             result.return_code == 137 and elapsed >= self.timeout + 2
         ):
+            context.metadata["timeout_seconds"] = elapsed
             raise TimeoutError("SEN reached its in-container deadline")
         context.metadata["seconds"] = elapsed
         if result.return_code:
@@ -186,25 +204,30 @@ class Sen(BaseAgent):
         meta = context.metadata
         stopped = "seconds" not in meta
         try:
-            async with asyncio.timeout(5 if stopped else 60):
+            async with asyncio.timeout(5 if stopped and not self.audit else 60):
                 await self.environment.exec("rm -f /tmp/sen/home/auth.json")
-                result = await self.environment.exec(COLLECT)
-                try:
-                    summary = (
-                        json.loads(result.stdout) if not result.return_code else None
-                    )
-                except ValueError:
-                    # Docker Compose can mix stderr warnings into stdout.
-                    summary = None
-                if not summary:
-                    # Preserve CLI accounting even on images without Python.
-                    with tempfile.TemporaryDirectory() as folder:
-                        path = Path(folder) / "events.jsonl"
-                        await self.environment.download_file(
-                            "/tmp/sen/events.jsonl", path
+                if self.audit:
+                    await collect_audit(self.environment, self.logs_dir, meta)
+                else:
+                    result = await self.environment.exec(COLLECT)
+                    try:
+                        summary = (
+                            json.loads(result.stdout)
+                            if not result.return_code
+                            else None
                         )
-                        summary = events(path)
-                meta.update(summary)
+                    except ValueError:
+                        # Docker Compose can mix stderr warnings into stdout.
+                        summary = None
+                    if not summary:
+                        # Preserve CLI accounting even on images without Python.
+                        with tempfile.TemporaryDirectory() as folder:
+                            path = Path(folder) / "events.jsonl"
+                            await self.environment.download_file(
+                                "/tmp/sen/events.jsonl", path
+                            )
+                            summary = events(records(path))
+                    meta.update(summary)
                 usage = meta.get("usage")
                 if usage:
                     context.n_input_tokens = usage["input_tokens"]
@@ -230,7 +253,7 @@ class Sen(BaseAgent):
 
     async def measure(self, meta):
         environment = self.environment
-        if self.decision_dir:
+        if self.decision_dir and not self.audit:
             thread = str(UUID(meta["thread"]))
             source = self.decision_dir / thread / "decision.jsonl"
             with tempfile.TemporaryDirectory() as folder:
