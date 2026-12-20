@@ -471,7 +471,7 @@ impl App {
                         intent.as_ref().map(|s| s.destination),
                         Some(super::agent_switch::Destination::PreviousReader(_))
                     ) {
-                        self.sidebar_mut().link_history.pop();
+                        self.sidebar_mut().pop_reader_origin(child);
                     }
                 } else {
                     self.apply_agent_liveness(child, *read);
