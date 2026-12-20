@@ -18,6 +18,67 @@ use tokio_util::task::AbortOnDropHandle;
 
 const LINK_SCAN_WIDTH: u16 = 100;
 
+// Keep turn boundaries even for items with no links: the first item of a new
+// turn closes the previous one, which can span several reverse-ordered pages.
+#[derive(Debug)]
+pub(crate) struct SidebarFilePage {
+    next_cursor: Option<String>,
+    data: Vec<(String, ItemLinks)>,
+}
+
+#[derive(Debug)]
+enum ItemLinks {
+    EnterReview,
+    ExitReview,
+    Handoff,
+    User(Vec<FileLink>),
+    Private(Vec<FileLink>),
+    Visible(Vec<FileLink>),
+}
+
+impl SidebarFilePage {
+    #[tracing::instrument(level = "trace", skip_all)]
+    async fn parse(
+        cwd: Option<&PathUri>,
+        page: codex_app_server_protocol::ThreadItemsListResponse,
+    ) -> Self {
+        let mut data = Vec::with_capacity(page.data.len());
+        for entry in page.data {
+            // Stay in the abortable scan task. Closing the chooser can drop the
+            // rest of the page instead of leaving a detached parser running.
+            tokio::task::yield_now().await;
+            let item = &entry.item.payload;
+            let mut links = Vec::new();
+            let links = match item {
+                ThreadItemPayload::EnteredReviewMode { .. } => ItemLinks::EnterReview,
+                ThreadItemPayload::ExitedReviewMode { .. } => ItemLinks::ExitReview,
+                ThreadItemPayload::UserMessage { .. } if is_voice_handoff_item(item) => {
+                    ItemLinks::Handoff
+                }
+                // Avoid expanding a full cwd per relative link until the rest
+                // of this turn establishes whether the item is visible.
+                ThreadItemPayload::UserMessage { .. } => {
+                    visit_item_links(cwd, item, &mut |link| links.push(link));
+                    ItemLinks::User(links)
+                }
+                _ if crate::chatwidget::is_private_realtime_agent_item(item) => {
+                    visit_item_links(cwd, item, &mut |link| links.push(link));
+                    ItemLinks::Private(links)
+                }
+                _ => {
+                    newest_item_entries(cwd, item, &mut links);
+                    ItemLinks::Visible(links)
+                }
+            };
+            data.push((entry.turn_id, links));
+        }
+        Self {
+            next_cursor: page.next_cursor,
+            data,
+        }
+    }
+}
+
 pub(super) struct Files {
     pub(super) entries: Vec<FileLink>,
     by_destination: HashMap<String, usize>,
@@ -30,7 +91,7 @@ pub(super) struct Files {
     pub(super) next: Option<String>,
     needs_history_cursor: bool,
     seen_cursors: HashSet<String>,
-    older_turn: Vec<codex_app_server_protocol::ThreadItemEntry>,
+    older_turn: Vec<(String, ItemLinks)>,
     review_mode: bool,
 }
 
@@ -60,35 +121,20 @@ impl Files {
         self.review_mode = false;
     }
 
-    pub(super) fn apply_page(
-        &mut self,
-        page: codex_app_server_protocol::ThreadItemsListResponse,
-    ) -> bool {
+    pub(super) fn apply_page(&mut self, page: SidebarFilePage) -> bool {
         let cursor = self.next.take();
         self.seen_cursors.extend(cursor);
         self.next = page
             .next_cursor
             .filter(|next| !self.seen_cursors.contains(next));
         let mut entries = Vec::new();
-        for item in page.data {
-            if self
-                .older_turn
-                .last()
-                .is_some_and(|last| last.turn_id != item.turn_id)
-            {
+        for (turn_id, item) in page.data {
+            if self.older_turn.last().is_some_and(|(id, _)| *id != turn_id) {
                 self.finish_older_turn(&mut entries);
             }
-            if matches!(
-                item.item.payload,
-                ThreadItemPayload::AgentMessage { .. }
-                    | ThreadItemPayload::UserMessage { .. }
-                    | ThreadItemPayload::Plan { .. }
-                    | ThreadItemPayload::FileChange { .. }
-                    | ThreadItemPayload::ImageGeneration(_)
-                    | ThreadItemPayload::EnteredReviewMode { .. }
-                    | ThreadItemPayload::ExitedReviewMode { .. }
-            ) {
-                self.older_turn.push(item);
+            if !matches!(&item, ItemLinks::Visible(links) | ItemLinks::Private(links) | ItemLinks::User(links) if links.is_empty())
+            {
+                self.older_turn.push((turn_id, item));
             }
         }
         if self.next.is_none() {
@@ -101,16 +147,23 @@ impl Files {
         let handoff = self
             .older_turn
             .iter()
-            .rposition(|entry| is_voice_handoff_item(&entry.item.payload));
-        for (index, entry) in self.older_turn.drain(..).enumerate() {
-            let item = &entry.item.payload;
+            .rposition(|(_, item)| matches!(item, ItemLinks::Handoff));
+        for (index, (_, item)) in self.older_turn.drain(..).enumerate() {
             match item {
-                ThreadItemPayload::ExitedReviewMode { .. } => self.review_mode = true,
-                ThreadItemPayload::EnteredReviewMode { .. } => self.review_mode = false,
-                ThreadItemPayload::UserMessage { .. } if self.review_mode => {}
-                _ if handoff.is_some_and(|handoff| index < handoff)
-                    && crate::chatwidget::is_private_realtime_agent_item(item) => {}
-                _ => newest_item_entries(self.cwd.as_ref(), item, entries),
+                ItemLinks::ExitReview => self.review_mode = true,
+                ItemLinks::EnterReview => self.review_mode = false,
+                ItemLinks::Handoff => {}
+                ItemLinks::User(_) if self.review_mode => {}
+                ItemLinks::Private(_) if handoff.is_some_and(|handoff| index < handoff) => {}
+                ItemLinks::User(links) | ItemLinks::Private(links) => {
+                    entries.extend(
+                        links
+                            .into_iter()
+                            .rev()
+                            .filter_map(|link| resolve(self.cwd.as_ref(), link)),
+                    );
+                }
+                ItemLinks::Visible(links) => entries.extend(links),
             }
         }
     }
@@ -571,9 +624,10 @@ impl App {
         };
         let request = uuid::Uuid::new_v4();
         let tx = self.app_event_tx.clone();
+        let cwd = files.cwd.clone();
         let mut view = server.request_view();
         let task = tokio::spawn(async move {
-            let page = view
+            let page = match view
                 .thread_items_page(
                     parent,
                     /*turn_id*/ None,
@@ -581,7 +635,10 @@ impl App {
                     /*limit*/ 100,
                 )
                 .await
-                .ok();
+            {
+                Ok(page) => Some(SidebarFilePage::parse(cwd.as_ref(), page).await),
+                Err(_) => None,
+            };
             tx.send(AppEvent::SidebarFilesLoaded {
                 backend_id: view.backend_id(),
                 parent,
