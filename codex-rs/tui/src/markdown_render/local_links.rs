@@ -427,6 +427,8 @@ fn normalize_hash_location_suffix_fragment(fragment: &str) -> Option<String> {
 /// The suffix must occur at the end of the input; embedded colons elsewhere in the path are left
 /// alone. This is what keeps Windows drive letters like `C:/...` from being misread as locations.
 pub(super) fn extract_colon_location_suffix(path_text: &str) -> Option<String> {
+    // Skip the directory and filename prefix before running the suffix matcher.
+    let path_text = &path_text[path_text.find(':')?..];
     COLON_LOCATION_SUFFIX_RE
         .find(path_text)
         .filter(|matched| matched.end() == path_text.len())
