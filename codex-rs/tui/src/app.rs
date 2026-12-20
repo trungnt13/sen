@@ -877,9 +877,12 @@ impl App {
         }
         if let TuiEvent::Key(key) = &mut event {
             *key = self.resolve_key_layout(tui, *key);
-            // A slow parent read can outlast the legacy close-key guard. Keep
-            // honoring releases and distinct presses while the reader is visible.
-            if self.closing_reader() {
+            // A slow parent read can outlast the legacy shortcut guard. Keep
+            // held keys out of Main without extending the window for cancel keys.
+            if self.returning_from_reader()
+                && !crate::key_hint::plain(KeyCode::Esc).is_press(*key)
+                && !crate::key_hint::ctrl(KeyCode::Char('c')).is_press(*key)
+            {
                 self.chat_widget.resume_task_input();
             }
             // Suppress a held chord completion before legacy Vim input splits Alt into Escape.

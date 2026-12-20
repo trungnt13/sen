@@ -197,6 +197,11 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<()> {
+        if let Some(pair) = self.displayed_docked_agent() {
+            return self
+                .return_reader_focus(tui, app_server, pair, side_focus::ReaderFocus::Hide)
+                .await;
+        }
         if self.panel_focus().is_none() && self.sidebar_has_focus() {
             let previous = self.current_displayed_thread_id();
             let result = self.hide_focused_side_pane(tui, app_server).await;
