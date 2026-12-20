@@ -465,6 +465,14 @@ impl App {
                         .is_err_and(Self::is_terminal_thread_read_error)
                 {
                     self.threads.agent_navigation.remove(child);
+                    // Skip a vanished reader on the next Back. Transient errors
+                    // and cancellation keep the return point for retry.
+                    if matches!(
+                        intent.as_ref().map(|s| s.destination),
+                        Some(super::agent_switch::Destination::PreviousReader(_))
+                    ) {
+                        self.sidebar_mut().link_history.pop();
+                    }
                 } else {
                     self.apply_agent_liveness(child, *read);
                 }

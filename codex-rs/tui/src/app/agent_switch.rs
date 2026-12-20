@@ -1,5 +1,6 @@
 //! Prepare a picker selection without handing its keystrokes to the source.
 //! A provisional subscription uses the same event buffer and release fence as a saved chat.
+use super::agent_navigation::AgentPickerThreadVisibility;
 use super::side_focus::ReaderFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar_visibility::AgentOpening;
@@ -181,9 +182,9 @@ pub(super) struct Switch {
     pub(super) request: Option<Uuid>,
     pub(super) click: Option<Box<crate::app_event::PanePress>>,
     source: ThreadViewId,
-    // Picker visibility is not archive authority. A confirmed link can read a
-    // hidden target by ID, but must not cross a subsequent visibility change.
-    hidden_link: bool,
+    // A cold Back may precede rediscovery. Only pin a known visibility;
+    // archive and delete notifications cancel even an unlisted target.
+    visibility: Option<AgentPickerThreadVisibility>,
     draft: String,
     pasted: bool,
     warm: Option<warm::WarmRead>,
@@ -276,6 +277,16 @@ impl App {
                 .select(self, tui, server, child, Ready::Select)
                 .await;
         }
+        let visibility = if !hidden_link {
+            Some(AgentPickerThreadVisibility::Visible)
+        } else if matches!(destination, Destination::PreviousReader(_))
+            && channel.is_none()
+            && self.threads.agent_navigation.get(&child).is_none()
+        {
+            None
+        } else {
+            Some(AgentPickerThreadVisibility::Hidden)
+        };
         if self.threads.overview.blocks_open(&child) || !self.can_select_thread() {
             return Ok(());
         }
@@ -291,7 +302,7 @@ impl App {
             target,
             destination,
             click: None,
-            hidden_link,
+            visibility,
             request: None,
             pasted: false,
             warm: None,
@@ -344,7 +355,10 @@ impl App {
                         && self.displayed_docked_agent() == Some((target.parent, agent))
                         && !self.has_sidebar_link_history(),
                 }
-                && self.threads.agent_navigation.is_visible(target.child) != intent.hidden_link
+                && intent.visibility.is_none_or(|expected| {
+                    self.threads.agent_navigation.is_visible(target.child)
+                        == matches!(expected, AgentPickerThreadVisibility::Visible)
+                })
                 && intent.request == request
                 && &intent.source == self.chat_widget.view_id()
         }) && !self.reconnect.offline
