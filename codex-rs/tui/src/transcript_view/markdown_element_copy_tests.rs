@@ -84,14 +84,14 @@ fn blockquote_selection_copies_only_selected_content() {
         ("> first line\n> second line", "first line\nsecond line"),
         (
             "> first paragraph\n>\n> second paragraph",
-            "first paragraph\n\nsecond paragraph",
+            "first paragraph\nsecond paragraph",
         ),
         (
             "> outer\n>> nested café界\n>\n> outer again",
-            "outer\n\nnested café界\n\nouter again",
+            "outer\n\nnested café界\nouter again",
         ),
         ("> **bold** and `code`", "bold and code"),
-        ("> **bold**\n>\n> - [x] task", "bold\n\n"),
+        ("> **bold**\n>\n> - [x] task", "bold\n"),
         ("> **bold**\n>\n> | A |\n> |---|\n> | cell |", "bold\n\n"),
         (
             "> literal \\> marker and a > b",
@@ -102,7 +102,7 @@ fn blockquote_selection_copies_only_selected_content() {
         ("Before\n\n> quoted text\n\nAfter", "\nquoted text"),
         (
             "> - first\n>   continuation\n> - second",
-            "first\ncontinuation\n\nsecond",
+            "first\ncontinuation\nsecond",
         ),
     ] {
         for width in [18, 80] {

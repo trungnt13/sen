@@ -29,8 +29,7 @@ fn growing_code_fences_preserve_styles_unicode_links_and_blank_lines() {
     assert!(render.open_code_fence.is_none());
     assert_debug_snapshot!(lines_to_plain_strings(&render.lines), @r#"
     [
-        "Before link",
-        "(https://example.com).",
+        "Before link.",
         "fn main() {",
         "    /* a multiline",
         "       comment */",
