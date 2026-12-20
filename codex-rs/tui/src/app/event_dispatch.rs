@@ -1346,7 +1346,12 @@ impl App {
                 if self.pending_thread_switch_resets == 0 && self.displayed_docked_agent() == Some((parent, agent)) {
                     // Keep sidebar navigation futures out of the dispatcher's stack frame.
                     // The same poll frame also drives stack-sensitive /side transitions.
+                    // The reader is only being replayed for passive display. Do
+                    // not expose a second cancellable focus switch on the way back.
                     Box::pin(self.select_agent_thread(tui, app_server, parent)).await?;
+                    if self.current_displayed_thread_id() == Some(parent) {
+                        self.chat_widget.protect_reader_handoff();
+                    }
                 }
             }
             AppEvent::SidePanePressAfterReplay(click) => {

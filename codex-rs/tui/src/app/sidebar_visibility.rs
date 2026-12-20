@@ -28,6 +28,16 @@ pub(super) struct LinkOrigin {
     pub(super) reader: Option<Box<super::SideCompanion>>,
 }
 
+impl LinkOrigin {
+    // Closing from Main must not move focus into the restored reader.
+    fn return_focus(&self, closing: PaneFocus) -> Option<PaneFocus> {
+        self.focus.map(|focus| match focus {
+            PaneFocus::Main => PaneFocus::Main,
+            PaneFocus::Sidebar => closing,
+        })
+    }
+}
+
 impl sidebar::SidebarPane {
     /// A delayed switch may only replace the surface that requested it.
     pub(super) fn reader_tab_target(&self) -> Option<(ThreadId, Destination)> {
@@ -122,13 +132,12 @@ impl App {
         result
     }
 
-    /// Only a focused return to another reader can skip the intermediate
-    /// Main selection. Hidden and passive origins restore different focus.
+    /// Prepare a reader before closing its replacement. A root switch can
+    /// evict a passive transcript without removing its sidebar return point.
     pub(super) fn previous_reader(&self, closing: SidebarTab) -> Option<ThreadId> {
         let root = self.primary_thread_id?;
         let pane = self.sidebar()?;
         if self.sidebar_parent() != Some(root)
-            || self.focused_pane() != PaneFocus::Sidebar
             || pane.visible_content()?.tab() != Some(closing)
             || matches!(closing, SidebarTab::Chat(_))
         {
@@ -136,11 +145,18 @@ impl App {
         }
         let origin = pane.link_history.last()?;
         let agent = origin.agent?;
-        (origin.focus == Some(PaneFocus::Sidebar)
-            && self.current_displayed_thread_id() != Some(agent)
+        if origin.return_focus(self.focused_pane())? == PaneFocus::Main
+            && (origin.reader.is_some() || self.threads.side_companions.contains_key(&agent))
+        {
+            return None;
+        }
+        (self.current_displayed_thread_id() != Some(agent)
             && self.is_confirmed_sidebar_agent(root, agent)
             && !self.threads.overview.blocks_open(&agent)
-            && self.threads.thread_event_channels.contains_key(&agent))
+            && !self
+                .threads
+                .parked_stores
+                .contains_key(&self.thread_view_key(agent)))
         .then_some(agent)
     }
 
@@ -152,6 +168,7 @@ impl App {
         agent: ThreadId,
         ready: Ready,
     ) -> Result<()> {
+        let closing_focus = self.focused_pane();
         // Link opening preserves the stack and rolls the visible tab back
         // on failure. Only consume the origin after selection succeeds.
         self.open_sidebar_agent(tui, server, agent, AgentOpening::Link(ready))
@@ -165,11 +182,19 @@ impl App {
             pane.remove_document(id);
         }
         if let Some(origin) = pane.link_history.pop() {
+            let focus = origin.return_focus(closing_focus);
             // SideReplayFinished restores this reader after queued history.
             if let Some(reader) = origin.reader {
                 self.threads.side_companions.insert(agent, *reader);
             }
-            self.zoomed_thread = origin.zoomed_thread;
+            self.zoomed_thread = origin.zoomed_thread.filter(|_| origin.focus == focus);
+            if focus == Some(PaneFocus::Main)
+                && let Some(parent) = self.primary_thread_id
+            {
+                self.app_event_tx
+                    .send(AppEvent::FocusParentAfterAgentReplay { parent, agent });
+                return Ok(());
+            }
         }
         self.surface_pending_inactive_thread_interactive_requests()
             .await
@@ -183,6 +208,7 @@ impl App {
     ) -> Result<bool> {
         while let Some(origin) = self.sidebar_mut().link_history.pop() {
             let parent = self.sidebar_parent();
+            let focus = origin.return_focus(closing_focus);
             if let Some(agent) = origin.agent {
                 if !parent.is_some_and(|root| self.is_confirmed_sidebar_agent(root, agent)) {
                     continue;
@@ -196,17 +222,13 @@ impl App {
             }
             let pane = self.sidebar_mut();
             let content = origin.content.filter(|content| pane.has_content(*content));
-            let Some(focus) = origin.focus else {
+            let Some(focus) = focus else {
                 pane.dismiss(content);
                 self.zoomed_thread = None;
                 return Ok(true);
             };
             // Skip tabs closed in the background. A click from the composer keeps focus there.
             let Some(content) = content else { continue };
-            let focus = match focus {
-                PaneFocus::Main => PaneFocus::Main,
-                PaneFocus::Sidebar => closing_focus,
-            };
             pane.restore_content(content, focus);
             if content == SidebarContent::Chooser
                 && let Some(parent) = parent

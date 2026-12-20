@@ -112,7 +112,7 @@ impl App {
             return Ok(());
         };
         let target = intent.target;
-        let hidden_link = intent.hidden_link;
+        let hidden_link = matches!(intent.visibility, Some(AgentPickerThreadVisibility::Hidden));
         let child = target.child;
         let Some(read) = &intent.warm else {
             return Ok(());
