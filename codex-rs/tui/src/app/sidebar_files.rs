@@ -259,11 +259,29 @@ fn resolve(cwd: Option<&PathUri>, mut link: FileLink) -> Option<FileLink> {
     let Some(cwd) = cwd else {
         return Some(link);
     };
-    if link.path.starts_with('/')
-        && cwd.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
+    if cwd.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
         && link.is_simple_posix_path()
     {
-        return Some(link);
+        if link.path.starts_with('/') {
+            return Some(link);
+        }
+        // Simple relative paths have no parents or empty components. Decode
+        // only the base; the document path already contains native bytes.
+        if !cwd.is_opaque()
+            && let Ok(base) = urlencoding::decode(cwd.encoded_path().trim_end_matches('/'))
+        {
+            if base.len() >= 4096 {
+                return None;
+            }
+            let mut path = String::with_capacity(base.len() + 1 + link.path.len());
+            path.push_str(&base);
+            for part in link.path.split('/').filter(|part| *part != ".") {
+                path.push('/');
+                path.push_str(part);
+            }
+            link.path = path;
+            return (link.path.len() <= 4096).then_some(link);
+        }
     }
     let path = LegacyAppPathString::from_string(&link.path)
         .resolve_against(cwd, /*user_home_dir*/ None)
@@ -291,7 +309,14 @@ fn server_path(path: &Path, registered: Option<&PathUri>) -> Option<String> {
 }
 
 fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut Vec<FileLink>) {
-    let mut found = |entry| entries.extend(resolve(cwd, entry));
+    visit_item_links(cwd, item, &mut |entry| entries.extend(resolve(cwd, entry)));
+}
+
+fn visit_item_links(
+    cwd: Option<&PathUri>,
+    item: &ThreadItemPayload,
+    found: &mut dyn FnMut(FileLink),
+) {
     let mut markdown = |text: &str| {
         for file in crate::markdown_render::file_links(text, /*cwd*/ None) {
             found(file);
@@ -406,12 +431,16 @@ impl App {
                     && (!delegated.contains(item.turn_id.as_str())
                         || !crate::chatwidget::is_private_realtime_agent_item(&item.item.payload))
                 {
-                    newest_item_entries(cwd.as_ref(), &item.item.payload, &mut entries);
+                    let start = entries.len();
+                    visit_item_links(cwd.as_ref(), &item.item.payload, &mut |link| {
+                        entries.push(link)
+                    });
+                    entries[start..].reverse();
                 }
             }
             let hidden = super::history_pagination::hidden_review_item_ids(&store.turns);
             for turn in store.turns.iter().rev() {
-                let mut turn_entries = Vec::new();
+                let start = entries.len();
                 let mut voice = delegated.contains(turn.id.as_str())
                     && !turn.item_payloads().any(is_voice_handoff_item);
                 for item in turn.item_payloads() {
@@ -419,10 +448,10 @@ impl App {
                     if !hidden.contains(&(turn.id.as_str(), item.id()))
                         && (!voice || !crate::chatwidget::is_private_realtime_agent_item(item))
                     {
-                        item_entries(cwd.as_ref(), item, &mut turn_entries);
+                        visit_item_links(cwd.as_ref(), item, &mut |link| entries.push(link));
                     }
                 }
-                entries.extend(turn_entries.into_iter().rev());
+                entries[start..].reverse();
             }
             let file_preview_unavailable =
                 if session.windows_sandbox_host != WindowsSandboxHost::Local {
@@ -474,13 +503,11 @@ impl App {
                         .filter_map(TerminalHyperlink::into_document)
                         .collect()
                 })
-            })
-            .filter_map(|file| resolve(cwd.as_ref(), file));
+            });
         let active_links = active
             .into_iter()
             .flat_map(|line| line.hyperlinks)
-            .filter_map(TerminalHyperlink::into_document)
-            .filter_map(|file| resolve(cwd.as_ref(), file));
+            .filter_map(TerminalHyperlink::into_document);
         let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         pane.file_preview_unavailable = file_preview_unavailable;
         if pane.files.as_ref().is_some_and(|files| files.cwd != cwd) {
@@ -507,7 +534,12 @@ impl App {
             .collect::<Vec<_>>();
         promote_files(
             pane,
-            active_links.rev().chain(entries).chain(visible_links.rev()),
+            // Resolve the collected paths only after releasing the thread store.
+            active_links
+                .rev()
+                .chain(entries)
+                .chain(visible_links.rev())
+                .filter_map(|file| resolve(cwd.as_ref(), file)),
         );
         let Some(files) = pane.files.as_mut() else {
             return;
