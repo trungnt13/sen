@@ -118,25 +118,34 @@ impl Files {
     pub(super) fn extend(&mut self, entries: impl IntoIterator<Item = FileLink>) -> bool {
         let mut changed = false;
         for entry in entries {
-            if let Some(&index) = self.by_destination.get(&entry.path) {
-                let old = &mut self.entries[index];
-                if old.location.is_none() && entry.location.is_some() {
-                    old.location = entry.location;
-                    changed = true;
-                }
-            } else {
-                let path = Path::new(&entry.path);
-                // Keep unresolved links, including paths on another host.
-                if self.inspect_local_paths && path.is_absolute() && path.is_dir() {
-                    continue;
-                }
-                self.by_destination
-                    .insert(entry.path.clone(), self.entries.len());
-                self.entries.push(entry);
-                changed = true;
-            }
+            changed |= self.insert(entry).is_some();
         }
         changed
+    }
+
+    fn is_local_directory(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        self.inspect_local_paths && path.is_absolute() && path.is_dir()
+    }
+
+    // Return the position of a new row or an existing row that gained an anchor.
+    fn insert(&mut self, entry: FileLink) -> Option<usize> {
+        if let Some(&index) = self.by_destination.get(&entry.path) {
+            let old = &mut self.entries[index];
+            if old.location.is_none() && entry.location.is_some() {
+                old.location = entry.location;
+                return Some(index);
+            }
+            return None;
+        }
+        // Keep unresolved links, including paths on another host.
+        if self.is_local_directory(&entry.path) {
+            return None;
+        }
+        let index = self.entries.len();
+        self.by_destination.insert(entry.path.clone(), index);
+        self.entries.push(entry);
+        Some(index)
     }
 
     fn promote(&mut self, entries: impl IntoIterator<Item = FileLink>) -> bool {
@@ -153,28 +162,66 @@ impl Files {
     }
 
     fn merge_history(&mut self, start: usize, entries: impl IntoIterator<Item = FileLink>) -> bool {
-        let previous = self.entries.split_off(start);
-        let confirmed = self.confirmed - start;
-        self.by_destination.retain(|_, index| *index < start);
-        self.extend(entries);
-        for (offset, old) in previous.iter().enumerate() {
+        // A refresh often repeats just the visible head of a much larger paged
+        // inventory. Keep the tail and its index intact if nothing moved.
+        let mut incoming = entries.into_iter().peekable();
+        let mut next = start;
+        while let Some(entry) = incoming.peek() {
+            let Some(&index) = self.by_destination.get(&entry.path) else {
+                break;
+            };
+            let old = &self.entries[index];
+            if index < next {
+                // A later mention can still supply the first anchor.
+                if old.location.is_none() && entry.location.is_some() {
+                    break;
+                }
+            } else if index == next && old.location == entry.location {
+                // A cached local file may have become a directory.
+                if !self.is_local_directory(&entry.path) {
+                    next += 1;
+                }
+            } else {
+                break;
+            }
+            incoming.next();
+        }
+        self.confirmed = self.confirmed.max(next);
+        if incoming.peek().is_none() {
+            return false;
+        }
+
+        let old_len = self.entries.len();
+        let previous = self.entries.split_off(next);
+        let confirmed = self.confirmed - next;
+        self.by_destination.retain(|_, index| *index < next);
+        let mut changed = false;
+        for entry in incoming {
+            // Compare the rebuilt suffix below; only anchor updates in the
+            // matched part of this scan need to be counted here.
+            changed |= self
+                .insert(entry)
+                .is_some_and(|index| (start..next).contains(&index));
+        }
+        for (offset, old) in previous.into_iter().enumerate() {
             if offset == confirmed {
                 self.confirmed = self.entries.len();
             }
             if let Some(&index) = self.by_destination.get(&old.path) {
-                if self.entries[index].location.is_none() {
-                    self.entries[index].location = old.location;
-                }
+                let current = &mut self.entries[index];
+                current.location = current.location.or(old.location);
+                changed |= index != next + offset || current.location != old.location;
             } else {
+                changed |= self.entries.len() != next + offset;
                 self.by_destination
                     .insert(old.path.clone(), self.entries.len());
-                self.entries.push(old.clone());
+                self.entries.push(old);
             }
         }
-        if confirmed == previous.len() {
+        if confirmed == old_len - next {
             self.confirmed = self.entries.len();
         }
-        self.entries[start..] != previous
+        changed || self.entries.len() != old_len
     }
 }
 
