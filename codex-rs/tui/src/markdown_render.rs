@@ -152,7 +152,8 @@ pub(crate) fn paragraph_documents(
     });
     let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     options.set(Options::ENABLE_TASKLISTS, preferences::current().lists);
-    let mut events = Parser::new_ext(input, options);
+    let mut events = DecodedTextMerge::new(Parser::new_ext(input, options).into_offset_iter())
+        .map(|(event, _)| event);
     let mut links = Vec::new();
     let mut plain = true;
     let mut resolved_url = false;
@@ -170,12 +171,14 @@ pub(crate) fn paragraph_documents(
             | Event::End(TagEnd::Paragraph)
             | Event::SoftBreak
             | Event::HardBreak => {}
-            Event::Text(text) if !text.contains([':', '#']) => {}
+            // Bare ranges need both markers in the same decoded text run.
+            // A colon after a named link is usually just prose.
+            Event::Text(text) if !text.contains([':', '#']) || !text.contains(['-', '–']) => {}
             Event::Start(Tag::Link { dest_url, .. })
                 if local_links::is_markdown_file_link(&dest_url)
                     && web_or_thread_destination(&dest_url).is_none() =>
             {
-                if !matches!(events.next(), Some(Event::Text(label)) if label.bytes().any(|b| b.is_ascii_graphic()))
+                if !matches!(events.next(), Some(Event::Text(label) | Event::Code(label)) if label.bytes().any(|b| b.is_ascii_graphic()))
                     || !matches!(events.next(), Some(Event::End(TagEnd::Link)))
                 {
                     return None;
