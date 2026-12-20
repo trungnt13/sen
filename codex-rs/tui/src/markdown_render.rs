@@ -153,17 +153,33 @@ pub(crate) fn paragraph_documents(
     });
     let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     options.set(Options::ENABLE_TASKLISTS, preferences::current().lists);
-    let mut events = DecodedTextMerge::new(Parser::new_ext(input, options).into_offset_iter())
-        .map(|(event, _)| event);
+    // Drop literal code before merging text: quoted and CRLF blocks can otherwise
+    // allocate a copy of the whole body. Keep block boundaries in the event stream.
+    let mut in_code = false;
+    let events = Parser::new_ext(input, options)
+        .into_offset_iter()
+        .filter(|(event, _)| {
+            match event {
+                Event::Start(Tag::CodeBlock(_)) => in_code = true,
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                _ => return !in_code,
+            }
+            true
+        });
+    let mut events = DecodedTextMerge::new(events).map(|(event, _)| event);
     let mut links = Vec::new();
     let mut plain = true;
     let mut resolved_url = false;
+    let may_unwrap_table = input.contains('|');
     while let Some(event) = events.next() {
         match event {
+            // The agent renderer can unwrap fenced Markdown tables before parsing.
+            Event::Start(Tag::CodeBlock(_)) if may_unwrap_table => return None,
             // These change styling or indentation, not document order. Link labels
             // are consumed separately below and still require a single visible run.
             Event::Start(
-                Tag::List(_)
+                Tag::CodeBlock(_)
+                | Tag::List(_)
                 | Tag::Item
                 | Tag::Heading { .. }
                 | Tag::BlockQuote
@@ -172,7 +188,8 @@ pub(crate) fn paragraph_documents(
                 | Tag::Strikethrough,
             )
             | Event::End(
-                TagEnd::List(_)
+                TagEnd::CodeBlock
+                | TagEnd::List(_)
                 | TagEnd::Item
                 | TagEnd::Heading(_)
                 | TagEnd::BlockQuote
