@@ -42,7 +42,7 @@ use crate::terminal_hyperlinks::LogicalLineSource;
 use crate::terminal_hyperlinks::ReaderLink;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::bidi;
-use crate::terminal_hyperlinks::remap_source_wrapped_line;
+use crate::terminal_hyperlinks::project_wrapped_rows;
 use crate::width::display_width;
 use crate::wrapping::RtOptions;
 use crate::wrapping::WrappedLine;
@@ -1249,7 +1249,7 @@ impl TextLayout {
                     .iter()
                     .map(|span| span.content.as_ref()),
             );
-            rows.extend(layout_line(line, start, width));
+            rows.extend(layout_line(line, &text[start..], start, width));
             if let Some(row) = rows.last_mut() {
                 row.line_end = Some(text.len());
             }
@@ -1289,7 +1289,7 @@ fn table_cell_intersection(ranges: &[Range<usize>], within: &Range<usize>) -> Op
     (start < end || start == end && fragment.is_empty()).then_some(start..end)
 }
 
-fn layout_line(logical: &LogicalLine, text_start: usize, width: u16) -> Vec<TextRow> {
+fn layout_line(logical: &LogicalLine, text: &str, text_start: usize, width: u16) -> Vec<TextRow> {
     let content_width = width.saturating_sub(logical.right_reserve).max(/*other*/ 1);
     let mut logical = Cow::Borrowed(logical);
     if line_width(&logical.initial_indent) >= usize::from(content_width)
@@ -1299,14 +1299,7 @@ fn layout_line(logical: &LogicalLine, text_start: usize, width: u16) -> Vec<Text
         logical.initial_indent = Line::default();
         logical.subsequent_indent = Line::default();
     }
-    let mut line = logical.line.clone();
-    line.source = Some(LogicalLineSource::new(
-        line.line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect(),
-    ));
+    let line = &logical.line;
     let options = RtOptions::new(usize::from(content_width))
         .initial_indent(logical.initial_indent.clone())
         .subsequent_indent(logical.subsequent_indent.clone());
@@ -1328,16 +1321,15 @@ fn layout_line(logical: &LogicalLine, text_start: usize, width: u16) -> Vec<Text
             .collect();
         (wrapped, stops)
     };
-    // This source covers the whole logical line, so wrapping already supplies final row offsets.
-    let positions = wrapped
-        .iter()
-        .map(|row| (row.range.clone(), row.prefix_bytes))
-        .collect::<Vec<_>>();
-    remap_source_wrapped_line(&line, wrapped)
-        .into_iter()
-        .zip(positions)
+    // Only bidi projection reads the wrapped source before we store the row.
+    let bidi_source = logical
+        .origin
+        .bidi
+        .as_ref()
+        .map(|_| LogicalLineSource::new(text.to_owned()));
+    project_wrapped_rows(text, &line.hyperlinks, bidi_source.as_ref(), wrapped)
         .zip(tab_stops)
-        .map(|((mut wrapped, (source, prefix_bytes)), tabs)| {
+        .map(|((mut wrapped, source, prefix_bytes), tabs)| {
             wrapped.line.alignment = line.line.alignment;
             for link in &mut wrapped.hyperlinks {
                 link.columns = tabs.project_link(link.columns.clone());
@@ -1350,11 +1342,10 @@ fn layout_line(logical: &LogicalLine, text_start: usize, width: u16) -> Vec<Text
                 .collect();
             let prefix_columns = display_width(&displayed[..prefix_bytes]);
             let columns = usize::from(content_width);
-            let text_width = display_width(&displayed);
             let first_column = match line.line.alignment.unwrap_or(Alignment::Left) {
                 Alignment::Left => 0,
-                Alignment::Center => (columns / 2).saturating_sub(text_width / 2),
-                Alignment::Right => columns.saturating_sub(text_width),
+                Alignment::Center => (columns / 2).saturating_sub(display_width(&displayed) / 2),
+                Alignment::Right => columns.saturating_sub(display_width(&displayed)),
             };
             let range = text_start + source.start..text_start + source.end;
             let start = logical.origin.range.start;

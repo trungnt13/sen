@@ -701,35 +701,45 @@ pub(crate) fn remap_source_wrapped_line(
             .collect::<Vec<_>>()
             .into();
     }
+    project_wrapped_rows(&text, &source.hyperlinks, Some(&logical), wrapped)
+        .map(|(line, _, _)| line)
+        .collect()
+}
+
+/// Project links in source order, preserving the wrapper's offsets for layouts
+/// that already keep the logical text and don't need a second source per row.
+pub(crate) fn project_wrapped_rows<'a>(
+    text: &'a str,
+    links: &'a [TerminalHyperlink],
+    logical: Option<&'a LogicalLineSource>,
+    wrapped: Vec<crate::wrapping::WrappedLine<'a>>,
+) -> impl Iterator<Item = (HyperlinkLine, Range<usize>, usize)> + 'a {
     let mut source_byte = 0;
     let mut source_column = 0;
-    wrapped
-        .into_iter()
-        .map(|wrapped| {
-            let line = line_to_static(&wrapped.line);
+    wrapped.into_iter().map(move |wrapped| {
+        let line = line_to_static(&wrapped.line);
+        // Some wrapping paths retain a one-past-the-end cursor sentinel.
+        // Clip projection to visible text, but keep the original layout offsets.
+        let range = wrapped.range.start.min(text.len())..wrapped.range.end.min(text.len());
+        let hyperlinks = if links.is_empty() {
+            Vec::new()
+        } else {
             let displayed = line_text(&line);
             let prefix_columns = source_text_width(&displayed[..wrapped.prefix_bytes]);
-            // Some wrapping paths retain a one-past-the-end cursor sentinel. Span slicing already
-            // clips that sentinel to the visible line; keep hyperlink and source projection on the
-            // same bounded range instead of indexing past the flattened text.
-            let range = wrapped.range.start.min(text.len())..wrapped.range.end.min(text.len());
-            let hyperlinks = if source.hyperlinks.is_empty() {
-                Vec::new()
-            } else {
-                source_column += source_text_width(&text[source_byte..range.start]);
-                let start = source_column;
-                let end = start + source_text_width(&text[range.clone()]);
-                source_byte = range.end;
-                source_column = end;
-                project_hyperlink_columns(&source.hyperlinks, start..end, prefix_columns)
-            };
-            HyperlinkLine {
-                line,
-                hyperlinks,
-                source: Some(logical.wrapped(range, wrapped.prefix_bytes)),
-            }
-        })
-        .collect()
+            source_column += source_text_width(&text[source_byte..range.start]);
+            let start = source_column;
+            let end = start + source_text_width(&text[range.clone()]);
+            source_byte = range.end;
+            source_column = end;
+            project_hyperlink_columns(links, start..end, prefix_columns)
+        };
+        let row = HyperlinkLine {
+            line,
+            hyperlinks,
+            source: logical.map(|source| source.wrapped(range, wrapped.prefix_bytes)),
+        };
+        (row, wrapped.range, wrapped.prefix_bytes)
+    })
 }
 
 /// Translate links intersecting a source fragment into columns on the displayed row.
