@@ -17,6 +17,9 @@ pub(super) struct WarmRead {
 // routed normally for cancellation, but must also survive a successful rebase.
 #[derive(Default)]
 struct Refresh {
+    // An uninterrupted active turn already owns its history and paging boundary.
+    // In that case only the settings from resume are needed.
+    live_turn: Option<String>,
     goal: Option<Box<ServerNotification>>,
     settings: Option<Box<codex_app_server_protocol::ThreadSettingsUpdatedNotification>>,
     name: Option<Option<String>>,
@@ -50,21 +53,32 @@ impl Switch {
                 ServerNotification::ThreadNameUpdated(update) => {
                     refresh.name = Some(update.thread_name.clone());
                 }
-                // Even a single newer delta makes replacing history unsafe.
-                _ => read.stale = true,
+                // Replacing history is unsafe after even one new delta. A live
+                // refresh keeps the stream and needs only the lifecycle checks below.
+                ServerNotification::ThreadReverted(_)
+                | ServerNotification::ThreadDeleted(_)
+                | ServerNotification::ThreadArchived(_)
+                | ServerNotification::System1Updated(_) => read.stale = true,
+                _ if refresh.live_turn.is_none() => read.stale = true,
+                _ => {}
             }
         } else if matches!(
+            notification,
+            ServerNotification::ThreadSettingsUpdated(_)
+                | ServerNotification::ThreadReadStateChanged(_)
+        ) {
+            read.stale = true;
+        }
+        if matches!(
             notification,
             ServerNotification::ThreadClosed(_)
                 | ServerNotification::ThreadStarted(_)
                 | ServerNotification::ThreadStatusChanged(
                     codex_app_server_protocol::ThreadStatusChangedNotification {
-                        status: codex_app_server_protocol::ThreadStatus::NotLoaded,
+                        status: ThreadStatus::NotLoaded,
                         ..
                     }
                 )
-                | ServerNotification::ThreadSettingsUpdated(_)
-                | ServerNotification::ThreadReadStateChanged(_)
                 | ServerNotification::TurnStarted(_)
                 | ServerNotification::TurnCompleted(_)
         ) {
@@ -173,12 +187,11 @@ impl App {
         let result = match result {
             WarmResult::Metadata(Ok(response))
                 if !hidden_link
-                    && (response.thread.status == ThreadStatus::Idle
-                        || (approval
-                            && matches!(response.thread.status, ThreadStatus::Active { .. })))
                     && server.thread_params_mode()
                         != crate::app_server_session::ThreadParamsMode::Cloud
-                    && self.needs_warm_refresh(child, destination).await =>
+                    && let Some(refresh) = self
+                        .warm_refresh(child, destination, &response.thread.status)
+                        .await =>
             {
                 // Validate ownership and liveness before issuing a resume on this connection.
                 let mut view = server.attachment_view(child);
@@ -214,7 +227,7 @@ impl App {
                     .as_mut()
                     .and_then(|s| s.warm.as_mut())
                     .expect("validated warm switch");
-                read.refresh = Some(Refresh::default());
+                read.refresh = Some(refresh);
                 read._task = AbortOnDropHandle::new(task);
                 return Ok(());
             }
@@ -236,13 +249,8 @@ impl App {
                         .take()
                         .and_then(|read| read.refresh)
                         .expect("pending refresh");
-                    let source = self
-                        .install_warm_refresh(server, child, refresh, result, metadata)
-                        .await;
-                    Ready::Prepared(Selection {
-                        mode: SelectionMode::Live,
-                        source,
-                    })
+                    self.install_warm_refresh(server, child, refresh, result, metadata)
+                        .await
                 };
                 pending
                     .destination
@@ -289,12 +297,18 @@ impl App {
         refresh: Refresh,
         result: Result<AppServerStartedThread>,
         metadata: crate::app_server_session::AttachmentMetadata,
-    ) -> SelectionSource {
+    ) -> Ready {
+        let prepared = |source| {
+            Ready::Prepared(Selection {
+                mode: SelectionMode::Live,
+                source,
+            })
+        };
         let mut started = match result {
             Ok(started) => started,
             Err(err) => {
                 tracing::warn!(%child, error = %err, "failed to refresh thread session before replay");
-                return SelectionSource::RefreshFailed;
+                return prepared(SelectionSource::RefreshFailed);
             }
         };
         // The separate settings notification can be newer than the resume response.
@@ -314,9 +328,31 @@ impl App {
         if let Some(name) = refresh.name {
             started.session.thread_name = name;
         }
-        server.install_attachment_metadata(child, metadata, /*observed_receipt*/ false);
         let store = Arc::clone(&self.threads.thread_event_channels[&child].store);
         let mut history = store.lock().await;
+        if let Some(turn) = refresh.live_turn {
+            if self.threads.thread_event_channels[&child].history_may_be_incomplete
+                || history.active_turn_id() != Some(&turn)
+                || history.buffer_truncated
+                || !started.turns.iter().any(|t| {
+                    t.id == turn && t.status == codex_app_server_protocol::TurnStatus::InProgress
+                })
+            {
+                return Ready::Select;
+            }
+            if started.blocks_direct_input {
+                self.threads.agent_navigation.mark_parent_owned(child);
+            }
+            // Older settings or names must not override the confirmed session during replay.
+            history.buffer.retain(|event| {
+                !matches!(event, ThreadBufferedEvent::Notification(n)
+                    if matches!(n.as_ref(), ServerNotification::ThreadSettingsUpdated(_)
+                        | ServerNotification::ThreadNameUpdated(_)))
+            });
+            history.session = Some(started.session);
+            return prepared(SelectionSource::Refreshed);
+        }
+        server.install_attachment_metadata(child, metadata, /*observed_receipt*/ false);
         self.apply_refreshed_snapshot_thread(child, started, &mut history);
         if let Some(snapshot) = refresh.goal {
             history.push_buffered_event(ThreadBufferedEvent::Notification(snapshot));
@@ -326,18 +362,41 @@ impl App {
                 ServerNotification::ThreadSettingsUpdated(*update),
             )));
         }
-        SelectionSource::Refreshed
+        prepared(SelectionSource::Refreshed)
     }
 
-    async fn needs_warm_refresh(&self, child: ThreadId, destination: Destination) -> bool {
-        let history = self.threads.thread_event_channels[&child]
-            .store
-            .lock()
-            .await;
-        (matches!(destination, Destination::Approval(_))
-            || (history.session.is_some()
-                && !history.inferred_session
-                && history.active_turn_id().is_none()))
-            && self.should_refresh_snapshot_session(child, /*is_replay_only*/ false, &history)
+    async fn warm_refresh(
+        &self,
+        child: ThreadId,
+        destination: Destination,
+        status: &ThreadStatus,
+    ) -> Option<Refresh> {
+        let channel = &self.threads.thread_event_channels[&child];
+        let mut history = channel.store.lock().await;
+        if !self.should_refresh_snapshot_session(child, /*is_replay_only*/ false, &history) {
+            return None;
+        }
+        let approval = matches!(destination, Destination::Approval(_));
+        if !approval && (history.inferred_session || history.session.is_none()) {
+            return None;
+        }
+        let live_turn = match status {
+            ThreadStatus::Idle if approval || history.active_turn_id().is_none() => None,
+            ThreadStatus::Active { .. } if approval => None,
+            ThreadStatus::Active { .. }
+                if !history.buffer_truncated && !channel.history_may_be_incomplete =>
+            {
+                history.track_live_starts();
+                Some(history.active_turn_id()?.to_owned())
+            }
+            ThreadStatus::Active { .. }
+            | ThreadStatus::Idle
+            | ThreadStatus::NotLoaded
+            | ThreadStatus::SystemError => return None,
+        };
+        Some(Refresh {
+            live_turn,
+            ..Refresh::default()
+        })
     }
 }
