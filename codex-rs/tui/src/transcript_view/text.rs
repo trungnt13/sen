@@ -89,10 +89,33 @@ struct DisclosureControl {
     row: usize,
 }
 
+// Source and style provenance live on the logical line. Once bidi projection
+// is complete, only linked rows need the full paragraph renderer.
+enum RowLine {
+    Plain(Line<'static>),
+    Linked(Box<HyperlinkLine>),
+}
+
+impl RowLine {
+    fn text(&self) -> &Line<'static> {
+        match self {
+            Self::Plain(line) => line,
+            Self::Linked(line) => &line.line,
+        }
+    }
+
+    fn linked(&self) -> Option<&HyperlinkLine> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Linked(line) => Some(line),
+        }
+    }
+}
+
 struct TextRow {
     markdown_reply: Option<crate::style::ReplyColors>,
     visual: Option<Box<bidi::VisualRow>>,
-    line: HyperlinkLine,
+    line: RowLine,
     source: Range<usize>,
     /// Source offset at the logical line end; absent on soft wraps and synthetic rows.
     line_end: Option<usize>,
@@ -104,10 +127,17 @@ struct TextRow {
 }
 
 impl TextRow {
-    fn painted_line(&self) -> &HyperlinkLine {
+    fn painted_line(&self) -> &Line<'static> {
         self.visual
             .as_ref()
-            .map_or(&self.line, |visual| &visual.line)
+            .map_or_else(|| self.line.text(), |visual| &visual.line.line)
+    }
+
+    fn painted_links(&self) -> Option<&HyperlinkLine> {
+        match &self.visual {
+            Some(visual) => (!visual.line.hyperlinks.is_empty()).then_some(&visual.line),
+            None => self.line.linked(),
+        }
     }
 }
 
@@ -401,7 +431,7 @@ impl TextLayout {
         if self
             .rows
             .first()
-            .is_some_and(|row| line_width(&row.line.line) == 0)
+            .is_some_and(|row| line_width(row.line.text()) == 0)
         {
             self.rows.remove(/*index*/ 0);
             self.leading_blank_hidden = true;
@@ -440,7 +470,7 @@ impl TextLayout {
             TextRow {
                 markdown_reply: None,
                 visual: None,
-                line: HyperlinkLine::from(line),
+                line: RowLine::Plain(line),
                 source: offset..offset,
                 line_end: None,
                 content_width: self.width,
@@ -779,7 +809,7 @@ impl TextLayout {
         let Some(row) = self.rows.get(index) else {
             return 0..0;
         };
-        let end = line_width(&row.line.line).min(usize::from(self.width)) as u16;
+        let end = line_width(row.line.text()).min(usize::from(self.width)) as u16;
         let start = row.first_column as u16;
         start.min(end)..end
     }
@@ -794,20 +824,11 @@ impl TextLayout {
                 .markdown_reply
                 .as_ref()
                 .filter(|_| crate::style::ReplyColors::enabled());
-            let line = row.painted_line();
             let visual = row.visual.as_deref();
             let source = || &self.text[row.source.clone()];
             // The layout has already wrapped each row. Only links need the paragraph's
             // projection into terminal columns.
-            if line.hyperlinks.is_empty() {
-                let mut text = line_to_borrowed(&line.line);
-                if let Some(colors) = colors {
-                    colors.apply(&mut text, visual, source());
-                }
-                buf.set_style(row_area, text.style);
-                row_area.width = row.content_width;
-                Paragraph::new(text).render(row_area, buf);
-            } else {
+            if let Some(line) = row.painted_links() {
                 let mut line = Cow::Borrowed(line);
                 if let Some(colors) = colors {
                     colors.apply(&mut line.to_mut().line, visual, source());
@@ -816,6 +837,14 @@ impl TextLayout {
                 row_area.width = row.content_width;
                 HyperlinkParagraph::new(std::slice::from_ref(line.as_ref()), line.line.style)
                     .render(row_area, buf);
+            } else {
+                let mut text = line_to_borrowed(row.painted_line());
+                if let Some(colors) = colors {
+                    colors.apply(&mut text, visual, source());
+                }
+                buf.set_style(row_area, text.style);
+                row_area.width = row.content_width;
+                Paragraph::new(text).render(row_area, buf);
             }
         }
     }
@@ -1128,7 +1157,10 @@ impl TextLayout {
         let mut occurrences = std::collections::HashMap::new();
         for (index, row) in self.rows.iter().enumerate() {
             let inset = row.first_column - row.prefix_columns;
-            for link in &row.line.hyperlinks {
+            let Some(line) = row.line.linked() else {
+                continue;
+            };
+            for link in &line.hyperlinks {
                 let Some(destination) = link.reader_destination(/*documents*/ true) else {
                     continue;
                 };
@@ -1185,7 +1217,8 @@ impl TextLayout {
         let row = self.rows.get(row)?;
         Some((
             row.first_column - row.prefix_columns,
-            &row.painted_line().hyperlinks,
+            row.painted_links()
+                .map_or(&[], |line| line.hyperlinks.as_slice()),
         ))
     }
 
@@ -1338,7 +1371,12 @@ fn layout_line(logical: &LogicalLine, text_start: usize, width: u16) -> Vec<Text
                     prefix_bytes,
                 ),
                 visual: visual.map(Box::new),
-                line: wrapped,
+                line: if wrapped.hyperlinks.is_empty() {
+                    RowLine::Plain(wrapped.line)
+                } else {
+                    wrapped.source = None;
+                    RowLine::Linked(Box::new(wrapped))
+                },
                 source: range,
                 line_end: None,
                 content_width,
