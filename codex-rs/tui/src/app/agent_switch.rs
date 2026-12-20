@@ -60,6 +60,7 @@ pub(super) enum Destination {
     FocusSidebar,
     ReturnToChooser(ThreadId),
     CloseReader(ThreadId),
+    PreviousReader(crate::sidebar_tab_strip::SidebarTab),
     ReaderParent(ThreadId, ReaderFocus),
     // A link may come from the passive transcript, not the focused widget.
     Link(ThreadId),
@@ -72,6 +73,7 @@ impl Destination {
             Self::ReturnToChooser(_)
                 | Self::ReaderParent(_, _)
                 | Self::CloseReader(_)
+                | Self::PreviousReader(_)
                 | Self::Link(_)
                 | Self::Tab(_)
                 | Self::RestoreReader
@@ -128,6 +130,9 @@ impl Destination {
                 } else {
                     result
                 }
+            }
+            Self::PreviousReader(tab) => {
+                Box::pin(app.restore_previous_reader(tui, server, tab, child, ready)).await
             }
             Self::CloseReader(agent) => {
                 if let Err(error) = Box::pin(app.finish_sidebar_close(
@@ -202,6 +207,7 @@ impl App {
             matches!(
                 intent.destination,
                 Destination::CloseReader(_)
+                    | Destination::PreviousReader(_)
                     | Destination::ReaderParent(_, _)
                     | Destination::DockedReader
                     | Destination::FocusSidebar
@@ -244,7 +250,11 @@ impl App {
             && !restoring
             && !self.saved_openings.busy(target.backend_id.thread(child));
         let visible = self.threads.agent_navigation.is_visible(child);
-        let hidden_link = !visible && matches!(destination, Destination::Link(_));
+        let hidden_link = !visible
+            && matches!(
+                destination,
+                Destination::Link(_) | Destination::PreviousReader(_)
+            );
         let cached_archive = hidden_link
             && channel.is_some_and(|channel| {
                 channel.archived && channel.attachment() == ThreadEventAttachment::ReplayOnly
@@ -327,6 +337,7 @@ impl App {
                         self.current_displayed_thread_id() == Some(target.parent)
                         && self.docked_agent() == Some((target.parent, target.child))
                         && self.is_confirmed_sidebar_agent(target.parent, target.child),
+                    Destination::PreviousReader(tab) => self.previous_reader(tab) == Some(target.child),
                     Destination::ReaderParent(agent, _) | Destination::CloseReader(agent) => target.child == target.parent
                         && self.displayed_docked_agent() == Some((target.parent, agent)),
                     Destination::ReturnToChooser(agent) => target.child == target.parent

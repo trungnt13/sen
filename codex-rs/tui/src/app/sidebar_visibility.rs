@@ -122,6 +122,59 @@ impl App {
         result
     }
 
+    /// Only a focused return to another reader can skip the intermediate
+    /// Main selection. Hidden and passive origins restore different focus.
+    pub(super) fn previous_reader(&self, closing: SidebarTab) -> Option<ThreadId> {
+        let root = self.primary_thread_id?;
+        let pane = self.sidebar()?;
+        if self.sidebar_parent() != Some(root)
+            || self.focused_pane() != PaneFocus::Sidebar
+            || pane.visible_content()?.tab() != Some(closing)
+            || matches!(closing, SidebarTab::Chat(_))
+        {
+            return None;
+        }
+        let origin = pane.link_history.last()?;
+        let agent = origin.agent?;
+        (origin.focus == Some(PaneFocus::Sidebar)
+            && self.current_displayed_thread_id() != Some(agent)
+            && self.is_confirmed_sidebar_agent(root, agent)
+            && !self.threads.overview.blocks_open(&agent)
+            && self.threads.thread_event_channels.contains_key(&agent))
+        .then_some(agent)
+    }
+
+    pub(super) async fn restore_previous_reader(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        closing: SidebarTab,
+        agent: ThreadId,
+        ready: Ready,
+    ) -> Result<()> {
+        // Link opening preserves the stack and rolls the visible tab back
+        // on failure. Only consume the origin after selection succeeds.
+        self.open_sidebar_agent(tui, server, agent, AgentOpening::Link(ready))
+            .await?;
+        if self.current_displayed_thread_id() != Some(agent) {
+            return Ok(());
+        }
+        self.chat_widget.protect_reader_handoff();
+        let pane = self.sidebar_mut();
+        if let SidebarTab::Document(id) = closing {
+            pane.remove_document(id);
+        }
+        if let Some(origin) = pane.link_history.pop() {
+            // SideReplayFinished restores this reader after queued history.
+            if let Some(reader) = origin.reader {
+                self.threads.side_companions.insert(agent, *reader);
+            }
+            self.zoomed_thread = origin.zoomed_thread;
+        }
+        self.surface_pending_inactive_thread_interactive_requests()
+            .await
+    }
+
     pub(super) async fn return_from_sidebar_link(
         &mut self,
         tui: &mut tui::Tui,

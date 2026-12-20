@@ -377,7 +377,9 @@ impl App {
         {
             Some(agent)
         } else if self.threads.side_threads.contains_key(&thread_id)
-            || self.sidebar().is_some_and(|pane| {
+            // The new agent already owns the dock when the outgoing reader
+            // is captured. Its return point still belongs to the primary pane.
+            || self.threads.sidebars.get(&self.primary_thread_id).is_some_and(|pane| {
                 pane.link_history
                     .iter()
                     .any(|entry| entry.agent == Some(thread_id))
