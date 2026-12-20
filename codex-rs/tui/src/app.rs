@@ -298,6 +298,7 @@ mod sidebar;
 mod sidebar_close;
 mod sidebar_document;
 mod sidebar_files;
+pub(crate) use sidebar_files::SidebarFilePage;
 mod sidebar_input;
 pub(crate) mod sidebar_loading;
 mod sidebar_model_documents;

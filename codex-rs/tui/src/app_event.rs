@@ -659,7 +659,7 @@ pub(crate) enum AppEvent {
         backend_id: crate::backend_id::BackendId,
         parent: ThreadId,
         request: uuid::Uuid,
-        page: Option<codex_app_server_protocol::ThreadItemsListResponse>,
+        page: Option<crate::app::SidebarFilePage>,
     },
     SavedSideChatsLoaded {
         backend_id: crate::backend_id::BackendId,
