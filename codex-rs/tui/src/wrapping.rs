@@ -52,6 +52,9 @@ struct ProjectedText<'a> {
 /// Source boundaries recover original byte offsets, while grapheme boundaries keep placeholders
 /// indivisible and preserve leading whitespace as a wrapping opportunity.
 fn project_complex_graphemes(text: &str, mode: AmbiguousWidth) -> Option<ProjectedText<'_>> {
+    if crate::width::is_single_cell_ascii(text) {
+        return None;
+    }
     let needs_projection = |g: &str| {
         g.chars().nth(1).is_some() || g.contains(['\u{FF9E}', '\u{FF9F}']) || mode.widens(g)
     };
