@@ -260,6 +260,15 @@ impl App {
         server: &mut AppServerSession,
         tab: SidebarTab,
     ) -> Result<()> {
+        if let Some(agent) = self.previous_reader(tab) {
+            return Box::pin(self.pick_agent_into(
+                tui,
+                server,
+                agent,
+                Destination::PreviousReader(tab),
+            ))
+            .await;
+        }
         if tab == SidebarTab::Subagents
             && let Some((parent, agent)) = self.displayed_docked_agent()
         {

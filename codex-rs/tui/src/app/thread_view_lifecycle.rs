@@ -118,8 +118,17 @@ impl App {
         {
             self.sidebar_mut().focus_document_request = None;
         }
+        // A linked reader can replace another without repainting Main.
+        let replacing_reader = self.docked_agent().is_some_and(|(parent, agent)| {
+            agent == thread_id
+                && self.threads.side_companions.contains_key(&parent)
+                && self
+                    .current_displayed_thread_id()
+                    .is_some_and(|old| self.is_confirmed_sidebar_agent(parent, old))
+        });
         let preserve_screen = self.side_retention_enabled(tui)
             && (docked_resume
+                || replacing_reader
                 || self.selection_side_parent(thread_id).is_some_and(|parent| {
                     self.current_displayed_thread_id()
                         .and_then(|id| self.selection_side_parent(id))

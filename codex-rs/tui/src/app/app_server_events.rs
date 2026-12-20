@@ -381,6 +381,7 @@ impl App {
                     && matches!(
                         intent.destination,
                         super::agent_switch::Destination::Link(_)
+                            | super::agent_switch::Destination::PreviousReader(_)
                     )
             })
         {
