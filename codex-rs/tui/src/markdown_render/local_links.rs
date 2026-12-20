@@ -231,6 +231,16 @@ pub(super) fn is_markdown_file_link(destination: &str) -> bool {
                 })))
 }
 
+// A session cwd is a native path, not Markdown. On POSIX a backslash
+// belongs to the directory name, not a path separator.
+fn native_cwd(cwd: &Path) -> Option<String> {
+    let cwd = LegacyAppPathString::from_string(cwd.to_str()?);
+    Some(match cwd.infer_absolute_path_convention()? {
+        PathConvention::Posix => cwd.into_string(),
+        PathConvention::Windows => normalize_local_link_path_text(cwd.as_str()),
+    })
+}
+
 // Build URLs lexically: the session can use another OS, home, or filesystem.
 pub(super) fn local_link_destination(destination: &str, cwd: Option<&Path>) -> Option<String> {
     if destination.chars().any(char::is_control) || destination.len() > 8 * 1024 {
@@ -244,13 +254,7 @@ pub(super) fn local_link_destination(destination: &str, cwd: Option<&Path>) -> O
         if path.starts_with("~/") {
             return None;
         }
-        // A session cwd is a native path, not Markdown. On POSIX a
-        // backslash belongs to the directory name, not a path separator.
-        let cwd = LegacyAppPathString::from_string(cwd?.to_str()?);
-        let cwd = match cwd.infer_absolute_path_convention()? {
-            PathConvention::Posix => cwd.into_string(),
-            PathConvention::Windows => normalize_local_link_path_text(cwd.as_str()),
-        };
+        let cwd = native_cwd(cwd?)?;
         path = format!("{}/{path}", cwd.trim_end_matches('/'));
     }
     if path.chars().any(char::is_control) {
@@ -258,6 +262,15 @@ pub(super) fn local_link_destination(destination: &str, cwd: Option<&Path>) -> O
     }
     let path = LegacyAppPathString::from_string(path).to_inferred_path_uri()?;
     let mut url = Url::parse(&path.to_string()).ok()?;
+    // A literal colon can look like a line number when the reader parses
+    // this URL again. Real source coordinates are carried in the fragment.
+    if location.is_none()
+        && let Some((parent, name)) = url.path().rsplit_once('/')
+        && name.contains(':')
+        && path.infer_path_convention() == Some(PathConvention::Posix)
+    {
+        url.set_path(&format!("{parent}/{}", name.replace(':', "%3A")));
+    }
     // File URL fragments retain the reference, but line opening remains terminal-dependent.
     let fragment = destination
         .rsplit_once('#')
@@ -279,7 +292,7 @@ pub(super) fn local_link_destination(destination: &str, cwd: Option<&Path>) -> O
 pub(super) fn render_local_link_target(dest_url: &str, cwd: Option<&Path>) -> Option<String> {
     let (path_text, location_suffix) =
         parse_local_link_target(dest_url, /*for_navigation*/ false)?;
-    let mut rendered = display_local_link_path(&path_text, cwd);
+    let mut rendered = display_local_link_path(path_text, cwd);
     if let Some(location_suffix) = location_suffix {
         rendered.push_str(&location_suffix);
     }
@@ -351,12 +364,23 @@ fn parse_local_link_target(
             return None;
         }
     }
-    let decoded_path_text =
-        urlencoding::decode(path_text).unwrap_or(std::borrow::Cow::Borrowed(path_text));
-    Some((
-        normalize_local_link_path_text(&decoded_path_text),
-        location_suffix,
-    ))
+    // Only raw Markdown separators are interchangeable. An escaped
+    // backslash is filename data on POSIX, including for relative links.
+    let path = normalize_local_link_path_text(path_text);
+    let path = match urlencoding::decode(&path) {
+        Ok(std::borrow::Cow::Owned(decoded)) => {
+            let decoded = LegacyAppPathString::from_string(decoded);
+            if decoded.as_str().contains('\\')
+                && decoded.infer_absolute_path_convention() == Some(PathConvention::Windows)
+            {
+                normalize_local_link_path_text(decoded.as_str())
+            } else {
+                decoded.into_string()
+            }
+        }
+        Ok(std::borrow::Cow::Borrowed(_)) | Err(_) => path,
+    };
+    Some((path, location_suffix))
 }
 
 // After removing a valid location, a remaining point followed by a dash
@@ -461,18 +485,15 @@ fn strip_local_path_prefix<'a>(path_text: &'a str, cwd_text: &str) -> Option<&'a
 /// Relative paths (including `~/...`) stay relative. Absolute paths prefer cwd-relative display
 /// and otherwise stay absolute: the frontend home may differ from the execution host's home.
 /// This is display logic only, not filesystem canonicalization.
-fn display_local_link_path(path_text: &str, cwd: Option<&Path>) -> String {
-    let path_text = normalize_local_link_path_text(path_text);
+fn display_local_link_path(path_text: String, cwd: Option<&Path>) -> String {
     if !is_absolute_local_link_path(&path_text) {
         return path_text;
     }
 
-    if let Some(cwd) = cwd {
-        // Only the session cwd is known to refer to the execution host.
-        let cwd_text = normalize_local_link_path_text(&cwd.to_string_lossy());
-        if let Some(stripped) = strip_local_path_prefix(&path_text, &cwd_text) {
-            return stripped.to_string();
-        }
+    if let Some(cwd) = cwd.and_then(native_cwd)
+        && let Some(stripped) = strip_local_path_prefix(&path_text, &cwd)
+    {
+        return stripped.to_string();
     }
 
     path_text

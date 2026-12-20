@@ -2428,7 +2428,12 @@ fn posix_file_uri_keeps_literal_backslash_in_preview_target() {
         /*width*/ None,
         /*cwd*/ None,
     );
-    assert!(rendered[0].line.to_string().contains("/tmp/Guide/notes.md"));
+    assert!(
+        rendered[0]
+            .line
+            .to_string()
+            .contains(r"/tmp/Guide\notes.md")
+    );
     assert_eq!(
         rendered[0].hyperlinks[0].destination,
         r"/tmp/Guide\notes.md"
