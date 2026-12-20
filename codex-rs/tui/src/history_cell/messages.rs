@@ -704,6 +704,14 @@ pub(super) fn normalize_whitespace_only_hyperlink_lines(
 }
 
 impl AgentMarkdownCell {
+    /// Check visible Markdown, not the original copy source. Visualizations
+    /// and spoken artifacts can generate destinations while rendering.
+    pub(crate) fn may_have_file_links(&self) -> bool {
+        self.rendered_lines.is_none()
+            || self.spoken_artifacts
+            || crate::markdown_render::may_have_file_links(&self.markdown_source)
+    }
+
     /// Move only the width-keyed Markdown render, not identity, copy text or image state.
     /// Spoken artifacts and visualizations depend on mutable filesystem state.
     pub(crate) fn reuse_replayed_render(&self, parked: &Self) {
