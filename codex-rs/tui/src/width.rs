@@ -65,8 +65,16 @@ impl AmbiguousWidth {
     }
 }
 
+/// In ASCII, only CRLF joins two bytes into a single grapheme and display cell.
+pub(crate) fn is_single_cell_ascii(text: &str) -> bool {
+    text.is_ascii() && !text.contains('\r')
+}
+
 /// Returns the display width Ratatui uses for terminal text without its `u16` limit.
 pub(crate) fn display_width(text: &str) -> usize {
+    if is_single_cell_ascii(text) {
+        return text.len();
+    }
     UnicodeWidthStr::width(text)
         + text
             .chars()
