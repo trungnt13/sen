@@ -140,15 +140,13 @@ pub(crate) fn paragraph_documents(
     {
         return None;
     }
-    // Compare the original cwd to native bytes, not URL escapes. A backslash
-    // in a POSIX directory is literal, but Markdown normalizes it to a slash.
+    // Compare the original cwd to native bytes, not URL escapes.
     let shared_base = inventory_base.filter(|base| {
         let Some(path) = cwd.and_then(Path::to_str) else {
             return false;
         };
         base.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
             && !path.starts_with("//")
-            && !path.contains('\\')
             && !path.chars().any(char::is_control)
             && base.decoded_path_bytes().as_ref() == path.as_bytes()
     });

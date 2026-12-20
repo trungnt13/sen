@@ -244,10 +244,13 @@ pub(super) fn local_link_destination(destination: &str, cwd: Option<&Path>) -> O
         if path.starts_with("~/") {
             return None;
         }
-        let cwd = normalize_local_link_path_text(cwd?.to_str()?);
-        if !is_absolute_local_link_path(&cwd) {
-            return None;
-        }
+        // A session cwd is a native path, not Markdown. On POSIX a
+        // backslash belongs to the directory name, not a path separator.
+        let cwd = LegacyAppPathString::from_string(cwd?.to_str()?);
+        let cwd = match cwd.infer_absolute_path_convention()? {
+            PathConvention::Posix => cwd.into_string(),
+            PathConvention::Windows => normalize_local_link_path_text(cwd.as_str()),
+        };
         path = format!("{}/{path}", cwd.trim_end_matches('/'));
     }
     if path.chars().any(char::is_control) {
