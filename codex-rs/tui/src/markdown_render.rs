@@ -123,6 +123,51 @@ pub(crate) fn may_have_file_links(input: &str) -> bool {
     input.contains(['[', '<', '&']) || (input.contains([':', '#']) && input.contains(['-', '–']))
 }
 
+/// Collect document annotations without laying out plain paragraphs. Only
+/// accept explicit links with visible labels: the prompt renderer may switch
+/// back to literal text for bare ranges, and tables can reorder destinations.
+pub(crate) fn paragraph_documents(input: &str, cwd: Option<&Path>) -> Option<Vec<FileLink>> {
+    if !may_have_file_links(input) {
+        return Some(Vec::new());
+    }
+    if !preferences::document_links_enabled()
+        || input.contains(['$', '&', '\\'])
+        || input.contains(":codex-")
+    {
+        return None;
+    }
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    let mut events = Parser::new_ext(input, options);
+    let mut links = Vec::new();
+    while let Some(event) = events.next() {
+        match event {
+            Event::Start(Tag::Paragraph)
+            | Event::End(TagEnd::Paragraph)
+            | Event::SoftBreak
+            | Event::HardBreak => {}
+            Event::Text(text) if !text.contains([':', '#']) => {}
+            Event::Start(Tag::Link { dest_url, .. })
+                if local_links::is_markdown_file_link(&dest_url)
+                    && web_or_thread_destination(&dest_url).is_none() =>
+            {
+                if !matches!(events.next(), Some(Event::Text(label)) if label.bytes().any(|b| b.is_ascii_graphic()))
+                    || !matches!(events.next(), Some(Event::End(TagEnd::Link)))
+                {
+                    return None;
+                }
+                // Match Writer::push_link, including the reply's original cwd.
+                let file = sidebar_file_link(&dest_url)?;
+                links.push(match local_links::local_link_destination(&dest_url, cwd) {
+                    Some(destination) => sidebar_file_link(&destination)?,
+                    None => file,
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(links)
+}
+
 /// Find file destinations in source order, including Codex file citations.
 pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
     if !may_have_file_links(input) {

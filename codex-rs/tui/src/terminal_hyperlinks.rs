@@ -321,15 +321,14 @@ impl TerminalHyperlink {
         }
     }
 
-    pub(crate) fn sidebar_destination(&self) -> Option<ReaderLink> {
-        match self.destination_kind {
-            DestinationKind::TrustedFile
-            | DestinationKind::MarkdownFile
-            | DestinationKind::Agent(_) => None,
-            DestinationKind::Document(_) | DestinationKind::Web => {
-                self.reader_destination(/*documents*/ true)
-            }
-        }
+    pub(crate) fn into_document(self) -> Option<FileLink> {
+        let DestinationKind::Document(location) = self.destination_kind else {
+            return None;
+        };
+        Some(FileLink {
+            path: self.destination,
+            location,
+        })
     }
 
     pub(crate) fn interaction_destination(&self) -> Option<String> {

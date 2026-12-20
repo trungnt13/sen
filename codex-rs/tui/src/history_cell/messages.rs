@@ -144,6 +144,18 @@ impl UserHistoryCell {
         matches!(self.presentation, UserMessagePresentation::Typed) && self.text_elements.is_empty()
     }
 
+    pub(crate) fn paragraph_documents(&self) -> Option<Vec<crate::markdown_render::FileLink>> {
+        match self.presentation {
+            UserMessagePresentation::AsyncReplies { .. } => None,
+            UserMessagePresentation::Typed if self.uses_markdown() => {
+                let source = sanitize_user_text((&self.message).into());
+                crate::markdown_render::paragraph_documents(&source, /*cwd*/ None)
+            }
+            // Literal prompts only annotate web URLs.
+            UserMessagePresentation::Spoken | UserMessagePresentation::Typed => Some(Vec::new()),
+        }
+    }
+
     pub(crate) fn has_visible_content(&self) -> bool {
         !sanitize_user_text(Cow::Borrowed(&self.message))
             .trim()
@@ -704,12 +716,17 @@ pub(super) fn normalize_whitespace_only_hyperlink_lines(
 }
 
 impl AgentMarkdownCell {
-    /// Check visible Markdown, not the original copy source. Visualizations
-    /// and spoken artifacts can generate destinations while rendering.
-    pub(crate) fn may_have_file_links(&self) -> bool {
-        self.rendered_lines.is_none()
+    /// The copy source can differ from the visible Markdown. Use normal
+    /// rendering for cells that transform their source or consult the filesystem.
+    pub(crate) fn paragraph_documents(&self) -> Option<Vec<crate::markdown_render::FileLink>> {
+        if self.rendered_lines.is_none()
             || self.spoken_artifacts
-            || crate::markdown_render::may_have_file_links(&self.markdown_source)
+            || (!self.question_titles.is_empty()
+                && crate::markdown_render::may_have_file_links(&self.markdown_source))
+        {
+            return None;
+        }
+        crate::markdown_render::paragraph_documents(&self.markdown_source, Some(&self.cwd))
     }
 
     /// Move only the width-keyed Markdown render, not identity, copy text or image state.
