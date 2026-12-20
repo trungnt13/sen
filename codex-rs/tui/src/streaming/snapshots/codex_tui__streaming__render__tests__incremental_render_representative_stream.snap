@@ -1,6 +1,5 @@
 ---
 source: tui/src/streaming/render_tests.rs
-assertion_line: 115
 expression: render.lines
 ---
 [
@@ -15,25 +14,11 @@ expression: render.lines
         line: Line::from_iter([
             Span::from("First paragraph with a "),
             Span::from("link").fg(Color::Rgb(137, 180, 250)).underlined(),
-        ]),
-        hyperlinks: [
-            TerminalHyperlink {
-                columns: 23..27,
-                destination: "https://example.com",
-                destination_kind: Web,
-            },
-        ],
-    },
-    HyperlinkLine {
-        line: Line::from_iter([
-            Span::from("("),
-            Span::from("https://example.com").fg(Color::Rgb(137, 180, 250)).underlined(),
-            Span::from(")"),
             Span::from("."),
         ]),
         hyperlinks: [
             TerminalHyperlink {
-                columns: 1..20,
+                columns: 23..27,
                 destination: "https://example.com",
                 destination_kind: Web,
             },
