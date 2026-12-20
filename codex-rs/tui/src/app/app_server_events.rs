@@ -684,6 +684,18 @@ impl App {
                 {
                     return;
                 }
+                // A close confirmation cannot cover a newer Side turn. Keep the queue
+                // paused through any older buffered completion and the new turn start.
+                let cancel_close = matches!(
+                    &notification,
+                    ServerNotification::TurnStarted(_)
+                        | ServerNotification::ThreadArchived(_)
+                        | ServerNotification::ThreadDeleted(_)
+                ) && self.saved_openings.agent.as_ref().is_some_and(|intent| {
+                    intent.target.backend_id == app_server_client.backend_id()
+                        && intent.destination
+                            == super::agent_switch::Destination::CloseSide(thread_id)
+                });
                 let result = if self.primary_thread_id.is_none() && !background_voice {
                     self.enqueue_primary_thread_notification(notification).await
                 } else {
@@ -691,6 +703,16 @@ impl App {
                         .await
                 };
 
+                if cancel_close {
+                    if self.active_thread_id() == Some(thread_id) {
+                        Box::pin(self.drain_outgoing_thread_events(/*reattached*/ None)).await;
+                    }
+                    // Lifecycle changes, unlike user cancellation, must not wake the queue.
+                    if let Some(intent) = &mut self.saved_openings.agent {
+                        intent.close_hold = None;
+                    }
+                    self.take_agent_switch();
+                }
                 if let Err(err) = result {
                     tracing::warn!("failed to enqueue app-server notification: {err}");
                 }
