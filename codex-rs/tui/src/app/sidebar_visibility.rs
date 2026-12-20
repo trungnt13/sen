@@ -39,6 +39,18 @@ impl LinkOrigin {
 }
 
 impl sidebar::SidebarPane {
+    /// Discard skipped tabs only once the selected reader is restored or
+    /// confirmed unavailable. Until then even a closed tab marks a linked
+    /// return (rather than Escape to the agent chooser).
+    pub(super) fn pop_reader_origin(&mut self, agent: ThreadId) -> Option<LinkOrigin> {
+        let index = self
+            .link_history
+            .iter()
+            .rposition(|origin| origin.agent == Some(agent))?;
+        self.link_history.truncate(index + 1);
+        self.link_history.pop()
+    }
+
     /// A delayed switch may only replace the surface that requested it.
     pub(super) fn reader_tab_target(&self) -> Option<(ThreadId, Destination)> {
         let agent = self.agents.detail?;
@@ -143,7 +155,15 @@ impl App {
         {
             return None;
         }
-        let origin = pane.link_history.last()?;
+        // Match return_from_sidebar_link: skip tabs closed in the background,
+        // but stop at a hidden origin even when its tab no longer exists.
+        let origin = pane.link_history.iter().rev().find(|origin| {
+            origin.agent.is_some()
+                || origin.focus.is_none()
+                || origin
+                    .content
+                    .is_some_and(|content| pane.has_content(content))
+        })?;
         let agent = origin.agent?;
         if origin.return_focus(self.focused_pane())? == PaneFocus::Main
             && (origin.reader.is_some() || self.threads.side_companions.contains_key(&agent))
@@ -181,7 +201,7 @@ impl App {
         if let SidebarTab::Document(id) = closing {
             pane.remove_document(id);
         }
-        if let Some(origin) = pane.link_history.pop() {
+        if let Some(origin) = pane.pop_reader_origin(agent) {
             let focus = origin.return_focus(closing_focus);
             // SideReplayFinished restores this reader after queued history.
             if let Some(reader) = origin.reader {
