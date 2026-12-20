@@ -140,14 +140,17 @@ pub(crate) fn paragraph_documents(
     {
         return None;
     }
-    // Only defer resolution when the reply's original directory is exactly
-    // the same as the inventory's unescaped POSIX directory.
+    // Compare the original cwd to native bytes, not URL escapes. A backslash
+    // in a POSIX directory is literal, but Markdown normalizes it to a slash.
     let shared_base = inventory_base.filter(|base| {
-        let path = base.encoded_path();
+        let Some(path) = cwd.and_then(Path::to_str) else {
+            return false;
+        };
         base.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
             && !path.starts_with("//")
-            && !path.contains('%')
-            && cwd.and_then(Path::to_str) == Some(path)
+            && !path.contains('\\')
+            && !path.chars().any(char::is_control)
+            && base.decoded_path_bytes().as_ref() == path.as_bytes()
     });
     let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     options.set(Options::ENABLE_TASKLISTS, preferences::current().lists);
