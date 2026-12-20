@@ -568,6 +568,8 @@ pub(crate) enum ResumeModelSettings {
     PreserveExistingThread,
     /// Same settings, immediately after a successful metadata read on this session.
     PreserveAfterRead,
+    /// As above, but a continuously subscribed caller retains its own live history.
+    RefreshLiveAfterRead,
     /// Reconnect a conversation, restoring launch search on a cold daemon.
     Reconnect,
     /// Restore the saved settings and reapply the side-chat instructions on cold resume.
@@ -3523,6 +3525,7 @@ fn thread_resume_params_from_config(
             ResumeModelSettings::Navigate
                 | ResumeModelSettings::PreserveExistingThread
                 | ResumeModelSettings::PreserveAfterRead
+                | ResumeModelSettings::RefreshLiveAfterRead
                 | ResumeModelSettings::Reconnect
                 | ResumeModelSettings::PreserveSideConversation
         )
@@ -3565,6 +3568,7 @@ fn thread_resume_params_from_config(
         | ResumeModelSettings::Navigate
         | ResumeModelSettings::PreserveExistingThread
         | ResumeModelSettings::PreserveAfterRead
+        | ResumeModelSettings::RefreshLiveAfterRead
         | ResumeModelSettings::Reconnect
         | ResumeModelSettings::PreserveSideConversation => (None, None, None),
     };

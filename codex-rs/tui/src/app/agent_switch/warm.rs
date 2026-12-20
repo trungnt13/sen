@@ -204,15 +204,13 @@ impl App {
                 let settings = self.local_settings.clone();
                 let config = self.config.clone();
                 let tx = self.saved_openings.tx.clone();
+                let resume = if refresh.live_turn.is_some() {
+                    ResumeModelSettings::RefreshLiveAfterRead
+                } else {
+                    ResumeModelSettings::PreserveAfterRead
+                };
                 let task = tokio::spawn(async move {
-                    let result = view
-                        .resume_thread(
-                            &settings,
-                            config,
-                            child,
-                            ResumeModelSettings::PreserveAfterRead,
-                        )
-                        .await;
+                    let result = view.resume_thread(&settings, config, child, resume).await;
                     tx.send(AppEvent::AgentSwitchPrepared {
                         request,
                         result: Box::new(WarmResult::Refreshed {

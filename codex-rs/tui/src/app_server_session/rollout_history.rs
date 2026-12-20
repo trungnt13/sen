@@ -254,6 +254,7 @@ impl AppServerSession {
             | ResumeModelSettings::Navigate
             | ResumeModelSettings::PreserveExistingThread
             | ResumeModelSettings::PreserveAfterRead
+            | ResumeModelSettings::RefreshLiveAfterRead
             | ResumeModelSettings::Reconnect
             | ResumeModelSettings::PreserveSideConversation => None,
         };
@@ -333,8 +334,10 @@ impl AppServerSession {
         };
         // A picker read already froze this session's receipt. Legacy migration still
         // needs a fresh check under the maintenance lock, as do permission overrides.
-        let metadata = if model_settings == ResumeModelSettings::PreserveAfterRead
-            && !cached_legacy
+        let metadata = if matches!(
+            model_settings,
+            ResumeModelSettings::PreserveAfterRead | ResumeModelSettings::RefreshLiveAfterRead
+        ) && !cached_legacy
             && !permission_overrides.confirm_preset
         {
             None
@@ -499,34 +502,30 @@ impl AppServerSession {
                 );
             }
         }
-        self.finish_thread_resume(
-            local_settings,
-            &config,
-            thread_id,
-            response,
-            HistoryHydrationScope::Initial,
-        )
-        .await
-    }
-
-    pub(crate) async fn finish_thread_resume(
-        &mut self,
-        local_settings: &crate::local_settings::LocalSettings,
-        config: &Config,
-        thread_id: ThreadId,
-        mut response: ThreadResumeResponse,
-        scope: HistoryHydrationScope<'_>,
-    ) -> Result<AppServerStartedThread> {
-        Self::validate_thread_response(&response.thread, thread_id)?;
-        self.hydrate_initial_thread_history(
-            &mut response.thread,
-            response.turns_backwards_cursor.clone(),
-            response.items_backwards_cursor.clone(),
-            Some(config),
-            Some(local_settings),
-            scope,
-        )
-        .await?;
+        if model_settings == ResumeModelSettings::RefreshLiveAfterRead
+            && response.thread.history_mode == ThreadHistoryMode::Paginated
+        {
+            // The caller verifies the in-progress turn before keeping its stream.
+            // Never replace its history or paging boundary with this metadata page.
+            response.thread.turns = self
+                .thread_turns_page(
+                    thread_id,
+                    response.turns_backwards_cursor.clone(),
+                    /*limit*/ 1,
+                )
+                .await?
+                .data;
+        } else {
+            self.hydrate_initial_thread_history(
+                &mut response.thread,
+                response.turns_backwards_cursor.clone(),
+                response.items_backwards_cursor.clone(),
+                Some(&config),
+                Some(local_settings),
+                HistoryHydrationScope::Initial,
+            )
+            .await?;
+        }
         self.restore_saved_chat_title(config.codex_home.as_path(), thread_id, &mut response.thread)
             .await;
         let fork_parent_title = self
