@@ -4,7 +4,7 @@ use super::thread_events::ThreadBufferedEvent;
 use super::*;
 use crate::app_server_session::ThreadParamsMode;
 use crate::markdown_render::FileLink;
-use crate::terminal_hyperlinks::ReaderLink;
+use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::preview_uri;
 use crate::terminal_hyperlinks::reader_path;
 use codex_app_server_protocol::PatchApplyStatus;
@@ -393,41 +393,40 @@ impl App {
             .current()
             .transcript_cells
             .iter()
-            // Skip tool output, which can require rendering and highlighting an entire patch.
-            .filter(|cell| {
-                let cell = cell.as_any();
-                // A fixed-width scan would also evict the cached viewport render.
-                if let Some(reply) = cell.downcast_ref::<crate::history_cell::AgentMarkdownCell>() {
-                    return reply.may_have_file_links();
-                }
-                if let Some(prompt) = cell.downcast_ref::<crate::history_cell::UserHistoryCell>() {
-                    return matches!(
-                        prompt.presentation,
-                        crate::history_cell::UserMessagePresentation::AsyncReplies { .. }
-                    ) || crate::markdown_render::may_have_file_links(&prompt.message);
-                }
-                cell.is::<crate::history_cell::AgentMessageCell>()
-                    || cell.is::<crate::history_cell::ProposedPlanCell>()
-                    || cell.is::<crate::history_cell::ProposedPlanStreamCell>()
-                    || cell.is::<crate::history_cell::DeliveredPromptCell>()
-            })
-            .flat_map(|cell| cell.transcript_hyperlink_lines(LINK_SCAN_WIDTH))
-            .flat_map(|line| line.hyperlinks)
-            .filter_map(|link| {
-                let ReaderLink::Document(file) = link.sidebar_destination()? else {
-                    return None;
+            .flat_map(|cell| {
+                let item = cell.as_any();
+                let documents = if let Some(reply) =
+                    item.downcast_ref::<crate::history_cell::AgentMarkdownCell>()
+                {
+                    reply.paragraph_documents()
+                } else if let Some(prompt) =
+                    item.downcast_ref::<crate::history_cell::UserHistoryCell>()
+                {
+                    prompt.paragraph_documents()
+                } else if item.is::<crate::history_cell::AgentMessageCell>()
+                    || item.is::<crate::history_cell::ProposedPlanCell>()
+                    || item.is::<crate::history_cell::ProposedPlanStreamCell>()
+                    || item.is::<crate::history_cell::DeliveredPromptCell>()
+                {
+                    None
+                } else {
+                    // Don't render tool output just to inventory the conversation.
+                    return Vec::new();
                 };
-                resolve(cwd.as_ref(), file)
-            });
+                documents.unwrap_or_else(|| {
+                    cell.transcript_hyperlink_lines(LINK_SCAN_WIDTH)
+                        .into_iter()
+                        .flat_map(|line| line.hyperlinks)
+                        .filter_map(TerminalHyperlink::into_document)
+                        .collect()
+                })
+            })
+            .filter_map(|file| resolve(cwd.as_ref(), file));
         let active_links = active
             .into_iter()
             .flat_map(|line| line.hyperlinks)
-            .filter_map(|link| {
-                let ReaderLink::Document(file) = link.sidebar_destination()? else {
-                    return None;
-                };
-                resolve(cwd.as_ref(), file)
-            });
+            .filter_map(TerminalHyperlink::into_document)
+            .filter_map(|file| resolve(cwd.as_ref(), file));
         let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         pane.file_preview_unavailable = file_preview_unavailable;
         if pane.files.as_ref().is_some_and(|files| files.cwd != cwd) {
