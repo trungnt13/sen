@@ -375,7 +375,7 @@ fn fullscreen_markdown_keeps_a_fitting_url_on_one_row() {
     let rows = layout
         .rows
         .iter()
-        .map(|row| row.line.line.to_string())
+        .map(|row| row.line.text().to_string())
         .collect::<Vec<_>>();
     insta::assert_snapshot!(rows.join("\n"), @"
     • See the documentation at
@@ -580,7 +580,7 @@ fn rtl_transcript_reflow_keeps_link_hits_highlights_and_copy_logical() {
                 let offset = layout.cursor_position_at(row, col);
                 let linked = range.contains(&offset)
                     && col >= 2
-                    && usize::from(col) < line.painted_line().width();
+                    && usize::from(col) < crate::line_truncation::line_width(line.painted_line());
                 assert_eq!(layout.raw_link_at(row, col).is_some(), linked);
                 assert_eq!(cell.modifier.contains(Modifier::REVERSED), linked);
                 if linked {
@@ -651,7 +651,7 @@ fn rtl_transcript_preserves_command_boundaries() {
         bidi::prepare_message(&mut lines);
         bidi::resolve_paragraphs(&mut lines);
         let fragment = TextLayout::new(vec![lines[row].clone()], width);
-        assert_eq!(fragment.rows[0].painted_line().line.to_string(), expected);
+        assert_eq!(fragment.rows[0].painted_line().to_string(), expected);
         bidi::paint_rows(&mut lines, usize::from(width));
         assert_eq!(lines[row].line.to_string(), expected);
     }
