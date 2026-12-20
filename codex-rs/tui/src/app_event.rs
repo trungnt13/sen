@@ -574,6 +574,10 @@ pub(crate) enum AppEvent {
     },
     /// Switch the active thread to the selected agent.
     SelectAgentThread(ThreadId),
+    OpenApprovalThread {
+        thread_id: ThreadId,
+        prompt_id: uuid::Uuid,
+    },
 
     /// Open a side conversation for the current thread.
     StartSide {

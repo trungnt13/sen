@@ -635,6 +635,42 @@ impl App {
                     &notification,
                 )
                 .await;
+                if self.saved_openings.agent.as_ref().is_some_and(|intent| {
+                    intent.target.key() == (app_server_client.backend_id(), thread_id)
+                        && matches!(
+                            intent.destination,
+                            super::agent_switch::Destination::Approval(_)
+                        )
+                }) && matches!(
+                    &notification,
+                    ServerNotification::ThreadClosed(_)
+                        | ServerNotification::ThreadStarted(_)
+                        | ServerNotification::ThreadArchived(_)
+                        | ServerNotification::ThreadDeleted(_)
+                        | ServerNotification::TurnStarted(_)
+                        | ServerNotification::TurnCompleted(_)
+                ) {
+                    self.take_agent_switch();
+                }
+                // A loaded resume can repeat an outstanding start even after Esc.
+                // Do not retire a pending approval for an identical buffered start.
+                if let ServerNotification::ItemStarted(started) = &notification
+                    && self.active_thread_id() != Some(thread_id)
+                    && self.chat_widget.approval_prompt().is_some()
+                    && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
+                {
+                    let history = channel.store.lock().await;
+                    if history.has_pending_thread_approvals()
+                        && history.buffer.iter().rev().any(|event| {
+                            matches!(event,
+                            ThreadBufferedEvent::Notification(n)
+                                if matches!(n.as_ref(), ServerNotification::ItemStarted(previous)
+                                    if previous == started))
+                        })
+                    {
+                        return;
+                    }
+                }
                 if self.saved_openings.observe(
                     app_server_client.backend_id(),
                     thread_id,

@@ -219,6 +219,33 @@ impl PendingInteractiveReplayState {
             .is_none_or(|pending| self.requests.iter().any(|(_, request)| request == &pending))
     }
 
+    pub(super) fn contains_approval(&self, approval: &crate::bottom_pane::ApprovalRequest) -> bool {
+        use crate::bottom_pane::ApprovalRequest;
+        use PendingInteractiveRequest as Request;
+        self.requests
+            .iter()
+            .any(|(_, pending)| match (approval, pending) {
+                (ApprovalRequest::Exec(exec), Request::ExecApproval { approval_id, .. }) => {
+                    exec.id == *approval_id
+                }
+                (ApprovalRequest::ApplyPatch(patch), Request::PatchApproval { item_id, .. }) => {
+                    patch.id == *item_id
+                }
+                (
+                    ApprovalRequest::Permissions(permission),
+                    Request::RequestPermissions { request_id, .. },
+                ) => permission.request_id == *request_id,
+                (
+                    ApprovalRequest::McpElicitation(mcp),
+                    Request::Elicitation {
+                        server_name,
+                        request_id,
+                    },
+                ) => mcp.server_name == *server_name && mcp.request_id == *request_id,
+                _ => false,
+            })
+    }
+
     pub(super) fn has_pending_thread_approvals(&self) -> bool {
         self.requests.iter().any(|(_, request)| {
             !matches!(request, PendingInteractiveRequest::RequestUserInput { .. })
