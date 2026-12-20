@@ -149,7 +149,9 @@ impl UserHistoryCell {
             UserMessagePresentation::AsyncReplies { .. } => None,
             UserMessagePresentation::Typed if self.uses_markdown() => {
                 let source = sanitize_user_text((&self.message).into());
-                crate::markdown_render::paragraph_documents(&source, /*cwd*/ None)
+                crate::markdown_render::paragraph_documents(
+                    &source, /*cwd*/ None, /*inventory_base*/ None,
+                )
             }
             // Literal prompts only annotate web URLs.
             UserMessagePresentation::Spoken | UserMessagePresentation::Typed => Some(Vec::new()),
@@ -718,7 +720,10 @@ pub(super) fn normalize_whitespace_only_hyperlink_lines(
 impl AgentMarkdownCell {
     /// The copy source can differ from the visible Markdown. Use normal
     /// rendering for cells that transform their source or consult the filesystem.
-    pub(crate) fn paragraph_documents(&self) -> Option<Vec<crate::markdown_render::FileLink>> {
+    pub(crate) fn paragraph_documents(
+        &self,
+        inventory_base: Option<&codex_utils_path_uri::PathUri>,
+    ) -> Option<Vec<crate::markdown_render::FileLink>> {
         if self.rendered_lines.is_none()
             || self.spoken_artifacts
             || (!self.question_titles.is_empty()
@@ -726,7 +731,11 @@ impl AgentMarkdownCell {
         {
             return None;
         }
-        crate::markdown_render::paragraph_documents(&self.markdown_source, Some(&self.cwd))
+        crate::markdown_render::paragraph_documents(
+            &self.markdown_source,
+            Some(&self.cwd),
+            inventory_base,
+        )
     }
 
     /// Move only the width-keyed Markdown render, not identity, copy text or image state.

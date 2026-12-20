@@ -123,10 +123,14 @@ pub(crate) fn may_have_file_links(input: &str) -> bool {
     input.contains(['[', '<', '&']) || (input.contains([':', '#']) && input.contains(['-', '–']))
 }
 
-/// Collect document annotations without laying out plain paragraphs. Only
+/// Collect document annotations without laying out simple paragraphs or lists. Only
 /// accept explicit links with visible labels: the prompt renderer may switch
 /// back to literal text for bare ranges, and tables can reorder destinations.
-pub(crate) fn paragraph_documents(input: &str, cwd: Option<&Path>) -> Option<Vec<FileLink>> {
+pub(crate) fn paragraph_documents(
+    input: &str,
+    cwd: Option<&Path>,
+    inventory_base: Option<&codex_utils_path_uri::PathUri>,
+) -> Option<Vec<FileLink>> {
     if !may_have_file_links(input) {
         return Some(Vec::new());
     }
@@ -136,11 +140,31 @@ pub(crate) fn paragraph_documents(input: &str, cwd: Option<&Path>) -> Option<Vec
     {
         return None;
     }
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    // Only defer resolution when the reply's original directory is exactly
+    // the same as the inventory's unescaped POSIX directory.
+    let shared_base = inventory_base.filter(|base| {
+        let path = base.encoded_path();
+        base.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
+            && !path.starts_with("//")
+            && !path.contains('%')
+            && cwd.and_then(Path::to_str) == Some(path)
+    });
+    let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    options.set(Options::ENABLE_TASKLISTS, preferences::current().lists);
     let mut events = Parser::new_ext(input, options);
     let mut links = Vec::new();
+    let mut plain = true;
+    let mut resolved_url = false;
     while let Some(event) = events.next() {
         match event {
+            Event::Start(Tag::List(_) | Tag::Item)
+            | Event::End(TagEnd::List(_) | TagEnd::Item)
+            | Event::Code(_) => {
+                if resolved_url {
+                    return None;
+                }
+                plain = false;
+            }
             Event::Start(Tag::Paragraph)
             | Event::End(TagEnd::Paragraph)
             | Event::SoftBreak
@@ -155,8 +179,27 @@ pub(crate) fn paragraph_documents(input: &str, cwd: Option<&Path>) -> Option<Vec
                 {
                     return None;
                 }
-                // Match Writer::push_link, including the reply's original cwd.
                 let file = sidebar_file_link(&dest_url)?;
+                // The inventory already resolves these against the same directory.
+                // Don't construct an OSC 8 file URL just to parse it back into a path.
+                if let Some(base) = shared_base
+                    && base.encoded_path().len() + file.path.len() < 4096
+                    && dest_url.len() <= 4096
+                    && !file.path.ends_with('.')
+                    && file.path.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.')
+                    })
+                    && file.path.split('/').all(|part| !matches!(part, "" | ".."))
+                {
+                    links.push(file);
+                    continue;
+                }
+                // Keep the existing render cache for complex lists rather than
+                // rebuilding their URLs on every chooser open.
+                if !plain {
+                    return None;
+                }
+                resolved_url = true;
                 links.push(match local_links::local_link_destination(&dest_url, cwd) {
                     Some(destination) => sidebar_file_link(&destination)?,
                     None => file,

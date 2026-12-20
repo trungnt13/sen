@@ -446,7 +446,7 @@ impl App {
                 let documents = if let Some(reply) =
                     item.downcast_ref::<crate::history_cell::AgentMarkdownCell>()
                 {
-                    reply.paragraph_documents()
+                    reply.paragraph_documents(cwd.as_ref())
                 } else if let Some(prompt) =
                     item.downcast_ref::<crate::history_cell::UserHistoryCell>()
                 {
