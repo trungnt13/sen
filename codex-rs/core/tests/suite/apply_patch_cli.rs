@@ -45,9 +45,11 @@ use codex_protocol::user_input::UserInput;
 use codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use core_test_support::TestTargetOs;
 use core_test_support::assert_regex_match;
 use core_test_support::is_wine_exec_test_environment;
+use core_test_support::responses;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_exec_command_call_with_args;
@@ -1773,6 +1775,11 @@ async fn apply_patch_custom_tool_streaming_emits_updated_changes() -> Result<()>
     })
     .await;
 
+    let selected = test.executor_environment().selection();
+    let cwd = RegisteredPath::new(selected.environment_id.clone(), selected.cwd.clone());
+    for update in &updates {
+        assert_eq!(update.environment_cwd.as_ref(), Some(&cwd));
+    }
     assert_eq!(
         updates
             .iter()
@@ -1785,7 +1792,7 @@ async fn apply_patch_custom_tool_streaming_emits_updated_changes() -> Result<()>
             .first()
             .expect("first update")
             .changes
-            .get(&std::path::PathBuf::from("streamed.txt")),
+            .get("streamed.txt"),
         Some(&codex_protocol::protocol::FileChange::Add {
             content: String::new(),
         })
@@ -1795,7 +1802,7 @@ async fn apply_patch_custom_tool_streaming_emits_updated_changes() -> Result<()>
             .last()
             .expect("last update")
             .changes
-            .get(&std::path::PathBuf::from("streamed.txt")),
+            .get("streamed.txt"),
         Some(&codex_protocol::protocol::FileChange::Add {
             content: "hello\nworld\n".to_string(),
         })
@@ -1838,6 +1845,13 @@ async fn apply_patch_exec_command_heredoc_with_cd_emits_turn_diff() -> Result<()
 
     submit_without_wait(&harness, "apply via shell heredoc with cd").await?;
 
+    let patch_cwd = RegisteredPath::new(
+        test.executor_environment()
+            .selection()
+            .environment_id
+            .clone(),
+        test.workspace_path_uri("sub")?,
+    );
     let mut saw_turn_diff = None;
     let mut saw_patch_begin = false;
     let mut patch_end_success = None;
@@ -1845,10 +1859,12 @@ async fn apply_patch_exec_command_heredoc_with_cd_emits_turn_diff() -> Result<()
         EventMsg::PatchApplyBegin(begin) => {
             saw_patch_begin = true;
             assert_eq!(begin.call_id, call_id);
+            assert_eq!(begin.environment_cwd.as_ref(), Some(&patch_cwd));
             false
         }
         EventMsg::PatchApplyEnd(end) => {
             assert_eq!(end.call_id, call_id);
+            assert_eq!(end.environment_cwd.as_ref(), Some(&patch_cwd));
             patch_end_success = Some(end.success);
             false
         }
@@ -1895,7 +1911,7 @@ async fn apply_patch_turn_diff_paths_stay_repo_relative_when_session_cwd_is_nest
                 )
                 .await?;
                 let repo_root = cwd.parent().expect("nested cwd should have parent");
-                let git_uri = PathUri::from_host_native_path(repo_root.join(".git"))?;
+                let git_uri = PathUri::from_host_native_path(repo_root.join("pending.git"))?;
                 let repo_file_uri = PathUri::from_host_native_path(repo_root.join("repo.txt"))?;
                 fs.write_file(
                     &git_uri,
@@ -1924,6 +1940,16 @@ async fn apply_patch_turn_diff_paths_stay_repo_relative_when_session_cwd_is_nest
         .parent()
         .expect("nested cwd should have parent");
 
+    // The repository appears after the first model request but before the first edit.
+    responses::mount_sse_once(
+        harness.server(),
+        sse(vec![
+            ev_response_created("setup"),
+            ev_exec_command_call("init", "mv ../pending.git ../.git"),
+            ev_completed("setup"),
+        ]),
+    )
+    .await;
     let call_id = "apply-nested-cwd-repo-relative";
     let patch = "*** Begin Patch\n*** Update File: ../repo.txt\n@@\n-before\n+after\n*** End Patch";
     mount_apply_patch(&harness, call_id, patch, "updated repo-relative path").await;
@@ -2404,6 +2430,7 @@ async fn apply_patch_turn_diff_tracks_local_and_remote_environment_paths() -> Re
     let mut last_diff = None;
     wait_for_event(&test.codex, |event| match event {
         EventMsg::TurnDiff(ev) => {
+            assert!(ev.unified_diff.starts_with("diff --git a/local/"));
             last_diff = Some(ev.unified_diff.clone());
             false
         }

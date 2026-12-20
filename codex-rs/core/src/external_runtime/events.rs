@@ -1,6 +1,6 @@
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use crate::stream_events_utils::TurnItemContributorPolicy;
+use crate::stream_events_utils::TurnItemContext;
 use crate::stream_events_utils::finalize_non_tool_response_item;
 use codex_protocol::items::AgentMessageItem;
 use codex_protocol::items::TurnItem;
@@ -157,6 +157,7 @@ pub(super) async fn record_assistant_frame(
                         turn_id: turn.sub_id.clone(),
                         item_id: id.clone(),
                         delta: delta.to_owned(),
+                        content_format: None,
                     }),
                 )
                 .await;
@@ -208,15 +209,9 @@ pub(super) async fn complete_message(
         json!({"type":"message","id":id,"role":"assistant","phase":phase,
         "content":[{"type":"output_text","text":text}]}),
     )?;
-    let finalized = finalize_non_tool_response_item(
-        session,
-        &turn.initial_environments,
-        TurnItemContributorPolicy::Skip,
-        &item,
-        /*plan_mode*/ false,
-    )
-    .await
-    .expect("assistant response item has a transcript projection");
+    let finalized = finalize_non_tool_response_item(session, TurnItemContext::Native(turn), &item)
+        .await
+        .expect("assistant response item has a transcript projection");
     if !stream.started {
         emit_message_started(session, turn, &id).await;
     }
@@ -248,6 +243,8 @@ pub(super) async fn emit_message_started(session: &Session, turn: &TurnContext, 
                 moderation: None,
                 delivery: None,
                 questions: None,
+                content_format: None,
+                rendering: None,
                 file_environment: turn.initial_environments.message_file_environment(),
             }),
         )

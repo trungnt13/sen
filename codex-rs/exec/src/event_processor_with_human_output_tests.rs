@@ -448,6 +448,7 @@ fn final_message_from_turn_items_uses_latest_agent_message() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         },
         ThreadItemPayload::Plan {
             id: "plan-1".to_string(),
@@ -462,6 +463,7 @@ fn final_message_from_turn_items_uses_latest_agent_message() {
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         },
     ]);
 
@@ -530,6 +532,7 @@ fn turn_completed_recovers_final_message_from_turn_items() {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    intelligent_ui: None,
                 })],
                 status: TurnStatus::Completed,
                 error: None,
@@ -588,6 +591,7 @@ fn turn_completed_overwrites_stale_final_message_from_turn_items() {
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    intelligent_ui: None,
                 })],
                 status: TurnStatus::Completed,
                 error: None,

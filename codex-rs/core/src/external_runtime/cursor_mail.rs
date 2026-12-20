@@ -130,6 +130,7 @@ impl NativeMailbox {
                             item,
                             /*content_token_count*/ None,
                             Some(&metadata.extension_data),
+                            /*rendering*/ None,
                         )
                         .await;
                     session.send_event(turn, EventMsg::Warning(WarningEvent {

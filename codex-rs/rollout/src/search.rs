@@ -346,10 +346,29 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
                 Some(agent.message.trim().to_string())
             }
         }
+        RolloutItem::EventMsg {
+            event: EventMsg::ItemCompleted(completed),
+            ..
+        } => {
+            let codex_protocol::items::TurnItem::AgentMessage(message) = &completed.item else {
+                return None;
+            };
+            // Search the saved Markdown, including URLs. Never fall back to raw source.
+            message.rendering.as_ref()?.markdown.clone()
+        }
         RolloutItem::ResponseItem(envelope) => {
             let ResponseItem::Message { role, content, .. } = envelope.item.as_ref() else {
                 return None;
             };
+            // The model history copy contains source, which must stay out of snippets.
+            if envelope
+                .metadata
+                .as_ref()
+                .and_then(|m| m.content_format)
+                .is_some()
+            {
+                return None;
+            }
             let text = content
                 .iter()
                 .filter_map(content_item_text)

@@ -1122,6 +1122,7 @@ async fn cloud_async_question_reply_uses_cloud_admission() -> Result<()> {
                     memory_citation: None,
                     delivery: None,
                     questions: Some(questions),
+                    intelligent_ui: None,
                 },
                 /*started_at_ms*/ None,
                 /*completed_at_ms*/ 1,
@@ -1577,6 +1578,7 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
         memory_citation: None,
         delivery: None,
         questions: None,
+        intelligent_ui: None,
     };
     let stored = agent_item("stored-item", "Canonical response", None);
     let commentary = agent_item(
@@ -5657,6 +5659,8 @@ async fn older_pagination_reconciles_review_prompts_across_page_boundaries() -> 
             memory_citation: None,
             delivery: None,
             questions: None,
+            content_format: None,
+            rendering: None,
         })
     }));
     items.extend([
@@ -5862,6 +5866,8 @@ async fn transcript_alt_beginning_loads_every_older_history_page() -> Result<()>
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                content_format: None,
+                rendering: None,
             }),
             started_at_ms: None,
             completed_at_ms: 0,
@@ -6286,6 +6292,8 @@ async fn underfilled_scrollback_fetches_older_pages_without_opening_the_transcri
                 memory_citation: None,
                 delivery: None,
                 questions: None,
+                content_format: None,
+                rendering: None,
             }),
             started_at_ms: None,
             completed_at_ms: 0,
@@ -8818,6 +8826,8 @@ async fn command_center_read_only_open_requests_and_failure_preservation() -> Re
                             memory_citation: None,
                             delivery: None,
                             questions: None,
+                            content_format: None,
+                            rendering: None,
                         }),
                         started_at_ms: None,
                         completed_at_ms: 0,

@@ -23,6 +23,7 @@
 //! input dismisses transient searches and restores the draft they temporarily replaced.
 pub(crate) use chat_composer::CommandPopupPlacement;
 pub(crate) use chat_composer::ComposerRenderOptions;
+pub(crate) use chat_composer::TranscriptFocus;
 pub(crate) use chat_composer::TranscriptFooter;
 pub(crate) use chat_composer::composer_layout::FooterLayout;
 pub(crate) use composer_gap::ComposerGap;
@@ -2959,6 +2960,12 @@ impl BottomPane {
             flex2.push(/*flex*/ 0, composer);
             RenderableItem::Owned(Box::new(flex2))
         }
+    }
+
+    pub(crate) fn can_preview_link(&self) -> bool {
+        !self.image_paste_is_current()
+            && self.composer.custom_footer_height().is_none()
+            && self.composer.empty_state_composer().is_some()
     }
 
     pub(crate) fn show_footer_flash(&mut self, line: Line<'static>, duration: Duration) {

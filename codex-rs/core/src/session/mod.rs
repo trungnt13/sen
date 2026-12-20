@@ -87,6 +87,7 @@ use codex_connectors::connector_runtime_context_key;
 use codex_context_fragments::RenderedFragment;
 use codex_exec_server::EnvironmentManager;
 use codex_execpolicy::prefix_rule_migration;
+use codex_extension_api::AgentMessageRenderer;
 use codex_extension_api::ConversationHistorySnapshot;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::PromptSlot;
@@ -358,7 +359,6 @@ pub(crate) use self::step_activation::SettingsOutcome;
 use self::turn::AssistantMessageStreamParsers;
 use self::turn::PreparedToolRecommendations;
 use self::turn::RealtimeEventText;
-use self::turn::agent_message_text;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
 use self::turn::realtime_text_for_event;
@@ -3656,7 +3656,7 @@ impl Session {
                         .register_handoff_stream_item(
                             item.id.clone(),
                             item.phase.clone(),
-                            agent_message_text(item),
+                            item.source_text(),
                         )
                         .await;
                 }
@@ -3864,6 +3864,7 @@ impl Session {
             item,
             /*content_token_count*/ None,
             /*user_input_extension_data*/ None,
+            /*rendering*/ None,
         )
         .await;
     }
@@ -3874,8 +3875,9 @@ impl Session {
         item: TurnItem,
         content_token_count: Option<u64>,
         user_input_extension_data: Option<&BTreeMap<String, Value>>,
+        rendering: Option<(&AgentMessageRenderer, &CancellationToken)>,
     ) {
-        let event = self
+        let mut event = self
             .prepare_item_completed(
                 turn_context,
                 item,
@@ -3883,6 +3885,15 @@ impl Session {
                 user_input_extension_data,
             )
             .await;
+        if let TurnItem::AgentMessage(message) = &mut event.item
+            && let Some((renderer, cancellation)) = rendering
+        {
+            message.rendering = cancellation
+                .run_until_cancelled((renderer.render)(message))
+                .await
+                .flatten()
+                .map(Arc::new);
+        }
         self.send_event(turn_context, EventMsg::ItemCompleted(event))
             .await;
     }
@@ -4293,7 +4304,8 @@ impl Session {
         &self,
         turn_context: &TurnContext,
         call_id: String,
-        changes: HashMap<PathBuf, FileChange>,
+        changes: HashMap<String, FileChange>,
+        environment_cwd: Option<codex_utils_path_uri::RegisteredPath>,
         reason: Option<String>,
         grant_root: Option<PathBuf>,
     ) -> ReviewDecision {
@@ -4327,11 +4339,11 @@ impl Session {
         }
 
         let event = EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
-            environment_cwd: None,
             call_id,
             turn_id: turn_context.sub_id.clone(),
             started_at_ms: now_unix_timestamp_ms(),
             changes,
+            environment_cwd,
             reason,
             grant_root,
         });
@@ -5411,6 +5423,13 @@ impl Session {
             }
             let extension_data =
                 codex_extension_api::ExtensionData::new(turn_context.sub_id.clone());
+            if turn_context.config.include_environment_context
+                && let Some(local) = environments.local()
+            {
+                extension_data.insert(codex_extension_api::LocalEnvironmentName(
+                    local.selection.environment_id.clone(),
+                ));
+            }
             extension_data.insert(extension_metrics::from_session_telemetry(
                 session_telemetry.clone(),
             ));
@@ -5676,6 +5695,7 @@ impl Session {
             mcp,
             tool_router,
             loaded_agents_md,
+            renderer: None,
         });
         if let Some(id) = preparation_id {
             step.extension_data.insert(PreparationId(id));
@@ -7312,6 +7332,7 @@ impl Session {
             turn_item,
             /*content_token_count*/ None,
             Some(&metadata.extension_data),
+            /*rendering*/ None,
         )
         .await;
         self.ensure_rollout_materialized(persist_context).await;

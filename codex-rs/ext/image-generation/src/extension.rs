@@ -5,6 +5,7 @@ use codex_extension_api::ConfigContributor;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::LocalEnvironmentName;
 use codex_extension_api::ThreadLifecycleContributor;
 use codex_extension_api::ThreadOriginator;
 use codex_extension_api::ThreadStartInput;
@@ -51,10 +52,11 @@ impl<C> ConfigContributor<C> for ImageGenerationExtension<C> {
 
 impl<C> ToolContributor for ImageGenerationExtension<C> {
     /// Creates the image-generation tool exposed by this installed extension.
-    fn tools(
+    fn tools_for_step(
         &self,
         _session_store: &ExtensionData,
         thread_store: &ExtensionData,
+        step_store: &ExtensionData,
     ) -> Vec<Arc<dyn ToolExecutor>> {
         let Some(config) = thread_store.get::<ImageGenerationExtensionConfig>() else {
             return Vec::new();
@@ -91,9 +93,9 @@ impl<C> ToolContributor for ImageGenerationExtension<C> {
             ),
             config.save_root.clone(),
             thread_store.level_id().to_string(),
-            settings.gif_enabled,
+            settings,
             exposure,
-            settings.per_environment_context,
+            step_store.get::<LocalEnvironmentName>(),
         ))]
     }
 }

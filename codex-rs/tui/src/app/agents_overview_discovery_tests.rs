@@ -331,6 +331,7 @@ async fn overview_discovers_an_unopened_cloud_backend_and_finishes_its_pages() -
             memory_citation: None,
             delivery: None,
             questions: None,
+            intelligent_ui: None,
         }],
     )];
     let mut newer_thread = overview_thread(

@@ -686,7 +686,7 @@ impl App {
                         let full_path = tabs
                             .file(pane.choice)
                             .filter(|_| pane.showing_file_path)
-                            .map(|file| file.path.as_str());
+                            .map(crate::sidebar_chooser::FileRow::as_str);
                         let footer = if let Some(hint) = resize_hint {
                             let row = crate::sidebar_chooser::body_row(*sidebar, sidebar.y);
                             crate::sidebar_chooser::resize_hint(hint, row.width)
@@ -867,10 +867,8 @@ impl App {
                 frame.cursor_position = None;
                 self.conversation_frame.close_buttons = buttons;
             }
-            if let Some(areas) = self.hover_target_areas(hover_mouse, frame.buffer) {
-                for area in areas {
-                    super::link_hover::paint_hover_foreground(area, frame.buffer);
-                }
+            if let Some(mouse) = hover_mouse {
+                self.paint_hover(mouse, prepared.area, frame);
             }
             if let Some(center) = center {
                 self.paint_command_center(frame, center, available, &frames, center_hints);
@@ -995,7 +993,7 @@ impl App {
             Some(crate::bottom_pane::TranscriptFooter {
                 text: side_pane::RESIZE_HINT.into(),
                 cursor_column: None,
-                is_interactive: true,
+                focus: crate::bottom_pane::TranscriptFocus::Keyboard,
             })
         } else {
             self.prompt_navigation_footer(area.width.saturating_sub(/*rhs*/ 2))

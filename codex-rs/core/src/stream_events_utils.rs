@@ -10,7 +10,6 @@ use codex_protocol::items::TurnItem;
 use codex_utils_stream_parser::strip_citations;
 use tokio_util::sync::CancellationToken;
 
-use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::function_tool::FunctionCallError;
 use crate::parse_turn_item;
 use crate::session::session::Session;
@@ -99,12 +98,18 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     finalized_facts: Option<&FinalizedTurnItemFacts>,
 ) {
     let turn_context = &step_context.turn;
-    let metadata = step_context
+    let mut metadata = step_context
         .sampled_through_sequence
         .map(|sequence| CodexHarnessMetadata {
             sampled_through_sequence: Some(sequence),
             ..Default::default()
         });
+    if let ResponseItem::Message { role, .. } = item
+        && role == "assistant"
+        && let Some(format) = step_context.message_renderer_format()
+    {
+        metadata.get_or_insert_default().content_format = Some(format);
+    }
     sess.record_annotated_conversation_items(
         turn_context,
         &step_context.settings.model_info,
@@ -255,9 +260,11 @@ pub(crate) async fn apply_turn_item_contributors(
     }
 }
 
-pub(crate) enum TurnItemContributorPolicy<'a> {
-    Skip,
-    Run(&'a ExtensionData),
+pub(crate) enum TurnItemContext<'a> {
+    Started(&'a StepContext),
+    Completed(&'a StepContext, &'a ExtensionData),
+    // Native runtimes have no per-request step or server-side renderer.
+    Native(&'a TurnContext),
 }
 
 pub(crate) struct FinalizedTurnItem {
@@ -275,24 +282,14 @@ pub(crate) struct FinalizedTurnItemFacts {
 
 pub(crate) async fn finalize_non_tool_response_item(
     sess: &Session,
-    environments: &TurnEnvironmentSnapshot,
-    contributor_policy: TurnItemContributorPolicy<'_>,
+    context: TurnItemContext<'_>,
     item: &ResponseItem,
-    plan_mode: bool,
 ) -> Option<FinalizedTurnItem> {
-    let turn_item =
-        handle_non_tool_response_item(sess, environments, contributor_policy, item, plan_mode)
-            .await?;
+    let turn_item = handle_non_tool_response_item(sess, context, item).await?;
     let (memory_citation, last_agent_message, defers_mailbox_delivery_to_next_turn) =
         match &turn_item {
             TurnItem::AgentMessage(agent_message) => {
-                let combined = agent_message
-                    .content
-                    .iter()
-                    .map(|entry| match entry {
-                        codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
-                    })
-                    .collect::<String>();
+                let combined = agent_message.source_text();
                 let has_text = !combined.trim().is_empty();
                 let is_final_answer =
                     assistant_message_is_final(agent_message.phase.as_ref(), || has_text);
@@ -351,7 +348,6 @@ pub(crate) async fn handle_output_item_done(
     moderation: Option<&codex_protocol::protocol::TargetedAnswerModeration>,
 ) -> Result<OutputItemResult> {
     let mut output = OutputItemResult::default();
-    let plan_mode = ctx.step_context.turn.mode() == ModeKind::Plan;
 
     match ctx.step_context.tool_router.build_tool_call(&item) {
         // The model emitted a tool call; log it, persist the item immediately, and queue the tool execution.
@@ -417,10 +413,8 @@ pub(crate) async fn handle_output_item_done(
                 .observe_non_dispatched_call(&item);
             let finalized_turn_item = finalize_non_tool_response_item(
                 ctx.sess.as_ref(),
-                &ctx.step_context.environments,
-                TurnItemContributorPolicy::Run(ctx.turn_store.as_ref()),
+                TurnItemContext::Completed(&ctx.step_context, ctx.turn_store.as_ref()),
                 &item,
-                plan_mode,
             )
             .await;
             let finalized_facts = finalized_turn_item
@@ -443,6 +437,7 @@ pub(crate) async fn handle_output_item_done(
                         finalized_turn_item.turn_item,
                         finalized_turn_item.content_token_count,
                         /*user_input_extension_data*/ None,
+                        ctx.step_context.message_renderer(),
                     )
                     .await;
             }
@@ -499,10 +494,8 @@ pub(crate) async fn handle_output_item_done(
 
 pub(crate) async fn handle_non_tool_response_item(
     sess: &Session,
-    environments: &TurnEnvironmentSnapshot,
-    contributor_policy: TurnItemContributorPolicy<'_>,
+    context: TurnItemContext<'_>,
     item: &ResponseItem,
-    plan_mode: bool,
 ) -> Option<TurnItem> {
     debug!(
         item_type = item.item_type(),
@@ -515,9 +508,28 @@ pub(crate) async fn handle_non_tool_response_item(
         | ResponseItem::Reasoning { .. }
         | ResponseItem::WebSearchCall { .. } => {
             let mut turn_item = parse_turn_item(item)?;
-            finalize_turn_item(sess, contributor_policy, &mut turn_item, plan_mode).await;
+            if let TurnItemContext::Completed(_, turn_store) = context {
+                apply_turn_item_contributors(sess, turn_store, &mut turn_item).await;
+            }
             if let TurnItem::AgentMessage(message) = &mut turn_item {
+                let (environments, plan_mode) = match context {
+                    TurnItemContext::Started(step) | TurnItemContext::Completed(step, _) => {
+                        message.content_format = step.message_renderer_format();
+                        (&step.environments, step.turn.mode() == ModeKind::Plan)
+                    }
+                    TurnItemContext::Native(turn) => (&turn.initial_environments, false),
+                };
                 message.file_environment = environments.message_file_environment();
+                let (stripped, memory_citation) =
+                    strip_hidden_assistant_markup_and_parse_memory_citation(
+                        &message.source_text(),
+                        plan_mode,
+                    );
+                message.content =
+                    vec![codex_protocol::items::AgentMessageContent::Text { text: stripped }];
+                if message.memory_citation.is_none() {
+                    message.memory_citation = memory_citation;
+                }
             }
             Some(turn_item)
         }
@@ -528,33 +540,6 @@ pub(crate) async fn handle_non_tool_response_item(
             None
         }
         _ => None,
-    }
-}
-
-pub(crate) async fn finalize_turn_item(
-    sess: &Session,
-    contributor_policy: TurnItemContributorPolicy<'_>,
-    turn_item: &mut TurnItem,
-    plan_mode: bool,
-) {
-    if let TurnItemContributorPolicy::Run(turn_store) = contributor_policy {
-        apply_turn_item_contributors(sess, turn_store, turn_item).await;
-    }
-    if let TurnItem::AgentMessage(agent_message) = &mut *turn_item {
-        let combined = agent_message
-            .content
-            .iter()
-            .map(|entry| match entry {
-                codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
-            })
-            .collect::<String>();
-        let (stripped, memory_citation) =
-            strip_hidden_assistant_markup_and_parse_memory_citation(&combined, plan_mode);
-        agent_message.content =
-            vec![codex_protocol::items::AgentMessageContent::Text { text: stripped }];
-        if agent_message.memory_citation.is_none() {
-            agent_message.memory_citation = memory_citation;
-        }
     }
 }
 

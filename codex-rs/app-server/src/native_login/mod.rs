@@ -306,6 +306,7 @@ impl NativeLogin {
             .try_into()
             .unwrap_or_default();
         let item = ThreadItemPayload::AgentMessage {
+            intelligent_ui: None,
             file_environment: None,
             id: uuid::Uuid::now_v7().to_string(),
             text: message,
