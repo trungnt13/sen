@@ -230,9 +230,12 @@ fn append_fragment(
         );
     }
     fragment.origin.range.start += left - start;
-    layout
-        .rows
-        .extend(super::layout_line(&fragment, left, layout.width));
+    layout.rows.extend(super::layout_line(
+        &fragment,
+        &layout.text[left..right],
+        left,
+        layout.width,
+    ));
 }
 
 fn available_width(line: &LogicalLine, width: u16) -> u16 {
