@@ -107,7 +107,7 @@ impl LocalThreadStore {
         let revision = super::history_revision::read(&leaf.path).await?;
         let unchanged = checkpoint.revision.as_ref() == Some(&revision);
         let plain = checkpoint.plain;
-        if leaf.rollout_id != start.thread_id || (!unchanged && plain.is_none()) {
+        if leaf.rollout_id != start.thread_id {
             return None;
         }
         let path = leaf.path.clone();
@@ -159,12 +159,9 @@ impl LocalThreadStore {
                 }
             }
             // Reach the prior plain boundary or the end of the compressed stream.
-            if plain.is_some() {
-                if !reader.buffer().is_empty() || reader.get_ref().limit() != 0 {
-                    return None;
-                }
-            } else if read_complete_rollout_record(&mut reader, &mut bytes).ok()?
-                || reader.get_ref().limit() == 0
+            // Only a plain file is expected to consume the exact byte limit.
+            if !reader.fill_buf().ok()?.is_empty()
+                || (reader.get_ref().limit() == 0) != plain.is_some()
             {
                 return None;
             }

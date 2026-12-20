@@ -150,14 +150,12 @@ impl LocalBackend {
         {
             // The stored window count already includes these items. Replay
             // tool pairs in isolation, then use the usual coverage check.
-            let mut scan = Scan::default();
+            let mut scan = Scan {
+                window: Some((Arc::clone(window), 0)),
+                ..Scan::default()
+            };
             for (ordinal, item) in rows {
-                if let Some(item) = scan.normalize(item) {
-                    let row = Arc::new(IndexedItem {
-                        id: ItemId(start.thread_id, ordinal),
-                        window: Arc::clone(window),
-                        item,
-                    });
+                if let Some(row) = scan.normalize(ItemId(start.thread_id, ordinal), item) {
                     cache.index.bytes += row.bytes();
                     cache.index.items.push_back(row);
                 }
@@ -218,14 +216,8 @@ impl LocalBackend {
                         }
                         MementoHistoryRecord::Item { position, item } => {
                             let clean_start = scan.pending_tools.is_empty();
-                            if let Some(item) = scan.normalize(item)
-                                && let Some((window, _)) = &scan.window
-                            {
-                                let row = Arc::new(IndexedItem {
-                                    id: ItemId(position.thread_id, position.end_ordinal_exclusive),
-                                    window: Arc::clone(window),
-                                    item,
-                                });
+                            let id = ItemId(position.thread_id, position.end_ordinal_exclusive);
+                            if let Some(row) = scan.normalize(id, item) {
                                 visit(output, HistoryRecord::Item(&row));
                                 if let Some(index) = index {
                                     if clean_start
@@ -342,7 +334,7 @@ impl Scan {
         Some(tool)
     }
 
-    fn normalize(&mut self, item: ResponseItemEnvelope) -> Option<Item> {
+    fn normalize(&mut self, id: ItemId, item: ResponseItemEnvelope) -> Option<Arc<IndexedItem>> {
         if item
             .metadata
             .as_ref()
@@ -439,9 +431,12 @@ impl Scan {
         if text.is_empty() && tool.is_none() {
             return None;
         }
-        if let Some((_, count)) = &mut self.window {
-            *count += 1;
-        }
-        Some(Item { role, text, tool })
+        let (window, count) = self.window.as_mut()?;
+        *count += 1;
+        Some(Arc::new(IndexedItem {
+            id,
+            window: Arc::clone(window),
+            item: Item { role, text, tool },
+        }))
     }
 }
