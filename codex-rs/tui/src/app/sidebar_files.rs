@@ -1,6 +1,7 @@
 //! Inventory files and links for the owning conversation without moving its history cursor.
 
 use super::thread_events::ThreadBufferedEvent;
+use super::thread_events::is_voice_handoff_item;
 use super::*;
 use crate::app_server_session::ThreadParamsMode;
 use crate::markdown_render::FileLink;
@@ -100,7 +101,7 @@ impl Files {
         let handoff = self
             .older_turn
             .iter()
-            .rposition(|entry| is_voice_handoff(&entry.item.payload));
+            .rposition(|entry| is_voice_handoff_item(&entry.item.payload));
         for (index, entry) in self.older_turn.drain(..).enumerate() {
             let item = &entry.item.payload;
             match item {
@@ -221,11 +222,6 @@ fn resolve(cwd: Option<&PathUri>, mut link: FileLink) -> Option<FileLink> {
     (link.path.len() <= 4096).then_some(link)
 }
 
-fn is_voice_handoff(item: &ThreadItemPayload) -> bool {
-    matches!(item, ThreadItemPayload::UserMessage { content, .. }
-        if crate::chatwidget::realtime_delegation_input(content).is_some())
-}
-
 /// Only legacy paths may be relative to the chat directory.
 fn server_path(path: &Path, registered: Option<&PathUri>) -> Option<String> {
     let uri = match registered {
@@ -344,12 +340,17 @@ impl App {
                 .and_then(|environment| environment.path.to_inferred_path_uri());
             let inspect_local_paths =
                 server.thread_params_mode() == ThreadParamsMode::Embedded && cwd.is_some();
+            // Index once while the store is locked instead of searching every
+            // turn again for each completion. Typed-only chats allocate no keys.
+            let delegated = store
+                .realtime_delegated_ids(&store.turns)
+                .collect::<HashSet<_>>();
             for event in store.buffer.iter().rev() {
                 if let ThreadBufferedEvent::Notification(event) = event
                     && let ServerNotification::ItemCompleted(item) = event.as_ref()
                     // User messages already contribute through their visible transcript cells.
                     && !matches!(item.item.payload, ThreadItemPayload::UserMessage { .. })
-                    && (!store.is_realtime_delegated_turn(&item.turn_id)
+                    && (!delegated.contains(item.turn_id.as_str())
                         || !crate::chatwidget::is_private_realtime_agent_item(&item.item.payload))
                 {
                     newest_item_entries(cwd.as_ref(), &item.item.payload, &mut entries);
@@ -357,11 +358,11 @@ impl App {
             }
             let hidden = super::history_pagination::hidden_review_item_ids(&store.turns);
             for turn in store.turns.iter().rev() {
-                let has_handoff = turn.item_payloads().any(is_voice_handoff);
                 let mut turn_entries = Vec::new();
-                let mut voice = store.is_realtime_delegated_turn(&turn.id) && !has_handoff;
+                let mut voice = delegated.contains(turn.id.as_str())
+                    && !turn.item_payloads().any(is_voice_handoff_item);
                 for item in turn.item_payloads() {
-                    voice |= is_voice_handoff(item);
+                    voice |= is_voice_handoff_item(item);
                     if !hidden.contains(&(turn.id.as_str(), item.id()))
                         && (!voice || !crate::chatwidget::is_private_realtime_agent_item(item))
                     {

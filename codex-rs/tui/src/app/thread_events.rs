@@ -86,7 +86,7 @@ pub(super) fn confirmed_user_message_ids<'a>(
         .collect::<Vec<_>>()
 }
 
-fn is_voice_handoff_item(item: &ThreadItemPayload) -> bool {
+pub(super) fn is_voice_handoff_item(item: &ThreadItemPayload) -> bool {
     matches!(item, ThreadItemPayload::UserMessage { content, .. }
         if crate::chatwidget::realtime_delegation_input(content).is_some())
 }
@@ -391,6 +391,19 @@ impl ThreadEventStore {
 
     pub(super) fn push_notification_ref(&mut self, notification: &ServerNotification) {
         self.push_notification_inner(Cow::Borrowed(notification));
+    }
+
+    // A snapshot can include an evicted turn not in the store. Combine the
+    // supplied history with live markers that may have left the event buffer.
+    pub(super) fn realtime_delegated_ids<'a>(
+        &'a self,
+        turns: &'a [Turn],
+    ) -> impl Iterator<Item = &'a str> {
+        turns
+            .iter()
+            .filter(|turn| turn.item_payloads().any(is_voice_handoff_item))
+            .map(|turn| turn.id.as_str())
+            .chain(self.delegated_turns.iter().map(String::as_str))
     }
 
     pub(super) fn is_realtime_delegated_turn(&self, turn_id: &str) -> bool {
@@ -704,17 +717,9 @@ impl ThreadEventStore {
         if let Some(latest_turn_id) = &self.latest_turn_id {
             replay_filter::omit_resolved_misalignment_errors(&mut snapshot, latest_turn_id);
         }
-        let delegated = snapshot
-            .turns
-            .iter()
-            .filter(|turn| {
-                turn.items.iter().any(|item| {
-                    matches!(&item.payload, ThreadItemPayload::UserMessage { content, .. }
-                    if crate::chatwidget::realtime_delegation_input(content).is_some())
-                })
-            })
-            .map(|turn| turn.id.clone())
-            .chain(self.delegated_turns.iter().cloned())
+        let delegated = self
+            .realtime_delegated_ids(&snapshot.turns)
+            .map(str::to_owned)
             .collect::<std::collections::HashSet<_>>();
         for turn in &mut snapshot.turns {
             hide_private_items_after_voice_handoff(&mut turn.items, delegated.contains(&turn.id));
