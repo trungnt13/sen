@@ -492,6 +492,7 @@ impl ChatWidget {
                         memory_citation: memory_citation.clone(),
                         delivery,
                         questions: questions.clone(),
+                        intelligent_ui: None,
                     },
                     from_replay,
                 ) {
@@ -523,6 +524,8 @@ impl ChatWidget {
                         }),
                         delivery,
                         questions,
+                        content_format: None,
+                        rendering: None,
                     },
                     &turn_id,
                     from_replay,

@@ -94,7 +94,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `07dbaa63b2fbff7a0e8540b8ac07541613435d9f`, 2026-12-19. Subject: Reuse eligible thread connections for full MCP server status requests (#69475).
+Last incorporated commit: `b758c4ec54e544cf0ed758b32181f1650f68b75b`, 2026-12-20. Subject: Use the XL runner for x86-64 musl Cargo releases and check CPU compatibility (#69689).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 

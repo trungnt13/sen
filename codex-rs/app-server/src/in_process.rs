@@ -1405,6 +1405,7 @@ mod tests {
                     memory_citation: None,
                     delivery: Some(AgentMessageDelivery::Async),
                     questions: None,
+                    intelligent_ui: None,
                 },
                 /*started_at_ms*/ None,
                 /*completed_at_ms*/ 0

@@ -5,6 +5,7 @@ use super::thread_events::is_voice_handoff_item;
 use super::*;
 use crate::app_server_session::ThreadParamsMode;
 use crate::markdown_render::FileLink;
+use crate::sidebar_chooser::FileRow;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::preview_uri;
 use crate::terminal_hyperlinks::reader_path;
@@ -31,9 +32,9 @@ enum ItemLinks {
     EnterReview,
     ExitReview,
     Handoff,
-    User(Vec<FileLink>),
-    Private(Vec<FileLink>),
-    Visible(Vec<FileLink>),
+    User(Vec<FileEntry>),
+    Private(Vec<FileEntry>),
+    Visible(Vec<FileRow>),
 }
 
 impl SidebarFilePage {
@@ -48,7 +49,6 @@ impl SidebarFilePage {
             // rest of the page instead of leaving a detached parser running.
             tokio::task::yield_now().await;
             let item = &entry.item.payload;
-            let mut links = Vec::new();
             let links = match item {
                 ThreadItemPayload::EnteredReviewMode { .. } => ItemLinks::EnterReview,
                 ThreadItemPayload::ExitedReviewMode { .. } => ItemLinks::ExitReview,
@@ -58,14 +58,17 @@ impl SidebarFilePage {
                 // Avoid expanding a full cwd per relative link until the rest
                 // of this turn establishes whether the item is visible.
                 ThreadItemPayload::UserMessage { .. } => {
+                    let mut links = Vec::new();
                     visit_item_links(cwd, item, &mut |link| links.push(link));
                     ItemLinks::User(links)
                 }
                 _ if crate::chatwidget::is_private_realtime_agent_item(item) => {
+                    let mut links = Vec::new();
                     visit_item_links(cwd, item, &mut |link| links.push(link));
                     ItemLinks::Private(links)
                 }
                 _ => {
+                    let mut links = Vec::new();
                     newest_item_entries(cwd, item, &mut links);
                     ItemLinks::Visible(links)
                 }
@@ -80,8 +83,8 @@ impl SidebarFilePage {
 }
 
 pub(super) struct Files {
-    pub(super) entries: Vec<FileLink>,
-    by_destination: HashMap<String, usize>,
+    pub(super) entries: Vec<FileRow>,
+    by_destination: HashMap<FileRow, usize>,
     // Cached paths and reader opens follow the portion confirmed by the current scan.
     confirmed: usize,
     pub(super) cwd: Option<PathUri>,
@@ -132,8 +135,11 @@ impl Files {
             if self.older_turn.last().is_some_and(|(id, _)| *id != turn_id) {
                 self.finish_older_turn(&mut entries);
             }
-            if !matches!(&item, ItemLinks::Visible(links) | ItemLinks::Private(links) | ItemLinks::User(links) if links.is_empty())
-            {
+            if match &item {
+                ItemLinks::Visible(rows) => !rows.is_empty(),
+                ItemLinks::Private(links) | ItemLinks::User(links) => !links.is_empty(),
+                ItemLinks::EnterReview | ItemLinks::ExitReview | ItemLinks::Handoff => true,
+            } {
                 self.older_turn.push((turn_id, item));
             }
         }
@@ -143,7 +149,7 @@ impl Files {
         self.extend_page(entries)
     }
 
-    fn finish_older_turn(&mut self, entries: &mut Vec<FileLink>) {
+    fn finish_older_turn(&mut self, entries: &mut Vec<FileRow>) {
         let handoff = self
             .older_turn
             .iter()
@@ -160,7 +166,7 @@ impl Files {
                         links
                             .into_iter()
                             .rev()
-                            .filter_map(|link| resolve(self.cwd.as_ref(), link)),
+                            .filter_map(|entry| entry.resolve(self.cwd.as_ref())),
                     );
                 }
                 ItemLinks::Visible(links) => entries.extend(links),
@@ -168,44 +174,33 @@ impl Files {
         }
     }
 
-    pub(super) fn extend(&mut self, entries: impl IntoIterator<Item = FileLink>) -> bool {
-        let mut changed = false;
+    pub(super) fn extend(&mut self, entries: impl IntoIterator<Item = FileRow>) -> bool {
+        let start = self.entries.len();
         for entry in entries {
-            changed |= self.insert(entry).is_some();
-        }
-        changed
-    }
-
-    fn is_local_directory(&self, path: &str) -> bool {
-        let path = Path::new(path);
-        self.inspect_local_paths && path.is_absolute() && path.is_dir()
-    }
-
-    // Return the position of a new row or an existing row that gained an anchor.
-    fn insert(&mut self, entry: FileLink) -> Option<usize> {
-        if let Some(&index) = self.by_destination.get(&entry.path) {
-            let old = &mut self.entries[index];
-            if old.location.is_none() && entry.location.is_some() {
-                old.location = entry.location;
-                return Some(index);
+            if self.by_destination.contains_key(&entry) {
+                continue;
             }
-            return None;
+            // Keep unresolved links, including paths on another host.
+            if self.is_local_directory(&entry) {
+                continue;
+            }
+            self.by_destination
+                .insert(entry.clone(), self.entries.len());
+            self.entries.push(entry);
         }
-        // Keep unresolved links, including paths on another host.
-        if self.is_local_directory(&entry.path) {
-            return None;
-        }
-        let index = self.entries.len();
-        self.by_destination.insert(entry.path.clone(), index);
-        self.entries.push(entry);
-        Some(index)
+        self.entries.len() != start
     }
 
-    fn promote(&mut self, entries: impl IntoIterator<Item = FileLink>) -> bool {
+    fn is_local_directory(&self, row: &FileRow) -> bool {
+        self.inspect_local_paths
+            && matches!(row, FileRow::Link(path) if Path::new(path).is_absolute() && Path::new(path).is_dir())
+    }
+
+    fn promote(&mut self, entries: impl IntoIterator<Item = FileRow>) -> bool {
         self.merge_history(/*start*/ 0, entries)
     }
 
-    pub(super) fn extend_page(&mut self, entries: Vec<FileLink>) -> bool {
+    pub(super) fn extend_page(&mut self, entries: Vec<FileRow>) -> bool {
         if self.confirmed == self.entries.len() {
             let changed = self.extend(entries);
             self.confirmed = self.entries.len();
@@ -214,28 +209,19 @@ impl Files {
         self.merge_history(self.confirmed, entries)
     }
 
-    fn merge_history(&mut self, start: usize, entries: impl IntoIterator<Item = FileLink>) -> bool {
-        // A refresh often repeats just the visible head of a much larger paged
-        // inventory. Keep the tail and its index intact if nothing moved.
+    fn merge_history(&mut self, start: usize, entries: impl IntoIterator<Item = FileRow>) -> bool {
+        // A refresh often repeats just the visible head of a much larger paged inventory.
         let mut incoming = entries.into_iter().peekable();
         let mut next = start;
-        while let Some(entry) = incoming.peek() {
-            let Some(&index) = self.by_destination.get(&entry.path) else {
+        while let Some(row) = incoming.peek() {
+            let Some(&index) = self.by_destination.get(row) else {
                 break;
             };
-            let old = &self.entries[index];
-            if index < next {
-                // A later mention can still supply the first anchor.
-                if old.location.is_none() && entry.location.is_some() {
-                    break;
-                }
-            } else if index == next && old.location == entry.location {
-                // A cached local file may have become a directory.
-                if !self.is_local_directory(&entry.path) {
-                    next += 1;
-                }
-            } else {
+            if index > next {
                 break;
+            }
+            if index == next && !self.is_local_directory(row) {
+                next += 1;
             }
             incoming.next();
         }
@@ -244,79 +230,67 @@ impl Files {
             return false;
         }
 
-        let old_len = self.entries.len();
         let previous = self.entries.split_off(next);
-        let confirmed = self.confirmed - next;
+        let (confirmed, cached) = previous.split_at(self.confirmed - next);
         self.by_destination.retain(|_, index| *index < next);
-        let mut changed = false;
-        for entry in incoming {
-            // Compare the rebuilt suffix below; only anchor updates in the
-            // matched part of this scan need to be counted here.
-            changed |= self
-                .insert(entry)
-                .is_some_and(|index| (start..next).contains(&index));
-        }
-        for (offset, old) in previous.into_iter().enumerate() {
-            if offset == confirmed {
-                self.confirmed = self.entries.len();
-            }
-            if let Some(&index) = self.by_destination.get(&old.path) {
-                let current = &mut self.entries[index];
-                current.location = current.location.or(old.location);
-                changed |= index != next + offset || current.location != old.location;
-            } else {
-                changed |= self.entries.len() != next + offset;
-                self.by_destination
-                    .insert(old.path.clone(), self.entries.len());
-                self.entries.push(old);
+        self.extend(incoming);
+        self.restore(confirmed);
+        self.confirmed = self.entries.len();
+        self.restore(cached);
+        self.entries[next..] != previous
+    }
+
+    // Restoring a known row doesn't need another filesystem check.
+    fn restore(&mut self, rows: &[FileRow]) {
+        for row in rows {
+            if !self.by_destination.contains_key(row) {
+                self.by_destination.insert(row.clone(), self.entries.len());
+                self.entries.push(row.clone());
             }
         }
-        if confirmed == old_len - next {
-            self.confirmed = self.entries.len();
-        }
-        changed || self.entries.len() != old_len
     }
 }
 
 fn promote_files(
     pane: &mut super::sidebar::SidebarPane,
-    entries: impl IntoIterator<Item = FileLink>,
+    entries: impl IntoIterator<Item = FileRow>,
 ) -> bool {
-    let selected = pane
-        .chat_tabs()
-        .file(pane.choice)
-        .map(|file| file.path.clone());
+    let selected = pane.chat_tabs().file(pane.choice).cloned();
     let Some(files) = pane.files.as_mut() else {
         return false;
     };
     if !files.promote(entries) {
         return false;
     }
-    pane.restore_file_selection(selected.as_deref());
+    pane.restore_file_selection(selected.as_ref());
     pane.tabs_revision += 1;
     true
 }
 
 impl super::sidebar::SidebarPane {
-    pub(super) fn restore_file_selection(&mut self, path: Option<&str>) {
-        if let Some(index) = path.and_then(|path| self.files.as_ref()?.by_destination.get(path)) {
+    pub(super) fn restore_file_selection(&mut self, row: Option<&FileRow>) {
+        if let Some(index) = row.and_then(|row| self.files.as_ref()?.by_destination.get(row)) {
             self.choice = self.chat_tabs().file_start() + index;
         }
     }
 }
 
-fn resolve(cwd: Option<&PathUri>, mut link: FileLink) -> Option<FileLink> {
-    if link.path.is_empty() || link.path.len() > 4096 || link.path.chars().any(char::is_control) {
+fn valid_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+}
+
+fn resolve(cwd: Option<&PathUri>, link: FileLink) -> Option<FileRow> {
+    if !valid_path(&link.path) {
         return None;
     }
     let Some(cwd) = cwd else {
-        return Some(link);
+        return Some(FileRow::Link(link.path));
     };
     if cwd.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
         && link.is_simple_posix_path()
     {
         if link.path.starts_with('/') {
-            return Some(link);
+            return Some(FileRow::Link(link.path));
         }
         // Simple relative paths have no parents or empty components. Decode
         // only the base; the document path already contains native bytes.
@@ -332,47 +306,58 @@ fn resolve(cwd: Option<&PathUri>, mut link: FileLink) -> Option<FileLink> {
                 path.push('/');
                 path.push_str(part);
             }
-            link.path = path;
-            return (link.path.len() <= 4096).then_some(link);
+            return (path.len() <= 4096).then_some(FileRow::Link(path));
         }
     }
-    let path = LegacyAppPathString::from_string(&link.path)
+    let path = LegacyAppPathString::from_string(link.path)
         .resolve_against(cwd, /*user_home_dir*/ None)
         .ok()?;
     if path.to_url().has_host() {
         return None;
     }
-    link.path = path.inferred_native_path_string();
-    (link.path.len() <= 4096).then_some(link)
+    let path = path.inferred_native_path_string();
+    (path.len() <= 4096).then_some(FileRow::Link(path))
 }
 
-/// Only legacy paths may be relative to the chat directory.
-fn server_path(path: &Path, registered: Option<&PathUri>) -> Option<String> {
+/// A completed edit can come from a different executor or a nested patch cwd.
+fn server_path(path: &Path, registered: Option<&PathUri>, cwd: Option<&PathUri>) -> Option<String> {
     let uri = match registered {
         Some(uri) => uri.clone(),
-        None => {
-            let path = LegacyAppPathString::from_string(path.to_str()?);
-            if path.infer_absolute_path_convention().is_none() {
-                return Some(path.into_string());
-            }
-            path.to_inferred_path_uri()?
-        }
+        None => LegacyAppPathString::from_string(path.to_str()?).to_inferred_path_uri()?,
     };
-    reader_path(&preview_uri(uri)?)
+    server_reader_path(cwd, &preview_uri(uri)?)
 }
 
-fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut Vec<FileLink>) {
-    visit_item_links(cwd, item, &mut |entry| entries.extend(resolve(cwd, entry)));
+fn server_reader_path(cwd: Option<&PathUri>, uri: &PathUri) -> Option<String> {
+    if cwd.is_some_and(|dir| dir.infer_path_convention() != uri.infer_path_convention()) {
+        return None;
+    }
+    reader_path(uri).filter(|name| valid_path(name))
+}
+
+#[derive(Debug)]
+enum FileEntry {
+    Document(FileLink),
+    Ready(FileRow),
+}
+
+impl FileEntry {
+    fn resolve(self, cwd: Option<&PathUri>) -> Option<FileRow> {
+        match self {
+            Self::Document(link) => resolve(cwd, link),
+            Self::Ready(row) => Some(row),
+        }
+    }
 }
 
 fn visit_item_links(
     cwd: Option<&PathUri>,
     item: &ThreadItemPayload,
-    found: &mut dyn FnMut(FileLink),
+    found: &mut dyn FnMut(FileEntry),
 ) {
     let mut markdown = |text: &str| {
         for file in crate::markdown_render::file_links(text, /*cwd*/ None) {
-            found(file);
+            found(FileEntry::Document(file));
         }
     };
     match item {
@@ -406,36 +391,40 @@ fn visit_item_links(
                 };
                 // A bare rename destination inherits the source's executor.
                 let owner = uri.or(change.path_uri.as_ref());
-                if owner.is_some_and(|file| file.environment_id() != "local") {
-                    continue;
-                }
-                if let Some(path) = server_path(path, uri.map(EnvironmentPathUri::path)) {
-                    found(FileLink {
-                        path,
-                        location: None,
-                    });
+                let row = match owner.map(EnvironmentPathUri::environment_id) {
+                    Some("local") => {
+                        server_path(path, uri.map(EnvironmentPathUri::path), cwd).map(FileRow::Link)
+                    }
+                    Some(_) => continue,
+                    None => path
+                        .to_str()
+                        .filter(|name| valid_path(name))
+                        .map(|name| FileRow::Unowned(name.to_owned())),
+                };
+                if let Some(row) = row {
+                    found(FileEntry::Ready(row));
                 }
             }
         }
         ThreadItemPayload::ImageGeneration(image) if image.status == "completed" => {
             if let Some(uri) = crate::history_cell::saved_image_preview(image)
-                && cwd.is_none_or(|dir| dir.infer_path_convention() == uri.infer_path_convention())
-                && let Some(path) = reader_path(&uri)
+                && let Some(path) = server_reader_path(cwd, &uri)
             {
-                found(FileLink {
-                    path,
-                    location: None,
-                });
+                found(FileEntry::Ready(FileRow::Link(path)));
             }
         }
         _ => {}
     }
 }
 
+fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut Vec<FileRow>) {
+    visit_item_links(cwd, item, &mut |entry| entries.extend(entry.resolve(cwd)));
+}
+
 fn newest_item_entries(
     cwd: Option<&PathUri>,
     item: &ThreadItemPayload,
-    entries: &mut Vec<FileLink>,
+    entries: &mut Vec<FileRow>,
 ) {
     let start = entries.len();
     item_entries(cwd, item, entries);
@@ -580,19 +569,17 @@ impl App {
         let opened = pane
             .opened_files
             .iter()
-            .map(|path| FileLink {
-                path: path.inferred_native_path_string(),
-                location: None,
-            })
+            .map(|path| FileRow::Link(path.inferred_native_path_string()))
             .collect::<Vec<_>>();
         promote_files(
             pane,
             // Resolve the collected paths only after releasing the thread store.
             active_links
                 .rev()
+                .map(FileEntry::Document)
                 .chain(entries)
-                .chain(visible_links.rev())
-                .filter_map(|file| resolve(cwd.as_ref(), file)),
+                .chain(visible_links.rev().map(FileEntry::Document))
+                .filter_map(|entry| entry.resolve(cwd.as_ref())),
         );
         let Some(files) = pane.files.as_mut() else {
             return;

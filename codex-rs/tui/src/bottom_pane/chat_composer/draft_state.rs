@@ -9,6 +9,7 @@ use crate::bottom_pane::paste_burst::PasteBurst;
 use crate::bottom_pane::textarea::TextArea;
 use crate::bottom_pane::textarea::TextAreaState;
 use crate::keymap::RuntimeKeymap;
+use crate::width::AmbiguousWidth;
 
 /// How to interpret command prefixes when importing an entire draft.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -79,13 +80,10 @@ pub(super) struct DraftState {
 }
 
 impl DraftState {
-    pub(super) fn new(keymap: RuntimeKeymap) -> Self {
+    pub(super) fn new(keymap: RuntimeKeymap, ambiguous_width: AmbiguousWidth) -> Self {
         Self {
             preview_started: None,
-            textarea: TextArea::with_keymap(
-                keymap,
-                crate::terminal_capabilities::ambiguous_width(),
-            ),
+            textarea: TextArea::with_keymap(keymap, ambiguous_width),
             textarea_state: RefCell::new(TextAreaState::default()),
             is_bash_mode: false,
             pending_pastes: Vec::new(),

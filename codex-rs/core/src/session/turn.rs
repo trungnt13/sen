@@ -54,7 +54,7 @@ use crate::session::turn_recording::unsupported_uploaded_audio_error;
 use crate::skills::emit_explicit_skill_invocations;
 use crate::stream_events_utils::AssistantText;
 use crate::stream_events_utils::HandleOutputCtx;
-use crate::stream_events_utils::TurnItemContributorPolicy;
+use crate::stream_events_utils::TurnItemContext;
 use crate::stream_events_utils::finalize_non_tool_response_item;
 use crate::stream_events_utils::handle_non_tool_response_item;
 use crate::stream_events_utils::handle_output_item_done;
@@ -83,6 +83,7 @@ use codex_connectors::AppToolPolicyEvaluator;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::message_from_parts;
 use codex_core_plugins::RecommendedPluginCandidatesInput;
+use codex_extension_api::AgentMessageRenderer;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::SessionIsolation;
 use codex_extension_api::TurnInputContext;
@@ -460,22 +461,16 @@ pub(crate) async fn run_turn(
         }
     };
 
-    // Neither extension setup nor diff path discovery should delay recording accepted input.
-    let (extensions, display_roots) = tokio::join!(
-        build_skills_and_plugins(
-            &sess,
-            first_step_context.as_ref(),
-            &user_input,
-            &mentioned_plugins,
-            &cancellation_token,
-        ),
-        cancellation_token
-            .run_until_cancelled(turn_diff_display_roots(first_step_context.as_ref())),
-    );
+    let extensions = build_skills_and_plugins(
+        &sess,
+        first_step_context.as_ref(),
+        &user_input,
+        &mentioned_plugins,
+        &cancellation_token,
+    )
+    .await;
     drop(user_input);
-    let (Some((injection_items, explicitly_enabled_connectors)), Some(display_roots)) =
-        (extensions, display_roots)
-    else {
+    let Some((injection_items, explicitly_enabled_connectors)) = extensions else {
         return Ok(None);
     };
 
@@ -543,7 +538,7 @@ pub(crate) async fn run_turn(
     turn_diff_tracker
         .lock()
         .await
-        .update_environment_display_roots(display_roots);
+        .update_environment_count(first_step_context.environments.turn_environments().count());
 
     // `ModelClientSession` is turn-scoped and caches WebSocket + sticky routing state, so we reuse
     // one instance across retries within this turn.
@@ -1145,7 +1140,10 @@ async fn wait_for_retained_prompt(
 }
 
 #[instrument(level = "trace", skip_all)]
-async fn turn_diff_display_roots(step_context: &StepContext) -> Vec<(String, PathUri)> {
+pub(crate) async fn turn_diff_display_roots(
+    step_context: &StepContext,
+    target_id: &str,
+) -> Vec<(String, PathUri)> {
     // Guardian must not wait for remote Git discovery just to display diff paths.
     if crate::guardian::is_basic_session_source(&step_context.turn.session_source)
         || step_context
@@ -1167,7 +1165,7 @@ async fn turn_diff_display_roots(step_context: &StepContext) -> Vec<(String, Pat
     }
 
     let mut display_roots = Vec::new();
-    for turn_environment in step_context.environments.turn_environments() {
+    if let Ok(turn_environment) = step_context.environments.resolve_env(Some(target_id)) {
         let cwd = turn_environment.cwd();
         // A turn cwd is expected to be a directory. If it is a file, the failed `<cwd>/.git` probe
         // is ignored and ancestor search continues from its parent.
@@ -1924,6 +1922,7 @@ async fn run_sampling_request(
     let mut audio_recovery = crate::compact_audio::Recovery::default();
     let mut notify_messages = Vec::new();
     let mut executed_tool_calls_by_output = HashMap::new();
+    let renderer = step_context.extension_data.get::<AgentMessageRenderer>();
     loop {
         // Running code-mode cells can request review while this response is in flight.
         // Keep the latest received ID until response.created replaces it.
@@ -1977,6 +1976,7 @@ async fn run_sampling_request(
             native_realtime_origin,
             worker_self_stop: (turn_context.multi_agent_version == MultiAgentVersion::V3)
                 .then(Arc::default),
+            renderer: renderer.clone(),
             ..step_context.as_ref().clone()
         });
         tool_runtime.step_context = Arc::clone(&sampling_step_context);
@@ -2479,16 +2479,6 @@ async fn maybe_emit_pending_agent_message_start(
     }
 }
 
-/// Agent messages are text-only today; concatenate all text entries.
-pub(crate) fn agent_message_text(item: &codex_protocol::items::AgentMessageItem) -> String {
-    item.content
-        .iter()
-        .map(|entry| match entry {
-            codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
-        })
-        .collect()
-}
-
 #[derive(Debug, PartialEq)]
 pub(super) enum RealtimeEventText {
     Handoff(String, Option<MessagePhase>),
@@ -2517,7 +2507,7 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
         )),
         EventMsg::ItemCompleted(event) => match &event.item {
             TurnItem::AgentMessage(item) => Some(RealtimeEventText::Handoff(
-                agent_message_text(item),
+                item.source_text(),
                 item.phase.clone(),
             )),
             TurnItem::Reasoning(item) => item
@@ -2637,11 +2627,12 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventTex
 /// TurnItem::Plan.
 async fn handle_plan_segments(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     state: &mut PlanModeStreamState,
     item_id: &str,
     segments: Vec<ProposedPlanSegment>,
 ) {
+    let turn_context = &step_context.turn;
     for segment in segments {
         match segment {
             ProposedPlanSegment::Normal(delta) => {
@@ -2673,6 +2664,7 @@ async fn handle_plan_segments(
                     turn_id: turn_context.sub_id.clone(),
                     item_id: item_id.to_string(),
                     delta,
+                    content_format: step_context.message_renderer_format(),
                 };
                 sess.send_event(turn_context, EventMsg::AgentMessageContentDelta(event))
                     .await;
@@ -2700,11 +2692,12 @@ async fn handle_plan_segments(
 
 async fn emit_streamed_assistant_text_delta(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     plan_mode_state: Option<&mut PlanModeStreamState>,
     item_id: &str,
     parsed: ParsedAssistantTextDelta,
 ) {
+    let turn_context = &step_context.turn;
     if parsed.is_empty() {
         return;
     }
@@ -2715,7 +2708,7 @@ async fn emit_streamed_assistant_text_delta(
     }
     if let Some(state) = plan_mode_state {
         if !parsed.plan_segments.is_empty() {
-            handle_plan_segments(sess, turn_context, state, item_id, parsed.plan_segments).await;
+            handle_plan_segments(sess, step_context, state, item_id, parsed.plan_segments).await;
         }
         return;
     }
@@ -2727,6 +2720,7 @@ async fn emit_streamed_assistant_text_delta(
         turn_id: turn_context.sub_id.clone(),
         item_id: item_id.to_string(),
         delta: parsed.visible_text,
+        content_format: step_context.message_renderer_format(),
     };
     sess.send_event(turn_context, EventMsg::AgentMessageContentDelta(event))
         .await;
@@ -2736,27 +2730,27 @@ async fn emit_streamed_assistant_text_delta(
 #[instrument(level = "trace", skip_all)]
 async fn flush_assistant_text_segments_for_item(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     plan_mode_state: Option<&mut PlanModeStreamState>,
     parsers: &mut AssistantMessageStreamParsers,
     item_id: &str,
 ) {
     let parsed = parsers.finish_item(item_id);
-    emit_streamed_assistant_text_delta(sess, turn_context, plan_mode_state, item_id, parsed).await;
+    emit_streamed_assistant_text_delta(sess, step_context, plan_mode_state, item_id, parsed).await;
 }
 
 /// Flush any remaining buffered assistant text parser state at response completion.
 #[instrument(level = "trace", skip_all)]
 async fn flush_assistant_text_segments_all(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     mut plan_mode_state: Option<&mut PlanModeStreamState>,
     parsers: &mut AssistantMessageStreamParsers,
 ) {
     for (item_id, parsed) in parsers.drain_finished() {
         emit_streamed_assistant_text_delta(
             sess,
-            turn_context,
+            step_context,
             plan_mode_state.as_deref_mut(),
             &item_id,
             parsed,
@@ -2797,13 +2791,14 @@ async fn maybe_complete_plan_item_from_message(
 /// Emit a completed agent message in plan mode, respecting deferred starts.
 async fn emit_agent_message_in_plan_mode(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     agent_message: codex_protocol::items::AgentMessageItem,
     content_token_count: Option<u64>,
     state: &mut PlanModeStreamState,
 ) {
+    let turn_context = &step_context.turn;
     let agent_message_id = agent_message.id.clone();
-    let text = agent_message_text(&agent_message);
+    let text = agent_message.source_text();
     if text.trim().is_empty() {
         state.pending_agent_message_items.remove(&agent_message_id);
         state.started_agent_message_items.remove(&agent_message_id);
@@ -2829,6 +2824,8 @@ async fn emit_agent_message_in_plan_mode(
                     memory_citation: None,
                     delivery: None,
                     questions: None,
+                    content_format: agent_message.content_format,
+                    rendering: None,
                 })
             });
         sess.emit_turn_item_started(turn_context, &start_item).await;
@@ -2842,6 +2839,7 @@ async fn emit_agent_message_in_plan_mode(
         TurnItem::AgentMessage(agent_message),
         content_token_count,
         /*user_input_extension_data*/ None,
+        step_context.message_renderer(),
     )
     .await;
     state.started_agent_message_items.remove(&agent_message_id);
@@ -2850,17 +2848,18 @@ async fn emit_agent_message_in_plan_mode(
 /// Emit completion for a plan-mode turn item, handling agent messages specially.
 async fn emit_turn_item_in_plan_mode(
     sess: &Session,
-    turn_context: &TurnContext,
+    step_context: &StepContext,
     turn_item: TurnItem,
     content_token_count: Option<u64>,
     previously_active_item: Option<&TurnItem>,
     state: &mut PlanModeStreamState,
 ) {
+    let turn_context = &step_context.turn;
     match turn_item {
         TurnItem::AgentMessage(agent_message) => {
             emit_agent_message_in_plan_mode(
                 sess,
-                turn_context,
+                step_context,
                 agent_message,
                 content_token_count,
                 state,
@@ -2897,10 +2896,8 @@ async fn handle_assistant_item_done_in_plan_mode(
         let mut finalized_facts = None;
         if let Some(mut finalized_turn_item) = finalize_non_tool_response_item(
             sess,
-            &step_context.environments,
-            TurnItemContributorPolicy::Run(turn_store),
+            TurnItemContext::Completed(step_context, turn_store),
             item,
-            /*plan_mode*/ true,
         )
         .await
         {
@@ -2914,7 +2911,7 @@ async fn handle_assistant_item_done_in_plan_mode(
                 .remember_sampled_assistant_item(&finalized_turn_item.turn_item);
             emit_turn_item_in_plan_mode(
                 sess,
-                turn_context,
+                step_context,
                 finalized_turn_item.turn_item,
                 finalized_turn_item.content_token_count,
                 previously_active_item,
@@ -3332,7 +3329,7 @@ async fn try_run_sampling_request(
                     let item_id = previous.id();
                     flush_assistant_text_segments_for_item(
                         &sess,
-                        &turn_context,
+                        &step_context,
                         plan_mode_state.as_mut(),
                         &mut assistant_message_stream_parsers,
                         &item_id,
@@ -3479,10 +3476,8 @@ async fn try_run_sampling_request(
                 }
                 if let Some(mut turn_item) = handle_non_tool_response_item(
                     sess.as_ref(),
-                    &step_context.environments,
-                    TurnItemContributorPolicy::Skip,
+                    TurnItemContext::Started(&step_context),
                     &item,
-                    plan_mode,
                 )
                 .await
                 {
@@ -3527,7 +3522,7 @@ async fn try_run_sampling_request(
                     ) {
                         emit_streamed_assistant_text_delta(
                             &sess,
-                            &turn_context,
+                            &step_context,
                             Some(state),
                             item_id,
                             parsed,
@@ -3653,7 +3648,7 @@ async fn try_run_sampling_request(
                 }
                 flush_assistant_text_segments_all(
                     &sess,
-                    &turn_context,
+                    &step_context,
                     plan_mode_state.as_mut(),
                     &mut assistant_message_stream_parsers,
                 )
@@ -3707,7 +3702,7 @@ async fn try_run_sampling_request(
                         let parsed = assistant_message_stream_parsers.parse_delta(&item_id, &delta);
                         emit_streamed_assistant_text_delta(
                             &sess,
-                            &turn_context,
+                            &step_context,
                             plan_mode_state.as_mut(),
                             &item_id,
                             parsed,
@@ -3719,6 +3714,7 @@ async fn try_run_sampling_request(
                             turn_id: turn_context.sub_id.clone(),
                             item_id,
                             delta,
+                            content_format: None,
                         };
                         sess.send_event(&turn_context, EventMsg::AgentMessageContentDelta(event))
                             .await;
@@ -3739,7 +3735,7 @@ async fn try_run_sampling_request(
                     Some(call_id) => call_id,
                     None => active_call_id.clone(),
                 };
-                if let Some(event) = consumer.consume_diff(turn_context.as_ref(), call_id, &delta) {
+                if let Some(event) = consumer.consume_diff(step_context.as_ref(), call_id, &delta) {
                     sess.send_event(&turn_context, event).await;
                 }
             }
@@ -3847,7 +3843,7 @@ async fn try_run_sampling_request(
     drop(sampling_timing_guard);
     flush_assistant_text_segments_all(
         &sess,
-        &turn_context,
+        &step_context,
         plan_mode_state.as_mut(),
         &mut assistant_message_stream_parsers,
     )

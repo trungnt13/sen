@@ -146,7 +146,6 @@ which = { workspace = true }
 [dev-dependencies]
 codex-app-server = { workspace = true }
 codex-thread-context-ids-test-support = { workspace = true }
-codex-backend-client = { workspace = true }
 codex-message-board = { workspace = true }
 codex-agent-message-board-host = { workspace = true }
 assert_cmd = { workspace = true }

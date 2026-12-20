@@ -3390,6 +3390,8 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         delivery: None,
         questions: None,
         file_environment: None,
+        content_format: None,
+        rendering: None,
     });
 
     let agent_payload = ThreadItemPayload::from(agent_item);
@@ -3410,6 +3412,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
 
@@ -3436,6 +3439,8 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         delivery: None,
         questions: None,
         file_environment: None,
+        content_format: None,
+        rendering: None,
     });
 
     assert_eq!(
@@ -3461,6 +3466,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             delivery: None,
             questions: None,
             file_environment: None,
+            intelligent_ui: None,
         }
     );
 
@@ -3482,6 +3488,8 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
             cwd: Some(LegacyAppPathString::from_string(r"C:\analysis\data")),
             workspace_roots: vec![LegacyAppPathString::from_string(r"C:\analysis")],
         }),
+        content_format: None,
+        rendering: None,
     }));
     let wire_item = serde_json::to_value(&async_item).unwrap();
     assert_eq!(
@@ -3776,7 +3784,7 @@ fn core_turn_item_into_thread_item_converts_supported_variants() {
         environment_cwd: None,
         id: "patch-1".to_string(),
         changes: [(
-            PathBuf::from("README.md"),
+            "README.md".into(),
             codex_protocol::protocol::FileChange::Add {
                 content: "hello\n".to_string(),
             },

@@ -157,6 +157,7 @@ pub(super) async fn record_cursor_frame(
                         turn_id: turn.sub_id.clone(),
                         item_id: id.clone(),
                         delta: delta.to_owned(),
+                        content_format: None,
                     }),
                 )
                 .await;

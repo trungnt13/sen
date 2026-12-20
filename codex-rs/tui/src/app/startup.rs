@@ -404,7 +404,8 @@ impl App {
         }
         let (app_event_tx, mut app_event_rx) = unbounded_channel();
         let saved_openings = super::sidebar_loading::Openings::default();
-        let app_event_tx = AppEventSender::for_app(app_event_tx);
+        let app_event_tx = AppEventSender::for_app(app_event_tx)
+            .with_ambiguous_width(tui.terminal.ambiguous_width);
         if let Some(message) = project_config_warning(&config) {
             app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
                 history_cell::StartupWarningsCell::new(vec![message]),
