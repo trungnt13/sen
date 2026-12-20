@@ -826,7 +826,15 @@ impl HistoryCell for AgentMarkdownCell {
     }
 
     fn retained_hyperlink_lines(&self, width: u16, _detailed: bool) -> Vec<HyperlinkLine> {
-        self.render_lines(width, crate::markdown_render::ListSpacing::Compact)
+        let spacing = if self.rendered_lines.is_some()
+            && !self.spoken_artifacts
+            && self.question_titles.is_empty()
+        {
+            crate::markdown_render::ListSpacing::CompactForReflow
+        } else {
+            crate::markdown_render::ListSpacing::Compact
+        };
+        self.render_lines(width, spacing)
     }
 
     fn transcript_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {

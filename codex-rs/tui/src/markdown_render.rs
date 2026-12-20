@@ -1274,7 +1274,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.flush_current_line();
         let separate = match self.list_spacing {
             ListSpacing::AfterMultiline => after_multiline,
-            ListSpacing::Compact => false,
+            ListSpacing::Compact | ListSpacing::CompactForReflow => false,
         };
         if separate {
             let index = self.text.len();
@@ -2767,9 +2767,27 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             {
                 source.wrap_policy = crate::terminal_hyperlinks::LineWrapPolicy::UrlAware;
             }
+            // TextLayout rejoins wrapped fragments before wrapping them again. Keep
+            // plain lines intact; trimming an edge or projecting links can change
+            // the selectable source, so leave those cases to the normal renderer.
+            let defer_wrap = self.list_spacing == ListSpacing::CompactForReflow
+                && self.current_initial_indent.is_empty()
+                && self.current_subsequent_indent.is_empty()
+                && line.hyperlinks.is_empty()
+                && self.copy_line.images.is_empty()
+                && source.wrap_policy == crate::terminal_hyperlinks::LineWrapPolicy::Word
+                && matches!(line.line.spans.as_slice(), [span] if span.style == Style::default())
+                && source
+                    .text
+                    .as_bytes()
+                    .iter()
+                    .all(|b| matches!(b, b' '..=b'~'))
+                && !source.text.starts_with(' ')
+                && !source.text.ends_with(' ');
             source.copy = Some(std::sync::Arc::new(std::mem::take(&mut self.copy_line)));
             // NB we don't wrap code in code blocks, in order to preserve whitespace for copy/paste.
             if !self.current_line_in_code_block
+                && !defer_wrap
                 && let Some(width) = self.wrap_width
             {
                 line.source = Some(source);
