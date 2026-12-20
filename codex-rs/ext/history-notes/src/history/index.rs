@@ -10,6 +10,7 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::function_call_output_content_items_to_text;
 use codex_protocol::models::plaintext_agent_message_content;
+use codex_protocol::protocol::HistoryPosition;
 use codex_rollout::ResponseItemEnvelope;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::MementoCheckpoint;
@@ -23,7 +24,8 @@ mod windows;
 
 pub(super) enum HistoryScope {
     Windows,
-    Items,
+    Items(Option<ItemId>),
+    FromBeginning,
 }
 
 pub(super) type Selection = Box<dyn Iterator<Item = usize> + Send>;
@@ -69,6 +71,10 @@ pub(super) struct HistoryIndex {
     pub(super) truncated: bool,
     windows: Vec<WindowSummary>,
     unsaved_items: usize,
+    // The previous block still covers recent records when the newest
+    // clean boundary falls immediately before EOF.
+    tail: Option<HistoryPosition>,
+    next_tail: Option<HistoryPosition>,
     bytes: usize,
 }
 
@@ -128,8 +134,33 @@ impl LocalBackend {
             .as_mut()
             .and_then(|slot| slot.take())
             .filter(|cached| cached.thread == thread);
-        if cached.is_none() && slot.is_some() && matches!(scope, HistoryScope::Windows) {
+        if cached.is_none() && slot.is_some() && !matches!(scope, HistoryScope::FromBeginning) {
             cached = self.load_windows(thread).await;
+        }
+        if let HistoryScope::Items(anchor) = scope
+            && let Some(cache) = &mut cached
+            && cache.index.items.is_empty()
+            && let Some(start) = cache.index.tail
+            && anchor
+                .is_none_or(|id| id.0 == start.thread_id && id.1 >= start.end_ordinal_exclusive)
+            && let Some((window, _)) = &cache.scan.window
+            && let Some(rows) = store
+                .read_memento_tail(thread, &cache.checkpoint, start)
+                .await
+        {
+            // The stored window count already includes these items. Replay
+            // tool pairs in isolation, then use the usual coverage check.
+            let mut scan = Scan {
+                window: Some((Arc::clone(window), 0)),
+                ..Scan::default()
+            };
+            for (ordinal, item) in rows {
+                if let Some(row) = scan.normalize(ItemId(start.thread_id, ordinal), item) {
+                    cache.index.bytes += row.bytes();
+                    cache.index.items.push_back(row);
+                }
+            }
+            cache.index.trim(&cache.scan);
         }
         let mut cached = cached
             // Only a truncated suffix needs preflight. Reuse its selection;
@@ -176,26 +207,30 @@ impl LocalBackend {
                             if let Some((id, count)) = scan.start_window(id) {
                                 visit(output, HistoryRecord::Window(&id, count));
                                 if let Some(index) = index {
+                                    index.tail = None;
+                                    index.next_tail = None;
                                     index.bytes += id.len() + 2 * size_of::<WindowSummary>();
                                     index.windows.push((id, count));
                                 }
                             }
                         }
-                        MementoHistoryRecord::Item {
-                            rollout_id,
-                            ordinal,
-                            item,
-                        } => {
-                            if let Some(item) = scan.normalize(item)
-                                && let Some((window, _)) = &scan.window
-                            {
-                                let row = Arc::new(IndexedItem {
-                                    id: ItemId(rollout_id, ordinal),
-                                    window: Arc::clone(window),
-                                    item,
-                                });
+                        MementoHistoryRecord::Item { position, item } => {
+                            let clean_start = scan.pending_tools.is_empty();
+                            let id = ItemId(position.thread_id, position.end_ordinal_exclusive);
+                            if let Some(row) = scan.normalize(id, item) {
                                 visit(output, HistoryRecord::Item(&row));
                                 if let Some(index) = index {
+                                    if clean_start
+                                        && index.next_tail.is_none_or(|last| {
+                                            last.thread_id != position.thread_id
+                                                || position
+                                                    .end_ordinal_exclusive
+                                                    .saturating_sub(last.end_ordinal_exclusive)
+                                                    >= 64
+                                        })
+                                    {
+                                        index.tail = index.next_tail.replace(position);
+                                    }
                                     index.unsaved_items += 1;
                                     index.bytes += row.bytes();
                                     index.items.push_back(row);
@@ -299,7 +334,7 @@ impl Scan {
         Some(tool)
     }
 
-    fn normalize(&mut self, item: ResponseItemEnvelope) -> Option<Item> {
+    fn normalize(&mut self, id: ItemId, item: ResponseItemEnvelope) -> Option<Arc<IndexedItem>> {
         if item
             .metadata
             .as_ref()
@@ -396,9 +431,12 @@ impl Scan {
         if text.is_empty() && tool.is_none() {
             return None;
         }
-        if let Some((_, count)) = &mut self.window {
-            *count += 1;
-        }
-        Some(Item { role, text, tool })
+        let (window, count) = self.window.as_mut()?;
+        *count += 1;
+        Some(Arc::new(IndexedItem {
+            id,
+            window: Arc::clone(window),
+            item: Item { role, text, tool },
+        }))
     }
 }
