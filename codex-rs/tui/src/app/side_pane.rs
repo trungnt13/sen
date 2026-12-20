@@ -241,6 +241,96 @@ pub(super) fn sidebar_areas(app: &App, tui: &Tui, area: Rect, fraction: f64) -> 
 }
 
 impl App {
+    pub(super) fn replay_pane_press(
+        &mut self,
+        tui: &mut Tui,
+        server: &mut super::AppServerSession,
+        click: crate::app_event::PanePress,
+    ) -> Result<()> {
+        let crate::app_event::PanePress {
+            peer,
+            thread_id,
+            area,
+            mut press,
+            draft_cursor,
+            drag,
+            release,
+        } = click;
+        if self.pending_thread_switch_resets != 0
+            || self.current_displayed_thread_id() != Some(thread_id)
+            || !self.conversation_focus_available(tui)
+            || self.chat_widget.has_pending_protected_request()
+        {
+            return Ok(());
+        }
+        let size = tui.prepare_draw_size()?;
+        let Some(panes) =
+            layout(self, tui, size.into()).filter(|panes| panes.passive_thread == peer)
+        else {
+            return Ok(());
+        };
+        if let Some(cursor) = draft_cursor {
+            // The editor can reflow during the slide. Keep the original text position.
+            self.chat_widget.set_composer_cursor(cursor);
+            tui.frame_requester().schedule_frame();
+        }
+        // Reader returns drain input at the first frame. A missing release may
+        // have been discarded along with another press. Keep focus and the
+        // caret, but never start a drag across that boundary.
+        if panes.focused != area
+            || (release.is_none() && self.docked_agent() == Some((thread_id, peer)))
+        {
+            return Ok(());
+        }
+        let current = self.thread_views.current_mut();
+        if draft_cursor.is_none()
+            && current.transcript_view.press_uses_painted_rows(press)
+            && current
+                .transcript_view
+                .handle_selection_mouse(
+                    press,
+                    &current.transcript_cells,
+                    /*patch_approval*/ None,
+                )
+                .is_some()
+        {
+            tui.frame_requester().schedule_frame();
+        } else {
+            self.refresh_owned_transcript(tui)?;
+            if draft_cursor.is_some() {
+                let position = tui.terminal.last_known_cursor_pos;
+                press.column = position.x;
+                press.row = position.y;
+            } else if !self
+                .conversation_frame
+                .side_pane()
+                .is_some_and(|panes| panes.focused == area)
+            {
+                return Ok(());
+            }
+            // Reflow can move a link under an originally plain press.
+            if self
+                .transcript_view
+                .reader_link_at(press.column, press.row)
+                .is_some()
+            {
+                let current = self.thread_views.current_mut();
+                current.transcript_view.handle_selection_mouse(
+                    press,
+                    &current.transcript_cells,
+                    /*patch_approval*/ None,
+                );
+                tui.frame_requester().schedule_frame();
+            } else {
+                self.handle_owned_transcript_event(tui, server, &TuiEvent::Mouse(press))?;
+            }
+        }
+        for mouse in [drag, release].into_iter().flatten() {
+            self.handle_owned_transcript_event(tui, server, &TuiEvent::Mouse(mouse))?;
+        }
+        Ok(())
+    }
+
     fn sidebar_resize_target(&self) -> Option<ResizeTarget> {
         Some(ResizeTarget::Sidebar {
             displayed: self.current_displayed_thread_id(),

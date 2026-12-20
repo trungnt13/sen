@@ -1327,16 +1327,40 @@ impl App {
                             .handle_mouse(*press, Default::default())
                             .then(|| draft.cursor())
                     });
-                if let Err(err) = self.toggle_side_conversation(tui, app_server).await {
+                let click = Box::new(crate::app_event::PanePress {
+                    peer,
+                    draft_cursor,
+                    thread_id: current.passive_thread,
+                    area: painted_area,
+                    press: *press,
+                    drag: None,
+                    release: None,
+                });
+                let result = if self.displayed_docked_agent() == Some((click.thread_id, peer)) {
+                    self.return_reader_focus(
+                        tui,
+                        app_server,
+                        (click.thread_id, peer),
+                        side_focus::ReaderFocus::Transcript,
+                    )
+                    .await
+                } else {
+                    self.toggle_side_conversation(tui, app_server).await
+                };
+                if let Err(err) = result {
                     self.chat_widget.add_error_message(err.to_string());
-                } else if self.current_displayed_thread_id() == Some(current.passive_thread) {
-                    self.app_event_tx.send(AppEvent::SidePanePressAfterReplay {
-                        peer,
-                        draft_cursor,
-                        thread_id: current.passive_thread,
-                        area: painted_area,
-                        press: *press,
-                    });
+                } else if self.current_displayed_thread_id() == Some(click.thread_id) {
+                    self.app_event_tx
+                        .send(AppEvent::SidePanePressAfterReplay(click));
+                } else if let Some(pending) = &mut self.saved_openings.agent
+                    && pending.target.child == click.thread_id
+                    && pending.destination
+                        == agent_switch::Destination::ReaderParent(
+                            peer,
+                            side_focus::ReaderFocus::Transcript,
+                        )
+                {
+                    pending.click = Some(click);
                 }
             }
             return Ok(AppRunControl::Continue);

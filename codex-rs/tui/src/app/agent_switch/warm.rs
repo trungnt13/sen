@@ -218,7 +218,7 @@ impl App {
                     .destination
                     .select(self, tui, server, child, ready)
                     .await?;
-                self.apply_switch_draft(child, pending);
+                self.apply_switch_input(child, pending);
                 return Ok(());
             }
         };
@@ -239,7 +239,7 @@ impl App {
                 .destination
                 .select(self, tui, server, child, Ready::AfterRead(settings))
                 .await?;
-            self.apply_switch_draft(child, pending);
+            self.apply_switch_input(child, pending);
         }
         Ok(())
     }
