@@ -625,7 +625,7 @@ impl AgentMarkdownCell {
     }
 
     pub(crate) fn with_copy_source(mut self, source: Option<String>) -> Self {
-        self.copy_source = source;
+        self.copy_source = source.filter(|raw| *raw != self.markdown_source);
         self
     }
 

@@ -148,6 +148,7 @@ pub(crate) struct TranscriptView {
     prompt_header_target: Option<(Rect, EntryKey)>,
     suppressed_prompt_header: Option<prompt_header::SuppressedHeader>,
     visible: Vec<VisibleRow>,
+    parked_indices: Box<[usize]>,
     selection: Option<Selection>,
     select_mode: Option<SelectMode>,
     select_reveal_pending: bool,
@@ -207,6 +208,7 @@ impl Default for TranscriptView {
             prompt_header_target: None,
             suppressed_prompt_header: None,
             visible: Vec::new(),
+            parked_indices: Box::default(),
             selection: None,
             select_mode: None,
             select_reveal_pending: false,
@@ -237,6 +239,7 @@ impl TranscriptView {
         live_key: Option<ActiveCellTranscriptKey>,
     ) -> bool {
         !self.area.is_empty()
+            && self.parked_indices.is_empty()
             && (self.aligned_cells.is_none() || self.snapshot().is_some())
             && !self.cache.has_mutable_source()
             && self.collapsed_tools.can_scroll(cells)
@@ -354,6 +357,7 @@ impl TranscriptView {
                 && self.snapshot().is_some_and(|s| s.aligned_y.is_some());
         }
         self.visible.clear();
+        self.parked_indices = Box::default();
         let previous = snapshot.clone().or(self.aligned_cells.take());
         if area.is_empty() {
             self.painted_rows = None;

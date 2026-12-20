@@ -223,10 +223,7 @@ impl App {
                 .rev()
                 .find(|origin| origin.agent == Some(previous))
             {
-                origin.reader = reader.map(|mut pane| {
-                    pane.view.trim_parked_cache();
-                    Box::new(pane)
-                });
+                origin.reader = reader.map(SideCompanion::into_link_history);
             }
         }
         tui.frame_requester().schedule_frame();
