@@ -5,10 +5,7 @@ expression: "snapshots.join(\"\\n\\n\")"
 width 64
 
 › testing hello example documentation
-  (https://example.test/docs)
-
   • Try the command
-
   echo '*literal*'
 
 width 20
@@ -16,10 +13,5 @@ width 20
 › testing hello
   example
   documentation
-  (https://
-  example.test/
-  docs)
-
   • Try the command
-
   echo '*literal*'
