@@ -1889,7 +1889,12 @@ impl ChatWidget {
 
     /// Keep stale input blocked while a pending terminal drain defers the frame.
     pub(crate) fn begin_prompt_draw(&mut self) {
-        self.bottom_pane.begin_prompt_draw();
+        self.bottom_pane.prompt_needs_redraw = false;
+        self.record_drawn_prompt();
+    }
+
+    pub(crate) fn record_drawn_prompt(&mut self) {
+        self.bottom_pane.record_drawn_prompt();
     }
 
     pub(crate) fn show_esc_backtrack_hint(&mut self) {

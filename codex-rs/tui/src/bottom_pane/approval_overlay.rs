@@ -204,6 +204,7 @@ impl ApprovalRequest {
 /// Modal overlay asking the user to approve or deny one or more requests.
 pub(crate) struct ApprovalOverlay {
     current_request: Option<ApprovalRequest>,
+    prompt_id: uuid::Uuid,
     queue: Vec<ApprovalRequest>,
     app_event_tx: AppEventSender,
     list: ListSelectionView,
@@ -225,6 +226,7 @@ impl ApprovalOverlay {
     ) -> Self {
         let mut view = Self {
             current_request: None,
+            prompt_id: uuid::Uuid::nil(),
             queue: Vec::new(),
             app_event_tx: app_event_tx.clone(),
             list: ListSelectionView::new(Default::default(), app_event_tx, list_keymap.clone()),
@@ -268,6 +270,7 @@ impl ApprovalOverlay {
             &self.approval_keymap,
             &self.list_keymap,
         );
+        self.prompt_id = uuid::Uuid::new_v4();
         self.current_request = Some(request);
         self.options = options;
         self.list =
@@ -628,6 +631,10 @@ impl BottomPaneView for ApprovalOverlay {
 
     fn is_complete(&self) -> bool {
         self.done
+    }
+
+    fn approval_prompt_id(&self) -> Option<uuid::Uuid> {
+        (!self.done).then_some(self.prompt_id)
     }
 
     fn current_patch_approval(&self) -> Option<&ApplyPatchApprovalRequest> {
