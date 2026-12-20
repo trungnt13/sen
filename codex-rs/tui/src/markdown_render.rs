@@ -175,13 +175,21 @@ pub(crate) fn paragraph_documents(
             // Bare ranges need both markers in the same decoded text run.
             // A colon after a named link is usually just prose.
             Event::Text(text) if !text.contains([':', '#']) || !text.contains(['-', '–']) => {}
-            Event::Start(Tag::Link { dest_url, .. })
-                if local_links::is_markdown_file_link(&dest_url)
-                    && web_or_thread_destination(&dest_url).is_none() =>
-            {
+            Event::Start(Tag::Link { dest_url, .. }) => {
                 if !matches!(events.next(), Some(Event::Text(label) | Event::Code(label)) if label.bytes().any(|b| b.is_ascii_graphic()))
                     || !matches!(events.next(), Some(Event::End(TagEnd::Link)))
                 {
+                    return None;
+                }
+                // A named web or thread link contributes no document. Its label
+                // is already consumed, so don't scan it as a bare file range.
+                if web_or_thread_destination(&dest_url).is_some() {
+                    if sidebar_file_link(&dest_url).is_some() {
+                        return None;
+                    }
+                    continue;
+                }
+                if !local_links::is_markdown_file_link(&dest_url) {
                     return None;
                 }
                 let file = sidebar_file_link(&dest_url)?;
