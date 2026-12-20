@@ -259,6 +259,12 @@ fn resolve(cwd: Option<&PathUri>, mut link: FileLink) -> Option<FileLink> {
     let Some(cwd) = cwd else {
         return Some(link);
     };
+    if link.path.starts_with('/')
+        && cwd.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
+        && link.is_simple_posix_path()
+    {
+        return Some(link);
+    }
     let path = LegacyAppPathString::from_string(&link.path)
         .resolve_against(cwd, /*user_home_dir*/ None)
         .ok()?;

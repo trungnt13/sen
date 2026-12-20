@@ -184,16 +184,13 @@ pub(crate) fn paragraph_documents(
                     return None;
                 }
                 let file = sidebar_file_link(&dest_url)?;
-                // The inventory already resolves these against the same directory.
-                // Don't construct an OSC 8 file URL just to parse it back into a path.
-                if let Some(base) = shared_base
-                    && base.encoded_path().len() + file.path.len() < 4096
+                // Absolute POSIX paths need no base. For relative paths, the inventory
+                // must resolve against the same directory as the renderer.
+                if (file.path.starts_with('/')
+                    || shared_base
+                        .is_some_and(|base| base.encoded_path().len() + file.path.len() < 4096))
                     && dest_url.len() <= 4096
-                    && !file.path.ends_with('.')
-                    && file.path.bytes().all(|b| {
-                        b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.')
-                    })
-                    && file.path.split('/').all(|part| !matches!(part, "" | ".."))
+                    && file.is_simple_posix_path()
                 {
                     links.push(file);
                     continue;
