@@ -152,6 +152,7 @@ pub(super) struct Switch {
     pub(super) destination: Destination,
     pub(super) target: Target,
     pub(super) request: Option<Uuid>,
+    pub(super) click: Option<Box<crate::app_event::PanePress>>,
     source: ThreadViewId,
     // Picker visibility is not archive authority. A confirmed link can read a
     // hidden target by ID, but must not cross a subsequent visibility change.
@@ -254,6 +255,7 @@ impl App {
         self.saved_openings.agent = Some(Switch {
             target,
             destination,
+            click: None,
             hidden_link,
             request: None,
             pasted: false,
@@ -431,6 +433,20 @@ impl App {
             self.saved_openings.agent = None;
             return ControlFlow::Continue(());
         }
+        // A short gesture may finish before the parent read. Keep only its final
+        // drag position and release; never leave a replayed press held down.
+        if let Some(click) = &mut pending.click {
+            match event {
+                TuiEvent::FocusLost | TuiEvent::Resume => pending.click = None,
+                TuiEvent::Mouse(mouse) if click.release.is_none() => match mouse.kind {
+                    MouseEventKind::Drag(MouseButton::Left) => click.drag = Some(*mouse),
+                    MouseEventKind::Up(MouseButton::Left) => click.release = Some(*mouse),
+                    MouseEventKind::Down(_) => pending.click = None,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
         let navigating = pending.destination.is_reader_navigation();
         // Never replay activation keys, shortcuts or pointer clicks into a different view.
         match event {
@@ -547,12 +563,19 @@ impl App {
             )
             .await?;
         if live {
-            self.apply_switch_draft(child, pending);
+            self.apply_switch_input(child, pending);
         }
         Ok(())
     }
 
-    fn apply_switch_draft(&mut self, child: ThreadId, pending: Switch) {
+    fn apply_switch_input(&mut self, child: ThreadId, pending: Switch) {
+        if let Some(click) = pending.click
+            && self.current_displayed_thread_id() == Some(child)
+            && !self.chat_widget.has_pending_protected_request()
+        {
+            self.app_event_tx
+                .send(AppEvent::SidePanePressAfterReplay(click));
+        }
         if !pending.draft.is_empty()
             && (pending.destination == Destination::Conversation
                 || !self.threads.agent_navigation.is_parent_owned(child))
