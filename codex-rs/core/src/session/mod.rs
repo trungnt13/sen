@@ -1632,6 +1632,12 @@ impl Session {
                 Err(error) => map_session_init_error(&error, &config.codex_home),
             }
         })?;
+        if native_runtime == Some(NativeRuntime::Agy)
+            && !native_side
+            && !root_capabilities_restricted
+        {
+            crate::external_runtime::prewarm_agy(&session).await;
+        }
         if let Some(message) = initial_service_tier_warning {
             session
                 .send_event_raw(Event {

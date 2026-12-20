@@ -126,6 +126,24 @@ pub(super) fn normalize_selections(input: &mut [TurnInput]) {
     }
 }
 
+// Reject unsupported attachments before taking the prewarm or decoding local images.
+pub(super) fn validate_agy_attachments(input: &[TurnInput]) -> anyhow::Result<()> {
+    for part in crate::session::turn::user_input_items(input) {
+        if part.is_image() {
+            bail!("Antigravity print mode does not support image inputs in SEN");
+        }
+        if matches!(
+            part,
+            ResolvedUserInput::Audio { .. }
+                | ResolvedUserInput::LocalAudio { .. }
+                | ResolvedUserInput::ReviewPrompt { .. }
+        ) {
+            bail!("Antigravity print mode requires text input in SEN");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare_input(input: &mut Vec<TurnInput>) -> anyhow::Result<usize> {
     let mut skipped = 0;
     let mut prepared = Vec::with_capacity(input.len());
