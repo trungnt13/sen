@@ -153,6 +153,8 @@ pub(super) struct ThreadEventStore {
     /// Output received since deactivation can change the transcript rebuilt on replay.
     pub(super) replay_may_have_output: bool,
     pub(super) buffered_agent_message_delta_bytes: usize,
+    // A resume can reissue unfinished starts even after canceling the switch.
+    pub(super) live_starts: Option<HashMap<String, i64>>,
     // Keep only the most recent update per pending call, outside the bounded event buffer.
     mcp_progress: BTreeMap<String, Option<McpToolCallProgressNotification>>,
     delegated_turns: VecDeque<String>,
@@ -210,6 +212,7 @@ impl ThreadEventStore {
             capacity,
             replay_may_have_output: false,
             buffered_agent_message_delta_bytes: 0,
+            live_starts: None,
             mcp_progress: BTreeMap::new(),
             delegated_turns: VecDeque::new(),
             recap_progress: recap::RecapProgress::default(),
@@ -339,6 +342,7 @@ impl ThreadEventStore {
                 .filter(|p| p.turn_id == turn_id);
             self.mcp_progress.insert(id.to_owned(), progress);
         }
+        self.live_starts = None;
         self.active_turn_id = active.map(|turn| turn.id.clone());
         self.latest_turn_id = turns
             .last()
@@ -360,6 +364,7 @@ impl ThreadEventStore {
 
     pub(super) fn set_active_turn_id(&mut self, turn_id: String) {
         if self.active_turn_id() != Some(turn_id.as_str()) {
+            self.live_starts = None;
             self.mcp_progress.clear();
         }
         self.reasoning_state = Default::default();
@@ -863,6 +868,7 @@ impl ThreadEventStore {
 
     pub(super) fn clear_active_turn_id(&mut self) {
         self.mcp_progress.clear();
+        self.live_starts = None;
         self.active_turn_id = None;
         self.evicted_active_turn = None;
     }
