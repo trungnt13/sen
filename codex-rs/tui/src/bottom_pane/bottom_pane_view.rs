@@ -190,6 +190,11 @@ pub(crate) trait BottomPaneView: Renderable {
         false
     }
 
+    /// Identity of this presentation, not the server's potentially reused request ID.
+    fn approval_prompt_id(&self) -> Option<uuid::Uuid> {
+        None
+    }
+
     /// The patch whose inline review should end when this prompt is answered.
     fn current_patch_approval(&self) -> Option<&super::ApplyPatchApprovalRequest> {
         None

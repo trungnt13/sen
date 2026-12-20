@@ -323,6 +323,7 @@ pub(crate) struct BottomPane {
     /// Stack of views displayed instead of the composer (e.g. popups/modals).
     view_stack: Vec<Box<dyn BottomPaneView>>,
     drawn_sign_in: Option<AppLinkElicitationTarget>,
+    drawn_approval: Option<uuid::Uuid>,
     pub(crate) prompt_needs_redraw: bool,
     pub(crate) key_chord_reset_requested: bool,
     pub(crate) key_chord_pending: bool,
@@ -428,6 +429,7 @@ impl BottomPane {
             composer,
             view_stack: Vec::new(),
             drawn_sign_in: None,
+            drawn_approval: None,
             prompt_needs_redraw: false,
             key_chord_reset_requested: false,
             key_chord_pending: false,
@@ -2075,8 +2077,11 @@ impl BottomPane {
         !self.view_stack.is_empty()
     }
 
-    pub(crate) fn begin_prompt_draw(&mut self) {
-        self.prompt_needs_redraw = false;
+    pub(crate) fn record_drawn_prompt(&mut self) {
+        self.drawn_approval = self
+            .active_view()
+            .filter(|_| !self.warnings_active())
+            .and_then(BottomPaneView::approval_prompt_id);
         self.drawn_sign_in = self
             .active_view()
             .and_then(BottomPaneView::sign_in_target)
@@ -2502,10 +2507,15 @@ impl BottomPane {
         let mut completed_indices = Vec::new();
         for index in (0..self.view_stack.len()).rev() {
             let view = &mut self.view_stack[index];
+            let approval = view.approval_prompt_id();
             if !view.dismiss_app_server_request(request) {
                 continue;
             }
-            // The stack can change between frames. Only guard a link the user saw.
+            // A newer view may already cover the last painted prompt. Removing a
+            // queued request behind that prompt must not swallow a composer key.
+            self.prompt_needs_redraw |= approval.is_some()
+                && approval == self.drawn_approval
+                && view.approval_prompt_id() != approval;
             self.prompt_needs_redraw |= self.drawn_sign_in.is_some()
                 && view.sign_in_target() == self.drawn_sign_in.as_ref();
             view_changed = true;

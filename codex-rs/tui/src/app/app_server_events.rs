@@ -488,10 +488,15 @@ impl App {
                     .threads
                     .pending_app_server_requests
                     .resolve_notification(&notification.thread_id, &notification.request_id)
-                    // A parent can display a subagent's permission or sign-in prompt.
-                    // These views also check the owning thread before dismissing.
-                    && (matches!(resolved.request, ResolvedAppServerRequest::PermissionsApproval { .. } | ResolvedAppServerRequest::AppSignIn { .. })
-                        || self.chat_widget.thread_id().map(|id| id.to_string()) == Some(resolved.thread_id))
+                    // These prompts can appear in another thread. Their views match
+                    // both the owning thread and the request before dismissing.
+                    && (matches!(
+                        resolved.request,
+                        ResolvedAppServerRequest::ExecApproval { .. }
+                            | ResolvedAppServerRequest::FileChangeApproval { .. }
+                            | ResolvedAppServerRequest::PermissionsApproval { .. }
+                            | ResolvedAppServerRequest::AppSignIn { .. }
+                    ) || self.chat_widget.thread_id().map(|id| id.to_string()) == Some(resolved.thread_id))
                 {
                     self.chat_widget
                         .dismiss_app_server_request(&resolved.request);

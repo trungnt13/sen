@@ -309,6 +309,9 @@ impl App {
         tui: &mut tui::Tui,
         screen_size: Size,
     ) -> Result<Rect> {
+        // Input can repaint before the next scheduled draw. Record the visible
+        // prompt without releasing the scheduled draw's typeahead guard.
+        self.chat_widget.record_drawn_prompt();
         self.render_owned_frame(tui, screen_size)
     }
 
