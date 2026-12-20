@@ -569,30 +569,25 @@ impl App {
             || (right && !on_child && child.is_some() && self.open_pane_focus().is_some())
         {
             // Switching threads parks and restores each pane's transcript interaction.
-            if let Some(pair) = self.displayed_docked_agent() {
-                self.return_reader_focus(tui, app_server, pair, ReaderFocus::Transcript)
-                    .await
-            } else {
-                self.toggle_side_conversation(tui, app_server).await
-            }
+            self.toggle_side_conversation(tui, app_server).await
         } else if sidebar
             && !on_child
             && let Some(child) = child
         {
-            let result = self.select_agent_thread(tui, app_server, child).await;
-            if result.is_ok() && self.current_displayed_thread_id() == Some(child) {
-                if let Some(parent) = previous_thread
-                    && let Some(view) = self.thread_views.get_including_voice_mut(
-                        self.thread_view_key(parent),
-                        &mut self.background_voice,
-                    )
-                {
-                    view.cancel_browsing(/*overlay*/ None);
-                    clear_transcript_interaction(&mut view.transcript_view, &view.transcript_cells);
+            if self
+                .docked_agent()
+                .is_some_and(|(parent, agent)| previous_thread == Some(parent) && agent == child)
+                && !center_was_focused
+            {
+                Box::pin(self.pick_agent_into(tui, app_server, child, Destination::FocusSidebar))
+                    .await
+            } else {
+                let result = self.select_agent_thread(tui, app_server, child).await;
+                if result.is_ok() && self.current_displayed_thread_id() == Some(child) {
+                    self.finish_sidebar_focus(previous_thread);
                 }
-                self.cancel_pending_key_chord();
+                result
             }
-            result
         } else if sidebar && child.is_none() {
             self.focus_current_parent_view(tui);
             self.open_sidebar_tabs(tui, app_server).await
@@ -684,6 +679,18 @@ impl App {
                 }
                 _ => true,
             }
+    }
+
+    pub(super) fn finish_sidebar_focus(&mut self, parent: Option<ThreadId>) {
+        if let Some(parent) = parent
+            && let Some(view) = self
+                .thread_views
+                .get_including_voice_mut(self.thread_view_key(parent), &mut self.background_voice)
+        {
+            view.cancel_browsing(/*overlay*/ None);
+            clear_transcript_interaction(&mut view.transcript_view, &view.transcript_cells);
+        }
+        self.cancel_pending_key_chord();
     }
 
     pub(super) async fn focus_main_composer(

@@ -55,6 +55,9 @@ pub(super) enum Destination {
     Chooser,
     Tab(SidebarContent),
     RestoreReader,
+    // Focus an existing dock without replacing its link history.
+    DockedReader,
+    FocusSidebar,
     ReturnToChooser(ThreadId),
     CloseReader(ThreadId),
     ReaderParent(ThreadId, ReaderFocus),
@@ -72,6 +75,8 @@ impl Destination {
                 | Self::Link(_)
                 | Self::Tab(_)
                 | Self::RestoreReader
+                | Self::DockedReader
+                | Self::FocusSidebar
         )
     }
 
@@ -96,6 +101,23 @@ impl Destination {
                 }
                 tui.frame_requester().schedule_frame();
                 Ok(())
+            }
+            Self::DockedReader | Self::FocusSidebar => {
+                let parent = app.current_displayed_thread_id();
+                let result = Box::pin(ready.select(app, tui, server, child)).await;
+                if app.current_displayed_thread_id() == Some(child) {
+                    app.chat_widget.protect_reader_handoff();
+                    result?;
+                    if self == Self::FocusSidebar {
+                        app.finish_sidebar_focus(parent);
+                    } else {
+                        app.surface_pending_inactive_thread_interactive_requests()
+                            .await?;
+                    }
+                    Ok(())
+                } else {
+                    result
+                }
             }
             Self::ReaderParent(_, focus) => {
                 let result = Box::pin(ready.select(app, tui, server, child)).await;
@@ -175,11 +197,14 @@ impl AgentNavigationDirection {
 }
 
 impl App {
-    pub(super) fn returning_from_reader(&self) -> bool {
+    pub(super) fn switching_reader_focus(&self) -> bool {
         self.saved_openings.agent.as_ref().is_some_and(|intent| {
             matches!(
                 intent.destination,
-                Destination::CloseReader(_) | Destination::ReaderParent(_, _)
+                Destination::CloseReader(_)
+                    | Destination::ReaderParent(_, _)
+                    | Destination::DockedReader
+                    | Destination::FocusSidebar
             )
         })
     }
@@ -298,6 +323,10 @@ impl App {
                         && self.is_confirmed_sidebar_agent(target.parent, target.child)
                         && self.sidebar().and_then(sidebar::SidebarPane::reader_tab_target)
                             == Some((target.child, intent.destination)),
+                    Destination::DockedReader | Destination::FocusSidebar =>
+                        self.current_displayed_thread_id() == Some(target.parent)
+                        && self.docked_agent() == Some((target.parent, target.child))
+                        && self.is_confirmed_sidebar_agent(target.parent, target.child),
                     Destination::ReaderParent(agent, _) | Destination::CloseReader(agent) => target.child == target.parent
                         && self.displayed_docked_agent() == Some((target.parent, agent)),
                     Destination::ReturnToChooser(agent) => target.child == target.parent
@@ -433,7 +462,7 @@ impl App {
             self.saved_openings.agent = None;
             return ControlFlow::Continue(());
         }
-        // A short gesture may finish before the parent read. Keep only its final
+        // A short gesture may finish before the metadata read. Keep only its final
         // drag position and release; never leave a replayed press held down.
         if let Some(click) = &mut pending.click {
             match event {

@@ -607,6 +607,30 @@ impl App {
             return self.open_saved_chat(tui, app_server, target).await;
         }
 
+        if let Some((parent, agent)) = self.docked_agent() {
+            if (active_thread_id, target_thread_id) == (agent, parent) {
+                return self
+                    .return_reader_focus(
+                        tui,
+                        app_server,
+                        (parent, agent),
+                        super::side_focus::ReaderFocus::Transcript,
+                    )
+                    .await;
+            }
+            if (active_thread_id, target_thread_id) == (parent, agent)
+                && !self.workspace_center_owns_input()
+            {
+                return Box::pin(self.pick_agent_into(
+                    tui,
+                    app_server,
+                    agent,
+                    super::agent_switch::Destination::DockedReader,
+                ))
+                .await;
+            }
+        }
+
         self.select_agent_thread(tui, app_server, target_thread_id)
             .await?;
         if self.active_thread_id() == Some(target_thread_id)

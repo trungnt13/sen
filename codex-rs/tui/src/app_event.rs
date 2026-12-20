@@ -229,6 +229,7 @@ pub(crate) enum RateLimitReadError {
 /// A press in the other pane and any drag endpoint and release observed during its read.
 #[derive(Debug)]
 pub(crate) struct PanePress {
+    pub(crate) pressed_at: std::time::Instant,
     pub(crate) peer: ThreadId,
     pub(crate) thread_id: ThreadId,
     pub(crate) area: ratatui::layout::Rect,

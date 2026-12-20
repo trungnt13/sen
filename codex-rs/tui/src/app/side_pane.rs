@@ -255,6 +255,7 @@ impl App {
             draft_cursor,
             drag,
             release,
+            ..
         } = click;
         if self.pending_thread_switch_resets != 0
             || self.current_displayed_thread_id() != Some(thread_id)
@@ -277,9 +278,7 @@ impl App {
         // Reader returns drain input at the first frame. A missing release may
         // have been discarded along with another press. Keep focus and the
         // caret, but never start a drag across that boundary.
-        if panes.focused != area
-            || (release.is_none() && self.docked_agent() == Some((thread_id, peer)))
-        {
+        if panes.focused != area || (release.is_none() && self.docked_agent().is_some()) {
             return Ok(());
         }
         let current = self.thread_views.current_mut();
