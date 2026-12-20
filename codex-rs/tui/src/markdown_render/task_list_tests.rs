@@ -1,8 +1,9 @@
 //! Task markers share list indentation in streaming and completed Markdown.
 
 use super::ListSpacing;
-use super::render_markdown_text_with_width;
-use super::render_streaming_markdown_lines_with_width_and_cwd;
+use crate::markdown::render_markdown_agent_with_links_and_cwd;
+use crate::markdown::render_streaming_markdown_agent_with_links_and_cwd;
+use crate::terminal_hyperlinks::visible_lines;
 use pretty_assertions::assert_eq;
 use ratatui::text::Text;
 
@@ -25,18 +26,18 @@ fn lists_preserve_layout() {
     ];
     let mut stages = Vec::new();
     for source in sources {
-        let rendered = render_markdown_text_with_width(source, Some(24));
-        let streamed = render_streaming_markdown_lines_with_width_and_cwd(
+        let rendered = Text::from(visible_lines(render_markdown_agent_with_links_and_cwd(
             source,
             Some(24),
             /*cwd*/ None,
-            &|_| false,
+        )));
+        let streamed = render_streaming_markdown_agent_with_links_and_cwd(
+            source,
+            Some(24),
+            /*cwd*/ None,
             ListSpacing::Compact,
         );
-        assert_eq!(
-            Text::from(crate::terminal_hyperlinks::visible_lines(streamed.lines)),
-            rendered
-        );
+        assert_eq!(Text::from(visible_lines(streamed.lines)), rendered);
         stages.push(rendered.to_string());
     }
     insta::assert_snapshot!(stages.join("\n---\n"));

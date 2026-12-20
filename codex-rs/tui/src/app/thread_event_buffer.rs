@@ -3,13 +3,78 @@
 use super::ServerNotification;
 use super::ThreadBufferedEvent;
 use super::ThreadEventStore;
+use codex_app_server_protocol::CommandExecutionStatus;
+use codex_app_server_protocol::ThreadItemPayload;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 // Keep merged text finite so continued streaming still reaches bounded replay eviction.
 const MAX_COALESCED_AGENT_MESSAGE_DELTA_BYTES: usize = 4 * 1024;
 const MAX_BUFFERED_AGENT_MESSAGE_DELTA_BYTES: usize = 256 * 1024;
 
+// Inline reviews announce the delegate turn but forward items under the
+// parent ID. Scope the index to the active lifecycle, not the event's turn ID.
+fn repeated_start(starts: &mut HashMap<String, i64>, notification: &ServerNotification) -> bool {
+    match notification {
+        ServerNotification::ItemStarted(start) => {
+            starts.insert(start.item.id().to_owned(), start.started_at_ms)
+                == Some(start.started_at_ms)
+        }
+        ServerNotification::ItemCompleted(end) => {
+            starts.remove(end.item.id());
+            false
+        }
+        _ => false,
+    }
+}
+
 impl ThreadEventStore {
+    /// Resume can reissue unfinished items with updated output, even after Esc.
+    /// Index their original start timestamps only for the turn being resumed.
+    pub(super) fn track_live_starts(&mut self) {
+        let Some(id) = self.active_turn_id.as_ref() else {
+            return;
+        };
+        self.live_starts.get_or_insert_with(|| {
+            let mut starts = HashMap::new();
+            if let Some(turn) = self.turns.iter().rev().find(|turn| turn.id == *id) {
+                for item in &turn.items {
+                    // Replay opens running command rows itself. Other items such
+                    // as patches can still need the start to render their diff.
+                    if let ThreadItemPayload::CommandExecution {
+                        id,
+                        status: CommandExecutionStatus::InProgress,
+                        ..
+                    } = &item.payload
+                        && let Some(at) = item.started_at_ms
+                        && item.completed_at_ms.is_none()
+                    {
+                        starts.insert(id.clone(), at);
+                    }
+                }
+            }
+            let mut events = self.buffer.iter();
+            if let Some(start) = events.clone().rposition(|event| {
+                matches!(event, ThreadBufferedEvent::Notification(n)
+                    if matches!(n.as_ref(), ServerNotification::TurnStarted(t) if t.turn.id == *id))
+            }) {
+                events.nth(start);
+            }
+            for event in events {
+                if let ThreadBufferedEvent::Notification(n) = event {
+                    repeated_start(&mut starts, n);
+                }
+            }
+            starts
+        });
+    }
+
+    pub(super) fn repeated_live_start(&mut self, notification: &ServerNotification) -> bool {
+        self.live_starts
+            .as_mut()
+            .is_some_and(|starts| repeated_start(starts, notification))
+    }
+
     pub(super) fn push_replay_notification(&mut self, notification: Cow<'_, ServerNotification>) {
         // Live observers see every rename. Replay only needs the final title in
         // each run, but a refresh can discard the prefix independently of the tail.
@@ -27,6 +92,7 @@ impl ThreadEventStore {
             && delta.delta.len() > MAX_BUFFERED_AGENT_MESSAGE_DELTA_BYTES
         {
             self.buffer_truncated = true;
+            self.live_starts = None;
             return;
         }
 
@@ -110,6 +176,9 @@ impl ThreadEventStore {
                     .note_evicted_server_request(request.as_ref()),
                 ThreadBufferedEvent::HistoryEntryResponse(_)
                 | ThreadBufferedEvent::FeedbackSubmission(_) => {}
+            }
+            if self.buffer_truncated {
+                self.live_starts = None;
             }
         }
     }

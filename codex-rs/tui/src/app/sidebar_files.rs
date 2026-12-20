@@ -1,10 +1,11 @@
 //! Inventory files and links for the owning conversation without moving its history cursor.
 
 use super::thread_events::ThreadBufferedEvent;
+use super::thread_events::is_voice_handoff_item;
 use super::*;
 use crate::app_server_session::ThreadParamsMode;
 use crate::markdown_render::FileLink;
-use crate::terminal_hyperlinks::ReaderLink;
+use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::preview_uri;
 use crate::terminal_hyperlinks::reader_path;
 use codex_app_server_protocol::PatchApplyStatus;
@@ -16,6 +17,67 @@ use codex_utils_path_uri::PathUri;
 use tokio_util::task::AbortOnDropHandle;
 
 const LINK_SCAN_WIDTH: u16 = 100;
+
+// Keep turn boundaries even for items with no links: the first item of a new
+// turn closes the previous one, which can span several reverse-ordered pages.
+#[derive(Debug)]
+pub(crate) struct SidebarFilePage {
+    next_cursor: Option<String>,
+    data: Vec<(String, ItemLinks)>,
+}
+
+#[derive(Debug)]
+enum ItemLinks {
+    EnterReview,
+    ExitReview,
+    Handoff,
+    User(Vec<FileLink>),
+    Private(Vec<FileLink>),
+    Visible(Vec<FileLink>),
+}
+
+impl SidebarFilePage {
+    #[tracing::instrument(level = "trace", skip_all)]
+    async fn parse(
+        cwd: Option<&PathUri>,
+        page: codex_app_server_protocol::ThreadItemsListResponse,
+    ) -> Self {
+        let mut data = Vec::with_capacity(page.data.len());
+        for entry in page.data {
+            // Stay in the abortable scan task. Closing the chooser can drop the
+            // rest of the page instead of leaving a detached parser running.
+            tokio::task::yield_now().await;
+            let item = &entry.item.payload;
+            let mut links = Vec::new();
+            let links = match item {
+                ThreadItemPayload::EnteredReviewMode { .. } => ItemLinks::EnterReview,
+                ThreadItemPayload::ExitedReviewMode { .. } => ItemLinks::ExitReview,
+                ThreadItemPayload::UserMessage { .. } if is_voice_handoff_item(item) => {
+                    ItemLinks::Handoff
+                }
+                // Avoid expanding a full cwd per relative link until the rest
+                // of this turn establishes whether the item is visible.
+                ThreadItemPayload::UserMessage { .. } => {
+                    visit_item_links(cwd, item, &mut |link| links.push(link));
+                    ItemLinks::User(links)
+                }
+                _ if crate::chatwidget::is_private_realtime_agent_item(item) => {
+                    visit_item_links(cwd, item, &mut |link| links.push(link));
+                    ItemLinks::Private(links)
+                }
+                _ => {
+                    newest_item_entries(cwd, item, &mut links);
+                    ItemLinks::Visible(links)
+                }
+            };
+            data.push((entry.turn_id, links));
+        }
+        Self {
+            next_cursor: page.next_cursor,
+            data,
+        }
+    }
+}
 
 pub(super) struct Files {
     pub(super) entries: Vec<FileLink>,
@@ -29,7 +91,7 @@ pub(super) struct Files {
     pub(super) next: Option<String>,
     needs_history_cursor: bool,
     seen_cursors: HashSet<String>,
-    older_turn: Vec<codex_app_server_protocol::ThreadItemEntry>,
+    older_turn: Vec<(String, ItemLinks)>,
     review_mode: bool,
 }
 
@@ -59,35 +121,20 @@ impl Files {
         self.review_mode = false;
     }
 
-    pub(super) fn apply_page(
-        &mut self,
-        page: codex_app_server_protocol::ThreadItemsListResponse,
-    ) -> bool {
+    pub(super) fn apply_page(&mut self, page: SidebarFilePage) -> bool {
         let cursor = self.next.take();
         self.seen_cursors.extend(cursor);
         self.next = page
             .next_cursor
             .filter(|next| !self.seen_cursors.contains(next));
         let mut entries = Vec::new();
-        for item in page.data {
-            if self
-                .older_turn
-                .last()
-                .is_some_and(|last| last.turn_id != item.turn_id)
-            {
+        for (turn_id, item) in page.data {
+            if self.older_turn.last().is_some_and(|(id, _)| *id != turn_id) {
                 self.finish_older_turn(&mut entries);
             }
-            if matches!(
-                item.item.payload,
-                ThreadItemPayload::AgentMessage { .. }
-                    | ThreadItemPayload::UserMessage { .. }
-                    | ThreadItemPayload::Plan { .. }
-                    | ThreadItemPayload::FileChange { .. }
-                    | ThreadItemPayload::ImageGeneration(_)
-                    | ThreadItemPayload::EnteredReviewMode { .. }
-                    | ThreadItemPayload::ExitedReviewMode { .. }
-            ) {
-                self.older_turn.push(item);
+            if !matches!(&item, ItemLinks::Visible(links) | ItemLinks::Private(links) | ItemLinks::User(links) if links.is_empty())
+            {
+                self.older_turn.push((turn_id, item));
             }
         }
         if self.next.is_none() {
@@ -100,16 +147,23 @@ impl Files {
         let handoff = self
             .older_turn
             .iter()
-            .rposition(|entry| is_voice_handoff(&entry.item.payload));
-        for (index, entry) in self.older_turn.drain(..).enumerate() {
-            let item = &entry.item.payload;
+            .rposition(|(_, item)| matches!(item, ItemLinks::Handoff));
+        for (index, (_, item)) in self.older_turn.drain(..).enumerate() {
             match item {
-                ThreadItemPayload::ExitedReviewMode { .. } => self.review_mode = true,
-                ThreadItemPayload::EnteredReviewMode { .. } => self.review_mode = false,
-                ThreadItemPayload::UserMessage { .. } if self.review_mode => {}
-                _ if handoff.is_some_and(|handoff| index < handoff)
-                    && crate::chatwidget::is_private_realtime_agent_item(item) => {}
-                _ => newest_item_entries(self.cwd.as_ref(), item, entries),
+                ItemLinks::ExitReview => self.review_mode = true,
+                ItemLinks::EnterReview => self.review_mode = false,
+                ItemLinks::Handoff => {}
+                ItemLinks::User(_) if self.review_mode => {}
+                ItemLinks::Private(_) if handoff.is_some_and(|handoff| index < handoff) => {}
+                ItemLinks::User(links) | ItemLinks::Private(links) => {
+                    entries.extend(
+                        links
+                            .into_iter()
+                            .rev()
+                            .filter_map(|link| resolve(self.cwd.as_ref(), link)),
+                    );
+                }
+                ItemLinks::Visible(links) => entries.extend(links),
             }
         }
     }
@@ -117,25 +171,34 @@ impl Files {
     pub(super) fn extend(&mut self, entries: impl IntoIterator<Item = FileLink>) -> bool {
         let mut changed = false;
         for entry in entries {
-            if let Some(&index) = self.by_destination.get(&entry.path) {
-                let old = &mut self.entries[index];
-                if old.location.is_none() && entry.location.is_some() {
-                    old.location = entry.location;
-                    changed = true;
-                }
-            } else {
-                let path = Path::new(&entry.path);
-                // Keep unresolved links, including paths on another host.
-                if self.inspect_local_paths && path.is_absolute() && path.is_dir() {
-                    continue;
-                }
-                self.by_destination
-                    .insert(entry.path.clone(), self.entries.len());
-                self.entries.push(entry);
-                changed = true;
-            }
+            changed |= self.insert(entry).is_some();
         }
         changed
+    }
+
+    fn is_local_directory(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        self.inspect_local_paths && path.is_absolute() && path.is_dir()
+    }
+
+    // Return the position of a new row or an existing row that gained an anchor.
+    fn insert(&mut self, entry: FileLink) -> Option<usize> {
+        if let Some(&index) = self.by_destination.get(&entry.path) {
+            let old = &mut self.entries[index];
+            if old.location.is_none() && entry.location.is_some() {
+                old.location = entry.location;
+                return Some(index);
+            }
+            return None;
+        }
+        // Keep unresolved links, including paths on another host.
+        if self.is_local_directory(&entry.path) {
+            return None;
+        }
+        let index = self.entries.len();
+        self.by_destination.insert(entry.path.clone(), index);
+        self.entries.push(entry);
+        Some(index)
     }
 
     fn promote(&mut self, entries: impl IntoIterator<Item = FileLink>) -> bool {
@@ -152,28 +215,66 @@ impl Files {
     }
 
     fn merge_history(&mut self, start: usize, entries: impl IntoIterator<Item = FileLink>) -> bool {
-        let previous = self.entries.split_off(start);
-        let confirmed = self.confirmed - start;
-        self.by_destination.retain(|_, index| *index < start);
-        self.extend(entries);
-        for (offset, old) in previous.iter().enumerate() {
+        // A refresh often repeats just the visible head of a much larger paged
+        // inventory. Keep the tail and its index intact if nothing moved.
+        let mut incoming = entries.into_iter().peekable();
+        let mut next = start;
+        while let Some(entry) = incoming.peek() {
+            let Some(&index) = self.by_destination.get(&entry.path) else {
+                break;
+            };
+            let old = &self.entries[index];
+            if index < next {
+                // A later mention can still supply the first anchor.
+                if old.location.is_none() && entry.location.is_some() {
+                    break;
+                }
+            } else if index == next && old.location == entry.location {
+                // A cached local file may have become a directory.
+                if !self.is_local_directory(&entry.path) {
+                    next += 1;
+                }
+            } else {
+                break;
+            }
+            incoming.next();
+        }
+        self.confirmed = self.confirmed.max(next);
+        if incoming.peek().is_none() {
+            return false;
+        }
+
+        let old_len = self.entries.len();
+        let previous = self.entries.split_off(next);
+        let confirmed = self.confirmed - next;
+        self.by_destination.retain(|_, index| *index < next);
+        let mut changed = false;
+        for entry in incoming {
+            // Compare the rebuilt suffix below; only anchor updates in the
+            // matched part of this scan need to be counted here.
+            changed |= self
+                .insert(entry)
+                .is_some_and(|index| (start..next).contains(&index));
+        }
+        for (offset, old) in previous.into_iter().enumerate() {
             if offset == confirmed {
                 self.confirmed = self.entries.len();
             }
             if let Some(&index) = self.by_destination.get(&old.path) {
-                if self.entries[index].location.is_none() {
-                    self.entries[index].location = old.location;
-                }
+                let current = &mut self.entries[index];
+                current.location = current.location.or(old.location);
+                changed |= index != next + offset || current.location != old.location;
             } else {
+                changed |= self.entries.len() != next + offset;
                 self.by_destination
                     .insert(old.path.clone(), self.entries.len());
-                self.entries.push(old.clone());
+                self.entries.push(old);
             }
         }
-        if confirmed == previous.len() {
+        if confirmed == old_len - next {
             self.confirmed = self.entries.len();
         }
-        self.entries[start..] != previous
+        changed || self.entries.len() != old_len
     }
 }
 
@@ -211,6 +312,30 @@ fn resolve(cwd: Option<&PathUri>, mut link: FileLink) -> Option<FileLink> {
     let Some(cwd) = cwd else {
         return Some(link);
     };
+    if cwd.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
+        && link.is_simple_posix_path()
+    {
+        if link.path.starts_with('/') {
+            return Some(link);
+        }
+        // Simple relative paths have no parents or empty components. Decode
+        // only the base; the document path already contains native bytes.
+        if !cwd.is_opaque()
+            && let Ok(base) = urlencoding::decode(cwd.encoded_path().trim_end_matches('/'))
+        {
+            if base.len() >= 4096 {
+                return None;
+            }
+            let mut path = String::with_capacity(base.len() + 1 + link.path.len());
+            path.push_str(&base);
+            for part in link.path.split('/').filter(|part| *part != ".") {
+                path.push('/');
+                path.push_str(part);
+            }
+            link.path = path;
+            return (link.path.len() <= 4096).then_some(link);
+        }
+    }
     let path = LegacyAppPathString::from_string(&link.path)
         .resolve_against(cwd, /*user_home_dir*/ None)
         .ok()?;
@@ -219,11 +344,6 @@ fn resolve(cwd: Option<&PathUri>, mut link: FileLink) -> Option<FileLink> {
     }
     link.path = path.inferred_native_path_string();
     (link.path.len() <= 4096).then_some(link)
-}
-
-fn is_voice_handoff(item: &ThreadItemPayload) -> bool {
-    matches!(item, ThreadItemPayload::UserMessage { content, .. }
-        if crate::chatwidget::realtime_delegation_input(content).is_some())
 }
 
 /// Only legacy paths may be relative to the chat directory.
@@ -242,7 +362,14 @@ fn server_path(path: &Path, registered: Option<&PathUri>) -> Option<String> {
 }
 
 fn item_entries(cwd: Option<&PathUri>, item: &ThreadItemPayload, entries: &mut Vec<FileLink>) {
-    let mut found = |entry| entries.extend(resolve(cwd, entry));
+    visit_item_links(cwd, item, &mut |entry| entries.extend(resolve(cwd, entry)));
+}
+
+fn visit_item_links(
+    cwd: Option<&PathUri>,
+    item: &ThreadItemPayload,
+    found: &mut dyn FnMut(FileLink),
+) {
     let mut markdown = |text: &str| {
         for file in crate::markdown_render::file_links(text, /*cwd*/ None) {
             found(file);
@@ -344,31 +471,40 @@ impl App {
                 .and_then(|environment| environment.path.to_inferred_path_uri());
             let inspect_local_paths =
                 server.thread_params_mode() == ThreadParamsMode::Embedded && cwd.is_some();
+            // Index once while the store is locked instead of searching every
+            // turn again for each completion. Typed-only chats allocate no keys.
+            let delegated = store
+                .realtime_delegated_ids(&store.turns)
+                .collect::<HashSet<_>>();
             for event in store.buffer.iter().rev() {
                 if let ThreadBufferedEvent::Notification(event) = event
                     && let ServerNotification::ItemCompleted(item) = event.as_ref()
                     // User messages already contribute through their visible transcript cells.
                     && !matches!(item.item.payload, ThreadItemPayload::UserMessage { .. })
-                    && (!store.is_realtime_delegated_turn(&item.turn_id)
+                    && (!delegated.contains(item.turn_id.as_str())
                         || !crate::chatwidget::is_private_realtime_agent_item(&item.item.payload))
                 {
-                    newest_item_entries(cwd.as_ref(), &item.item.payload, &mut entries);
+                    let start = entries.len();
+                    visit_item_links(cwd.as_ref(), &item.item.payload, &mut |link| {
+                        entries.push(link)
+                    });
+                    entries[start..].reverse();
                 }
             }
             let hidden = super::history_pagination::hidden_review_item_ids(&store.turns);
             for turn in store.turns.iter().rev() {
-                let has_handoff = turn.item_payloads().any(is_voice_handoff);
-                let mut turn_entries = Vec::new();
-                let mut voice = store.is_realtime_delegated_turn(&turn.id) && !has_handoff;
+                let start = entries.len();
+                let mut voice = delegated.contains(turn.id.as_str())
+                    && !turn.item_payloads().any(is_voice_handoff_item);
                 for item in turn.item_payloads() {
-                    voice |= is_voice_handoff(item);
+                    voice |= is_voice_handoff_item(item);
                     if !hidden.contains(&(turn.id.as_str(), item.id()))
                         && (!voice || !crate::chatwidget::is_private_realtime_agent_item(item))
                     {
-                        item_entries(cwd.as_ref(), item, &mut turn_entries);
+                        visit_item_links(cwd.as_ref(), item, &mut |link| entries.push(link));
                     }
                 }
-                entries.extend(turn_entries.into_iter().rev());
+                entries[start..].reverse();
             }
             let file_preview_unavailable =
                 if session.windows_sandbox_host != WindowsSandboxHost::Local {
@@ -393,33 +529,38 @@ impl App {
             .current()
             .transcript_cells
             .iter()
-            // Skip tool output, which can require rendering and highlighting an entire patch.
-            .filter(|cell| {
-                let cell = cell.as_any();
-                cell.is::<crate::history_cell::AgentMarkdownCell>()
-                    || cell.is::<crate::history_cell::AgentMessageCell>()
-                    || cell.is::<crate::history_cell::UserHistoryCell>()
-                    || cell.is::<crate::history_cell::ProposedPlanCell>()
-                    || cell.is::<crate::history_cell::ProposedPlanStreamCell>()
-                    || cell.is::<crate::history_cell::DeliveredPromptCell>()
-            })
-            .flat_map(|cell| cell.transcript_hyperlink_lines(LINK_SCAN_WIDTH))
-            .flat_map(|line| line.hyperlinks)
-            .filter_map(|link| {
-                let ReaderLink::Document(file) = link.sidebar_destination()? else {
-                    return None;
+            .flat_map(|cell| {
+                let item = cell.as_any();
+                let documents = if let Some(reply) =
+                    item.downcast_ref::<crate::history_cell::AgentMarkdownCell>()
+                {
+                    reply.paragraph_documents(cwd.as_ref())
+                } else if let Some(prompt) =
+                    item.downcast_ref::<crate::history_cell::UserHistoryCell>()
+                {
+                    prompt.paragraph_documents()
+                } else if item.is::<crate::history_cell::AgentMessageCell>()
+                    || item.is::<crate::history_cell::ProposedPlanCell>()
+                    || item.is::<crate::history_cell::ProposedPlanStreamCell>()
+                    || item.is::<crate::history_cell::DeliveredPromptCell>()
+                {
+                    None
+                } else {
+                    // Don't render tool output just to inventory the conversation.
+                    return Vec::new();
                 };
-                resolve(cwd.as_ref(), file)
+                documents.unwrap_or_else(|| {
+                    cell.transcript_hyperlink_lines(LINK_SCAN_WIDTH)
+                        .into_iter()
+                        .flat_map(|line| line.hyperlinks)
+                        .filter_map(TerminalHyperlink::into_document)
+                        .collect()
+                })
             });
         let active_links = active
             .into_iter()
             .flat_map(|line| line.hyperlinks)
-            .filter_map(|link| {
-                let ReaderLink::Document(file) = link.sidebar_destination()? else {
-                    return None;
-                };
-                resolve(cwd.as_ref(), file)
-            });
+            .filter_map(TerminalHyperlink::into_document);
         let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         pane.file_preview_unavailable = file_preview_unavailable;
         if pane.files.as_ref().is_some_and(|files| files.cwd != cwd) {
@@ -446,7 +587,12 @@ impl App {
             .collect::<Vec<_>>();
         promote_files(
             pane,
-            active_links.rev().chain(entries).chain(visible_links.rev()),
+            // Resolve the collected paths only after releasing the thread store.
+            active_links
+                .rev()
+                .chain(entries)
+                .chain(visible_links.rev())
+                .filter_map(|file| resolve(cwd.as_ref(), file)),
         );
         let Some(files) = pane.files.as_mut() else {
             return;
@@ -478,9 +624,10 @@ impl App {
         };
         let request = uuid::Uuid::new_v4();
         let tx = self.app_event_tx.clone();
+        let cwd = files.cwd.clone();
         let mut view = server.request_view();
         let task = tokio::spawn(async move {
-            let page = view
+            let page = match view
                 .thread_items_page(
                     parent,
                     /*turn_id*/ None,
@@ -488,7 +635,10 @@ impl App {
                     /*limit*/ 100,
                 )
                 .await
-                .ok();
+            {
+                Ok(page) => Some(SidebarFilePage::parse(cwd.as_ref(), page).await),
+                Err(_) => None,
+            };
             tx.send(AppEvent::SidebarFilesLoaded {
                 backend_id: view.backend_id(),
                 parent,

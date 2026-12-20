@@ -4,6 +4,7 @@ use super::key_chords::press;
 use super::*;
 use crate::app::sidebar::PaneFocus;
 use crate::app::sidebar::SidebarContent;
+use crate::terminal_hyperlinks::strip_osc8;
 use crossterm::event::MouseEvent;
 use pretty_assertions::assert_eq;
 use unicode_width::UnicodeWidthStr;
@@ -93,7 +94,7 @@ async fn split_links(remote: Option<PaneFocus>) -> Result<SplitLinks> {
     app.local_settings.tui.animations = false;
     app.local_settings.tui.copy_on_select = codex_config::types::CopyOnSelect::Never;
     boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
-    let frame = side_frame(&mut app, &mut tui, size)?;
+    let frame = strip_osc8(&side_frame(&mut app, &mut tui, size)?);
     let (column, row) = frame
         .lines()
         .enumerate()
@@ -241,7 +242,8 @@ async fn file_labels_follow_the_source_workspace_in_both_panes() -> Result<()> {
             }
             boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
             let screen = side_frame(&mut app, &mut tui, size)?;
-            assert!(screen.contains("First file"), "{screen}");
+            // OSC 8 splits the visible label across cells but carries the file target.
+            assert!(strip_osc8(&screen).contains("First file"), "{screen}");
             assert_eq!(
                 screen.contains("first.md"),
                 remote == PaneFocus::Main,
@@ -319,6 +321,7 @@ async fn file_path_test_app() -> Result<(Box<App>, tui::Tui, AppServerSession)> 
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.set_owned_screen(/*owned*/ true)?;
     let mut server = start_config_write_test_app_server(&app).await?;
+    app.refresh_transcript_document_links();
     app.refresh_sidebar_files(&server, parent).await;
     let pane = app.sidebar_mut();
     pane.show(SidebarContent::Chooser, PaneFocus::Sidebar);
@@ -502,7 +505,7 @@ async fn parking_preserves_link_rows_under_the_current_preview_policy() -> Resul
             if reply.is_ascii() {
                 // Compare raw buffers above, but snapshot the label and destination
                 // without the checkout-specific directory in each OSC 8 cell.
-                let visible = crate::terminal_hyperlinks::strip_osc8(parked.trim_end());
+                let visible = strip_osc8(parked.trim_end());
                 let target = if parked.contains("reference.md") {
                     "reference.md"
                 } else {

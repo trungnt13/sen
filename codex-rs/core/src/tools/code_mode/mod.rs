@@ -69,6 +69,7 @@ pub(crate) use wait_handler::CodeModeWaitHandler;
 
 pub(crate) const PUBLIC_TOOL_NAME: &str = codex_code_mode::PUBLIC_TOOL_NAME;
 pub(crate) const WAIT_TOOL_NAME: &str = codex_code_mode::WAIT_TOOL_NAME;
+const AGY_MAX_OBSERVATION_MS: u64 = (crate::external_runtime::AGY_MCP_TIMEOUT_SECONDS - 30) * 1_000;
 
 /// Returns true for the code-mode `exec` tool in the default namespace.
 pub(crate) fn is_exec_tool_name(tool_name: &ToolName) -> bool {
@@ -156,7 +157,7 @@ impl CodeModeService {
     async fn execute_shared(
         &self,
         mut request: SharedExecuteRequest,
-        step_context: Arc<StepContext>,
+        mut step_context: Arc<StepContext>,
     ) -> Result<codex_code_mode::StartedCell, String> {
         let yield_time_ms = request
             .yield_time_ms
@@ -166,6 +167,9 @@ impl CodeModeService {
             yield_time_ms,
         ));
         let preempt = step_context.preempt.clone();
+        if preempt.is_some() && nested_preempt(&step_context).is_none() {
+            Arc::make_mut(&mut step_context).preempt = None;
+        }
         let delegate = Arc::new(CodeModeCellDelegate {
             broker: Arc::clone(&self.dispatch_broker),
             step_context,
@@ -346,10 +350,17 @@ fn handle_runtime_response(
 // Leave 30 seconds for bridge admission and result delivery.
 fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, requested: u64) -> u64 {
     if is_agy(model) {
-        requested.min((crate::external_runtime::AGY_MCP_TIMEOUT_SECONDS - 30) * 1_000)
+        requested.min(AGY_MAX_OBSERVATION_MS)
     } else {
         requested
     }
+}
+
+// AGY steering yields the outer observation, never the nested work.
+fn nested_preempt(step: &StepContext) -> Option<&CancellationToken> {
+    step.preempt
+        .as_ref()
+        .filter(|_| !is_agy(&step.settings.model_info))
 }
 
 fn is_agy(model: &codex_protocol::openai_models::ModelInfo) -> bool {

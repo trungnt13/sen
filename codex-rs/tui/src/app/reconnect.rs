@@ -668,6 +668,19 @@ impl App {
                 &mut *channel.store.lock().await,
                 ThreadEventStore::new(THREAD_EVENT_CHANNEL_CAPACITY),
             );
+            if matches!(
+                channel.attachment(),
+                ThreadEventAttachment::Live | ThreadEventAttachment::DisconnectedAgent
+            ) && !replacement.archived
+                && Some(thread_id) != self.primary_thread_id
+                && Some(thread_id) != displayed
+                && !self.threads.side_threads.contains_key(&thread_id)
+                && store.input_state.is_some()
+                && store.session.is_some()
+                && !store.inferred_session
+            {
+                replacement.mark_disconnected_agent();
+            }
             store.pending_interactive_replay = Default::default();
             store.pending_interrupt_turn_id = None;
             if let Some(session) = &mut store.session {

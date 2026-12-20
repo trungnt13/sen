@@ -298,6 +298,7 @@ mod sidebar;
 mod sidebar_close;
 mod sidebar_document;
 mod sidebar_files;
+pub(crate) use sidebar_files::SidebarFilePage;
 mod sidebar_input;
 pub(crate) mod sidebar_loading;
 mod sidebar_model_documents;
@@ -877,6 +878,14 @@ impl App {
         }
         if let TuiEvent::Key(key) = &mut event {
             *key = self.resolve_key_layout(tui, *key);
+            // A slow focus change can outlast the legacy shortcut guard. Keep
+            // held keys out of the next pane without extending the window for cancel keys.
+            if self.switching_reader_focus()
+                && !crate::key_hint::plain(KeyCode::Esc).is_press(*key)
+                && !crate::key_hint::ctrl(KeyCode::Char('c')).is_press(*key)
+            {
+                self.chat_widget.resume_task_input();
+            }
             // Suppress a held chord completion before legacy Vim input splits Alt into Escape.
             if self.chat_widget.consume_view_transition_key_event(*key) {
                 return Ok(AppRunControl::Continue);
@@ -1319,16 +1328,31 @@ impl App {
                             .handle_mouse(*press, Default::default())
                             .then(|| draft.cursor())
                     });
+                let click = Box::new(crate::app_event::PanePress {
+                    pressed_at: Instant::now(),
+                    peer,
+                    draft_cursor,
+                    thread_id: current.passive_thread,
+                    area: painted_area,
+                    press: *press,
+                    drag: None,
+                    release: None,
+                });
                 if let Err(err) = self.toggle_side_conversation(tui, app_server).await {
                     self.chat_widget.add_error_message(err.to_string());
-                } else if self.current_displayed_thread_id() == Some(current.passive_thread) {
-                    self.app_event_tx.send(AppEvent::SidePanePressAfterReplay {
-                        peer,
-                        draft_cursor,
-                        thread_id: current.passive_thread,
-                        area: painted_area,
-                        press: *press,
-                    });
+                } else if self.current_displayed_thread_id() == Some(click.thread_id) {
+                    self.app_event_tx
+                        .send(AppEvent::SidePanePressAfterReplay(click));
+                } else if let Some(pending) = &mut self.saved_openings.agent
+                    && pending.target.child == click.thread_id
+                    && (pending.destination == agent_switch::Destination::DockedReader
+                        || pending.destination
+                            == agent_switch::Destination::ReaderParent(
+                                peer,
+                                side_focus::ReaderFocus::Transcript,
+                            ))
+                {
+                    pending.click = Some(click);
                 }
             }
             return Ok(AppRunControl::Continue);

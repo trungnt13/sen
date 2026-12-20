@@ -108,6 +108,25 @@ impl TranscriptView {
         }
     }
 
+    /// A single visible row can pin the layout of an entire reply. Hidden link
+    /// readers following the tail only need cell indices for Markdown reuse;
+    /// reading and interaction snapshots still need their exact displayed rows.
+    pub(crate) fn park_link_reader(&mut self) {
+        if self.is_following()
+            && !self.has_active_interaction()
+            && self.snapshot().is_none()
+            && !self.visible.is_empty()
+        {
+            self.parked_indices = self
+                .visible
+                .chunk_by(|a, b| a.index == b.index)
+                .map(|rows| rows[0].index)
+                .collect();
+            self.visible.clear();
+        }
+        self.trim_parked_cache();
+    }
+
     /// Keep the parked reading revision and rebind a quiet tail to its replayed identity.
     pub(crate) fn restore_after_replay(
         &mut self,
@@ -118,8 +137,11 @@ impl TranscriptView {
     ) {
         // The visible index is only a hint. Replay still determines the cells and order.
         if self.is_following() && self.snapshot().is_none() {
-            for rows in self.visible.chunk_by(|a, b| a.index == b.index) {
-                let index = rows[0].index;
+            let visible = self
+                .visible
+                .chunk_by(|a, b| a.index == b.index)
+                .map(|rows| rows[0].index);
+            for index in visible.chain(self.parked_indices.iter().copied()) {
                 if let Some(old) = parked.get(index)
                     && let Some(reply) = old.as_any().downcast_ref::<AgentMarkdownCell>()
                     && let Some(new) = replayed.get(index)

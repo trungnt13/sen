@@ -1,6 +1,10 @@
+use super::Session;
+use super::TurnContext;
 use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
+use super::native_runtime_directory;
 use crate::context::world_state::WorldStateSnapshot;
+use anyhow::Context;
 use codex_external_runtime::AgyRuntime;
 use codex_external_runtime::ClaudeRuntime;
 use codex_external_runtime::CursorRuntime;
@@ -37,6 +41,33 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub(super) fn path(session: &Session, turn: &TurnContext) -> PathBuf {
+        native_runtime_directory(turn.config.codex_home.as_path())
+            .join(format!("{}.json", session.thread_id()))
+    }
+
+    pub(super) fn lock(path: &Path) -> anyhow::Result<File> {
+        std::fs::create_dir_all(path.parent().context("missing native runtime directory")?)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        lock.try_lock()
+            .context("native session is already owned by another SEN process")?;
+        Ok(lock)
+    }
+
+    pub(super) fn read(path: &Path) -> anyhow::Result<Option<Self>> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .context("incompatible native session linkage; start a new chat"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(super) fn format_version_for(runtime: NativeRuntime) -> u8 {
         match runtime {
             NativeRuntime::Agy => 7,
@@ -227,28 +258,12 @@ impl ExternalSession {
         session: SessionStart,
         saved_checkpoint_path: Option<&Path>,
     ) -> anyhow::Result<RuntimeProcess> {
-        use anyhow::Context;
         let (runtime, model) =
             NativeRuntime::for_model(&checkpoint.model).context("not a native runtime model")?;
-        if runtime == NativeRuntime::Agy {
-            let conversation_id = match session {
-                SessionStart::New { .. } => None,
-                SessionStart::Resume { id } => Some(id),
-            };
-            let options = codex_external_runtime::AgyOptions {
-                workspace: saved_checkpoint_path.map_or_else(
-                    || bridge.directory().join("agy-workspace"),
-                    |path| path.with_extension("agy-workspace"),
-                ),
-                model: model.to_owned(),
-                effort: checkpoint.effort.clone(),
-                auto_compact_window: checkpoint.auto_compact_window,
-                conversation_id,
-                system_instructions,
-                mcp_server: bridge.agy_mcp_config(),
-            };
-            return AgyRuntime::spawn(options).await.map(RuntimeProcess::Agy);
-        }
+        anyhow::ensure!(
+            runtime != NativeRuntime::Agy,
+            "Antigravity requires a print bridge"
+        );
         if runtime == NativeRuntime::CursorAgent {
             let store_directory = saved_checkpoint_path.map(cursor_resume::store_directory);
             let resume = match session {
@@ -375,6 +390,7 @@ pub(crate) struct RuntimeSlot {
     // Native prompt admission and Page filtering happen after rendering this context.
     // Do not put this tentative baseline in the persisted Responses world state.
     pub(super) additional_context_baseline: std::sync::Mutex<AdditionalContextBaseline>,
+    pub(super) agy_prewarm: tokio::sync::Mutex<Option<super::agy_prewarm::Prewarm>>,
     state: std::sync::Mutex<SlotState>,
     returned: tokio::sync::Notify,
     pub(crate) continuation_admission: tokio::sync::Semaphore,
@@ -394,6 +410,7 @@ impl Default for RuntimeSlot {
             queued_input_count: Default::default(),
             authentication_required: Default::default(),
             additional_context_baseline: Default::default(),
+            agy_prewarm: Default::default(),
             state: Default::default(),
             returned: Default::default(),
             continuation_admission: tokio::sync::Semaphore::new(/*permits*/ 1),

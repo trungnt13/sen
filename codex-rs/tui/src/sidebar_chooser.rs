@@ -19,6 +19,7 @@ use crate::sidebar_tab_strip::TabTarget;
 use crate::thread_label::ThreadLabelStyle;
 use codex_protocol::ThreadId;
 use codex_utils_path_uri::LegacyAppPathString;
+use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
@@ -737,6 +738,8 @@ pub(crate) fn paint(
         Discovery::Idle => {}
     }
     let secondary = crate::style::secondary_text_style();
+    let posix =
+        tabs.files_cwd.and_then(PathUri::infer_path_convention) == Some(PathConvention::Posix);
     let row_style = |index| {
         if index == choice {
             ('›', style, style.not_bold())
@@ -848,7 +851,7 @@ pub(crate) fn paint(
             });
             let path = relative.as_deref().unwrap_or(&link.path);
             let (directory, name) = path
-                .rsplit_once(['/', '\\'])
+                .rsplit_once(|ch| ch == '/' || !posix && ch == '\\')
                 .unwrap_or(("Project root", path));
             let directory = tabs.file_preview_unavailable.unwrap_or(directory);
             let width = width.saturating_sub(4);

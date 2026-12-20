@@ -6,9 +6,11 @@
 
 use std::fs::File;
 use std::io;
+use std::io::BufRead;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -72,6 +74,109 @@ pub fn read_rollout_prefix(path: &Path, max_bytes: usize) -> io::Result<Option<V
     Ok(Some(bytes))
 }
 
+/// Fingerprint of the complete original bytes already validated by a reader.
+#[derive(Default)]
+pub struct RolloutPrefix(blake3::Hasher);
+
+impl RolloutPrefix {
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    /// Check the entire old prefix on the same descriptor before accepting an append.
+    /// On mismatch, restart at the header; a valid replacement is not an error.
+    pub fn resume(
+        &mut self,
+        file: &mut (impl Read + Seek),
+        length: u64,
+        digest: &[u8; 32],
+    ) -> io::Result<bool> {
+        if io::copy(&mut file.take(length), &mut self.0)? == length && self.digest() == *digest {
+            return Ok(true);
+        }
+        file.rewind()?;
+        self.0.reset();
+        Ok(false)
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        *self.0.finalize().as_bytes()
+    }
+}
+
+/// Read a complete JSONL record without allocating an arbitrarily large incomplete
+/// tail. Only an individual record larger than the chunk needs scratch storage.
+pub fn read_complete_rollout_record(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+) -> io::Result<bool> {
+    const CHUNK: u64 = 4 * 1024 * 1024;
+    bytes.clear();
+    reader.take(CHUNK).read_until(b'\n', bytes)?;
+    if bytes.ends_with(b"\n") {
+        return Ok(true);
+    }
+    if bytes.len() < CHUNK as usize {
+        return Ok(false);
+    }
+    let mut scratch = tempfile::tempfile()?;
+    loop {
+        scratch.write_all(bytes)?;
+        bytes.clear();
+        reader.take(CHUNK).read_until(b'\n', bytes)?;
+        if bytes.ends_with(b"\n") {
+            scratch.write_all(bytes)?;
+            scratch.rewind()?;
+            bytes.clear();
+            scratch.read_to_end(bytes)?;
+            return Ok(true);
+        }
+        if bytes.len() < CHUNK as usize {
+            return Ok(false);
+        }
+    }
+}
+
+/// Retains the selected rollout while streaming its original bytes.
+/// Only the plain representation supports seeking.
+pub enum RolloutForwardReader<P, C> {
+    Plain(P),
+    Compressed(C),
+}
+
+impl<P: Read, C: Read> Read for RolloutForwardReader<P, C> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(reader) => reader.read(buffer),
+            Self::Compressed(reader) => reader.read(buffer),
+        }
+    }
+}
+
+/// Opens a rollout without making a temporary copy of the decoded contents.
+/// Read a compressed rollout to EOF to validate its complete frames.
+/// Cancellation produces an error rather than EOF.
+pub fn open_rollout_forward_reader(
+    path: &Path,
+    is_cancelled: impl Fn() -> bool + Copy,
+) -> io::Result<RolloutForwardReader<impl Read + Seek, impl Read>> {
+    if is_cancelled() {
+        return Err(io::Error::other("rollout read cancelled"));
+    }
+    match RolloutReader::open(path)? {
+        RolloutReader::Plain(file) => Ok(RolloutForwardReader::Plain(CancellableReader {
+            inner: file,
+            is_cancelled,
+        })),
+        RolloutReader::Compressed(file) => Ok(RolloutForwardReader::Compressed(
+            cancellable_decoder(CancellableReader {
+                inner: file,
+                is_cancelled,
+            })?,
+        )),
+    }
+}
+
 /// Opens the original JSONL bytes for blocking offset reads without changing the rollout on disk.
 ///
 /// Compressed files are decoded into an anonymous temporary file, keeping memory use bounded and
@@ -89,15 +194,10 @@ pub fn open_rollout_seekable_reader(
         RolloutReader::Plain(file) => file,
         RolloutReader::Compressed(file) => {
             let mut decoded = tempfile::tempfile()?;
-            // Empty and skippable frames can consume input without producing decoded bytes.
-            let file = CancellableReader {
+            let mut reader = cancellable_decoder(CancellableReader {
                 inner: file,
                 is_cancelled: &is_cancelled,
-            };
-            let mut reader = CancellableReader {
-                inner: zstd::stream::read::Decoder::new(file)?,
-                is_cancelled: &is_cancelled,
-            };
+            })?;
             io::copy(&mut reader, &mut decoded)?;
             decoded.rewind()?;
             decoded
@@ -141,6 +241,17 @@ impl<R: Seek, F: Fn() -> bool> Seek for CancellableReader<R, F> {
     }
 }
 
+fn cancellable_decoder<F: Fn() -> bool + Copy>(
+    file: CancellableReader<File, F>,
+) -> io::Result<impl Read> {
+    // Empty and skippable frames can consume input without producing decoded bytes.
+    let is_cancelled = file.is_cancelled;
+    Ok(CancellableReader {
+        inner: zstd::stream::read::Decoder::new(file)?,
+        is_cancelled,
+    })
+}
+
 /// Checks a frozen prefix's byte bound using a blocking read of the logical JSONL representation.
 ///
 /// A known first-frame size is a lower bound even for concatenated zstd frames. New compressed
@@ -172,11 +283,7 @@ pub fn rollout_contains_prefix(
                 return Ok(true);
             }
             file.rewind()?;
-            let mut prefix = CancellableReader {
-                inner: zstd::stream::read::Decoder::new(file)?,
-                is_cancelled: &is_cancelled,
-            }
-            .take(end_byte_offset);
+            let mut prefix = cancellable_decoder(file)?.take(end_byte_offset);
             Ok(io::copy(&mut prefix, &mut io::sink())? == end_byte_offset)
         }
     }

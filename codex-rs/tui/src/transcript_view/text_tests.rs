@@ -145,19 +145,26 @@ fn markdown_colors_keep_find_visible_when_the_heading_uses_all_emphasis() {
 
     set_syntax_theme(resolve_theme_by_name("catppuccin-latte", /*codex_home*/ None).unwrap());
     with_test_palette_for_level(/*colors*/ None, StdoutColorLevel::Ansi256, || {
-        for (source, query) in [
-            ("# *Build* `make`", "m"),
-            ("# *./script.sh [./script.sh](./script.sh)*", "script.sh"),
+        let cues = Modifier::REVERSED | Modifier::UNDERLINED;
+        for (source, query, occurrence, expected) in [
+            ("# *Build* `make`", "m", 0, cues),
+            // Compact file labels use link styling, not a generated code target.
+            (
+                "# *./script.sh [./script.sh](./script.sh)*",
+                "script.sh",
+                1,
+                Modifier::UNDERLINED,
+            ),
         ] {
-            let reply = AgentMarkdownCell::new(source.into(), &std::env::temp_dir());
+            let reply = AgentMarkdownCell::new(source.into(), std::path::Path::new("/workspace"));
             let area = Rect::new(0, 0, 40, 1);
             let lines = reply.retained_hyperlink_lines(area.width, /*detailed*/ false);
             let layout = TextLayout::new(lines, area.width);
             let mut buf = Buffer::empty(area);
             layout.render(area, &mut buf, /*start_row*/ 0);
-            let code = layout.column_for_offset(layout.text().rfind(query).unwrap());
-            let cues = Modifier::REVERSED | Modifier::UNDERLINED;
-            assert!(buf[(code, 0)].modifier.contains(cues));
+            let (start, _) = layout.text().match_indices(query).nth(occurrence).unwrap();
+            let column = layout.column_for_offset(start);
+            assert_eq!(buf[(column, 0)].modifier & cues, expected);
             for (start, _) in layout.text().match_indices(query) {
                 let mut found = buf.clone();
                 let hit = start..start + query.len();
@@ -375,7 +382,7 @@ fn fullscreen_markdown_keeps_a_fitting_url_on_one_row() {
     let rows = layout
         .rows
         .iter()
-        .map(|row| row.line.line.to_string())
+        .map(|row| row.line.text().to_string())
         .collect::<Vec<_>>();
     insta::assert_snapshot!(rows.join("\n"), @"
     • See the documentation at
@@ -580,7 +587,7 @@ fn rtl_transcript_reflow_keeps_link_hits_highlights_and_copy_logical() {
                 let offset = layout.cursor_position_at(row, col);
                 let linked = range.contains(&offset)
                     && col >= 2
-                    && usize::from(col) < line.painted_line().width();
+                    && usize::from(col) < crate::line_truncation::line_width(line.painted_line());
                 assert_eq!(layout.raw_link_at(row, col).is_some(), linked);
                 assert_eq!(cell.modifier.contains(Modifier::REVERSED), linked);
                 if linked {
@@ -651,7 +658,7 @@ fn rtl_transcript_preserves_command_boundaries() {
         bidi::prepare_message(&mut lines);
         bidi::resolve_paragraphs(&mut lines);
         let fragment = TextLayout::new(vec![lines[row].clone()], width);
-        assert_eq!(fragment.rows[0].painted_line().line.to_string(), expected);
+        assert_eq!(fragment.rows[0].painted_line().to_string(), expected);
         bidi::paint_rows(&mut lines, usize::from(width));
         assert_eq!(lines[row].line.to_string(), expected);
     }

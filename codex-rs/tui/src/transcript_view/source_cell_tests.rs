@@ -200,7 +200,7 @@ fn recap_tabs_preserve_url_wrapping_and_source_across_resize() {
         narrow
             .rows
             .iter()
-            .map(|row| row.line.line.to_string())
+            .map(|row| row.line.text().to_string())
             .collect::<Vec<_>>(),
         ["  ↳ Recap:      ", "           https://example.com"],
     );
@@ -279,7 +279,7 @@ fn selected_recap_remains_visible_when_resize_cannot_fit_its_gutter() {
             layout
                 .rows
                 .iter()
-                .map(|row| row.line.line.to_string())
+                .map(|row| row.line.text().to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
         );

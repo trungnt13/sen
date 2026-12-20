@@ -139,9 +139,20 @@ impl App {
             }
             return true;
         }
-        if let Err(error) = Box::pin(self.select_agent_thread(tui, server, root)).await {
+        if let Err(error) = Box::pin(self.pick_agent_into(
+            tui,
+            server,
+            root,
+            super::agent_switch::Destination::ReturnToChooser(agent),
+        ))
+        .await
+        {
             self.chat_widget.add_error_message(error.to_string());
         }
+        true
+    }
+
+    pub(super) fn finish_docked_return(&mut self, root: ThreadId, agent: ThreadId) {
         if self.current_displayed_thread_id() == Some(root) {
             self.threads.side_companions.remove(&agent);
             let pane = self.sidebar_mut();
@@ -152,8 +163,6 @@ impl App {
             pane.close_agents();
             pane.show(SidebarContent::Chooser, PaneFocus::Sidebar);
         }
-        tui.frame_requester().schedule_frame();
-        true
     }
 
     pub(super) fn displayed_docked_agent(&self) -> Option<(ThreadId, ThreadId)> {
@@ -187,11 +196,14 @@ impl App {
         let pane = self.threads.sidebars.entry(Some(parent)).or_default();
         let previous_content = pane.visible_content();
         let previous_agent = pane.agents.detail.replace(agent);
-        if matches!(opening, AgentOpening::Manual) {
+        if !matches!(opening, AgentOpening::Link(_)) {
             pane.link_history.clear();
         }
         pane.restore_content(SidebarContent::Subagents, PaneFocus::Sidebar);
-        let result = Box::pin(self.select_agent_thread(tui, server, agent)).await;
+        let ready = match opening {
+            AgentOpening::Manual(ready) | AgentOpening::Link(ready) => ready,
+        };
+        let result = Box::pin(ready.select(self, tui, server, agent)).await;
         if self.current_displayed_thread_id() != Some(agent) {
             let pane = self.threads.sidebars.entry(Some(parent)).or_default();
             if previous_agent.is_none() {
@@ -211,10 +223,7 @@ impl App {
                 .rev()
                 .find(|origin| origin.agent == Some(previous))
             {
-                origin.reader = reader.map(|mut pane| {
-                    pane.view.trim_parked_cache();
-                    Box::new(pane)
-                });
+                origin.reader = reader.map(SideCompanion::into_link_history);
             }
         }
         tui.frame_requester().schedule_frame();

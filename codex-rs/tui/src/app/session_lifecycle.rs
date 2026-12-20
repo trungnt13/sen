@@ -732,8 +732,18 @@ impl App {
             || self.scrollback_side_chats_enabled())
             && !self.reconnect.offline
             && self.primary_thread_id == Some(thread_id)
-            && self.active_side_parent_thread_id() == Some(thread_id)
-            && !self.should_attach_live_thread_for_selection(thread_id);
+            && !self.should_attach_live_thread_for_selection(thread_id)
+            && (self.active_side_parent_thread_id() == Some(thread_id)
+                // A docked reader also leaves Main subscribed. In particular,
+                // replaying a missing passive reader must not block on another
+                // read just to hand the composer back to its live owner.
+                || (self.displayed_docked_agent().is_some()
+                    && self.threads.side_companions.contains_key(&thread_id)
+                    && self.threads.agent_navigation.is_visible(thread_id)
+                    && !self.threads.pending_server_profiles.contains_key(&thread_id)
+                    && self.threads.thread_event_channels.get(&thread_id).is_some_and(|channel| {
+                        !channel.archived && !channel.history_may_be_incomplete
+                    })));
         let mut agent_settings = ResumeModelSettings::PreserveExistingThread;
         if !known_side && !live_parent {
             let result = app_server

@@ -22,10 +22,9 @@
 //! independently (`agent_turn_running` and `mcp_startup_status`) and synchronized via
 //! `update_task_running_state`.
 //!
-//! For preamble-capable models, assistant output may include commentary before
-//! the final answer. During streaming we hide the status row to avoid duplicate
-//! progress indicators; once commentary completes and stream queues drain, we
-//! re-show it so users still see turn-in-progress state between output bursts.
+//! The running turn owns the status row throughout live assistant text, including
+//! the final answer. Message boundaries and stream pacing do not signal completion.
+//! Proposed plans still temporarily replace the row and use the footer for Esc.
 //!
 //! Slash-command parsing lives in the bottom-pane composer, but slash-command acceptance lives
 //! here. That split lets the composer stage a recall entry before clearing input while this module
@@ -1890,7 +1889,12 @@ impl ChatWidget {
 
     /// Keep stale input blocked while a pending terminal drain defers the frame.
     pub(crate) fn begin_prompt_draw(&mut self) {
-        self.bottom_pane.begin_prompt_draw();
+        self.bottom_pane.prompt_needs_redraw = false;
+        self.record_drawn_prompt();
+    }
+
+    pub(crate) fn record_drawn_prompt(&mut self) {
+        self.bottom_pane.record_drawn_prompt();
     }
 
     pub(crate) fn show_esc_backtrack_hint(&mut self) {

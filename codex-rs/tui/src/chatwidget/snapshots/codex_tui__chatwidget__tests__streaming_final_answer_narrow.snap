@@ -1,0 +1,12 @@
+---
+source: tui/src/chatwidget/tests/status_and_layout.rs
+expression: narrow
+---
+"                          "
+"• Working (esc to stop)   "
+"                          "
+"                     Main "
+"› Ask SEN to do anything  "
+"                          "
+"  sol56 def·/tmp/project  "
+"  ? for shortcuts         "

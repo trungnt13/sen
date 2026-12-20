@@ -271,9 +271,21 @@ impl StreamingRender {
         self.lines.truncate(self.stable_rendered_len);
         if !self.lines.is_empty()
             && (!pending.lines.is_empty() || !pending_source.trim().is_empty())
-            && !pending.first_top_level_block_joins_without_separator
         {
-            self.lines.push(HyperlinkLine::new(Line::default()));
+            if !pending.first_top_level_block_joins_without_separator {
+                self.lines.push(HyperlinkLine::new(Line::default()));
+            } else if let Some(copy) = pending
+                .lines
+                .first_mut()
+                .and_then(|line| line.source.as_mut())
+                .and_then(|source| source.copy.as_mut())
+                && copy.block.is_some()
+            {
+                // The suffix writer cannot see the previous block. Restore its
+                // copy boundary for paragraphs, lists and fences, not raw HTML.
+                Arc::make_mut(copy).block_break_before =
+                    crate::markdown_copy::BlockBreak::BlankLine;
+            }
         }
         let pending_render_start = self.lines.len();
         self.lines.extend(pending.lines);

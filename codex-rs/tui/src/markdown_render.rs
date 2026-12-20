@@ -42,6 +42,7 @@
 //! Inline code and local file paths share the active syntax theme's raw-markup foreground.
 
 use crate::line_truncation::span_width;
+use crate::markdown_copy::BlockBreak;
 use crate::markdown_copy::MarkdownImage;
 use crate::markdown_text_merge::DecodedTextMerge;
 use crate::render::highlight::foreground_color_for_scopes;
@@ -116,8 +117,158 @@ mod task_list_tests;
 pub(crate) use web_links::hide_link_destination;
 pub(crate) use web_links::hide_web_link_destination;
 
+/// Only rule out sources that cannot produce document links. Markdown links and
+/// autolinks need an opener, citations and bare ranges need punctuation, and
+/// entities can introduce punctuation after decoding.
+pub(crate) fn may_have_file_links(input: &str) -> bool {
+    input.contains(['[', '<', '&']) || (input.contains([':', '#']) && input.contains(['-', '–']))
+}
+
+/// Collect document annotations without laying out formatted prose or lists. Only
+/// accept explicit links with visible labels: the prompt renderer may switch
+/// back to literal text for bare ranges, and tables can reorder destinations.
+pub(crate) fn paragraph_documents(
+    input: &str,
+    cwd: Option<&Path>,
+    inventory_base: Option<&codex_utils_path_uri::PathUri>,
+) -> Option<Vec<FileLink>> {
+    if !may_have_file_links(input) {
+        return Some(Vec::new());
+    }
+    if !preferences::document_links_enabled()
+        || input.contains(['$', '&', '\\'])
+        || input.contains(":codex-")
+    {
+        return None;
+    }
+    // Compare the original cwd to native bytes, not URL escapes.
+    let shared_base = inventory_base.filter(|base| {
+        let Some(path) = cwd.and_then(Path::to_str) else {
+            return false;
+        };
+        base.infer_path_convention() == Some(codex_utils_path_uri::PathConvention::Posix)
+            && !path.starts_with("//")
+            && !path.chars().any(char::is_control)
+            && base.decoded_path_bytes().as_ref() == path.as_bytes()
+    });
+    let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    options.set(Options::ENABLE_TASKLISTS, preferences::current().lists);
+    // Drop literal code before merging text: quoted and CRLF blocks can otherwise
+    // allocate a copy of the whole body. Keep block boundaries in the event stream.
+    let mut in_code = false;
+    let events = Parser::new_ext(input, options)
+        .into_offset_iter()
+        .filter(|(event, _)| {
+            match event {
+                Event::Start(Tag::CodeBlock(_)) => in_code = true,
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                _ => return !in_code,
+            }
+            true
+        });
+    let mut events = DecodedTextMerge::new(events).map(|(event, _)| event);
+    let mut links = Vec::new();
+    let mut plain = true;
+    let mut resolved_url = false;
+    let may_unwrap_table = input.contains('|');
+    while let Some(event) = events.next() {
+        match event {
+            // The agent renderer can unwrap fenced Markdown tables before parsing.
+            Event::Start(Tag::CodeBlock(_)) if may_unwrap_table => return None,
+            // These change styling or indentation, not document order. Link labels
+            // are consumed separately below and still require a single visible run.
+            Event::Start(
+                Tag::CodeBlock(_)
+                | Tag::List(_)
+                | Tag::Item
+                | Tag::Heading { .. }
+                | Tag::BlockQuote
+                | Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough,
+            )
+            | Event::End(
+                TagEnd::CodeBlock
+                | TagEnd::List(_)
+                | TagEnd::Item
+                | TagEnd::Heading(_)
+                | TagEnd::BlockQuote
+                | TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough,
+            )
+            | Event::Rule
+            | Event::TaskListMarker(_)
+            | Event::Code(_) => {
+                if resolved_url {
+                    return None;
+                }
+                plain = false;
+            }
+            Event::Start(Tag::Paragraph)
+            | Event::End(TagEnd::Paragraph)
+            | Event::SoftBreak
+            | Event::HardBreak => {}
+            // Bare ranges need both markers in the same decoded text run.
+            // A colon after a named link is usually just prose.
+            Event::Text(text) if !text.contains([':', '#']) || !text.contains(['-', '–']) => {}
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if !matches!(events.next(), Some(Event::Text(label) | Event::Code(label)) if label.bytes().any(|b| b.is_ascii_graphic()))
+                    || !matches!(events.next(), Some(Event::End(TagEnd::Link)))
+                {
+                    return None;
+                }
+                // A named web or thread link contributes no document. Its label
+                // is already consumed, so don't scan it as a bare file range.
+                if web_or_thread_destination(&dest_url).is_some() {
+                    if sidebar_file_link(&dest_url).is_some() {
+                        return None;
+                    }
+                    continue;
+                }
+                if !local_links::is_markdown_file_link(&dest_url) {
+                    return None;
+                }
+                let file = sidebar_file_link(&dest_url)?;
+                // Absolute POSIX paths need no base. For relative paths, the inventory
+                // must resolve against the same directory as the renderer.
+                let base_len = if file.path.starts_with('/') {
+                    Some(0)
+                } else {
+                    shared_base.map(|base| base.encoded_path().len() + 1)
+                };
+                // Each UTF-8 byte can expand to %XX. Near either size limit,
+                // let the renderer check the actual path and URL.
+                if base_len.is_some_and(|len| {
+                    len + file.path.len() <= 4096
+                        && "file://".len() + len + 3 * dest_url.len() <= 8192
+                }) && file.is_simple_posix_path()
+                {
+                    links.push(file);
+                    continue;
+                }
+                // Keep the existing render cache for complex lists rather than
+                // rebuilding their URLs on every chooser open.
+                if !plain {
+                    return None;
+                }
+                resolved_url = true;
+                links.push(match local_links::local_link_destination(&dest_url, cwd) {
+                    Some(destination) => sidebar_file_link(&destination)?,
+                    None => file,
+                });
+            }
+            _ => return None,
+        }
+    }
+    Some(links)
+}
+
 /// Find file destinations in source order, including Codex file citations.
 pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
+    if !may_have_file_links(input) {
+        return Vec::new();
+    }
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     let directives = InlineDirectives::new(input, options);
     let mut links = Vec::new();
@@ -564,7 +715,7 @@ struct Writer<'a, 'policy> {
     list_spacing: ListSpacing,
     link: Option<LinkState>,
     needs_newline: bool,
-    copy_block_break_before: bool,
+    copy_block_break_before: BlockBreak,
     pending_marker_line: bool,
     last_task_marker_end: usize,
     in_paragraph: bool,
@@ -615,7 +766,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             list_spacing: ListSpacing::default(),
             link: None,
             needs_newline: false,
-            copy_block_break_before: false,
+            copy_block_break_before: BlockBreak::None,
             pending_marker_line: false,
             last_task_marker_end: 0,
             in_paragraph: false,
@@ -781,7 +932,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
                     CodeBlockKind::Indented => None,
                 };
                 let fence_start = lang.as_ref().map(|_| range.start);
-                self.start_codeblock(lang, indent);
+                self.start_codeblock(lang, indent, range.start);
                 self.fence_start = fence_start;
             }
             Tag::List(start) => {
@@ -920,7 +1071,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         if self.in_table_cell() {
             return;
         }
-        self.copy_block_break_before |= self.needs_newline;
+        if self.needs_newline {
+            self.copy_block_break_before = BlockBreak::BlankLine;
+        }
         self.push_line(Line::default());
         self.needs_newline = false;
         self.in_paragraph = true;
@@ -1154,7 +1307,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
 
     fn start_list(&mut self, index: Option<u64>) {
         self.flush_current_line();
-        self.copy_block_break_before |= self.list_indices.is_empty() && self.needs_newline;
+        if self.list_indices.is_empty() && self.needs_newline {
+            self.copy_block_break_before = BlockBreak::BlankLine;
+        }
         self.list_indices.push(index);
         self.list_needs_blank_before_next_item.push(false);
     }
@@ -1175,7 +1330,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.flush_current_line();
         let separate = match self.list_spacing {
             ListSpacing::AfterMultiline => after_multiline,
-            ListSpacing::Compact => false,
+            ListSpacing::Compact | ListSpacing::CompactForReflow => false,
         };
         if separate {
             let index = self.text.len();
@@ -1235,14 +1390,46 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.needs_newline = false;
     }
 
-    fn start_codeblock(&mut self, lang: Option<String>, indent: Option<Span<'static>>) {
+    fn start_codeblock(
+        &mut self,
+        lang: Option<String>,
+        indent: Option<Span<'static>>,
+        start: usize,
+    ) {
         self.flush_current_line();
         let first_item_block = self.pending_marker_line
             && self
                 .indent_stack
                 .last()
                 .is_some_and(|context| context.is_list);
-        self.copy_block_break_before |= !self.text.is_empty() && !first_item_block;
+        if !self.text.is_empty() && !first_item_block {
+            // A fence can interrupt item text without a blank line. Adding one
+            // changes the entire list from tight to loose when pasted.
+            self.copy_block_break_before = if !self.list_indices.is_empty()
+                && lang.is_some()
+                && self
+                    .input
+                    .get(..start)
+                    .and_then(|prefix| {
+                        let end = prefix.rfind(['\r', '\n'])?;
+                        let above = &prefix[..end];
+                        let above = if prefix.as_bytes()[end] == b'\n' {
+                            above.strip_suffix('\r').unwrap_or(above)
+                        } else {
+                            above
+                        };
+                        above.rsplit(['\r', '\n']).next()
+                    })
+                    .is_some_and(|line| {
+                        // Only strip quote markers that also enclose this fence.
+                        !line.trim_matches([' ', '\t', '\r', '>']).is_empty()
+                            || line.matches('>').count() > self.quote_sources.len()
+                    }) {
+                BlockBreak::AdjacentFence
+            } else {
+                BlockBreak::BlankLine
+            };
+        }
         self.in_code_block = true;
 
         // Extract the language token from the info string.  CommonMark info
@@ -1301,7 +1488,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.needs_newline = true;
         self.in_code_block = false;
         self.fence_start = None;
-        self.copy_block_break_before = false;
+        self.copy_block_break_before = BlockBreak::None;
         self.indent_stack.pop();
     }
 
@@ -2668,9 +2855,27 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             {
                 source.wrap_policy = crate::terminal_hyperlinks::LineWrapPolicy::UrlAware;
             }
+            // TextLayout rejoins wrapped fragments before wrapping them again. Keep
+            // plain lines intact; trimming an edge or projecting links can change
+            // the selectable source, so leave those cases to the normal renderer.
+            let defer_wrap = self.list_spacing == ListSpacing::CompactForReflow
+                && self.current_initial_indent.is_empty()
+                && self.current_subsequent_indent.is_empty()
+                && line.hyperlinks.is_empty()
+                && self.copy_line.images.is_empty()
+                && source.wrap_policy == crate::terminal_hyperlinks::LineWrapPolicy::Word
+                && matches!(line.line.spans.as_slice(), [span] if span.style == Style::default())
+                && source
+                    .text
+                    .as_bytes()
+                    .iter()
+                    .all(|b| matches!(b, b' '..=b'~'))
+                && !source.text.starts_with(' ')
+                && !source.text.ends_with(' ');
             source.copy = Some(std::sync::Arc::new(std::mem::take(&mut self.copy_line)));
             // NB we don't wrap code in code blocks, in order to preserve whitespace for copy/paste.
             if !self.current_line_in_code_block
+                && !defer_wrap
                 && let Some(width) = self.wrap_width
             {
                 line.source = Some(source);

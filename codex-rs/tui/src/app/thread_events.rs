@@ -86,7 +86,7 @@ pub(super) fn confirmed_user_message_ids<'a>(
         .collect::<Vec<_>>()
 }
 
-fn is_voice_handoff_item(item: &ThreadItemPayload) -> bool {
+pub(super) fn is_voice_handoff_item(item: &ThreadItemPayload) -> bool {
     matches!(item, ThreadItemPayload::UserMessage { content, .. }
         if crate::chatwidget::realtime_delegation_input(content).is_some())
 }
@@ -121,6 +121,8 @@ pub(super) struct FeedbackThreadEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ThreadEventAttachment {
     Live,
+    /// Previously visited agent whose stream was lost with the old connection.
+    DisconnectedAgent,
     ReplayOnly,
     ExternalWriter,
 }
@@ -151,6 +153,8 @@ pub(super) struct ThreadEventStore {
     /// Output received since deactivation can change the transcript rebuilt on replay.
     pub(super) replay_may_have_output: bool,
     pub(super) buffered_agent_message_delta_bytes: usize,
+    // A resume can reissue unfinished starts even after canceling the switch.
+    pub(super) live_starts: Option<HashMap<String, i64>>,
     // Keep only the most recent update per pending call, outside the bounded event buffer.
     mcp_progress: BTreeMap<String, Option<McpToolCallProgressNotification>>,
     delegated_turns: VecDeque<String>,
@@ -208,6 +212,7 @@ impl ThreadEventStore {
             capacity,
             replay_may_have_output: false,
             buffered_agent_message_delta_bytes: 0,
+            live_starts: None,
             mcp_progress: BTreeMap::new(),
             delegated_turns: VecDeque::new(),
             recap_progress: recap::RecapProgress::default(),
@@ -337,6 +342,7 @@ impl ThreadEventStore {
                 .filter(|p| p.turn_id == turn_id);
             self.mcp_progress.insert(id.to_owned(), progress);
         }
+        self.live_starts = None;
         self.active_turn_id = active.map(|turn| turn.id.clone());
         self.latest_turn_id = turns
             .last()
@@ -358,6 +364,7 @@ impl ThreadEventStore {
 
     pub(super) fn set_active_turn_id(&mut self, turn_id: String) {
         if self.active_turn_id() != Some(turn_id.as_str()) {
+            self.live_starts = None;
             self.mcp_progress.clear();
         }
         self.reasoning_state = Default::default();
@@ -389,6 +396,19 @@ impl ThreadEventStore {
 
     pub(super) fn push_notification_ref(&mut self, notification: &ServerNotification) {
         self.push_notification_inner(Cow::Borrowed(notification));
+    }
+
+    // A snapshot can include an evicted turn not in the store. Combine the
+    // supplied history with live markers that may have left the event buffer.
+    pub(super) fn realtime_delegated_ids<'a>(
+        &'a self,
+        turns: &'a [Turn],
+    ) -> impl Iterator<Item = &'a str> {
+        turns
+            .iter()
+            .filter(|turn| turn.item_payloads().any(is_voice_handoff_item))
+            .map(|turn| turn.id.as_str())
+            .chain(self.delegated_turns.iter().map(String::as_str))
     }
 
     pub(super) fn is_realtime_delegated_turn(&self, turn_id: &str) -> bool {
@@ -702,17 +722,9 @@ impl ThreadEventStore {
         if let Some(latest_turn_id) = &self.latest_turn_id {
             replay_filter::omit_resolved_misalignment_errors(&mut snapshot, latest_turn_id);
         }
-        let delegated = snapshot
-            .turns
-            .iter()
-            .filter(|turn| {
-                turn.items.iter().any(|item| {
-                    matches!(&item.payload, ThreadItemPayload::UserMessage { content, .. }
-                    if crate::chatwidget::realtime_delegation_input(content).is_some())
-                })
-            })
-            .map(|turn| turn.id.clone())
-            .chain(self.delegated_turns.iter().cloned())
+        let delegated = self
+            .realtime_delegated_ids(&snapshot.turns)
+            .map(str::to_owned)
             .collect::<std::collections::HashSet<_>>();
         for turn in &mut snapshot.turns {
             hide_private_items_after_voice_handoff(&mut turn.items, delegated.contains(&turn.id));
@@ -856,6 +868,7 @@ impl ThreadEventStore {
 
     pub(super) fn clear_active_turn_id(&mut self) {
         self.mcp_progress.clear();
+        self.live_starts = None;
         self.active_turn_id = None;
         self.evicted_active_turn = None;
     }
@@ -921,6 +934,12 @@ pub(super) struct ThreadEventChannel {
     pub(super) archived: bool,
 }
 
+impl ThreadEventAttachment {
+    pub(super) fn is_replay_only(self) -> bool {
+        matches!(self, Self::ReplayOnly | Self::DisconnectedAgent)
+    }
+}
+
 impl ThreadEventChannel {
     pub(super) fn new(capacity: usize) -> Self {
         Self::with_store(Arc::new(Mutex::new(ThreadEventStore::new(capacity))))
@@ -941,6 +960,10 @@ impl ThreadEventChannel {
     pub(super) fn mark_live(&mut self) {
         self.recovered_cloud_history = false;
         self.attachment = ThreadEventAttachment::Live;
+    }
+
+    pub(super) fn mark_disconnected_agent(&mut self) {
+        self.attachment = ThreadEventAttachment::DisconnectedAgent;
     }
 
     pub(super) fn mark_replay_only(&mut self) {

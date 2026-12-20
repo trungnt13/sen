@@ -7,6 +7,7 @@
 //! geometry unchanged. Turn tips remain outside transcript history; their painted rows are selectable.
 //! Plain Enter returns an empty composer to latest after transcript interactions and prompt editing.
 
+use super::agent_switch::Destination;
 use super::side_focus::SidebarTarget;
 use super::sidebar::PaneFocus;
 use super::sidebar_document::DocumentRenderOptions;
@@ -308,6 +309,9 @@ impl App {
         tui: &mut tui::Tui,
         screen_size: Size,
     ) -> Result<Rect> {
+        // Input can repaint before the next scheduled draw. Record the visible
+        // prompt without releasing the scheduled draw's typeahead guard.
+        self.chat_widget.record_drawn_prompt();
         self.render_owned_frame(tui, screen_size)
     }
 
@@ -336,6 +340,20 @@ impl App {
             && pane.visible_content().is_some()
         {
             pane.sync_agent_rows(&self.threads.agent_navigation);
+            if let Some(intent) = &self.saved_openings.agent
+                && matches!(
+                    intent.destination,
+                    Destination::Chooser | Destination::Tab(sidebar::SidebarContent::Chooser)
+                )
+                && parent == Some(intent.target.parent)
+                && let Some(row) = pane
+                    .agents
+                    .rows
+                    .iter_mut()
+                    .find(|row| row.id == intent.target.child)
+            {
+                row.status = "Loading transcript…";
+            }
         }
         let viewport: Rect = screen_size.into();
         let workspace = &mut self.agents_overview.workspace;
@@ -1192,17 +1210,27 @@ impl App {
             .list
             .primary_hint(ListAction::Cancel)
             .filter(|_| hint_focus.is_active() && !self.transcript_view.has_active_interaction());
-        let heading = back.map_or_else(
-            || "Watch only".to_owned(),
-            |hint| {
-                let action = if self.has_sidebar_link_history() {
-                    "close"
-                } else {
-                    "back to agents"
-                };
-                format!("{} {action} · Watch only", hint.display_label())
-            },
-        );
+        let heading = if self
+            .saved_openings
+            .agent
+            .as_ref()
+            .is_some_and(|intent| intent.destination.is_reader_navigation())
+        {
+            let esc = crate::key_hint::plain(KeyCode::Esc).display_label();
+            format!("Switching chats… · {esc} to cancel")
+        } else {
+            back.map_or_else(
+                || "Watch only".to_owned(),
+                |hint| {
+                    let action = if self.has_sidebar_link_history() {
+                        "close"
+                    } else {
+                        "back to agents"
+                    };
+                    format!("{} {action} · Watch only", hint.display_label())
+                },
+            )
+        };
         Line::from(heading).dim().render(
             Rect {
                 height: area.height.min(1),

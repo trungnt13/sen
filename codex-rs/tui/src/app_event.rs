@@ -226,6 +226,19 @@ pub(crate) enum RateLimitReadError {
     Failed(String),
 }
 
+/// A press in the other pane and any drag endpoint and release observed during its read.
+#[derive(Debug)]
+pub(crate) struct PanePress {
+    pub(crate) pressed_at: std::time::Instant,
+    pub(crate) peer: ThreadId,
+    pub(crate) thread_id: ThreadId,
+    pub(crate) area: ratatui::layout::Rect,
+    pub(crate) draft_cursor: Option<usize>,
+    pub(crate) press: crossterm::event::MouseEvent,
+    pub(crate) drag: Option<crossterm::event::MouseEvent>,
+    pub(crate) release: Option<crossterm::event::MouseEvent>,
+}
+
 /// Distinguishes why a rate-limit refresh was requested so the completion
 /// handler can route the result correctly.
 ///
@@ -561,6 +574,10 @@ pub(crate) enum AppEvent {
     },
     /// Switch the active thread to the selected agent.
     SelectAgentThread(ThreadId),
+    OpenApprovalThread {
+        thread_id: ThreadId,
+        prompt_id: uuid::Uuid,
+    },
 
     /// Open a side conversation for the current thread.
     StartSide {
@@ -599,6 +616,7 @@ pub(crate) enum AppEvent {
         result: Box<crate::app::thread_attachment::Prepared>,
     },
     SavedChatReleased {
+        unsubscribed: bool,
         target: crate::app::sidebar_loading::Target,
         request: uuid::Uuid,
     },
@@ -641,7 +659,7 @@ pub(crate) enum AppEvent {
         backend_id: crate::backend_id::BackendId,
         parent: ThreadId,
         request: uuid::Uuid,
-        page: Option<codex_app_server_protocol::ThreadItemsListResponse>,
+        page: Option<crate::app::SidebarFilePage>,
     },
     SavedSideChatsLoaded {
         backend_id: crate::backend_id::BackendId,
@@ -916,13 +934,7 @@ pub(crate) enum AppEvent {
     },
 
     /// Deliver the original pointer press after the target conversation's replay finishes.
-    SidePanePressAfterReplay {
-        peer: ThreadId,
-        draft_cursor: Option<usize>,
-        thread_id: ThreadId,
-        area: ratatui::layout::Rect,
-        press: crossterm::event::MouseEvent,
-    },
+    SidePanePressAfterReplay(Box<PanePress>),
 
     /// Clear history queued by the previous thread before the new thread's replay events.
     ResetTranscriptForThreadSwitch,

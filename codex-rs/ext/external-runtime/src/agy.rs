@@ -22,6 +22,7 @@ use profile::link_native_login;
 use profile::require_absent;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -40,6 +41,7 @@ const WORKSPACE_DIRS: [(&str, u32); 4] = [
     (".git", 0o077),
 ];
 
+#[derive(PartialEq)]
 pub struct AgyOptions {
     pub workspace: PathBuf,
     pub model: String,
@@ -60,7 +62,7 @@ pub struct AgyRuntime {
 
 impl AgyRuntime {
     #[tracing::instrument(skip_all)]
-    pub async fn spawn(options: AgyOptions) -> Result<Self> {
+    pub async fn spawn(options: &AgyOptions) -> Result<Self> {
         let model = options.model.as_str();
         ensure!(
             matches!(model, "gemini-4-hydrogen" | "gemini-4-neon"),
@@ -187,8 +189,8 @@ impl AgyRuntime {
         &self.conversation_id
     }
 
-    pub fn has_exited(&mut self) -> Result<bool> {
-        Ok(self.process.try_exit_status()?.is_some())
+    pub fn is_running(&mut self) -> Result<bool> {
+        Ok(self.process.try_exit_status()?.is_none() && !self.process.frames.is_closed())
     }
 
     #[tracing::instrument(skip_all)]
@@ -211,6 +213,8 @@ impl AgyRuntime {
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity print turn interrupted")),
             result = read_turn(&mut self.process, &self.conversation_id, frame, &events) => result,
         };
+        // AGY can emit ERROR before exiting. A live PID here does not mean
+        // another prompt will be read, so never reuse that transport.
         if result.is_err() {
             self.process.kill().await;
         }
@@ -276,7 +280,54 @@ async fn confirm_init(
                 .is_some_and(|cwd| Path::new(cwd) == workspace),
         "Antigravity did not confirm the requested model, agent, and workspace"
     );
+    verify_tool_inventory(&init["tools"])?;
     Ok(id.to_owned())
+}
+
+// Print 1.6.1 advertises the CLI catalog before it connects to MCP. This
+// is a drift check, not an attestation of the tools sent to the model.
+fn verify_tool_inventory(tools: &Value) -> Result<()> {
+    const CATALOG: &str = "
+ask_custom_permission ask_permission ask_question browser_click_element
+browser_drag_pixel_to_pixel browser_get_dom browser_get_network_request browser_input
+browser_list_network_requests browser_mouse_down browser_mouse_up browser_move_mouse
+browser_press_key browser_refresh_page browser_resize_window browser_scroll
+browser_scroll_dom browser_select_option browser_subagent call_mcp_tool
+capture_browser_console_logs capture_browser_screenshot click_browser_pixel command_status
+define_subagent delete_knowledge execute_browser_javascript find_by_name finish
+generate_image grep_search invoke_subagent list_browser_pages list_dir list_permissions
+list_plugin_accounts list_resources manage_inbox manage_subagents manage_task
+multi_replace_file_content notebook_edit notebook_execution open_browser_url
+read_browser_page read_resource read_url_content replace_file_content run_command
+run_workflow schedule search_marketplace search_web sed_file send_command_input send_message
+view_file wait wait_5_seconds write_to_file
+";
+    let expected: BTreeSet<_> = CATALOG.split_ascii_whitespace().collect();
+    let mut names = BTreeSet::new();
+    for tool in tools
+        .as_array()
+        .context("Antigravity print init omitted its tool inventory")?
+    {
+        let name = tool.as_str().context("Invalid Antigravity tool name")?;
+        ensure!(
+            !name.is_empty() && names.insert(name),
+            "Invalid Antigravity tool inventory"
+        );
+        if !name.starts_with("mcp_") && !expected.contains(name) {
+            tracing::warn!(tool = ?name, "Antigravity advertised an unexpected native tool at startup");
+        }
+    }
+    // Accept the generic dispatcher or exactly the eager SEN pair.
+    let mcp = names
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("mcp_"));
+    ensure!(
+        (mcp.clone().next().is_none() && names.contains("call_mcp_tool"))
+            || mcp.eq(["mcp_asm_exec", "mcp_asm_wait"]),
+        "Antigravity reported an unexpected MCP tool inventory; check the SEN bridge"
+    );
+    Ok(())
 }
 
 #[tracing::instrument(skip_all)]

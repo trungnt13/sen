@@ -23,6 +23,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+const DEFERRED_INPUT: &str =
+    "User input is queued. End this response to receive it in order; do not start another wait.";
+const NO_NATIVE_MAIL: &str = "No mail is available for this callback. End the current response to receive any deferred input; do not wait again for it.";
 
 pub(crate) struct NativeMailbox {
     runtime: NativeRuntime,
@@ -32,11 +37,21 @@ pub(crate) struct NativeMailbox {
 
 pub(super) enum Delivery<'a> {
     Mail(&'a mut Value),
-    Steer { order: u64, confirmed: bool },
+    Steer {
+        order: u64,
+        confirmed: bool,
+    },
+    AgySteers {
+        content: &'a mut Vec<Value>,
+        remaining: u64,
+        disconnected: &'a CancellationToken,
+        empty_wake: bool,
+    },
 }
 
 struct Progress {
     steer_uncertain: bool,
+    agy_steer_attempted: bool,
     input_count: usize,
     input_prefix: Option<String>,
     batches: u64,
@@ -50,6 +65,7 @@ impl NativeMailbox {
             progress: Mutex::new(Progress {
                 input_count,
                 steer_uncertain: false,
+                agy_steer_attempted: false,
                 input_prefix: None,
                 batches: 0,
             }),
@@ -77,7 +93,7 @@ impl NativeMailbox {
             "Native mailbox delivery is uncertain"
         );
         let start = progress.input_count;
-        let pending = match delivery {
+        let pending = match &mut delivery {
             Delivery::Steer { order, confirmed } => {
                 let entry = session
                     .active_turn
@@ -87,9 +103,9 @@ impl NativeMailbox {
                     .and_then(|slot| slot.task_for_mut(turn))
                     .context("Native mailbox turn has stopped")?
                     .pending_input
-                    .take_text_steer(order)
+                    .take_text_steer(*order)
                     .context("Cursor steer no longer owns the queue head")?;
-                if !confirmed {
+                if !*confirmed {
                     progress.steer_uncertain = true;
                     let TurnInput::UserInput {
                         content,
@@ -124,14 +140,59 @@ impl NativeMailbox {
                 vec![entry]
             }
             Delivery::Mail(_) => session.take_current_turn_mail(turn).await?,
-        };
-        if let Delivery::Mail(body) = &mut delivery {
-            if pending.is_empty() {
-                body["content"].as_array_mut().context("Missing ASM tool result content")?.push(json!({"type":"text","text":"No mail is available for this callback. End the current response to receive any deferred input; do not wait again for it."}));
-                return Ok(());
+            Delivery::AgySteers {
+                content,
+                remaining,
+                disconnected,
+                empty_wake,
+            } => {
+                let mut active = session.active_turn.lock().await;
+                let Some(task) = active.as_mut().and_then(|slot| slot.task_for_mut(turn)) else {
+                    return Ok(());
+                };
+                if disconnected.is_cancelled() {
+                    return Ok(());
+                }
+                // Charge the encoded block and its array separator before dequeue.
+                let mut push = |label: &str, text: &str| {
+                    if text.len() as u64 >= *remaining {
+                        return false;
+                    }
+                    let block = json!({"type":"text","text":format!("{label}{text}")});
+                    let Some(left) = remaining.checked_sub(block.to_string().len() as u64 + 1)
+                    else {
+                        return false;
+                    };
+                    *remaining = left;
+                    content.push(block);
+                    true
+                };
+                let queue = &mut task.pending_input;
+                let inputs = queue
+                    .take_user_text_steer_prefix(|text| push("User steering from SEN:\n", text));
+                if queue.has_user_input() {
+                    push("", DEFERRED_INPUT);
+                } else if inputs.is_empty() && *empty_wake {
+                    push("", NO_NATIVE_MAIL);
+                }
+                inputs
             }
+        };
+        if pending.is_empty() {
+            if self.runtime == NativeRuntime::CursorAgent
+                && let Delivery::Mail(body) = delivery
+            {
+                body["content"]
+                    .as_array_mut()
+                    .context("Missing ASM tool result content")?
+                    .push(json!({"type":"text","text":NO_NATIVE_MAIL}));
+            }
+            return Ok(());
+        }
+        if !matches!(delivery, Delivery::Steer { .. }) {
             progress.batches += 1;
         }
+        progress.agy_steer_attempted |= matches!(delivery, Delivery::AgySteers { .. });
         progress.input_prefix = None;
         let mut pending = materialize_native_inputs(session, turn, pending);
         if input::prepare_input(&mut pending)? > 0 {
@@ -157,7 +218,7 @@ impl NativeMailbox {
         }
         session.flush_rollout().await?;
         let messages = input_messages(session.clone_history().await.raw_items())?;
-        if let Delivery::Mail(body) = delivery {
+        if let Delivery::Mail(body) = &mut delivery {
             let content = body["content"]
                 .as_array_mut()
                 .context("Missing ASM tool result content")?;
@@ -176,6 +237,14 @@ impl NativeMailbox {
         }
         progress.input_count = messages.len();
         progress.input_prefix = Some(input_prefix(&messages)?);
+        // Recording can outlive the HTTP request. Keep the steer in history
+        // without replaying it on the next prompt.
+        if let Delivery::AgySteers { disconnected, .. } = delivery
+            && disconnected.is_cancelled()
+        {
+            drop(progress);
+            self.warn_unconfirmed_agy_steer(session, turn).await;
+        }
         Ok(())
     }
 
@@ -191,12 +260,34 @@ impl NativeMailbox {
                 "Cursor SDK did not receive all mailbox results; start a new chat and check saved history"
             );
         }
+        if self.runtime == NativeRuntime::Agy {
+            ensure!(
+                progress.batches == 0 || progress.input_prefix.is_some(),
+                "Antigravity callback input could not be recorded. SEN did not resend it."
+            );
+        }
         if let Some(prefix) = &progress.input_prefix {
+            // AGY has no acknowledgement. Never resend input reserved for a callback.
             checkpoint.input_count = progress.input_count;
             if self.runtime == NativeRuntime::CursorAgent {
                 checkpoint.input_prefix.clone_from(prefix);
             }
         }
         Ok(!progress.steer_uncertain)
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn warn_unconfirmed_agy_steer(&self, session: &Session, turn: &TurnContext) {
+        if std::mem::take(&mut self.progress.lock().await.agy_steer_attempted) {
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(WarningEvent {
+                        message: "SEN could not verify whether Antigravity received your steer. SEN did not resend it."
+                            .to_owned(),
+                    }),
+                )
+                .await;
+        }
     }
 }

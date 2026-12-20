@@ -28,6 +28,7 @@ fn timer_yield(outcome: &WaitOutcome) -> Option<&codex_code_mode::CellId> {
 impl CodeModeService {
     // Keep the original tool future pending. Collect the same cell, never
     // restart the command or stdin poll. Older hosts don't report timer yields.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub(super) async fn observe_terminal_wait(
         &self,
         mut outcome: WaitOutcome,
@@ -37,10 +38,7 @@ impl CodeModeService {
         step: &StepContext,
         started: Instant,
     ) -> WaitOutcome {
-        if requested_ms.is_some()
-            || super::is_agy(&step.settings.model_info)
-            || timer_yield(&outcome).is_none()
-        {
+        if requested_ms.is_some() || timer_yield(&outcome).is_none() {
             return outcome;
         }
 
@@ -69,15 +67,26 @@ impl CodeModeService {
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
         tokio::pin!(finished);
+        let agy = super::is_agy(&step.settings.model_info);
         while let Some(cell_id) = timer_yield(&outcome)
             && !signal.is_cancelled()
         {
             // The collector owns its deadline, including pauses. Use the
             // standard cadence internally, even for a very short initial yield.
+            let mut yield_time_ms = codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS;
+            if agy {
+                // All observations, including the first one, share one MCP deadline.
+                let remaining = super::AGY_MAX_OBSERVATION_MS
+                    .saturating_sub(started.elapsed().as_millis() as u64);
+                if remaining == 0 {
+                    break;
+                }
+                yield_time_ms = yield_time_ms.min(remaining);
+            }
             let pending = self.wait(
                 WaitRequest {
                     cell_id: cell_id.clone(),
-                    yield_time_ms: codex_code_mode::DEFAULT_EXEC_YIELD_TIME_MS,
+                    yield_time_ms,
                     max_output_tokens,
                 },
                 Some(signal.clone()),

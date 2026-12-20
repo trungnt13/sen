@@ -204,6 +204,7 @@ impl ApprovalRequest {
 /// Modal overlay asking the user to approve or deny one or more requests.
 pub(crate) struct ApprovalOverlay {
     current_request: Option<ApprovalRequest>,
+    prompt_id: uuid::Uuid,
     queue: Vec<ApprovalRequest>,
     app_event_tx: AppEventSender,
     list: ListSelectionView,
@@ -225,6 +226,7 @@ impl ApprovalOverlay {
     ) -> Self {
         let mut view = Self {
             current_request: None,
+            prompt_id: uuid::Uuid::nil(),
             queue: Vec::new(),
             app_event_tx: app_event_tx.clone(),
             list: ListSelectionView::new(Default::default(), app_event_tx, list_keymap.clone()),
@@ -268,6 +270,7 @@ impl ApprovalOverlay {
             &self.approval_keymap,
             &self.list_keymap,
         );
+        self.prompt_id = uuid::Uuid::new_v4();
         self.current_request = Some(request);
         self.options = options;
         self.list =
@@ -574,8 +577,10 @@ impl ApprovalOverlay {
             && let Some(request) = self.current_request.as_ref()
             && request.thread_label().is_some()
         {
-            self.app_event_tx
-                .send(AppEvent::SelectAgentThread(request.thread_id()));
+            self.app_event_tx.send(AppEvent::OpenApprovalThread {
+                thread_id: request.thread_id(),
+                prompt_id: self.prompt_id,
+            });
             return true;
         }
 
@@ -628,6 +633,18 @@ impl BottomPaneView for ApprovalOverlay {
 
     fn is_complete(&self) -> bool {
         self.done
+    }
+
+    fn approval_prompt(&self) -> Option<(uuid::Uuid, &ApprovalRequest)> {
+        (!self.done).then_some((self.prompt_id, self.current_request.as_ref()?))
+    }
+
+    fn set_approval_navigation_hint(&mut self, hint: Option<Line<'static>>) {
+        self.list.footer_hint = hint.or_else(|| {
+            self.current_request.as_ref().map(|request| {
+                approval_footer_hint(request, &self.approval_keymap, &self.list_keymap)
+            })
+        });
     }
 
     fn current_patch_approval(&self) -> Option<&ApplyPatchApprovalRequest> {
@@ -1671,9 +1688,9 @@ mod tests {
 
         view.handle_key_event(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
 
-        let event = rx.try_recv().expect("expected select-agent-thread event");
+        let event = rx.try_recv().expect("expected open-approval-thread event");
         assert_eq!(
-            matches!(event, AppEvent::SelectAgentThread(id) if id == thread_id),
+            matches!(event, AppEvent::OpenApprovalThread { thread_id: id, prompt_id } if id == thread_id && prompt_id == view.prompt_id),
             true
         );
     }
@@ -1717,8 +1734,10 @@ mod tests {
             KeyCode::Char('x'),
             /*modifiers*/ KeyModifiers::NONE,
         ));
-        let event = rx.try_recv().expect("expected select-agent-thread event");
-        assert!(matches!(event, AppEvent::SelectAgentThread(id) if id == thread_id));
+        let event = rx.try_recv().expect("expected open-approval-thread event");
+        assert!(
+            matches!(event, AppEvent::OpenApprovalThread { thread_id: id, prompt_id } if id == thread_id && prompt_id == view.prompt_id)
+        );
     }
 
     #[test]

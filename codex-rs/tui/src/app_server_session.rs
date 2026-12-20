@@ -568,6 +568,8 @@ pub(crate) enum ResumeModelSettings {
     PreserveExistingThread,
     /// Same settings, immediately after a successful metadata read on this session.
     PreserveAfterRead,
+    /// As above, but a continuously subscribed caller retains its own live history.
+    RefreshLiveAfterRead,
     /// Reconnect a conversation, restoring launch search on a cold daemon.
     Reconnect,
     /// Restore the saved settings and reapply the side-chat instructions on cold resume.
@@ -1316,6 +1318,13 @@ impl AppServerSession {
             })
             .await
             .map_err(|err| bootstrap_request_error("account/read failed", err))
+    }
+
+    pub(crate) fn queued_remote_event_count(&self) -> usize {
+        match &self.connection_owner {
+            Some(AppServerClient::Remote(client)) => client.queued_event_count(),
+            Some(AppServerClient::InProcess(_) | AppServerClient::Cloud(_)) | None => 0,
+        }
     }
 
     pub(crate) async fn next_event(&mut self) -> Option<AppServerSessionEvent> {
@@ -3516,6 +3525,7 @@ fn thread_resume_params_from_config(
             ResumeModelSettings::Navigate
                 | ResumeModelSettings::PreserveExistingThread
                 | ResumeModelSettings::PreserveAfterRead
+                | ResumeModelSettings::RefreshLiveAfterRead
                 | ResumeModelSettings::Reconnect
                 | ResumeModelSettings::PreserveSideConversation
         )
@@ -3558,6 +3568,7 @@ fn thread_resume_params_from_config(
         | ResumeModelSettings::Navigate
         | ResumeModelSettings::PreserveExistingThread
         | ResumeModelSettings::PreserveAfterRead
+        | ResumeModelSettings::RefreshLiveAfterRead
         | ResumeModelSettings::Reconnect
         | ResumeModelSettings::PreserveSideConversation => (None, None, None),
     };
