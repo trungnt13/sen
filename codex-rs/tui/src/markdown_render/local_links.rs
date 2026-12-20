@@ -87,6 +87,21 @@ pub(crate) struct FileLink {
 }
 
 impl FileLink {
+    /// These native paths survive a file URL round trip without rewriting
+    /// separators, resolving parents or changing the path convention.
+    pub(crate) fn is_simple_posix_path(&self) -> bool {
+        let absolute = self.path.strip_prefix('/');
+        !self.path.ends_with('.')
+            && self
+                .path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'))
+            && absolute
+                .unwrap_or(&self.path)
+                .split('/')
+                .all(|part| !matches!(part, "" | "..") && (part != "." || absolute.is_none()))
+    }
+
     pub(crate) fn is_image(&self) -> bool {
         self.location.is_none() && crate::sidebar_image::supports_path(&self.path)
     }
