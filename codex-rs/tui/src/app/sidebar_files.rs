@@ -396,9 +396,17 @@ impl App {
             // Skip tool output, which can require rendering and highlighting an entire patch.
             .filter(|cell| {
                 let cell = cell.as_any();
-                cell.is::<crate::history_cell::AgentMarkdownCell>()
-                    || cell.is::<crate::history_cell::AgentMessageCell>()
-                    || cell.is::<crate::history_cell::UserHistoryCell>()
+                // A fixed-width scan would also evict the cached viewport render.
+                if let Some(reply) = cell.downcast_ref::<crate::history_cell::AgentMarkdownCell>() {
+                    return reply.may_have_file_links();
+                }
+                if let Some(prompt) = cell.downcast_ref::<crate::history_cell::UserHistoryCell>() {
+                    return matches!(
+                        prompt.presentation,
+                        crate::history_cell::UserMessagePresentation::AsyncReplies { .. }
+                    ) || crate::markdown_render::may_have_file_links(&prompt.message);
+                }
+                cell.is::<crate::history_cell::AgentMessageCell>()
                     || cell.is::<crate::history_cell::ProposedPlanCell>()
                     || cell.is::<crate::history_cell::ProposedPlanStreamCell>()
                     || cell.is::<crate::history_cell::DeliveredPromptCell>()

@@ -116,8 +116,18 @@ mod task_list_tests;
 pub(crate) use web_links::hide_link_destination;
 pub(crate) use web_links::hide_web_link_destination;
 
+/// Only rule out sources that cannot produce document links. Markdown links and
+/// autolinks need an opener, citations and bare ranges need punctuation, and
+/// entities can introduce punctuation after decoding.
+pub(crate) fn may_have_file_links(input: &str) -> bool {
+    input.contains(['[', '<', '&']) || (input.contains([':', '#']) && input.contains(['-', '–']))
+}
+
 /// Find file destinations in source order, including Codex file citations.
 pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
+    if !may_have_file_links(input) {
+        return Vec::new();
+    }
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     let directives = InlineDirectives::new(input, options);
     let mut links = Vec::new();
