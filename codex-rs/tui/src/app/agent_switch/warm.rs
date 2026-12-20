@@ -41,6 +41,9 @@ impl Switch {
                 }
                 // The shared history rebase retains usage for the latest turn.
                 ServerNotification::ThreadTokenUsageUpdated(_) => {}
+                // Resolutions update pending replay independently of the history snapshot.
+                ServerNotification::ServerRequestResolved(_)
+                    if matches!(self.destination, Destination::Approval(_)) => {}
                 ServerNotification::ThreadSettingsUpdated(update) => {
                     refresh.settings = Some(Box::new(update.clone()));
                 }
@@ -112,6 +115,8 @@ impl App {
             return Ok(());
         };
         let target = intent.target;
+        let destination = intent.destination;
+        let approval = matches!(destination, Destination::Approval(_));
         let hidden_link = matches!(intent.visibility, Some(AgentPickerThreadVisibility::Hidden));
         let child = target.child;
         let Some(read) = &intent.warm else {
@@ -120,6 +125,7 @@ impl App {
         let stale = read.stale;
         let refreshing = read.refresh.is_some();
         if server.backend_id() != target.backend_id
+            || (approval && self.should_attach_live_thread_for_selection(child))
             || !self.wants_agent(tui, target, Some(request))
             || self.saved_openings.busy(target.backend_id.thread(child))
             || !self
@@ -140,6 +146,25 @@ impl App {
             self.take_agent_switch();
             return Ok(());
         }
+        if approval {
+            // Keep the source prompt usable for retry instead of blocking on a
+            // serialized second resume or handing focus to another request.
+            let store = self.threads.thread_event_channels[&child]
+                .store
+                .lock()
+                .await;
+            let pending = self
+                .chat_widget
+                .approval_prompt()
+                .is_some_and(|(_, request)| {
+                    store.pending_interactive_replay.contains_approval(request)
+                });
+            drop(store);
+            if !pending || (refreshing && stale) {
+                self.take_agent_switch();
+                return Ok(());
+            }
+        }
         // Do not overwrite a newer close, receipt or turn boundary with a delayed read.
         if stale && !refreshing {
             self.start_warm_read(server, child);
@@ -148,10 +173,12 @@ impl App {
         let result = match result {
             WarmResult::Metadata(Ok(response))
                 if !hidden_link
-                    && response.thread.status == ThreadStatus::Idle
+                    && (response.thread.status == ThreadStatus::Idle
+                        || (approval
+                            && matches!(response.thread.status, ThreadStatus::Active { .. })))
                     && server.thread_params_mode()
                         != crate::app_server_session::ThreadParamsMode::Cloud
-                    && self.needs_warm_refresh(child).await =>
+                    && self.needs_warm_refresh(child, destination).await =>
             {
                 // Validate ownership and liveness before issuing a resume on this connection.
                 let mut view = server.attachment_view(child);
@@ -196,6 +223,9 @@ impl App {
                 let Some(mut pending) = self.take_agent_switch() else {
                     return Ok(());
                 };
+                if approval && result.is_err() {
+                    return Ok(());
+                }
                 let ready = if stale || self.should_attach_live_thread_for_selection(child) {
                     // A concurrent writer makes the snapshot boundary ambiguous. Use
                     // the serialized path once rather than racing the stream in a loop.
@@ -234,7 +264,15 @@ impl App {
             server.remember_read_state(child, response.read_state);
             response.thread
         });
-        if self.apply_agent_liveness(child, thread) {
+        // A close notification can lag the read. Update picker liveness, but
+        // don't reattach a closed worker to answer an old request.
+        let loaded = thread.as_ref().is_ok_and(|thread| {
+            matches!(
+                thread.status,
+                ThreadStatus::Active { .. } | ThreadStatus::Idle
+            )
+        });
+        if self.apply_agent_liveness(child, thread) && (!approval || loaded) {
             pending
                 .destination
                 .select(self, tui, server, child, Ready::AfterRead(settings))
@@ -291,14 +329,15 @@ impl App {
         SelectionSource::Refreshed
     }
 
-    async fn needs_warm_refresh(&self, child: ThreadId) -> bool {
+    async fn needs_warm_refresh(&self, child: ThreadId, destination: Destination) -> bool {
         let history = self.threads.thread_event_channels[&child]
             .store
             .lock()
             .await;
-        history.session.is_some()
-            && !history.inferred_session
-            && history.active_turn_id().is_none()
+        (matches!(destination, Destination::Approval(_))
+            || (history.session.is_some()
+                && !history.inferred_session
+                && history.active_turn_id().is_none()))
             && self.should_refresh_snapshot_session(child, /*is_replay_only*/ false, &history)
     }
 }

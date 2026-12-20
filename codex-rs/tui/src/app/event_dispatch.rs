@@ -284,6 +284,7 @@ impl App {
                 event,
                 AppEvent::OpenAgentPicker
                     | AppEvent::SelectAgentThread(_)
+                    | AppEvent::OpenApprovalThread { .. }
                     | AppEvent::OpenSidebarAgent { .. }
                     | AppEvent::StartSide { .. }
                     | AppEvent::ForkCurrentSession { .. }
@@ -3677,6 +3678,11 @@ impl App {
                     && self.sidebar_agent_link_root(tui, link.source) == Some(root.thread_id)
                 {
                     Box::pin(self.pick_agent_into(tui, app_server, link.agent, agent_switch::Destination::Link(link.source))).await?;
+                }
+            }
+            AppEvent::OpenApprovalThread { thread_id, prompt_id } => {
+                if self.chat_widget.approval_prompt().is_some_and(|(id, _)| id == prompt_id) {
+                    Box::pin(self.pick_agent_into(tui, app_server, thread_id, agent_switch::Destination::Approval(prompt_id))).await?;
                 }
             }
             AppEvent::SelectAgentThread(thread_id) => {

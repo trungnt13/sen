@@ -140,6 +140,20 @@ impl ChatWidget {
         self.bottom_pane.view_transition_key_guard = Some(guard);
     }
 
+    pub(crate) fn approval_prompt(
+        &self,
+    ) -> Option<(uuid::Uuid, &crate::bottom_pane::ApprovalRequest)> {
+        self.bottom_pane.approval_prompt()
+    }
+
+    pub(crate) fn set_approval_navigation_hint(
+        &mut self,
+        id: uuid::Uuid,
+        hint: Option<Line<'static>>,
+    ) {
+        self.bottom_pane.set_approval_navigation_hint(id, hint);
+    }
+
     /// Replay can buffer input after the read finishes but before the new view is painted.
     /// Use the same first-frame drain as a replacement prompt.
     pub(crate) fn protect_reader_handoff(&mut self) {

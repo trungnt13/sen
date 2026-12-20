@@ -54,6 +54,7 @@ impl Ready {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Destination {
     Conversation,
+    Approval(Uuid),
     Chooser,
     Tab(SidebarContent),
     RestoreReader,
@@ -73,7 +74,8 @@ impl Destination {
     pub(super) fn is_reader_navigation(self) -> bool {
         matches!(
             self,
-            Self::ReturnToChooser(_)
+            Self::Approval(_)
+                | Self::ReturnToChooser(_)
                 | Self::ReaderParent(_, _)
                 | Self::CloseReader(_)
                 | Self::CloseSide(_)
@@ -96,6 +98,13 @@ impl Destination {
     ) -> Result<()> {
         match self {
             Self::Conversation => ready.select(app, tui, server, child).await,
+            Self::Approval(_) => {
+                let result = Box::pin(ready.select(app, tui, server, child)).await;
+                if app.current_displayed_thread_id() == Some(child) {
+                    app.chat_widget.protect_reader_handoff();
+                }
+                result
+            }
             Self::ReturnToChooser(agent) => {
                 // Keep both panes intact through replay, including failed selections.
                 if let Err(error) = Box::pin(ready.select(app, tui, server, child)).await {
@@ -217,7 +226,8 @@ impl App {
         self.saved_openings.agent.as_ref().is_some_and(|intent| {
             matches!(
                 intent.destination,
-                Destination::CloseReader(_)
+                Destination::Approval(_)
+                    | Destination::CloseReader(_)
                     | Destination::CloseSide(_)
                     | Destination::Tab(SidebarContent::Chat(_))
                     | Destination::PreviousReader(_)
@@ -246,7 +256,11 @@ impl App {
         destination: Destination,
     ) -> Result<()> {
         self.take_agent_switch();
+        let approval = matches!(destination, Destination::Approval(_));
         let Some(parent) = self.primary_thread_id else {
+            if approval {
+                return Ok(());
+            }
             return destination
                 .select(self, tui, server, child, Ready::Select)
                 .await;
@@ -262,7 +276,13 @@ impl App {
         let cached = channel.is_some()
             && !restoring
             && !self.saved_openings.busy(target.backend_id.thread(child));
+        // An approval is tied to a live channel, never an invitation to reopen
+        // a retired worker. It can arrive before picker discovery.
+        if approval && (!cached || self.should_attach_live_thread_for_selection(child)) {
+            return Ok(());
+        }
         let visible = self.threads.agent_navigation.is_visible(child);
+        let undiscovered_approval = approval && self.threads.agent_navigation.get(&child).is_none();
         let hidden_link = !visible
             && matches!(
                 destination,
@@ -279,9 +299,9 @@ impl App {
             || (hidden_link && restoring)
             || (cached
                 && !cached_archive
-                && (!visible || self.should_attach_live_thread_for_selection(child)))
+                && ((!visible && !undiscovered_approval) || self.should_attach_live_thread_for_selection(child)))
             || self.threads.side_threads.contains_key(&child)
-            || self.chat_widget.has_active_view()
+            || (self.chat_widget.has_active_view() && !approval)
             || self.reconnect.offline
             || self
                 .check_thread_owner(server.backend_id().thread(child))
@@ -291,7 +311,9 @@ impl App {
                 .select(self, tui, server, child, Ready::Select)
                 .await;
         }
-        let visibility = if !hidden_link {
+        let visibility = if undiscovered_approval {
+            None
+        } else if !hidden_link {
             Some(AgentPickerThreadVisibility::Visible)
         } else if matches!(destination, Destination::PreviousReader(_))
             && channel.is_none()
@@ -327,10 +349,15 @@ impl App {
             draft: String::new(),
         });
         self.cancel_pending_key_chord();
-        self.chat_widget.set_footer_hint_override(Some(vec![(
-            "Switching chats…".into(),
-            "esc to cancel".into(),
-        )]));
+        let hint = vec![("Switching chats…".into(), "esc to cancel".into())];
+        if let Destination::Approval(id) = destination {
+            self.chat_widget.set_approval_navigation_hint(
+                id,
+                Some(crate::bottom_pane::footer_hint_items_line(&hint)),
+            );
+        } else {
+            self.chat_widget.set_footer_hint_override(Some(hint));
+        }
         if cached {
             self.start_warm_read(server, child);
         } else {
@@ -349,7 +376,7 @@ impl App {
         self.saved_openings.agent.as_ref().is_some_and(|intent| {
             intent.target == target
                 && match intent.destination {
-                    Destination::Conversation => true,
+                    Destination::Conversation | Destination::Approval(_) => true,
                     Destination::Link(source) => self.sidebar_agent_link_root(tui, source) == Some(target.parent)
                         && self.is_confirmed_sidebar_agent(target.parent, target.child),
                     Destination::Chooser => self.current_displayed_thread_id() == Some(target.parent)
@@ -380,6 +407,7 @@ impl App {
                     self.threads.agent_navigation.is_visible(target.child)
                         == matches!(expected, AgentPickerThreadVisibility::Visible)
                 })
+                && self.switch_source_ready(intent.destination)
                 && intent.request == request
                 && &intent.source == self.chat_widget.view_id()
         }) && !self.reconnect.offline
@@ -390,8 +418,6 @@ impl App {
             && !self.threads.overview.blocks_open(&target.child)
             && !self.threads.side_threads.contains_key(&target.child)
             && !self.chat_widget.has_misalignment_policy_violation()
-            && !self.chat_widget.has_active_view()
-            && !self.chat_widget.has_pending_protected_request()
             // The foreground completion can overtake a request already routed to
             // the source. Let its widget process that prompt before changing focus.
             && !self.active_thread_channel().is_some_and(|channel| {
@@ -487,17 +513,37 @@ impl App {
                 .event_sender()
                 .send(AppEvent::ResumeQueuedInput(hold));
         }
-        self.chat_widget.set_footer_hint_override(/*items*/ None);
+        if let Destination::Approval(id) = pending.destination {
+            self.chat_widget
+                .set_approval_navigation_hint(id, /*hint*/ None);
+        } else {
+            self.chat_widget.set_footer_hint_override(/*items*/ None);
+        }
         Some(pending)
+    }
+
+    fn switch_source_ready(&self, destination: Destination) -> bool {
+        !self.chat_widget.has_pending_protected_request()
+            && match destination {
+                // A queued or replacement approval must not inherit the previous shortcut.
+                Destination::Approval(id) => self
+                    .chat_widget
+                    .approval_prompt()
+                    .is_some_and(|(prompt, _)| prompt == id),
+                _ => !self.chat_widget.has_active_view(),
+            }
     }
 
     pub(super) fn agent_switch_input(
         &mut self,
         event: &mut TuiEvent,
     ) -> ControlFlow<Option<ThreadId>> {
-        if self.chat_widget.has_active_view()
-            || self.chat_widget.has_pending_protected_request()
-            || self.overlay.is_some()
+        if self.overlay.is_some()
+            || self
+                .saved_openings
+                .agent
+                .as_ref()
+                .is_some_and(|intent| !self.switch_source_ready(intent.destination))
         {
             self.take_agent_switch();
             return match event {
@@ -513,6 +559,20 @@ impl App {
         if &pending.source != self.thread_views.current().chat_widget.view_id() {
             self.saved_openings.agent = None;
             return ControlFlow::Continue(());
+        }
+        if matches!(pending.destination, Destination::Approval(_))
+            && let TuiEvent::Key(key) = event
+            && key.kind != KeyEventKind::Release
+        {
+            // A key first pressed during the wait must not decide the approval on repeat.
+            self.thread_views
+                .current_mut()
+                .chat_widget
+                .suppress_current_view_key_until_release(
+                    KeyBinding::from_event(*key),
+                    Instant::now(),
+                    crate::activation_key_guard::ActivationKeySuppression::ViewTransition,
+                );
         }
         // A short gesture may finish before the metadata read. Keep only its final
         // drag position and release; never leave a replayed press held down.
