@@ -66,11 +66,9 @@ def score_problem(case, reply):
     return {"correct": int(correct), "status": "correct" if correct else "incorrect"}
 
 
-def score(home, case, messages, offsets):
+def score(home, case, messages, offsets, searches, names):
     # Match the actual tool outputs, not the model's success claim. The root
     # already contains the setup reset, so recovery needs a second checkpoint.
-    log = (home.parent / "log").read_text()
-    search_ids = set(re.findall(r"tool_name=recallsearch_contents call_id=(\S+)", log))
     calls = {}
     pages = []
     resets = 0
@@ -84,7 +82,7 @@ def score(home, case, messages, offsets):
                 if row["type"] != "response_item":
                     continue
                 item = row["payload"]
-                if item["type"] == "function_call" and item["call_id"] in search_ids:
+                if item["type"] == "function_call" and item["call_id"] in searches:
                     calls[item["call_id"]] = json.loads(item["arguments"])
                 if (
                     item["type"] != "function_call_output"
@@ -100,19 +98,16 @@ def score(home, case, messages, offsets):
                     raise ValueError("Broken cursor chain")
                 pages.append(json.loads(item["output"]))
 
-    if case in PROBLEMS:
-        previews = [hit["truncated_content"] for page in pages for hit in page["items"]]
-        if calls or not all(
-            any(fact in preview for preview in previews)
-            for fact in PROBLEMS[case]["facts"]
-        ):
-            raise ValueError("Missing problem facts")
-        return hashlib.sha256(json.dumps(pages, sort_keys=True).encode()).hexdigest()
-
-    if calls or len(pages) != (3 if case == "pages" else 1):
+    if calls or len(pages) != len(searches):
         raise ValueError("Incomplete search")
     hits = [hit for page in pages for hit in page["items"]]
-    if case == "dense":
+    if case in PROBLEMS:
+        for fact in PROBLEMS[case]["facts"]:
+            if not any(fact in hit["truncated_content"] for hit in hits):
+                raise ValueError("Missing problem facts")
+    elif len(pages) != (3 if case == "pages" else 1):
+        raise ValueError("Unexpected search count")
+    elif case == "dense":
         # 12 characters of label followed by 14 repeats of 7 + 64 characters.
         # Only nine previews plus the continuation fit in the 4000-byte response.
         if [hit["match_start_chars"] for hit in hits] != list(range(936, 367, -71)):
@@ -125,8 +120,7 @@ def score(home, case, messages, offsets):
             raise ValueError("Wrong ledger sequence")
         if case == "reset" and (
             resets != 1
-            or log.find("tool_name=new_context")
-            > log.find("tool_name=recallsearch_contents")
+            or names.index("new_context") > names.index("recallsearch_contents")
         ):
             raise ValueError("Missing context reset")
     return hashlib.sha256(json.dumps(pages, sort_keys=True).encode()).hexdigest()

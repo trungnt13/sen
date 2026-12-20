@@ -8,7 +8,8 @@ bench.py --live BINARY PRIVATE_DIR LABEL --messages 100000 [--case CASE]
 The 30K case uses a two-segment archive; 6K and 100K use one.
 Use --case problems to score routing, blending and scheduling. Without --case,
 run dense search, three-page recall and reset. First and repeat page times
-measure cold and warm application state, not the OS cache.
+measure dispatch to result readiness, not later collection by the sampling loop.
+Cold and warm refer to application state, not the OS cache.
 
 Each case resumes a fresh copy of one two-agent seed. Use a new label per
 binary/size pair. Keep PRIVATE_DIR outside the checkout. Requires zstd and (for
@@ -251,7 +252,10 @@ def run(binary, directory, arm, case, prompt, messages):
         cmd.append((home / "root").read_text())
     cmd.append("-")
     env = {k: os.environ[k] for k in ("PATH", "USER", "HOME", "OPENAI_API_KEY")}
-    env.update(CODEX_HOME=str(home), RUST_LOG="codex_core::tools::parallel=info")
+    env.update(
+        CODEX_HOME=str(home),
+        RUST_LOG="codex_core::tools::parallel=info,codex_otel.trace_safe=info",
+    )
     offsets = {p: p.stat().st_size for p in (home / "sessions").rglob("*.jsonl")}
     (arm / "prompt").write_text(prompt)
     (arm / "command.json").write_text(json.dumps(list(map(str, cmd))))
@@ -280,11 +284,8 @@ def run(binary, directory, arm, case, prompt, messages):
     }
     home = home.rename(arm / "home")
     (arm / "usage.json").write_text(json.dumps(records))
-    timings = re.findall(
-        r"tool_name=(recall\w+|new_context) .*?handler_duration_ms=(\d+)",
-        (arm / "log").read_text(),
-    )
-    search_ms = [int(ms) for name, ms in timings if name == "recallsearch_contents"]
+    handlers, searches = tool_timings((arm / "log").read_text())
+    search_ms = list(searches.values())
     result = dict(
         case=case,
         messages_per_thread=0 if case == "seed" else messages,
@@ -305,7 +306,7 @@ def run(binary, directory, arm, case, prompt, messages):
         else None,
         returncode=proc.returncode,
         stopped=stopped,
-        handlers_ms=timings,
+        handlers_ms=handlers,
         first_search_ms=search_ms[0] if search_ms else None,
         subsequent_search_ms=search_ms[1:],
         **metrics,
@@ -338,12 +339,16 @@ def run(binary, directory, arm, case, prompt, messages):
         issues.append("expected exactly one spawned agent")
     if any(e.get("item", {}).get("type") == "command_execution" for e in events):
         issues.append("unexpected command execution")
-    names = [name for name, _ in timings]
+    if None in search_ms:
+        issues.append("missing search result-ready timing")
+    names = [name for name, _ in handlers]
     if names.count("new_context") != int(case in ("reset", "seed")):
         issues.append("unexpected reset count")
     if case != "seed":
         try:
-            result["pages_sha256"] = score(home, case, messages, offsets)
+            result["pages_sha256"] = score(
+                home, case, messages, offsets, searches, names
+            )
         except (ValueError, KeyError, TypeError) as err:
             issues.append(f"tool verification: {err}")
     if problem:
@@ -367,6 +372,26 @@ def run(binary, directory, arm, case, prompt, messages):
     print(result, flush=True)
     if issues:
         raise RuntimeError(f"{case}: {'; '.join(issues)}; evidence in {arm}")
+
+
+def tool_timings(log):
+    # A ready result may wait for the sampling loop before the handler logs completion.
+    ready = {
+        call: float(ms)
+        for ms, call in re.findall(
+            r'dispatch_to_result_ready_ms=([0-9.]+) .*?call_id="([^"]+)"', log
+        )
+    }
+    handlers = []
+    searches = {}
+    for name, call, ms in re.findall(
+        r"tool_name=(recall\w+|new_context) call_id=(\S+) .*?handler_duration_ms=(\d+)",
+        log,
+    ):
+        handlers.append((name, ms))
+        if name == "recallsearch_contents":
+            searches[call] = ready.get(call)
+    return handlers, searches
 
 
 def kill(proc):
