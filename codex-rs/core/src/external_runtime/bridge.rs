@@ -224,7 +224,14 @@ impl ExternalMessageBridge {
                 {
                     bail!("AGY requires ASM Code Mode exec and wait");
                 }
-                *self.state.message_tools.lock().await = Some(message_tools);
+                let mut original = self.state.message_tools.lock().await;
+                anyhow::ensure!(
+                    original
+                        .as_ref()
+                        .is_none_or(|tools| *tools == message_tools),
+                    "Antigravity startup tools changed"
+                );
+                *original = Some(message_tools);
                 return Ok(());
             }
         };

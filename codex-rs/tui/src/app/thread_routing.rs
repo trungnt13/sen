@@ -1426,6 +1426,9 @@ impl App {
             {
                 session.thread_name.clone_from(&update.thread_name);
             }
+            if guard.repeated_live_start(&notification) {
+                return Ok(());
+            }
             let previous_pending_status = guard.side_parent_pending_status();
             let was_running = guard.active_turn_id().is_some();
             if !focused {
@@ -2075,6 +2078,8 @@ impl App {
         });
         store.set_session(started.session, started.turns);
         store.rebase_buffer_after_session_refresh();
+        // An earlier warm resume and this fallback can both have starts still in flight.
+        store.track_live_starts();
         if let Some(usage) = usage {
             store.push_buffered_event(usage);
         }

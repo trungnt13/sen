@@ -30,6 +30,7 @@ struct Flight {
 pub(super) struct Openings {
     active: HashMap<(BackendId, ThreadId), Flight>,
     pub(super) agent: Option<super::agent_switch::Switch>,
+    held: Option<Box<(Uuid, AppEvent)>>,
     // Background completions survive app event channel rotation on reconnect.
     pub(super) tx: AppEventSender,
     completions: mpsc::UnboundedReceiver<AppEvent>,
@@ -41,6 +42,7 @@ impl Default for Openings {
         Self {
             active: HashMap::new(),
             agent: None,
+            held: None,
             tx: AppEventSender::new(tx),
             completions,
         }
@@ -81,9 +83,51 @@ impl Openings {
         &mut self,
         events: &mut mpsc::UnboundedReceiver<AppEvent>,
     ) -> Option<AppEvent> {
-        tokio::select! {
-            event = events.recv() => event,
-            event = self.completions.recv() => event,
+        // A fast read or reconnect can beat mouse-up. Keep the gesture on the
+        // source side of the input drain. The outer loop polls us again after
+        // each input; keep ownership here so cancellation still retires the
+        // subscription through normal dispatch. Bound a lost release.
+        let waiting = self.agent.as_ref().and_then(|intent| {
+            let click = intent.click.as_ref()?;
+            let deadline = click.pressed_at + Duration::from_secs(/*secs*/ 2);
+            if click.release.is_some() || Instant::now() >= deadline {
+                return None;
+            }
+            // Reselecting a disconnected agent can reuse the canceled
+            // restore. Only finish_saved_chat can authorize that handoff.
+            let request = intent.request.or_else(|| {
+                self.active
+                    .get(&intent.target.key())
+                    .filter(|flight| !flight.retired && flight.incoming.is_some())
+                    .map(|flight| flight.request)
+            })?;
+            Some((request, deadline))
+        });
+        loop {
+            if let Some(held) = &self.held {
+                if let Some((request, deadline)) = waiting
+                    && held.0 == request
+                {
+                    tokio::select! {
+                        event = events.recv() => return event,
+                        event = self.completions.recv() => return event,
+                        () = tokio::time::sleep_until(deadline.into()) => {}
+                    }
+                }
+                return self.held.take().map(|held| held.1);
+            }
+            let event = tokio::select! {
+                event = events.recv() => return event,
+                event = self.completions.recv() => event?,
+            };
+            if let Some((pending, _)) = waiting
+                && matches!(&event, AppEvent::AgentSwitchPrepared { request, .. }
+                    | AppEvent::SavedChatPrepared { request, .. } if *request == pending)
+            {
+                self.held = Some(Box::new((pending, event)));
+            } else {
+                return Some(event);
+            }
         }
     }
 
@@ -421,6 +465,14 @@ impl App {
                         .is_err_and(Self::is_terminal_thread_read_error)
                 {
                     self.threads.agent_navigation.remove(child);
+                    // Skip a vanished reader on the next Back. Transient errors
+                    // and cancellation keep the return point for retry.
+                    if matches!(
+                        intent.as_ref().map(|s| s.destination),
+                        Some(super::agent_switch::Destination::PreviousReader(_))
+                    ) {
+                        self.sidebar_mut().pop_reader_origin(child);
+                    }
                 } else {
                     self.apply_agent_liveness(child, *read);
                 }

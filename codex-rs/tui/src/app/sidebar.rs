@@ -21,6 +21,8 @@ use crate::tui::Tui;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_protocol::ThreadId;
+use codex_utils_path_uri::PathConvention;
+use codex_utils_path_uri::PathUri;
 use ratatui::layout::Rect;
 use std::collections::HashMap;
 use tokio::task::JoinHandle;
@@ -439,8 +441,14 @@ impl SidebarPane {
         if document.is_diff() {
             return "Diff".to_owned();
         }
+        fn separator(path: &PathUri) -> char {
+            match path.infer_path_convention() {
+                Some(PathConvention::Windows) => '\\',
+                Some(PathConvention::Posix) | None => '/',
+            }
+        }
         let path = document.path.inferred_native_path_string();
-        let parts: Vec<_> = path.rsplit(['/', '\\']).collect();
+        let parts: Vec<_> = path.rsplit(separator(&document.path)).collect();
         let depth = self
             .documents
             .values()
@@ -449,7 +457,12 @@ impl SidebarPane {
                 parts
                     .iter()
                     .copied()
-                    .zip(other.path.inferred_native_path_string().rsplit(['/', '\\']))
+                    .zip(
+                        other
+                            .path
+                            .inferred_native_path_string()
+                            .rsplit(separator(&other.path)),
+                    )
                     .take_while(|(left, right)| left == right)
                     .count()
                     + 1
@@ -465,7 +478,10 @@ impl SidebarPane {
                 continue;
             }
             let other_path = other.path.inferred_native_path_string();
-            let other_parts: Vec<_> = other_path.rsplit(['/', '\\']).take(depth).collect();
+            let other_parts: Vec<_> = other_path
+                .rsplit(separator(&other.path))
+                .take(depth)
+                .collect();
             if crate::line_truncation::document_label(&other_parts, width) == label {
                 collision = true;
                 index += usize::from(other_path < path);

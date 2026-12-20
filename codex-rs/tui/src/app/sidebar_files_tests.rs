@@ -588,8 +588,8 @@ fn sidebar_files_skip_local_directories_and_keep_extensionless_files()
     Ok(())
 }
 
-#[test]
-fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
+#[tokio::test]
+async fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
     use codex_app_server_protocol::FileUpdateChange;
     use codex_app_server_protocol::ThreadItem;
     use codex_app_server_protocol::ThreadItemEntry;
@@ -630,27 +630,28 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
         Some("first".into()),
         /*inspect_local_paths*/ false,
     );
-    assert!(!files.apply_page(ThreadItemsListResponse {
+    let first = ThreadItemsListResponse {
         data: vec![
             entry(ThreadItemPayload::ExitedReviewMode {
                 id: "exit".into(),
-                review: String::new()
+                review: String::new(),
             }),
             user("review", "[Hidden review](./review.md)"),
             status("voice"),
         ],
         next_cursor: Some("older".into()),
         backwards_cursor: None,
-    }));
-    assert!(files.apply_page(ThreadItemsListResponse {
+    };
+    assert!(!files.apply_page(SidebarFilePage::parse(files.cwd.as_ref(), first).await));
+    let second = ThreadItemsListResponse {
         data: vec![
             user(
                 "handoff",
-                "<realtime_delegation><input>Spoken follow-up</input></realtime_delegation>"
+                "<realtime_delegation><input>Spoken follow-up</input></realtime_delegation>",
             ),
             entry(ThreadItemPayload::EnteredReviewMode {
                 id: "enter".into(),
-                review: String::new()
+                review: String::new(),
             }),
             status("typed"),
             entry(ThreadItemPayload::FileChange {
@@ -660,7 +661,7 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
                     path_uri: None,
                     kind: PatchChangeKind::Update {
                         move_path: None,
-                        move_path_uri: None
+                        move_path_uri: None,
                     },
                     diff: String::new(),
                 }],
@@ -669,7 +670,8 @@ fn sidebar_files_respect_page_boundaries_for_typed_voice_and_review_items() {
         ],
         next_cursor: None,
         backwards_cursor: None,
-    }));
+    };
+    assert!(files.apply_page(SidebarFilePage::parse(files.cwd.as_ref(), second).await));
     assert_eq!(
         files
             .entries

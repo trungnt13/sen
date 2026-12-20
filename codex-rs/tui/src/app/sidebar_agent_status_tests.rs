@@ -1016,6 +1016,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert!(app.transcript_view.is_search_editing());
     app.transcript_view.cancel_search();
     app.restore_sidebar(&mut tui, &mut server).await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.displayed_docked_agent(), Some((root, child)));
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
 
@@ -1033,6 +1034,7 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert_eq!(app.visible_sidebar_tab(), Some(document));
     app.close_sidebar_tab(&mut tui, &mut server, document)
         .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.displayed_docked_agent(), Some((root, child)));
     let restored = side_frame(&mut app, &mut tui, Size::new(140, 20))?;
@@ -1052,8 +1054,13 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert_eq!(app.docked_agent(), None);
 
     // Closing a saved side chat can return to the last-used agent tab.
-    app.open_sidebar_agent(&mut tui, &mut server, child, AgentOpening::Manual)
-        .await?;
+    app.open_sidebar_agent(
+        &mut tui,
+        &mut server,
+        child,
+        AgentOpening::Manual(crate::app::agent_switch::Ready::Select),
+    )
+    .await?;
     drain_app_events(&mut app, &mut tui, &mut server, &mut rx).await?;
     let started = server.start_thread(&config).await?;
     let side = started.session.thread_id;
@@ -1075,12 +1082,14 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert_eq!(app.current_displayed_thread_id(), Some(side));
     app.close_sidebar_tab(&mut tui, &mut server, SidebarTab::Chat(side))
         .await?;
+    finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;
     assert_eq!(app.current_displayed_thread_id(), Some(child));
     assert!(app.threads.side_threads[&side].close_request.is_some());
     while let Ok(event) = rx.try_recv() {
         crate::boxed_future!(app.handle_event(&mut tui, &mut server, event)).await?;
     }
 
+    side_frame(&mut app, &mut tui, Size::new(/*width*/ 140, /*height*/ 20))?;
     app.keymap.app.close_sidebar_tab = vec![crate::key_hint::plain(KeyCode::F(8))];
     crate::boxed_future!(app.handle_tui_event(
         &mut tui,
@@ -1092,8 +1101,13 @@ async fn opens_agent_transcript_beside_parent_and_returns_to_chooser() -> color_
     assert_eq!(app.current_displayed_thread_id(), Some(root));
     assert!(app.sidebar().unwrap().agents.detail.is_none());
     // Escape from a chooser-opened agent still returns to its row.
-    app.open_sidebar_agent(&mut tui, &mut server, child, AgentOpening::Manual)
-        .await?;
+    app.open_sidebar_agent(
+        &mut tui,
+        &mut server,
+        child,
+        AgentOpening::Manual(crate::app::agent_switch::Ready::Select),
+    )
+    .await?;
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
         .await?;
     finish_switch(&mut app, &mut tui, &mut server, &mut rx).await?;

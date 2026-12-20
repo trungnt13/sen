@@ -35,7 +35,7 @@ fn typed_prompt_markdown_keeps_the_prompt_gutter_and_links() {
             })
             .filter(|ch| !ch.is_whitespace())
             .collect::<String>();
-        assert_eq!(linked_text, "exampledocumentationhttps://example.test/docs");
+        assert_eq!(linked_text, "exampledocumentation");
         let rendered = ratatui::text::Text::from(visible_lines(lines)).to_string();
         let rendered = rendered
             .lines()

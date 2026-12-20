@@ -45,7 +45,9 @@ impl OpenCodeFence {
             return None;
         }
         let info = opening[marker_len..].trim_matches([' ', '\t', '\u{b}', '\u{c}']);
-        if info.contains(['&', '\\']) || (marker == b'`' && info.contains('`')) {
+        // Let the Markdown writer attach the preceding block's copy boundary
+        // to the first code row before appending highlights directly.
+        if code.is_empty() || info.contains(['&', '\\']) || (marker == b'`' && info.contains('`')) {
             return None;
         }
         let language = info

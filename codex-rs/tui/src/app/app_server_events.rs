@@ -381,6 +381,7 @@ impl App {
                     && matches!(
                         intent.destination,
                         super::agent_switch::Destination::Link(_)
+                            | super::agent_switch::Destination::PreviousReader(_)
                     )
             })
         {
@@ -487,10 +488,15 @@ impl App {
                     .threads
                     .pending_app_server_requests
                     .resolve_notification(&notification.thread_id, &notification.request_id)
-                    // A parent can display a subagent's permission or sign-in prompt.
-                    // These views also check the owning thread before dismissing.
-                    && (matches!(resolved.request, ResolvedAppServerRequest::PermissionsApproval { .. } | ResolvedAppServerRequest::AppSignIn { .. })
-                        || self.chat_widget.thread_id().map(|id| id.to_string()) == Some(resolved.thread_id))
+                    // These prompts can appear in another thread. Their views match
+                    // both the owning thread and the request before dismissing.
+                    && (matches!(
+                        resolved.request,
+                        ResolvedAppServerRequest::ExecApproval { .. }
+                            | ResolvedAppServerRequest::FileChangeApproval { .. }
+                            | ResolvedAppServerRequest::PermissionsApproval { .. }
+                            | ResolvedAppServerRequest::AppSignIn { .. }
+                    ) || self.chat_widget.thread_id().map(|id| id.to_string()) == Some(resolved.thread_id))
                 {
                     self.chat_widget
                         .dismiss_app_server_request(&resolved.request);
@@ -629,6 +635,42 @@ impl App {
                     &notification,
                 )
                 .await;
+                if self.saved_openings.agent.as_ref().is_some_and(|intent| {
+                    intent.target.key() == (app_server_client.backend_id(), thread_id)
+                        && matches!(
+                            intent.destination,
+                            super::agent_switch::Destination::Approval(_)
+                        )
+                }) && matches!(
+                    &notification,
+                    ServerNotification::ThreadClosed(_)
+                        | ServerNotification::ThreadStarted(_)
+                        | ServerNotification::ThreadArchived(_)
+                        | ServerNotification::ThreadDeleted(_)
+                        | ServerNotification::TurnStarted(_)
+                        | ServerNotification::TurnCompleted(_)
+                ) {
+                    self.take_agent_switch();
+                }
+                // A loaded resume can repeat an outstanding start even after Esc.
+                // Do not retire a pending approval for an identical buffered start.
+                if let ServerNotification::ItemStarted(started) = &notification
+                    && self.active_thread_id() != Some(thread_id)
+                    && self.chat_widget.approval_prompt().is_some()
+                    && let Some(channel) = self.threads.thread_event_channels.get(&thread_id)
+                {
+                    let history = channel.store.lock().await;
+                    if history.has_pending_thread_approvals()
+                        && history.buffer.iter().rev().any(|event| {
+                            matches!(event,
+                            ThreadBufferedEvent::Notification(n)
+                                if matches!(n.as_ref(), ServerNotification::ItemStarted(previous)
+                                    if previous == started))
+                        })
+                    {
+                        return;
+                    }
+                }
                 if self.saved_openings.observe(
                     app_server_client.backend_id(),
                     thread_id,
@@ -683,6 +725,18 @@ impl App {
                 {
                     return;
                 }
+                // A close confirmation cannot cover a newer Side turn. Keep the queue
+                // paused through any older buffered completion and the new turn start.
+                let cancel_close = matches!(
+                    &notification,
+                    ServerNotification::TurnStarted(_)
+                        | ServerNotification::ThreadArchived(_)
+                        | ServerNotification::ThreadDeleted(_)
+                ) && self.saved_openings.agent.as_ref().is_some_and(|intent| {
+                    intent.target.backend_id == app_server_client.backend_id()
+                        && intent.destination
+                            == super::agent_switch::Destination::CloseSide(thread_id)
+                });
                 let result = if self.primary_thread_id.is_none() && !background_voice {
                     self.enqueue_primary_thread_notification(notification).await
                 } else {
@@ -690,6 +744,16 @@ impl App {
                         .await
                 };
 
+                if cancel_close {
+                    if self.active_thread_id() == Some(thread_id) {
+                        Box::pin(self.drain_outgoing_thread_events(/*reattached*/ None)).await;
+                    }
+                    // Lifecycle changes, unlike user cancellation, must not wake the queue.
+                    if let Some(intent) = &mut self.saved_openings.agent {
+                        intent.close_hold = None;
+                    }
+                    self.take_agent_switch();
+                }
                 if let Err(err) = result {
                     tracing::warn!("failed to enqueue app-server notification: {err}");
                 }

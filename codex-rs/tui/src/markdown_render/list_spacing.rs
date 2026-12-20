@@ -7,4 +7,6 @@ pub(crate) enum ListSpacing {
     /// Do not add separators between sibling items.
     #[default]
     Compact,
+    /// Compact spacing for a retained transcript that wraps logical lines itself.
+    CompactForReflow,
 }

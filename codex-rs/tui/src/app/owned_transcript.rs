@@ -7,6 +7,7 @@
 //! geometry unchanged. Turn tips remain outside transcript history; their painted rows are selectable.
 //! Plain Enter returns an empty composer to latest after transcript interactions and prompt editing.
 
+use super::agent_switch::Destination;
 use super::side_focus::SidebarTarget;
 use super::sidebar::PaneFocus;
 use super::sidebar_document::DocumentRenderOptions;
@@ -308,6 +309,9 @@ impl App {
         tui: &mut tui::Tui,
         screen_size: Size,
     ) -> Result<Rect> {
+        // Input can repaint before the next scheduled draw. Record the visible
+        // prompt without releasing the scheduled draw's typeahead guard.
+        self.chat_widget.record_drawn_prompt();
         self.render_owned_frame(tui, screen_size)
     }
 
@@ -337,7 +341,10 @@ impl App {
         {
             pane.sync_agent_rows(&self.threads.agent_navigation);
             if let Some(intent) = &self.saved_openings.agent
-                && intent.destination == super::agent_switch::Destination::Chooser
+                && matches!(
+                    intent.destination,
+                    Destination::Chooser | Destination::Tab(sidebar::SidebarContent::Chooser)
+                )
                 && parent == Some(intent.target.parent)
                 && let Some(row) = pane
                     .agents

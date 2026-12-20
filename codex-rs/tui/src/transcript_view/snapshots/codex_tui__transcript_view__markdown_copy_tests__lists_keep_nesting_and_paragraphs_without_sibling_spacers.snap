@@ -5,9 +5,12 @@ expression: "copies[0]"
 3. first item long enough to wrap
 4. second item
    - nested `code`
+
      another paragraph
    - next nested
 5. final item
+
 Outside.
+
 - # Reading
   `gauge` value

@@ -201,8 +201,7 @@ impl App {
         }
         pane.restore_content(SidebarContent::Subagents, PaneFocus::Sidebar);
         let ready = match opening {
-            AgentOpening::Chooser(ready) | AgentOpening::Link(ready) => ready,
-            AgentOpening::Manual => super::agent_switch::Ready::Select,
+            AgentOpening::Manual(ready) | AgentOpening::Link(ready) => ready,
         };
         let result = Box::pin(ready.select(self, tui, server, agent)).await;
         if self.current_displayed_thread_id() != Some(agent) {
@@ -224,10 +223,7 @@ impl App {
                 .rev()
                 .find(|origin| origin.agent == Some(previous))
             {
-                origin.reader = reader.map(|mut pane| {
-                    pane.view.trim_parked_cache();
-                    Box::new(pane)
-                });
+                origin.reader = reader.map(SideCompanion::into_link_history);
             }
         }
         tui.frame_requester().schedule_frame();

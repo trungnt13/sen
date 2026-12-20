@@ -122,6 +122,16 @@ impl Inline {
     }
 }
 
+/// Separation hidden by the compact transcript, not by soft wrapping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BlockBreak {
+    #[default]
+    None,
+    /// Start a separate fence without loosening a tight list.
+    AdjacentFence,
+    BlankLine,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CopyLine {
     pub(crate) images: Vec<MarkdownImage>,
@@ -144,7 +154,7 @@ pub(crate) struct CopyLine {
     pub(crate) heading: usize,
     pub(crate) hard_break: bool,
     /// A block break omitted from the compact transcript display.
-    pub(crate) block_break_before: bool,
+    pub(crate) block_break_before: BlockBreak,
     /// A visual separator inserted between sibling list items, never source content.
     pub(crate) omit: bool,
     runs: Vec<(Range<usize>, Vec<Inline>)>,
@@ -569,10 +579,12 @@ fn render_selection(
         if !first {
             let separator = line.separator(output);
             out.push_str(separator);
-            if blocks
-                && separator.ends_with('\n')
+            // The compact transcript omits paragraph gaps. Restore them only
+            // across selected boundaries, in both clipboard representations.
+            if separator.ends_with('\n')
                 && let Some(copy) = &line.source.copy
-                && copy.block_break_before
+                && copy.block_break_before == BlockBreak::BlankLine
+                && !out.ends_with("\n\n")
             {
                 out.push_str(output.prefix(&copy.continuation, indentation).trim_end());
                 out.push('\n');
@@ -659,12 +671,11 @@ fn render_selection(
             if lines.peek().is_some_and(|next| {
                 next.separator == "\n"
                     && !next.range.is_empty()
-                    && !(blocks
-                        && next
-                            .source
-                            .copy
-                            .as_ref()
-                            .is_some_and(|copy| copy.block_break_before))
+                    && !next
+                        .source
+                        .copy
+                        .as_ref()
+                        .is_some_and(|copy| copy.block_break_before == BlockBreak::BlankLine)
             }) {
                 out.push('\n');
                 out.push_str(continuation.trim_end());
@@ -698,7 +709,11 @@ fn render_selection(
                         .is_some_and(|(a, b)| Arc::ptr_eq(a, b)))
                 && !next.source.copy_as_prose
                 && next.source.copy.is_some() == line.source.copy.is_some()
-                && next.source.copy.as_ref().is_none_or(|copy| copy.code)
+                && next
+                    .source
+                    .copy
+                    .as_ref()
+                    .is_none_or(|copy| copy.code && copy.block_break_before == BlockBreak::None)
                 && next
                     .source
                     .copy

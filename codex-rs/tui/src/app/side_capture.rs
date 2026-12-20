@@ -120,7 +120,7 @@ impl App {
                     .find(|origin| origin.agent == Some(pair))
             })
         {
-            origin.reader = Some(Box::new(SideCompanion::capture(view)));
+            origin.reader = Some(SideCompanion::capture(view).into_link_history());
         }
         owner.set_parked_key(/*key*/ None);
         self.thread_views.remove(key);

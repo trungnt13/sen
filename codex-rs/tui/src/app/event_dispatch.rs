@@ -284,6 +284,7 @@ impl App {
                 event,
                 AppEvent::OpenAgentPicker
                     | AppEvent::SelectAgentThread(_)
+                    | AppEvent::OpenApprovalThread { .. }
                     | AppEvent::OpenSidebarAgent { .. }
                     | AppEvent::StartSide { .. }
                     | AppEvent::ForkCurrentSession { .. }
@@ -1346,45 +1347,16 @@ impl App {
                 if self.pending_thread_switch_resets == 0 && self.displayed_docked_agent() == Some((parent, agent)) {
                     // Keep sidebar navigation futures out of the dispatcher's stack frame.
                     // The same poll frame also drives stack-sensitive /side transitions.
+                    // The reader is only being replayed for passive display. Do
+                    // not expose a second cancellable focus switch on the way back.
                     Box::pin(self.select_agent_thread(tui, app_server, parent)).await?;
-                }
-            }
-            AppEvent::SidePanePressAfterReplay { peer, thread_id, area, mut press, draft_cursor } => {
-                if self.pending_thread_switch_resets == 0
-                    && self.current_displayed_thread_id() == Some(thread_id)
-                    && self.conversation_focus_available(tui)
-                {
-                    let size = tui.prepare_draw_size()?;
-                    if let Some(panes) = side_pane::layout(self, tui, size.into()).filter(|panes| panes.passive_thread == peer) {
-                        if let Some(cursor) = draft_cursor {
-                            // The editor can reflow during the slide. Keep the original text position.
-                            self.chat_widget.set_composer_cursor(cursor);
-                        } else if panes.focused == area && self.transcript_view.press_uses_painted_rows(press) {
-                            let current = self.thread_views.current_mut();
-                            if current.transcript_view.handle_selection_mouse(press, &current.transcript_cells, /*patch_approval*/ None).is_some() {
-                                tui.frame_requester().schedule_frame();
-                                return Ok(AppRunControl::Continue);
-                            }
-                        }
-                        self.refresh_owned_transcript(tui)?;
-                        if draft_cursor.is_some() {
-                            let position = tui.terminal.last_known_cursor_pos;
-                            press.column = position.x;
-                            press.row = position.y;
-                        } else if !self.conversation_frame.side_pane().is_some_and(|panes| panes.focused == area) {
-                            return Ok(AppRunControl::Continue);
-                        }
-                        // Document clicks finish in the original pane. If restoring the composer
-                        // moved a file under a plain press, the press can still start a selection.
-                        if self.transcript_view.has_document_link_at((press.column, press.row).into()) {
-                            let current = self.thread_views.current_mut();
-                            current.transcript_view.handle_selection_mouse(press, &current.transcript_cells, /*patch_approval*/ None);
-                            tui.frame_requester().schedule_frame();
-                        } else {
-                            self.handle_owned_transcript_event(tui, app_server, &TuiEvent::Mouse(press))?;
-                        }
+                    if self.current_displayed_thread_id() == Some(parent) {
+                        self.chat_widget.protect_reader_handoff();
                     }
                 }
+            }
+            AppEvent::SidePanePressAfterReplay(click) => {
+                self.replay_pane_press(tui, app_server, *click)?;
             }
             AppEvent::ResetTranscriptForThreadSwitchPreservingScreen => {
                 self.reset_transcript_state_after_clear();
@@ -3706,6 +3678,11 @@ impl App {
                     && self.sidebar_agent_link_root(tui, link.source) == Some(root.thread_id)
                 {
                     Box::pin(self.pick_agent_into(tui, app_server, link.agent, agent_switch::Destination::Link(link.source))).await?;
+                }
+            }
+            AppEvent::OpenApprovalThread { thread_id, prompt_id } => {
+                if self.chat_widget.approval_prompt().is_some_and(|(id, _)| id == prompt_id) {
+                    Box::pin(self.pick_agent_into(tui, app_server, thread_id, agent_switch::Destination::Approval(prompt_id))).await?;
                 }
             }
             AppEvent::SelectAgentThread(thread_id) => {

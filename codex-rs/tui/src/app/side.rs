@@ -377,7 +377,9 @@ impl App {
         {
             Some(agent)
         } else if self.threads.side_threads.contains_key(&thread_id)
-            || self.sidebar().is_some_and(|pane| {
+            // The new agent already owns the dock when the outgoing reader
+            // is captured. Its return point still belongs to the primary pane.
+            || self.threads.sidebars.get(&self.primary_thread_id).is_some_and(|pane| {
                 pane.link_history
                     .iter()
                     .any(|entry| entry.agent == Some(thread_id))
@@ -607,6 +609,30 @@ impl App {
             return self.open_saved_chat(tui, app_server, target).await;
         }
 
+        if let Some((parent, agent)) = self.docked_agent() {
+            if (active_thread_id, target_thread_id) == (agent, parent) {
+                return self
+                    .return_reader_focus(
+                        tui,
+                        app_server,
+                        (parent, agent),
+                        super::side_focus::ReaderFocus::Transcript,
+                    )
+                    .await;
+            }
+            if (active_thread_id, target_thread_id) == (parent, agent)
+                && !self.workspace_center_owns_input()
+            {
+                return Box::pin(self.pick_agent_into(
+                    tui,
+                    app_server,
+                    agent,
+                    super::agent_switch::Destination::DockedReader,
+                ))
+                .await;
+            }
+        }
+
         self.select_agent_thread(tui, app_server, target_thread_id)
             .await?;
         if self.active_thread_id() == Some(target_thread_id)
@@ -623,20 +649,7 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<()> {
-        let Some(child) = self.current_displayed_thread_id() else {
-            return Ok(());
-        };
-        let parent = self
-            .threads
-            .side_threads
-            .get(&child)
-            .map(|side| side.parent_thread_id)
-            .or_else(|| {
-                self.docked_agent()
-                    .filter(|(_, agent)| *agent == child)
-                    .map(|(parent, _)| parent)
-            });
-        let Some(parent) = parent else {
+        let Some(parent) = self.active_side_parent_thread_id() else {
             return Ok(());
         };
         self.select_agent_thread(tui, app_server, parent).await?;
