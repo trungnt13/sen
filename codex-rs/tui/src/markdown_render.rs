@@ -215,11 +215,17 @@ pub(crate) fn paragraph_documents(
                 let file = sidebar_file_link(&dest_url)?;
                 // Absolute POSIX paths need no base. For relative paths, the inventory
                 // must resolve against the same directory as the renderer.
-                if (file.path.starts_with('/')
-                    || shared_base
-                        .is_some_and(|base| base.encoded_path().len() + file.path.len() < 4096))
-                    && dest_url.len() <= 4096
-                    && file.is_simple_posix_path()
+                let base_len = if file.path.starts_with('/') {
+                    Some(0)
+                } else {
+                    shared_base.map(|base| base.encoded_path().len() + 1)
+                };
+                // Each UTF-8 byte can expand to %XX. Near either size limit,
+                // let the renderer check the actual path and URL.
+                if base_len.is_some_and(|len| {
+                    len + file.path.len() <= 4096
+                        && "file://".len() + len + 3 * dest_url.len() <= 8192
+                }) && file.is_simple_posix_path()
                 {
                     links.push(file);
                     continue;

@@ -92,10 +92,11 @@ impl FileLink {
     pub(crate) fn is_simple_posix_path(&self) -> bool {
         let absolute = self.path.strip_prefix('/');
         !self.path.ends_with('.')
-            && self
-                .path
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'))
+            && self.path.bytes().all(|b| {
+                !b.is_ascii()
+                    || b.is_ascii_alphanumeric()
+                    || matches!(b, b'/' | b'_' | b'-' | b'.' | b' ' | b'(' | b')')
+            })
             && absolute
                 .unwrap_or(&self.path)
                 .split('/')
