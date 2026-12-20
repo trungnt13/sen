@@ -17,7 +17,60 @@ use crate::transcript_view::TranscriptView;
 pub(super) use super::sidebar_input::SidebarPress;
 pub(super) use super::sidebar_input::SidebarTarget;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReaderFocus {
+    Composer,
+    Transcript,
+    Hide,
+    Tabs,
+}
+
 impl App {
+    pub(super) async fn return_reader_focus(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        (parent, agent): (ThreadId, ThreadId),
+        focus: ReaderFocus,
+    ) -> Result<()> {
+        let destination = Destination::ReaderParent(agent, focus);
+        // Command Center shortcuts finish their own transition immediately after selection.
+        if self.workspace_center_owns_input()
+            || (focus == ReaderFocus::Hide && self.agents_overview.workspace.is_open())
+        {
+            return Box::pin(destination.select(self, tui, server, parent, Ready::Select)).await;
+        }
+        Box::pin(self.pick_agent_into(tui, server, parent, destination)).await
+    }
+
+    pub(super) async fn finish_reader_focus(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        parent: ThreadId,
+        focus: ReaderFocus,
+    ) -> Result<()> {
+        match focus {
+            ReaderFocus::Transcript => {
+                // Directional focus preserves Main's search and selection.
+                return self
+                    .surface_pending_inactive_thread_interactive_requests()
+                    .await;
+            }
+            ReaderFocus::Hide => {
+                self.sidebar_mut().hide();
+                self.zoomed_thread = None;
+                tui.frame_requester().schedule_frame();
+            }
+            ReaderFocus::Composer | ReaderFocus::Tabs => {}
+        }
+        self.focus_returned_parent_composer(parent).await?;
+        if focus == ReaderFocus::Tabs {
+            self.show_sidebar_tabs(tui, server).await;
+        }
+        Ok(())
+    }
+
     pub(super) fn hovered_sidebar_target(
         &self,
         point: Option<ratatui::layout::Position>,
@@ -44,6 +97,11 @@ impl App {
         tui: &mut tui::Tui,
         server: &mut AppServerSession,
     ) -> Result<()> {
+        if let Some(pair) = self.displayed_docked_agent() {
+            return self
+                .return_reader_focus(tui, server, pair, ReaderFocus::Tabs)
+                .await;
+        }
         if let Some(parent) = self
             .sidebar_parent()
             .filter(|parent| Some(*parent) != self.current_displayed_thread_id())
@@ -54,6 +112,11 @@ impl App {
             }
             self.focus_returned_parent_composer(parent).await?;
         }
+        self.show_sidebar_tabs(tui, server).await;
+        Ok(())
+    }
+
+    async fn show_sidebar_tabs(&mut self, tui: &mut tui::Tui, server: &mut AppServerSession) {
         self.zoomed_thread = None;
         let parent = self.current_displayed_thread_id();
         let sidebar_parent = self.sidebar_parent();
@@ -73,7 +136,6 @@ impl App {
             self.refresh_sidebar_files(server, parent).await;
         }
         tui.frame_requester().schedule_frame();
-        Ok(())
     }
 
     pub(super) fn refresh_saved_chats(&mut self, server: &AppServerSession, parent: ThreadId) {
@@ -507,7 +569,12 @@ impl App {
             || (right && !on_child && child.is_some() && self.open_pane_focus().is_some())
         {
             // Switching threads parks and restores each pane's transcript interaction.
-            self.toggle_side_conversation(tui, app_server).await
+            if let Some(pair) = self.displayed_docked_agent() {
+                self.return_reader_focus(tui, app_server, pair, ReaderFocus::Transcript)
+                    .await
+            } else {
+                self.toggle_side_conversation(tui, app_server).await
+            }
         } else if sidebar
             && !on_child
             && let Some(child) = child
@@ -624,6 +691,11 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<()> {
+        if let Some(pair) = self.displayed_docked_agent() {
+            return self
+                .return_reader_focus(tui, app_server, pair, ReaderFocus::Composer)
+                .await;
+        }
         if let Some(parent) = self
             .sidebar_parent()
             .filter(|parent| Some(*parent) != self.current_displayed_thread_id())

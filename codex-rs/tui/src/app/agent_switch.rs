@@ -1,5 +1,6 @@
 //! Prepare a picker selection without handing its keystrokes to the source.
 //! A provisional subscription uses the same event buffer and release fence as a saved chat.
+use super::side_focus::ReaderFocus;
 use super::sidebar::SidebarContent;
 use super::sidebar_visibility::AgentOpening;
 use super::thread_attachment;
@@ -56,6 +57,7 @@ pub(super) enum Destination {
     RestoreReader,
     ReturnToChooser(ThreadId),
     CloseReader(ThreadId),
+    ReaderParent(ThreadId, ReaderFocus),
     // A link may come from the passive transcript, not the focused widget.
     Link(ThreadId),
 }
@@ -65,6 +67,7 @@ impl Destination {
         matches!(
             self,
             Self::ReturnToChooser(_)
+                | Self::ReaderParent(_, _)
                 | Self::CloseReader(_)
                 | Self::Link(_)
                 | Self::Tab(_)
@@ -93,6 +96,16 @@ impl Destination {
                 }
                 tui.frame_requester().schedule_frame();
                 Ok(())
+            }
+            Self::ReaderParent(_, focus) => {
+                let result = Box::pin(ready.select(app, tui, server, child)).await;
+                if app.current_displayed_thread_id() == Some(child) {
+                    app.chat_widget.protect_reader_handoff();
+                    result?;
+                    Box::pin(app.finish_reader_focus(tui, server, child, focus)).await
+                } else {
+                    result
+                }
             }
             Self::CloseReader(agent) => {
                 if let Err(error) = Box::pin(app.finish_sidebar_close(
@@ -161,11 +174,13 @@ impl AgentNavigationDirection {
 }
 
 impl App {
-    pub(super) fn closing_reader(&self) -> bool {
-        self.saved_openings
-            .agent
-            .as_ref()
-            .is_some_and(|intent| matches!(intent.destination, Destination::CloseReader(_)))
+    pub(super) fn returning_from_reader(&self) -> bool {
+        self.saved_openings.agent.as_ref().is_some_and(|intent| {
+            matches!(
+                intent.destination,
+                Destination::CloseReader(_) | Destination::ReaderParent(_, _)
+            )
+        })
     }
 
     pub(super) async fn pick_agent(
@@ -281,7 +296,7 @@ impl App {
                         && self.is_confirmed_sidebar_agent(target.parent, target.child)
                         && self.sidebar().and_then(sidebar::SidebarPane::reader_tab_target)
                             == Some((target.child, intent.destination)),
-                    Destination::CloseReader(agent) => target.child == target.parent
+                    Destination::ReaderParent(agent, _) | Destination::CloseReader(agent) => target.child == target.parent
                         && self.displayed_docked_agent() == Some((target.parent, agent)),
                     Destination::ReturnToChooser(agent) => target.child == target.parent
                         && self.displayed_docked_agent() == Some((target.parent, agent))

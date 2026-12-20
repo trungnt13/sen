@@ -623,20 +623,7 @@ impl App {
         tui: &mut tui::Tui,
         app_server: &mut AppServerSession,
     ) -> Result<()> {
-        let Some(child) = self.current_displayed_thread_id() else {
-            return Ok(());
-        };
-        let parent = self
-            .threads
-            .side_threads
-            .get(&child)
-            .map(|side| side.parent_thread_id)
-            .or_else(|| {
-                self.docked_agent()
-                    .filter(|(_, agent)| *agent == child)
-                    .map(|(parent, _)| parent)
-            });
-        let Some(parent) = parent else {
+        let Some(parent) = self.active_side_parent_thread_id() else {
             return Ok(());
         };
         self.select_agent_thread(tui, app_server, parent).await?;
