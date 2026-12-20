@@ -42,6 +42,7 @@
 //! Inline code and local file paths share the active syntax theme's raw-markup foreground.
 
 use crate::line_truncation::span_width;
+use crate::markdown_copy::BlockBreak;
 use crate::markdown_copy::MarkdownImage;
 use crate::markdown_text_merge::DecodedTextMerge;
 use crate::render::highlight::foreground_color_for_scopes;
@@ -663,7 +664,7 @@ struct Writer<'a, 'policy> {
     list_spacing: ListSpacing,
     link: Option<LinkState>,
     needs_newline: bool,
-    copy_block_break_before: bool,
+    copy_block_break_before: BlockBreak,
     pending_marker_line: bool,
     last_task_marker_end: usize,
     in_paragraph: bool,
@@ -714,7 +715,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             list_spacing: ListSpacing::default(),
             link: None,
             needs_newline: false,
-            copy_block_break_before: false,
+            copy_block_break_before: BlockBreak::None,
             pending_marker_line: false,
             last_task_marker_end: 0,
             in_paragraph: false,
@@ -880,7 +881,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
                     CodeBlockKind::Indented => None,
                 };
                 let fence_start = lang.as_ref().map(|_| range.start);
-                self.start_codeblock(lang, indent);
+                self.start_codeblock(lang, indent, range.start);
                 self.fence_start = fence_start;
             }
             Tag::List(start) => {
@@ -1019,7 +1020,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         if self.in_table_cell() {
             return;
         }
-        self.copy_block_break_before |= self.needs_newline;
+        if self.needs_newline {
+            self.copy_block_break_before = BlockBreak::BlankLine;
+        }
         self.push_line(Line::default());
         self.needs_newline = false;
         self.in_paragraph = true;
@@ -1253,7 +1256,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
 
     fn start_list(&mut self, index: Option<u64>) {
         self.flush_current_line();
-        self.copy_block_break_before |= self.list_indices.is_empty() && self.needs_newline;
+        if self.list_indices.is_empty() && self.needs_newline {
+            self.copy_block_break_before = BlockBreak::BlankLine;
+        }
         self.list_indices.push(index);
         self.list_needs_blank_before_next_item.push(false);
     }
@@ -1334,14 +1339,46 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.needs_newline = false;
     }
 
-    fn start_codeblock(&mut self, lang: Option<String>, indent: Option<Span<'static>>) {
+    fn start_codeblock(
+        &mut self,
+        lang: Option<String>,
+        indent: Option<Span<'static>>,
+        start: usize,
+    ) {
         self.flush_current_line();
         let first_item_block = self.pending_marker_line
             && self
                 .indent_stack
                 .last()
                 .is_some_and(|context| context.is_list);
-        self.copy_block_break_before |= !self.text.is_empty() && !first_item_block;
+        if !self.text.is_empty() && !first_item_block {
+            // A fence can interrupt item text without a blank line. Adding one
+            // changes the entire list from tight to loose when pasted.
+            self.copy_block_break_before = if !self.list_indices.is_empty()
+                && lang.is_some()
+                && self
+                    .input
+                    .get(..start)
+                    .and_then(|prefix| {
+                        let end = prefix.rfind(['\r', '\n'])?;
+                        let above = &prefix[..end];
+                        let above = if prefix.as_bytes()[end] == b'\n' {
+                            above.strip_suffix('\r').unwrap_or(above)
+                        } else {
+                            above
+                        };
+                        above.rsplit(['\r', '\n']).next()
+                    })
+                    .is_some_and(|line| {
+                        // Only strip quote markers that also enclose this fence.
+                        !line.trim_matches([' ', '\t', '\r', '>']).is_empty()
+                            || line.matches('>').count() > self.quote_sources.len()
+                    }) {
+                BlockBreak::AdjacentFence
+            } else {
+                BlockBreak::BlankLine
+            };
+        }
         self.in_code_block = true;
 
         // Extract the language token from the info string.  CommonMark info
@@ -1400,7 +1437,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         self.needs_newline = true;
         self.in_code_block = false;
         self.fence_start = None;
-        self.copy_block_break_before = false;
+        self.copy_block_break_before = BlockBreak::None;
         self.indent_stack.pop();
     }
 
