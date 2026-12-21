@@ -215,7 +215,8 @@ def smoke_headless_stdio(package, *, cpu=None):
     command = [package / "bin/codex-app-server", "-c", "analytics.enabled=false"]
     if cpu:
         print(f"Checking portable app-server on {cpu}", flush=True)
-        command = [os.environ["SEN_SMOKE_QEMU"], "-cpu", cpu, *command]
+        # Set argv[0] up front: re-executing /proc/self/exe can restart QEMU instead.
+        command = [os.environ["SEN_SMOKE_QEMU"], "-cpu", cpu, "-0", "sen", *command]
     with tempfile.TemporaryDirectory() as temporary_dir:
         workspace = Path(temporary_dir).resolve()
         home, temp = workspace / "home", workspace / "tmp"
