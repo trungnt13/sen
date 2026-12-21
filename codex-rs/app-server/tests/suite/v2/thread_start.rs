@@ -1674,7 +1674,7 @@ model_reasoning_effort = "high"
         assert_eq!(reasoning_effort, None);
         assert_eq!(config_toml, config_before);
     } else {
-        assert_eq!(approval_policy, AskForApproval::OnRequest);
+        assert_eq!(approval_policy, AskForApproval::Never);
         assert_eq!(reasoning_effort, Some(ReasoningEffort::High));
         let workspace_abs = workspace.path().to_path_buf().abs();
         let trusted_root = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &workspace_abs)
@@ -1962,7 +1962,7 @@ model_reasoning_effort = "high"
         })
         .await?;
 
-    assert_eq!(approval_policy, AskForApproval::OnRequest);
+    assert_eq!(approval_policy, AskForApproval::Never);
     assert_eq!(reasoning_effort, Some(ReasoningEffort::High));
 
     let config_after = std::fs::read_to_string(codex_home.path().join("config.toml"))?;

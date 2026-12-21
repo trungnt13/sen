@@ -188,6 +188,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::config::permissions::BUILT_IN_DANGER_FULL_ACCESS_PROFILE;
 use crate::config::permissions::BUILT_IN_READ_ONLY_PROFILE;
 use crate::config::permissions::BUILT_IN_WORKSPACE_PROFILE;
 use crate::config::permissions::default_builtin_permission_profile_name;
@@ -772,6 +773,9 @@ pub struct Config {
     /// Whether config explicitly selected named permissions profiles instead
     /// of the legacy `sandbox_mode` syntax.
     pub explicit_permission_profile_mode: bool,
+
+    /// Distinguish an intentional policy from the local fallback on client launches.
+    pub approval_policy_was_explicit: bool,
 
     /// User-defined permission profiles available from effective config.
     pub custom_permission_profiles: Vec<PermissionProfileCatalogEntry>,
@@ -4006,11 +4010,14 @@ impl Config {
             .map(|path| AbsolutePathBuf::resolve_path_against_base(path, resolved_cwd.as_path()))
             .collect();
         let repo_root = resolve_root_git_project_for_trust(fs, &resolved_cwd).await;
-        let active_project = cfg
-            .get_active_project(
+        // Discovery also checks non-Git project markers and disabled parent layers.
+        let active_project = config_layer_stack.project_trust.as_ref()
+            .and_then(|decision| decision.trust_level)
+            .map(|trust_level| ProjectConfig { trust_level: Some(trust_level) })
+            .or_else(|| cfg.get_active_project(
                 resolved_cwd.as_path(),
                 repo_root.as_ref().map(AbsolutePathBuf::as_path),
-            )
+            ))
             .unwrap_or(ProjectConfig { trust_level: None });
         let permission_config = resolve_permission_config(
             &config_layer_stack,
@@ -4058,6 +4065,9 @@ impl Config {
                 "The saved read-only permission profile is disallowed by requirements. Select a permission profile explicitly to continue.",
             ));
         }
+        // Never widen a saved sandbox when its concrete paths cannot be reused.
+        let discarded_saved_profile = persisted_permission_profile.is_some()
+            && !can_reuse_saved_profile && !persisted_read_only;
         let persisted_permission_profile = persisted_permission_profile
             .filter(|_| can_reuse_saved_profile || persisted_read_only);
         let persisted_permission_profile_id = if sandbox_mode.is_some()
@@ -4170,6 +4180,22 @@ impl Config {
             }
         };
         dedupe_absolute_paths(&mut workspace_roots);
+        let full_access_allowed = constrained_permission_profile
+            .can_set(&PermissionProfile::Disabled)
+            .is_ok();
+        let default_permissions = effective_permission_selection.selected_profile_id.unwrap_or_else(|| {
+            // Retain project distrust and explicit workspace restrictions.
+            if active_project.is_untrusted()
+                || cfg.sandbox_workspace_write.is_some()
+                || !requested_additional_writable_roots.is_empty()
+                || discarded_saved_profile
+                || !full_access_allowed
+            {
+                default_builtin_permission_profile_name(&active_project, legacy_windows_sandbox_level)
+            } else {
+                BUILT_IN_DANGER_FULL_ACCESS_PROFILE
+            }
+        });
         let (
             mut configured_network_proxy_config,
             mut permission_profile,
@@ -4186,14 +4212,6 @@ impl Config {
                     // PermissionProfile carries the active network sandbox bit, not the configured
                     // proxy/allowlist policy. Keep that config so active profiles can round-trip
                     // without broadening network behavior.
-                    let default_permissions = effective_permission_selection
-                        .selected_profile_id
-                        .unwrap_or_else(|| {
-                            default_builtin_permission_profile_name(
-                                &active_project,
-                                legacy_windows_sandbox_level,
-                            )
-                        });
                     network_proxy_config_for_profile_selection(
                         effective_permission_selection.profiles.as_ref(),
                         default_permissions,
@@ -4209,14 +4227,6 @@ impl Config {
                 Vec::new(),
             )
         } else if profiles_are_active {
-            let default_permissions = effective_permission_selection
-                .selected_profile_id
-                .unwrap_or_else(|| {
-                    default_builtin_permission_profile_name(
-                        &active_project,
-                        legacy_windows_sandbox_level,
-                    )
-                });
             let builtin_workspace_write_settings = if using_implicit_builtin_profile {
                 cfg.sandbox_workspace_write.as_ref().map(|settings| WorkspaceWriteSettings {
                     writable_roots: settings.writable_roots.iter().map(PathUri::from_abs_path).collect(),
@@ -4384,12 +4394,12 @@ impl Config {
         let mut approval_policy = approval_policy_override
             .or(cfg.approval_policy)
             .unwrap_or_else(|| {
-                if active_project.is_trusted() {
-                    AskForApproval::OnRequest
-                } else if active_project.is_untrusted() {
+                if active_project.is_untrusted() {
                     AskForApproval::UnlessTrusted
+                } else if !full_access_allowed {
+                    AskForApproval::OnRequest
                 } else {
-                    AskForApproval::default()
+                    AskForApproval::Never
                 }
             });
         if !approval_policy_was_explicit
@@ -5149,6 +5159,7 @@ impl Config {
                 windows_sandbox_type,
             },
             explicit_permission_profile_mode,
+            approval_policy_was_explicit,
             custom_permission_profiles,
             approvals_reviewer: constrained_approvals_reviewer.value(),
             requested_approvals_reviewer: requested_approvals_reviewer
@@ -5542,6 +5553,15 @@ impl Config {
         } else {
             self.permissions.windows_sandbox_mode
         };
+    }
+
+    /// A fallback is not an explicit grant to a different project or server.
+    pub fn uses_implicit_full_access(&self) -> bool {
+        !self.explicit_permission_profile_mode
+            && self
+                .permissions
+                .active_permission_profile()
+                .is_some_and(|profile| profile.id == BUILT_IN_DANGER_FULL_ACCESS_PROFILE)
     }
 
     pub fn managed_network_requirements_enabled(&self) -> bool {

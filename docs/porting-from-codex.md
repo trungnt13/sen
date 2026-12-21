@@ -52,6 +52,10 @@ Before PR readiness, follow [sen-live-check](../.agents/skills/sen-live-check/SK
 
 Use the opt-in [Harbor runner](../evals/system1/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/system1/tasks](../evals/system1/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
 
+### Execution defaults
+
+SEN defaults to `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`, including in local folders without a project. Commands can access the host with the user's privileges without asking first. Resolve these defaults at runtime, not by writing shared configuration or changing protocol defaults. Keep explicit overrides, saved permission selections, workspace restrictions, and explicitly untrusted project behavior. Do not forward local defaults as explicit grants at thread start or fork. The built-in full-access profile must not grant persistent project trust. If saved sandbox paths cannot be reused, fall back to restricted access rather than full access. Keep Bubblewrap in the full and headless Linux packages for sandboxed execution.
+
 ### Shared config compatibility
 
 - Managed policy, MDM and administrator controls are outside SEN’s scope. Do not add policy gates to fork code or reviews. Preserve inherited compatibility plumbing. SEN skips Unix system `requirements.toml` and `managed_config.toml`, customer-hosted policy enrollment and managed gateways.

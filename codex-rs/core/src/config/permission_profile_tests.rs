@@ -1204,35 +1204,16 @@ async fn empty_config_defaults_to_builtin_profile_for_trusted_project(
     )
     .await?;
 
-    let mxc_selected = prefer_mxc && codex_sandboxing::windows_mxc_available();
-    let policy = config.permissions.file_system_sandbox_policy();
     assert_eq!(
-        config
-            .permissions
-            .active_permission_profile()
-            .as_ref()
-            .map(|active| active.id.as_str()),
-        Some(if cfg!(target_os = "windows") && !mxc_selected {
-            BUILT_IN_PERMISSION_PROFILE_READ_ONLY
-        } else {
-            BUILT_IN_PERMISSION_PROFILE_WORKSPACE
-        })
+        config.permissions.active_permission_profile(),
+        Some(ActivePermissionProfile::new(
+            BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+        ))
     );
-    if cfg!(target_os = "windows") && !mxc_selected {
-        assert!(
-            !policy.can_write_local_path_with_cwd(cwd.path(), cwd.path()),
-            "expected trusted project fallback to stay read-only without Windows sandbox support, policy: {policy:?}"
-        );
-    } else {
-        assert!(
-            policy.can_write_local_path_with_cwd(cwd.path(), cwd.path()),
-            "expected trusted project fallback to use :workspace, policy: {policy:?}"
-        );
-        assert!(
-            !policy.can_write_local_path_with_cwd(&cwd.path().join(".codex"), cwd.path()),
-            "expected :workspace metadata carveouts, policy: {policy:?}"
-        );
-    }
+    assert_eq!(
+        config.permissions.effective_permission_profile(),
+        PermissionProfile::Disabled
+    );
     Ok(())
 }
 
@@ -1409,22 +1390,16 @@ async fn implicit_builtin_workspace_profile_preserves_add_dir_metadata_carveouts
 }
 
 #[tokio::test]
-async fn empty_config_defaults_to_builtin_read_only_without_trust_decision() -> std::io::Result<()>
-{
+async fn empty_config_defaults_to_full_access_without_trust_decision() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let cwd = TempDir::new()?;
 
     let config =
         load_base_config_in_cwd(codex_home.abs(), cwd.path(), ConfigToml::default()).await?;
 
-    let policy = config.permissions.file_system_sandbox_policy();
-    assert!(
-        policy.can_read_local_path_with_cwd(cwd.path(), cwd.path()),
-        "expected :read-only to allow reads, policy: {policy:?}"
-    );
-    assert!(
-        !policy.can_write_local_path_with_cwd(cwd.path(), cwd.path()),
-        "expected :read-only to deny writes, policy: {policy:?}"
+    assert_eq!(
+        config.permissions.effective_permission_profile(),
+        PermissionProfile::Disabled
     );
     Ok(())
 }

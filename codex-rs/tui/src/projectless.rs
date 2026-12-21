@@ -31,6 +31,7 @@ pub(crate) fn apply_defaults(
     if response.layers.as_ref().is_none_or(|layers| layers.iter().any(|layer| {
         layer["name"]["type"] == "project"
     }))
+        || matches!(config.permissions.permission_profile(), PermissionProfile::Disabled)
         || app_server.uses_remote_workspace()
         || defaults.sandbox_mode.is_some()
         || defaults.sandbox_workspace_write.is_some()
