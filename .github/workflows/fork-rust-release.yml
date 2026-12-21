@@ -260,6 +260,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${GITHUB_WORKSPACE}/diagnostics"
+          if [[ "$TARGET" == x86_64-unknown-linux-musl ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends qemu-user
+            export SEN_SMOKE_QEMU=/usr/bin/qemu-x86_64
+          fi
           python3 "${GITHUB_WORKSPACE}/.github/scripts/smoke-codex-archive.py" "${GITHUB_WORKSPACE}/dist" "$TARGET" | tee "${GITHUB_WORKSPACE}/diagnostics/smoke-${TARGET}.log"
 
       - name: Smoke packaged SEN on clean Linux
