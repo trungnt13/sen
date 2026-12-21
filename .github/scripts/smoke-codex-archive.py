@@ -143,6 +143,11 @@ def smoke_package(archive_path, release_target, variant, version, inspect_only):
                     )
             if not inspect_only and variant == "codex-app-server":
                 smoke_headless_stdio(package)
+                if release_target == LINUX_MUSL and os.getenv("SEN_SMOKE_QEMU"):
+                    # Strip qemu64 to the x86-64 baseline, then check two pre-BMI2 CPUs.
+                    baseline = "qemu64,-sse3,-cx16,-lahf-lm,-svm"
+                    for cpu in (baseline, "Nehalem", "SandyBridge"):
+                        smoke_headless_stdio(package, cpu=cpu)
             print(
                 f"archive={archive_path} bytes={archive_path.stat().st_size} version={version} package=complete"
             )
@@ -206,7 +211,12 @@ def smoke_executable(executable, binary, target, version):
     print(f"binary={binary} bytes={executable.stat().st_size} help=ok")
 
 
-def smoke_headless_stdio(package):
+def smoke_headless_stdio(package, *, cpu=None):
+    command = [package / "bin/codex-app-server", "-c", "analytics.enabled=false"]
+    if cpu:
+        print(f"Checking portable app-server on {cpu}", flush=True)
+        # Set argv[0] up front: re-executing /proc/self/exe can restart QEMU instead.
+        command = [os.environ["SEN_SMOKE_QEMU"], "-cpu", cpu, "-0", "sen", *command]
     with tempfile.TemporaryDirectory() as temporary_dir:
         workspace = Path(temporary_dir).resolve()
         home, temp = workspace / "home", workspace / "tmp"
@@ -221,7 +231,7 @@ def smoke_headless_stdio(package):
         with (
             ThreadPoolExecutor(max_workers=1) as reader,
             subprocess.Popen(
-                [package / "bin/codex-app-server", "-c", "analytics.enabled=false"],
+                command,
                 cwd=workspace,
                 env=environment,
                 stdin=subprocess.PIPE,
@@ -262,10 +272,18 @@ def smoke_headless_stdio(package):
                         },
                     }
                 )
-                if read_result(1)["codexHome"] != str(home):
+                initialized = read_result(1)
+                if initialized["codexHome"] != str(home):
                     raise SystemExit(
                         "Headless app-server did not use the isolated CODEX_HOME"
                     )
+                if cpu:
+                    if not initialized.get("userAgent"):
+                        raise SystemExit(f"Missing app-server user agent on {cpu}")
+                    process.stdin.close()
+                    if process.wait(timeout=30) != 0:
+                        raise SystemExit(f"App-server shutdown failed on {cpu}")
+                    return
                 send({"method": "initialized"})
                 # This known read-only command also runs in build containers without mount namespaces.
                 send(
