@@ -19,6 +19,7 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use crate::legacy_core::config::Config;
 use crate::legacy_core::config::ConfigBuilder;
+use crate::named_session_lookup::AmbiguousSessionName;
 use crate::session_queue_commands::run_session_queue_action_with_app_server;
 use crate::tests::start_test_embedded_app_server;
 
@@ -173,7 +174,7 @@ async fn archives_by_sqlite_name() -> color_eyre::Result<()> {
         .await
         .map_err(std::io::Error::other)?;
 
-    // A remote exec title cannot displace the named interactive session.
+    // The remote catalog includes both sources; a duplicate label is ambiguous.
     let exec_id = ThreadId::new();
     let exec_path = write_rollout(
         &config,
@@ -191,6 +192,8 @@ async fn archives_by_sqlite_name() -> color_eyre::Result<()> {
         /*archived*/ false,
     );
     exec.source = "exec".to_string();
+    exec.first_user_message = Some("[Image]".to_string());
+    exec.preview = exec.first_user_message.clone();
     runtime
         .upsert_thread(&exec)
         .await
@@ -208,8 +211,14 @@ async fn archives_by_sqlite_name() -> color_eyre::Result<()> {
         SessionArchiveAction::Archive,
         "saved-session",
     )
-    .await?;
-    assert_eq!(target.session_id, thread_id);
+    .await;
+    assert!(matches!(
+        target,
+        Err(error) if matches!(
+            error.downcast_ref::<AmbiguousSessionName>(),
+            Some(AmbiguousSessionName::Multiple { .. })
+        )
+    ));
     remote.shutdown().await?;
 
     let mut app_server = start_app_server(config.clone()).await?;
@@ -292,7 +301,8 @@ async fn unarchives_by_sqlite_name() -> color_eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn session_commands_require_unique_explicit_exec_names() -> color_eyre::Result<()> {
+async fn session_commands_require_unique_names_when_a_derived_title_masks_the_name()
+-> color_eyre::Result<()> {
     let temp_dir = TempDir::new()?;
     let config = build_config(&temp_dir).await?;
     let runtime = state_runtime(&config).await?;

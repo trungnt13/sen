@@ -1643,7 +1643,8 @@ pub struct ThreadListParams {
     #[ts(optional = nullable)]
     pub model_providers: Option<Vec<String>>,
     /// Optional source filter; when set, only sessions from these source kinds
-    /// are returned. When omitted or empty, defaults to interactive sources.
+    /// are returned. Ordinary listings default to user sessions from any client.
+    /// Parent-scoped listings with no filter also include workers.
     #[ts(optional = nullable)]
     pub source_kinds: Option<Vec<ThreadSourceKind>>,
     /// Optional originator allowlist, matching any supplied value exactly.
@@ -1727,7 +1728,7 @@ pub struct ThreadSearchParams {
     #[ts(optional = nullable)]
     pub sort_direction: Option<SortDirection>,
     /// Optional source filter; when set, only sessions from these source kinds
-    /// are returned. When omitted or empty, defaults to interactive sources.
+    /// are returned. Omitted or empty includes user sessions from any client.
     #[ts(optional = nullable)]
     pub source_kinds: Option<Vec<ThreadSourceKind>>,
     /// Optional archived filter; when set to true, only archived threads are returned.

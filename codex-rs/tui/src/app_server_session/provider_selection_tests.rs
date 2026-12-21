@@ -243,7 +243,6 @@ async fn resume_discovers_and_reopens_the_saved_gateway() -> Result<()> {
         &mut server,
         &config,
         /*cwd_filter*/ None,
-        /*include_non_interactive*/ false,
     )
     .await?
     .expect("old-provider thread via --last");
@@ -264,7 +263,6 @@ async fn resume_discovers_and_reopens_the_saved_gateway() -> Result<()> {
             &mut server,
             &config,
             /*cwd_filter*/ None,
-            /*include_non_interactive*/ false,
         )
         .await?
         .is_none()

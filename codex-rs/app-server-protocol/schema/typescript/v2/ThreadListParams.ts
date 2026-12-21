@@ -36,7 +36,8 @@ sortDirection?: SortDirection | null, /**
  */
 modelProviders?: Array<string> | null, /**
  * Optional source filter; when set, only sessions from these source kinds
- * are returned. When omitted or empty, defaults to interactive sources.
+ * are returned. Ordinary listings default to user sessions from any client.
+ * Parent-scoped listings with no filter also include workers.
  */
 sourceKinds?: Array<ThreadSourceKind> | null, /**
  * Optional originator allowlist, matching any supplied value exactly.

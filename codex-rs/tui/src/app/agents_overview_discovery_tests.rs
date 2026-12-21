@@ -1723,6 +1723,9 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                 continue;
             };
             let params = request.params.unwrap_or_default();
+            if request.method == "thread/list" {
+                assert_eq!(params["sourceKinds"], json!([]));
+            }
             let result = match request.method.as_str() {
                 "initialize" => json!({"userAgent": "overview-test/1.0"}),
                 "thread/loaded/list" if std::mem::take(&mut fail_loaded_list) => {
@@ -1731,10 +1734,9 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                 }
                 "thread/loaded/list" => json!({"data": [], "nextCursor": null}),
                 // SQLite can list the indexed archive. Only the rollout-aware listing
-                // can page through to Shelf in the same source.
+                // can page through to Shelf.
                 "thread/list"
                     if params["archived"] == true
-                        && params["sourceKinds"] == json!([])
                         && params["sortKey"] != "section_position"
                         && !mixed_sources =>
                 {
@@ -1750,12 +1752,10 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                     }
                 }
                 "thread/list" if params["archived"] == true => {
-                    let interactive = params["sourceKinds"] == json!([]);
                     let pinned = params["sortKey"] == "section_position";
                     assert!(params["currentAccountOnly"] == true);
-                    let found = mixed_sources && !interactive;
-                    let mut data = if found { vec![&shelf] } else { vec![] };
-                    if found && pinned && server_moved.load(Ordering::SeqCst) {
+                    let mut data = if mixed_sources { vec![&shelf] } else { vec![] };
+                    if mixed_sources && pinned && server_moved.load(Ordering::SeqCst) {
                         if std::mem::take(&mut fail_refresh) {
                             socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"transient"}}).to_string().into())).await?;
                             continue;
@@ -1768,12 +1768,11 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                     assert!(params["originators"].is_null());
                     if params["sortKey"] == "section_position" {
                         assert_eq!(params["sectionId"], codex_state::PINNED_THREAD_SECTION_ID);
-                        let interactive = params["sourceKinds"] == json!([]);
                         let cursor = params["cursor"].as_str();
                         let reopened = server_show_reopened_pin.load(Ordering::SeqCst);
-                        let data = if reopened && interactive && cursor.is_none() {
+                        let data = if reopened && cursor.is_none() {
                             vec![reopened_pin.clone()]
-                        } else if interactive && cursor == Some("pinned-page-2") {
+                        } else if cursor == Some("pinned-page-2") {
                             vec![rows[1].clone()]
                         } else {
                             Vec::new()
@@ -1784,7 +1783,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                                     "id": request.id,
                                     "result": {
                                         "data": data,
-                                        "nextCursor": (!reopened && interactive && cursor.is_none())
+                                        "nextCursor": (!reopened && cursor.is_none())
                                             .then_some("pinned-page-2"),
                                     }
                                 })
@@ -1804,35 +1803,29 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
                         assert_eq!(params["sortKey"], "recency_at");
                     }
                     assert!(params["searchTerm"].is_null());
-                    {
-                        let interactive = params["sourceKinds"] == json!([]);
-                        let mut source_rows: Vec<_> = rows
-                            .iter()
-                            .filter(|row| matches!(row.source, SessionSource::Exec) != interactive)
-                            .collect();
-                        if params["sortKey"] == "created_at" {
-                            if interactive && params["cursor"].is_null() {
-                                created_first_pages += 1;
-                            }
-                            source_rows.sort_by_key(|row| std::cmp::Reverse(row.created_at));
+                    let mut catalog: Vec<_> = rows.iter().collect();
+                    if params["sortKey"] == "created_at" {
+                        if params["cursor"].is_null() {
+                            created_first_pages += 1;
                         }
-                        if interactive && server_show_reopened_pin.load(Ordering::SeqCst) {
-                            source_rows.insert(0, &reopened_pin);
-                            if !mixed_sources {
-                                drop(source_rows.splice(1..1, &reopened_recent));
-                            }
-                        }
-                        let cursor = params["cursor"].as_str().unwrap_or("0").parse::<usize>()?;
-                        if interactive && limit == 10 {
-                            cursors.push(cursor);
-                        }
-                        if limit == 10 && !mixed_sources && interactive && cursors == [0, 10] {
-                            socket.send(Message::Text(json!({"id": request.id, "error": {"code": -32603, "message": "transient"}}).to_string().into())).await?;
-                            continue;
-                        }
-                        let end = (cursor + limit).min(source_rows.len());
-                        json!({"data": source_rows[cursor..end], "nextCursor": (end < source_rows.len()).then(|| end.to_string())})
+                        catalog.sort_by_key(|row| std::cmp::Reverse(row.created_at));
                     }
+                    if server_show_reopened_pin.load(Ordering::SeqCst) {
+                        catalog.insert(0, &reopened_pin);
+                        if !mixed_sources {
+                            drop(catalog.splice(1..1, &reopened_recent));
+                        }
+                    }
+                    let cursor = params["cursor"].as_str().unwrap_or("0").parse::<usize>()?;
+                    if limit == 10 {
+                        cursors.push(cursor);
+                    }
+                    if limit == 10 && !mixed_sources && cursors == [0, 10] {
+                        socket.send(Message::Text(json!({"id": request.id, "error": {"code": -32603, "message": "transient"}}).to_string().into())).await?;
+                        continue;
+                    }
+                    let end = (cursor + limit).min(catalog.len());
+                    json!({"data": catalog[cursor..end], "nextCursor": (end < catalog.len()).then(|| end.to_string())})
                 }
                 "thread/read" if params["threadId"] == shelf.id => {
                     socket.send(Message::Text(json!({"id": request.id, "error":{"code":-32603,"message":"cannot open"}}).to_string().into())).await?;
@@ -2234,7 +2227,7 @@ async fn check_discovery(mixed_sources: bool) -> Result<()> {
     assert_eq!(
         server.await??,
         if mixed_sources {
-            vec![0, 0, 10, 0]
+            vec![0, 0, 10, 20, 0]
         } else {
             // Show more buffers page three before reopening. The refill uses that buffer.
             vec![0, 10, 10, 20, 0, 0, 0, 10]

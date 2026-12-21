@@ -161,7 +161,9 @@ async fn thread_delete_retries_saved_side_chat_cleanup_only_for_its_parent() -> 
     )
     .build("mock_provider");
     metadata.attached_thread_parent_id = Some(parent);
-    metadata.thread_source = Some(ThreadSource::Feature(ThreadSource::TUI_SIDE_CHAT.into()));
+    metadata.thread_source = Some(ThreadSource::Feature(
+        ThreadSource::TUI_SIDE_CHAT_SOURCE.into(),
+    ));
     state.upsert_thread(&metadata).await?;
     let item =
         codex_rollout::RolloutItem::EventMsg(codex_protocol::protocol::EventMsg::UserMessage(

@@ -343,6 +343,7 @@ fn matches_source(params: &SearchThreadsParams, item: &codex_rollout::ThreadItem
                 item.source
                     .as_ref()
                     .unwrap_or(&codex_protocol::protocol::SessionSource::Unknown),
+                item.thread_source.as_ref(),
             )
         })
     })
