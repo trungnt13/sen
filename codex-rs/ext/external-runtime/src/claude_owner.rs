@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 pub struct ClaudeContinuation {
     pub generation: u64,
-    pub steering: Option<crate::ClaudeSteering>,
+    pub steering: Option<crate::SteeringSender>,
     pub admitted: oneshot::Sender<()>,
     pub superseded: CancellationToken,
     pub cancellation: CancellationToken,
@@ -30,19 +30,13 @@ struct TurnRequest {
     prompt: Prompt,
     events: mpsc::Sender<Value>,
     cancel: CancellationToken,
-    steering: Option<crate::ClaudeSteeringReceiver>,
+    steering: Option<crate::SteeringReceiver>,
     reply: oneshot::Sender<Result<(ExternalTurnOutcome, u64)>>,
-}
-
-/// Busy means no control request was sent and the native owner remains usable.
-pub enum ClaudeEffortChange {
-    Applied,
-    Busy,
 }
 
 enum Request {
     Turn(TurnRequest),
-    Effort(Option<String>, oneshot::Sender<Result<ClaudeEffortChange>>),
+    Effort(Option<String>, oneshot::Sender<Result<()>>),
     Shutdown(oneshot::Sender<Result<()>>),
 }
 
@@ -83,19 +77,6 @@ fn publish_snapshot(
     }
 }
 
-#[tracing::instrument(skip_all)]
-async fn shutdown_driver(
-    driver: &mut ClaudeDriver,
-    snapshots: &watch::Sender<Snapshot>,
-    checkpoint: &Mutex<Option<CheckpointInvalidator>>,
-) -> Result<()> {
-    let result = driver
-        .shutdown(|driver| publish_snapshot(driver, snapshots, checkpoint))
-        .await;
-    publish_snapshot(driver, snapshots, checkpoint);
-    result
-}
-
 pub struct ClaudeRuntime {
     requests: mpsc::Sender<Request>,
     continuations: Option<mpsc::Receiver<ClaudeContinuation>>,
@@ -128,6 +109,7 @@ impl ClaudeRuntime {
         let active_cancel = Arc::new(Mutex::new(None));
         let cancellation = Arc::clone(&active_cancel);
         let owner = tokio::spawn(async move {
+            let mut shutdown = None;
             'owner: loop {
                 let request = tokio::select! {
                     biased;
@@ -161,7 +143,7 @@ impl ClaudeRuntime {
                             if metadata { continue; }
                             activity.fetch_add(/*val*/ 1, Ordering::AcqRel) + 1
                         };
-                        let (steering_tx, steering_rx) = crate::ClaudeSteering::channel();
+                        let (steering_tx, steering_rx) = crate::SteeringSender::channel();
                         let (events_tx, events) = mpsc::channel(/*buffer*/ 32);
                         let (outcome_tx, outcome) = oneshot::channel();
                         let (admitted, mut admission) = oneshot::channel();
@@ -185,12 +167,12 @@ impl ClaudeRuntime {
                                 request = receiver.recv() => match request {
                                     Some(Request::Turn(request)) => { superseded.cancel(); break Some(request) },
                                     Some(Request::Effort(_, reply)) => {
-                                        let _ = reply.send(Ok(ClaudeEffortChange::Busy));
+                                        let _ = reply.send(Err(crate::EffortRejected::ClaudeBusy.into()));
                                     },
                                     Some(Request::Shutdown(reply)) => {
                                         superseded.cancel();
-                                        let _ = reply.send(shutdown_driver(&mut driver, &snapshot_tx, &publication).await);
-                                        return;
+                                        shutdown = Some(reply);
+                                        break 'owner;
                                     },
                                     None => break 'owner,
                                 },
@@ -260,7 +242,7 @@ impl ClaudeRuntime {
                             break;
                         }
                         if driver.has_background_work() {
-                            let _ = reply.send(Ok(ClaudeEffortChange::Busy));
+                            let _ = reply.send(Err(crate::EffortRejected::ClaudeBusy.into()));
                             continue;
                         }
                         // Mark the saved session uncertain only after admission, before writing.
@@ -275,19 +257,24 @@ impl ClaudeRuntime {
                         }
                         let result = driver.set_effort(effort.as_deref()).await;
                         let failed = result.is_err();
-                        let _ = reply.send(result.map(|()| ClaudeEffortChange::Applied));
+                        let _ = reply.send(result);
                         if failed {
                             break;
                         }
                     }
                     Request::Shutdown(reply) => {
-                        let result = shutdown_driver(&mut driver, &snapshot_tx, &publication).await;
-                        let _ = reply.send(result);
-                        return;
+                        shutdown = Some(reply);
+                        break;
                     }
                 }
             }
-            let _ = shutdown_driver(&mut driver, &snapshot_tx, &publication).await;
+            let result = driver
+                .shutdown(|driver| publish_snapshot(driver, &snapshot_tx, &publication))
+                .await;
+            publish_snapshot(&driver, &snapshot_tx, &publication);
+            if let Some(reply) = shutdown {
+                let _ = reply.send(result);
+            }
         });
         Ok(Self {
             requests,
@@ -367,7 +354,7 @@ impl ClaudeRuntime {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn set_effort(&mut self, effort: Option<&str>) -> Result<ClaudeEffortChange> {
+    pub async fn set_effort(&mut self, effort: Option<&str>) -> Result<()> {
         let (reply, result) = oneshot::channel();
         self.requests
             .send(Request::Effort(effort.map(str::to_owned), reply))
@@ -382,7 +369,7 @@ impl ClaudeRuntime {
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
-        steering: Option<crate::ClaudeSteeringReceiver>,
+        steering: Option<crate::SteeringReceiver>,
     ) -> Result<ExternalTurnOutcome> {
         let (reply, result) = oneshot::channel();
         self.requests

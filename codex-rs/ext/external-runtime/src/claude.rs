@@ -98,14 +98,11 @@ fn execution_abort_reason(result: &Value) -> Option<&str> {
 }
 
 fn result_user_uuids(result: &Value) -> Result<Vec<&str>> {
-    let primary = result
-        .get("user_message_uuid")
-        .filter(|id| !id.is_null())
-        .map(|id| {
-            id.as_str()
-                .context("Claude returned an invalid primary input ID")
-        })
-        .transpose()?;
+    let primary = match &result["user_message_uuid"] {
+        Value::Null => None,
+        Value::String(id) => Some(id.as_str()),
+        _ => bail!("Claude returned an invalid primary input ID"),
+    };
     if result["user_message_uuids"].is_null() {
         return Ok(primary.into_iter().collect());
     }
@@ -493,7 +490,7 @@ impl ClaudeDriver {
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
-        steering: Option<crate::ClaudeSteeringReceiver>,
+        steering: Option<crate::SteeringReceiver>,
     ) -> Result<ExternalTurnOutcome> {
         if !self.usable {
             bail!("Claude session requires explicit recovery after an unfinished turn");
@@ -541,7 +538,7 @@ impl ClaudeDriver {
         events: &mpsc::Sender<Value>,
         cancel: CancellationToken,
         user_message_uuid: &str,
-        mut steering: Option<crate::ClaudeSteeringReceiver>,
+        mut steering: Option<crate::SteeringReceiver>,
     ) -> Result<ExternalTurnOutcome> {
         self.reconciled_failure = false;
         let mut pending_result = None;
@@ -589,7 +586,7 @@ impl ClaudeDriver {
                 && (pending_result.is_some() || user_message_uuid.is_empty())
                 && steering
                     .as_mut()
-                    .is_none_or(crate::ClaudeSteeringReceiver::close_at_idle)
+                    .is_none_or(crate::SteeringReceiver::close_at_idle)
             {
                 self.reconciled_failure = pending_failure.is_some();
                 return Ok(ExternalTurnOutcome {
@@ -646,9 +643,9 @@ impl ClaudeDriver {
                     }
                 }, if interrupt_id.is_none() && pending_failure.is_none() && !self.transcript_uncertain => {
                     let prompt = match prompt {
-                        crate::claude_steering::SteeringInput::Prompt(prompt) => prompt,
-                        crate::claude_steering::SteeringInput::Cancelled => continue,
-                        crate::claude_steering::SteeringInput::Closed => { steering = None; continue; },
+                        crate::steering::SteeringInput::Prompt(prompt) => prompt,
+                        crate::steering::SteeringInput::Cancelled => continue,
+                        crate::steering::SteeringInput::Closed => { steering = None; continue; },
                     };
                     if !*self.mid_turn_delivery.borrow() {
                         bail!("Claude steering was submitted without command lifecycle support");

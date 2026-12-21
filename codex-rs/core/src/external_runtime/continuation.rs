@@ -9,7 +9,7 @@ use crate::tasks::SessionTask;
 use crate::tasks::SessionTaskResult;
 use anyhow::Context;
 use codex_external_runtime::ClaudeContinuation;
-use codex_external_runtime::ClaudeSteering;
+use codex_external_runtime::SteeringSender;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::turn_input::TurnInputSubmission;
 use std::sync::Arc;
@@ -173,7 +173,7 @@ pub(super) async fn run(
             _ = async {
                 if pending_activity.is_some() { return; }
                 let _ = activity.changed().await;
-            }, if continuation.steering.as_ref().is_some_and(codex_external_runtime::ClaudeSteering::is_ready)
+            }, if continuation.steering.as_ref().is_some_and(SteeringSender::is_ready)
                 && *capabilities.borrow() && !cancelled => {
                 pending_activity = None;
                 if let Some(steering) = continuation.steering.as_ref() {
@@ -255,7 +255,7 @@ pub(super) async fn submit_steering(
     checkpoint: &mut super::Checkpoint,
     (linkage, path): (&super::Linkage, &std::path::Path),
     page_context: codex_config::PageContextPolicy,
-    steering: &ClaudeSteering,
+    steering: &SteeringSender,
     stream: &mut events::MessageStream,
 ) -> anyhow::Result<()> {
     let settings = &turn.initial_settings;
@@ -271,33 +271,23 @@ pub(super) async fn submit_steering(
         let history = session.clone_history().await;
         super::input::filter_page_context(&mut pending, page_context, history.raw_items());
     }
+    let warn = async |message| {
+        session
+            .send_event(
+                turn,
+                codex_protocol::protocol::EventMsg::Warning(
+                    codex_protocol::protocol::WarningEvent { message },
+                ),
+            )
+            .await;
+    };
     match super::input::prepare_input(&mut pending) {
         Ok(0) => {}
         Ok(_) => {
-            session
-                .send_event(
-                    turn,
-                    codex_protocol::protocol::EventMsg::Warning(
-                        codex_protocol::protocol::WarningEvent {
-                            message:
-                                "Encrypted SEN input was ignored; the user prompt is preserved."
-                                    .to_owned(),
-                        },
-                    ),
-                )
-                .await
+            warn("Encrypted SEN input was ignored; the user prompt is preserved.".to_owned()).await
         }
         Err(error) => {
-            session
-                .send_event(
-                    turn,
-                    codex_protocol::protocol::EventMsg::Warning(
-                        codex_protocol::protocol::WarningEvent {
-                            message: format!("Claude queued input was rejected: {error}"),
-                        },
-                    ),
-                )
-                .await;
+            warn(format!("Claude queued input was rejected: {error}")).await;
             return Ok(());
         }
     }
@@ -314,33 +304,18 @@ pub(super) async fn submit_steering(
         .external_runtime
         .queued_input_count
         .load(std::sync::atomic::Ordering::SeqCst);
-    let validate = |start: usize| {
-        super::validate_pending_prompt(
+    let suffix = starts.get(starts.len().saturating_sub(unread));
+    for start in std::iter::once(checkpoint.input_count).chain(suffix.map(|(start, _)| *start)) {
+        if let Err(error) = super::validate_pending_prompt(
             session,
             &messages[start..],
             &pending,
             /*boundary*/ None,
             codex_external_runtime::validate_claude_prompt,
-        )
-    };
-    let admission = validate(checkpoint.input_count).and_then(|()| {
-        if let Some((start, _)) = starts.get(starts.len().saturating_sub(unread)) {
-            validate(*start)?;
+        ) {
+            warn(format!("Claude queued input was rejected: {error}")).await;
+            return Ok(());
         }
-        Ok(())
-    });
-    if let Err(error) = admission {
-        session
-            .send_event(
-                turn,
-                codex_protocol::protocol::EventMsg::Warning(
-                    codex_protocol::protocol::WarningEvent {
-                        message: format!("Claude queued input was rejected: {error}"),
-                    },
-                ),
-            )
-            .await;
-        return Ok(());
     }
     drop(messages);
     for item in pending {

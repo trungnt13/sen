@@ -48,11 +48,11 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
-use codex_external_runtime::ClaudeSteering;
-use codex_external_runtime::CursorEffortRejected;
 use codex_external_runtime::CursorReplay;
+use codex_external_runtime::EffortRejected;
 use codex_external_runtime::ExternalTurnFailure;
 use codex_external_runtime::NativeRunFailed;
+use codex_external_runtime::SteeringSender;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
@@ -261,11 +261,10 @@ async fn run_turn_start(
     if let Err(error) = &result {
         // A confirmed Claude interrupt or usage limit leaves a reusable idle process. A
         // temporary side fork needs that process because it cannot be started again.
-        let preserve = if cursor {
-            error.is::<CursorEffortRejected>()
-        } else {
-            error.is::<ConfirmedInterrupt>() || failure == Some(ExternalTurnFailure::UsageLimit)
-        };
+        let preserve = error.is::<EffortRejected>()
+            || (!cursor
+                && (error.is::<ConfirmedInterrupt>()
+                    || failure == Some(ExternalTurnFailure::UsageLimit)));
         if cursor || native_runtime == Some(NativeRuntime::Agy) {
             let mut baseline = session
                 .external_runtime
@@ -447,9 +446,7 @@ async fn run_conversation(
             && runtime.checkpoint.effort != effort
             && (process.has_background_work() || process.has_unprojected_activity())
         {
-            return Err(NativePromptRejected(anyhow::anyhow!(
-                "Claude has pending native activity. Wait until idle before changing effort; no input was sent."
-            )).into());
+            return Err(EffortRejected::ClaudeBusy.into());
         }
         let needs_pending_input = input.is_empty();
         if let Some(context) = turn.extension_data.remove::<SubmittedAdditionalContext>() {
@@ -974,26 +971,15 @@ async fn run_conversation(
                         && (runtime.checkpoint.effort != requested
                             || (first_prompt && decision_effort.is_some()))
                     {
-                        // An unsent handoff has no checkpoint to resume yet.
-                        let linkage = runtime
-                            .initial_context
-                            .as_ref()
-                            .map_or(&runtime.linkage, |_| &Linkage::Temporary);
                         let changed = match &mut runtime.runtime {
                             RuntimeProcess::Claude(process) => {
-                                match process.set_effort(requested.as_deref()).await? {
-                                    codex_external_runtime::ClaudeEffortChange::Busy => {
-                                        if !needs_binding {
-                                            runtime.bridge.clear_turn().await?;
-                                        }
-                                        return Err(NativePromptRejected(anyhow::anyhow!(
-                                            "Claude has pending native activity. Wait until idle before changing effort; no input was sent."
-                                        )).into());
+                                if let Err(error) = process.set_effort(requested.as_deref()).await {
+                                    if !needs_binding && error.is::<EffortRejected>() {
+                                        runtime.bridge.clear_turn().await?;
                                     }
-                                    codex_external_runtime::ClaudeEffortChange::Applied => {
-                                        runtime.checkpoint.in_flight = true;
-                                    }
+                                    return Err(error);
                                 }
+                                runtime.checkpoint.in_flight = true;
                                 runtime
                                     .checkpoint
                                     .effort
@@ -1014,7 +1000,15 @@ async fn run_conversation(
                         }
                         tracing::debug!(runtime_name, effort = ?requested, "Native effort confirmed");
                         runtime.checkpoint.effort = requested;
-                        linkage.save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+                        // Claude's owner already invalidated linkage; the pre-prompt save
+                        // below records its new effort. An unsent handoff has no saved state.
+                        if native_runtime == NativeRuntime::CursorAgent
+                            && runtime.initial_context.is_none()
+                        {
+                            runtime
+                                .linkage
+                                .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+                        }
                     }
                     Ok::<(), anyhow::Error>(())
                 }
@@ -1138,66 +1132,55 @@ async fn run_conversation(
                 .subscribe_input_activity(|ctx| ctx.same_execution(turn))
                 .await;
             let result = {
-                let mut claude_steering = None;
-                let mut cursor_steering = None;
-                let mut run: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>> =
+                let (steering, receiver) = SteeringSender::channel();
+                let cancel = cancellation.clone();
+                let mut run = Box::pin(async {
                     match &mut runtime.runtime {
                         RuntimeProcess::Claude(process) => {
-                            let (sender, receiver) = ClaudeSteering::channel();
-                            claude_steering = Some(sender);
-                            Box::pin(process.run_turn(
-                                &prompt,
-                                events_tx,
-                                cancellation.clone(),
-                                Some(receiver),
-                            ))
+                            process
+                                .run_turn(&prompt, events_tx, cancel, Some(receiver))
+                                .await
                         }
                         RuntimeProcess::Cursor(process) => {
-                            let (sender, receiver) = tokio::sync::mpsc::channel(/*buffer*/ 1);
-                            cursor_steering = Some(sender);
-                            Box::pin(process.run_turn(
-                                &prompt,
-                                events_tx,
-                                cancellation.clone(),
-                                receiver,
-                            ))
+                            process.run_turn(&prompt, events_tx, cancel, receiver).await
                         }
                         RuntimeProcess::Agy(process) => {
-                            Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
+                            process.run_turn(&prompt, events_tx, cancel).await
                         }
-                    };
+                    }
+                });
                 loop {
-                    let cursor_ready = cursor_steering
-                        .as_ref()
-                        .is_some_and(|sender| sender.capacity() > 0)
-                        && stream.pending_steer.is_none()
-                        && !stream.steer_declined;
-                    let claude_ready = claude_steering
-                        .as_ref()
-                        .is_some_and(ClaudeSteering::is_ready)
-                        && *mid_turn_delivery.borrow();
+                    let steering_ready = match native_runtime {
+                        NativeRuntime::ClaudeCode => *mid_turn_delivery.borrow(),
+                        NativeRuntime::CursorAgent => {
+                            stream.pending_steer.is_none() && !stream.steer_declined
+                        }
+                        NativeRuntime::Agy => false,
+                    } && steering.is_ready();
                     tokio::select! {
                         biased;
                         result = &mut run => break result,
                         _ = async {
                             if pending_activity.is_some() { return; }
                             let _ = activity.changed().await;
-                        }, if (cursor_ready || claude_ready) && !cancellation.is_cancelled() => {
+                        }, if steering_ready && !cancellation.is_cancelled() => {
                             pending_activity = None;
-                            if let Some(steering) = cursor_steering.as_ref() {
+                            if native_runtime == NativeRuntime::CursorAgent {
                                 let active = session.active_turn.lock().await;
                                 if let Some(task) = active.as_ref().and_then(|slot| slot.task_for(turn))
                                     && let Some((order, text)) = task.pending_input.front_text_steer() {
-                                    steering.try_send(codex_external_runtime::Prompt::Text(text.to_owned())).context("Cursor steering channel stopped")?;
+                                    steering.reserve().context("Cursor steering channel stopped")?
+                                        .send(codex_external_runtime::Prompt::Text(text.to_owned()))
+                                        .map_err(|_| anyhow::anyhow!("Cursor steering channel stopped"))?;
                                     stream.pending_steer = Some(order);
                                     stream.submitted_steering_count += 1;
                                 }
-                            } else if let Some(steering) = claude_steering.as_ref() {
+                            } else {
                                 continuation::submit_steering(session, turn, &mut runtime.checkpoint,
-                                    (&runtime.linkage, &runtime.checkpoint_path), page_context, steering, &mut stream).await?;
+                                    (&runtime.linkage, &runtime.checkpoint_path), page_context, &steering, &mut stream).await?;
                             }
                         }
-                        changed = mid_turn_delivery.changed(), if claude_steering.is_some() => {
+                        changed = mid_turn_delivery.changed(), if native_runtime == NativeRuntime::ClaudeCode => {
                             if changed.is_err() { bail!("Claude steering capability channel closed"); }
                         }
                         Some(frame) = events_rx.recv() => {

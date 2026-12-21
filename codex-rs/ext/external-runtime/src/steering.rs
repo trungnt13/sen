@@ -4,12 +4,12 @@ use std::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-pub struct ClaudeSteering {
+pub struct SteeringSender {
     sender: mpsc::Sender<oneshot::Receiver<Prompt>>,
     closed: Arc<Mutex<bool>>,
 }
 
-pub struct ClaudeSteeringReceiver {
+pub struct SteeringReceiver {
     receiver: mpsc::Receiver<oneshot::Receiver<Prompt>>,
     closed: Arc<Mutex<bool>>,
     pending: Option<oneshot::Receiver<Prompt>>,
@@ -21,8 +21,8 @@ pub(crate) enum SteeringInput {
     Closed,
 }
 
-impl ClaudeSteering {
-    pub fn channel() -> (Self, ClaudeSteeringReceiver) {
+impl SteeringSender {
+    pub fn channel() -> (Self, SteeringReceiver) {
         let (sender, receiver) = mpsc::channel(/*buffer*/ 1);
         let closed = Arc::new(Mutex::new(/*t*/ false));
         (
@@ -30,7 +30,7 @@ impl ClaudeSteering {
                 sender,
                 closed: Arc::clone(&closed),
             },
-            ClaudeSteeringReceiver {
+            SteeringReceiver {
                 receiver,
                 closed,
                 pending: None,
@@ -61,7 +61,7 @@ impl ClaudeSteering {
     }
 }
 
-impl ClaudeSteeringReceiver {
+impl SteeringReceiver {
     #[tracing::instrument(skip_all)]
     pub(crate) async fn recv(&mut self) -> SteeringInput {
         if self.pending.is_none() {
