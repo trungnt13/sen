@@ -2,6 +2,7 @@ use crate::ExternalTurnOutcome;
 use crate::Prompt;
 use crate::claude::ClaudeDriver;
 use crate::claude::ClaudeOptions;
+use crate::claude::is_session_writes_lost;
 use anyhow::Context;
 use anyhow::Result;
 use serde_json::Value;
@@ -42,11 +43,50 @@ enum Request {
 #[derive(Default)]
 struct Snapshot {
     background_work: bool,
+    transcript_uncertain: bool,
     fork_point: Option<String>,
     diagnostics: Value,
 }
 
 type CheckpointInvalidator = Box<dyn Fn() -> Result<()> + Send + Sync>;
+
+fn publish_snapshot(
+    driver: &ClaudeDriver,
+    snapshots: &watch::Sender<Snapshot>,
+    checkpoint: &Mutex<Option<CheckpointInvalidator>>,
+) {
+    let checkpoint = checkpoint
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let newly_lost = driver.transcript_uncertain && !snapshots.borrow().transcript_uncertain;
+    snapshots.send_replace(Snapshot {
+        background_work: driver.has_background_work(),
+        transcript_uncertain: driver.transcript_uncertain,
+        fork_point: if driver.transcript_uncertain {
+            None
+        } else {
+            driver.fork_point().map(str::to_owned)
+        },
+        diagnostics: driver.diagnostic_snapshot(),
+    });
+    if newly_lost
+        && let Some(invalidate) = checkpoint.as_ref()
+        && let Err(error) = invalidate()
+    {
+        tracing::warn!(%error, "could not invalidate the incomplete Claude transcript checkpoint");
+    }
+}
+
+#[tracing::instrument(skip_all)]
+async fn shutdown_driver(
+    driver: &mut ClaudeDriver,
+    snapshots: &watch::Sender<Snapshot>,
+    checkpoint: &Mutex<Option<CheckpointInvalidator>>,
+) -> Result<()> {
+    let result = driver.shutdown().await;
+    publish_snapshot(driver, snapshots, checkpoint);
+    result
+}
 
 pub struct ClaudeRuntime {
     requests: mpsc::Sender<Request>,
@@ -86,8 +126,18 @@ impl ClaudeRuntime {
                     frame = driver.process.frames.recv() => {
                         let frame = match frame {
                             Some(Ok(frame)) => frame,
-                            Some(Err(_)) | None => break,
+                            Some(Err(error)) if error.is::<crate::frames::StdoutClosed>() => break,
+                            Some(Err(_)) | None => {
+                                // The reader can no longer deliver a final lost-write notice.
+                                driver.transcript_uncertain = true;
+                                break;
+                            }
                         };
+                        if is_session_writes_lost(&frame) {
+                            if driver.observe_session_frame(&frame).is_err() { break; }
+                            publish_snapshot(&driver, &snapshot_tx, &publication);
+                            continue;
+                        }
                         let generation = {
                             let publication = publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             let metadata = frame["type"] == "command_lifecycle"
@@ -132,8 +182,8 @@ impl ClaudeRuntime {
                                 },
                                 Some(Request::Shutdown(reply)) => {
                                     superseded.cancel();
-                                    let _ = reply.send(driver.shutdown().await);
-                                    break;
+                                    let _ = reply.send(shutdown_driver(&mut driver, &snapshot_tx, &publication).await);
+                                    return;
                                 },
                                 None => break,
                             },
@@ -143,11 +193,7 @@ impl ClaudeRuntime {
                         *cancellation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel.clone());
                         let result = driver.read_result(sink, cancel, "", child.then_some(steering_rx)).await;
                         *cancellation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                        snapshot_tx.send_replace(Snapshot {
-                            background_work: driver.has_background_work(),
-                            fork_point: driver.fork_point().map(str::to_owned),
-                            diagnostics: driver.diagnostic_snapshot(),
-                        });
+                        publish_snapshot(&driver, &snapshot_tx, &publication);
                         if let Some(request) = foreground {
                             if let Err(error) = result {
                                 let _ = request.reply.send(Err(error));
@@ -168,6 +214,12 @@ impl ClaudeRuntime {
                 };
                 match request {
                     Request::Turn(request) => {
+                        if driver.transcript_uncertain {
+                            let _ = request.reply.send(Err(anyhow::anyhow!(
+                                "Claude could not save the full transcript; explicit recovery is required"
+                            )));
+                            break;
+                        }
                         *cancellation
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -183,11 +235,7 @@ impl ClaudeRuntime {
                         *cancellation
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                        snapshot_tx.send_replace(Snapshot {
-                            background_work: driver.has_background_work(),
-                            fork_point: driver.fork_point().map(str::to_owned),
-                            diagnostics: driver.diagnostic_snapshot(),
-                        });
+                        publish_snapshot(&driver, &snapshot_tx, &publication);
                         let failed = result.is_err();
                         let _ = request.reply.send(
                             result.map(|outcome| (outcome, activity.load(Ordering::Acquire))),
@@ -197,6 +245,12 @@ impl ClaudeRuntime {
                         }
                     }
                     Request::Effort(effort, reply) => {
+                        if driver.transcript_uncertain {
+                            let _ = reply.send(Err(anyhow::anyhow!(
+                                "Claude could not save the full transcript; explicit recovery is required"
+                            )));
+                            break;
+                        }
                         let result = driver.set_effort(effort.as_deref()).await;
                         let failed = result.is_err();
                         let _ = reply.send(result);
@@ -205,17 +259,13 @@ impl ClaudeRuntime {
                         }
                     }
                     Request::Shutdown(reply) => {
-                        let result = driver.shutdown().await;
-                        snapshot_tx.send_modify(|snapshot| {
-                            snapshot.diagnostics = driver.diagnostic_snapshot()
-                        });
+                        let result = shutdown_driver(&mut driver, &snapshot_tx, &publication).await;
                         let _ = reply.send(result);
                         return;
                     }
                 }
             }
-            let _ = driver.shutdown().await;
-            snapshot_tx.send_modify(|snapshot| snapshot.diagnostics = driver.diagnostic_snapshot());
+            let _ = shutdown_driver(&mut driver, &snapshot_tx, &publication).await;
         });
         Ok(Self {
             requests,
@@ -247,10 +297,16 @@ impl ClaudeRuntime {
         &self,
         invalidate: impl Fn() -> Result<()> + Send + Sync + 'static,
     ) {
-        *self
+        let mut checkpoint = self
             .checkpoint
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(invalidate));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.snapshot.borrow().transcript_uncertain
+            && let Err(error) = invalidate()
+        {
+            tracing::warn!(%error, "could not invalidate the incomplete Claude transcript checkpoint");
+        }
+        *checkpoint = Some(Box::new(invalidate));
     }
 
     pub fn commit_projection(
@@ -265,7 +321,9 @@ impl ClaudeRuntime {
         self.projected.fetch_max(generation, Ordering::AcqRel);
         let snapshot = self.snapshot.borrow();
         commit(
-            !snapshot.background_work && !self.has_unprojected_activity(),
+            !snapshot.transcript_uncertain
+                && !snapshot.background_work
+                && !self.has_unprojected_activity(),
             snapshot.fork_point.clone(),
         )
     }

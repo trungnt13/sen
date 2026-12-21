@@ -804,12 +804,19 @@ async fn run_conversation(
                 if matches!(linkage, Linkage::Saved) {
                     let path = checkpoint_path.clone();
                     process.set_checkpoint_invalidator(move || {
-                        let mut checkpoint: Checkpoint =
-                            serde_json::from_slice(&std::fs::read(&path)?)?;
+                        let Some(mut checkpoint) = Checkpoint::read(&path)? else {
+                            return Ok(());
+                        };
                         if !checkpoint.in_flight {
                             checkpoint.in_flight = true;
                             checkpoint.fork_point = None;
-                            checkpoint.save(&path)?;
+                            if let Err(error) = checkpoint.save(&path) {
+                                // A full disk can prevent both transcript writes and atomic
+                                // replacement. Never leave clean linkage to an uncertain turn.
+                                std::fs::remove_file(&path)
+                                    .context("could not invalidate the Claude checkpoint")?;
+                                return Err(error);
+                            }
                         }
                         Ok(())
                     });

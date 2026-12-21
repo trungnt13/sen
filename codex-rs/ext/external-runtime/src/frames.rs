@@ -99,6 +99,13 @@ pub(crate) async fn read_frames(
         let frame = read_frame(&mut reader, policy).await;
         let terminal = !matches!(&frame, Ok(Some(_)));
         let frame = match frame {
+            // Claude can emit heartbeats before initialize, between replies, or at idle.
+            // They neither answer a control request nor start a continuation.
+            Ok(Some(frame))
+                if matches!(policy, FramePolicy::ClaudeImages) && frame["type"] == "keep_alive" =>
+            {
+                continue;
+            }
             Ok(Some(frame)) => Ok(frame),
             Ok(None) => Err(StdoutClosed.into()),
             Err(error) => Err(error),

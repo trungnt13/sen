@@ -55,9 +55,9 @@
       "max_context_window": 1000000
     },
     {
-      "slug": "claude-code/sonnet-5-5",
+      "slug": "claude-code/sonnet-5-6",
       "tool_mode": "direct",
-      "display_name": "Sonnet 5.5",
+      "display_name": "Sonnet 5.6",
       "description": "Efficient for routine tasks",
       "default_reasoning_level": "high",
       "supported_reasoning_levels": [
@@ -103,9 +103,9 @@
       "node_repl_disabled": true
     },
     {
-      "slug": "claude-code/opus-5-5",
+      "slug": "claude-code/opus-5-6",
       "tool_mode": "direct",
-      "display_name": "Opus 5.5",
+      "display_name": "Opus 5.6",
       "description": "Best for everyday, complex tasks",
       "default_reasoning_level": "high",
       "supported_reasoning_levels": [

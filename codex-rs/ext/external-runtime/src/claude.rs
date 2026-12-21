@@ -77,6 +77,7 @@ pub(crate) struct ClaudeDriver {
     queued_input_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     // Native reports this level per process; live tasks can start another native turn.
     pub(super) background_work: bool,
+    pub(super) transcript_uncertain: bool,
     pub(super) first_frame: Option<Value>,
     active_agents: HashMap<String, Option<String>>,
     // Last top-level assistant message of the latest turn, for pinned native forks.
@@ -93,6 +94,38 @@ fn execution_abort_reason(result: &Value) -> Option<&str> {
     } else {
         None
     }
+}
+
+fn result_user_uuids(result: &Value) -> Result<Vec<&str>> {
+    let primary = result
+        .get("user_message_uuid")
+        .filter(|id| !id.is_null())
+        .map(|id| {
+            id.as_str()
+                .context("Claude returned an invalid primary input ID")
+        })
+        .transpose()?;
+    if result["user_message_uuids"].is_null() {
+        return Ok(primary.into_iter().collect());
+    }
+    let ids = result["user_message_uuids"]
+        .as_array()
+        .filter(|ids| ids.len() <= 64)
+        .context("Claude returned an invalid list of consumed input IDs")?;
+    let ids = ids
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+        .context("Claude returned an invalid consumed input ID")?;
+    anyhow::ensure!(
+        primary.is_none_or(|id| ids.contains(&id)),
+        "Claude result omitted its primary input from its list of consumed input"
+    );
+    Ok(ids)
+}
+
+pub(super) fn is_session_writes_lost(frame: &Value) -> bool {
+    frame["type"] == "system" && frame["subtype"] == "session_writes_lost"
 }
 
 impl ClaudeDriver {
@@ -137,6 +170,7 @@ impl ClaudeDriver {
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_BASE_URL",
             "ANTHROPIC_PROFILE",
+            "CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
             "CURSOR_API_KEY",
             "CLAUDE_CODE_USE_BEDROCK",
             "CLAUDE_CODE_USE_VERTEX",
@@ -150,6 +184,10 @@ impl ClaudeDriver {
         command
             // Official SDK opt-in: idle follows held-back results and native background agents.
             .env("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1")
+            .env("CLAUDE_CODE_STARTUP_FAILURE_RESULTS", "1")
+            .env("CLAUDE_CODE_DISABLE_DEFERRED_TOOL_RESUME", "1")
+            .env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS", "1")
+            .env("CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK", "1")
             .current_dir(options.cwd)
             .args([
                 "-p",
@@ -163,6 +201,7 @@ impl ClaudeDriver {
                 "--include-partial-messages",
                 "--replay-user-messages",
                 "--await-initialize",
+                "--initialize-fields=settings,disallowedTools",
             ])
             // Run in native bypass mode. Native deny rules and managed policy still apply;
             // no permission host is attached, so anything that still prompts is denied.
@@ -187,8 +226,6 @@ impl ClaudeDriver {
                 "--setting-sources",
                 "",
             ])
-            .arg("--plugin-dir")
-            .arg(&directory)
             .env("ASM_NATIVE_DESCRIPTOR", directory.join("descriptor.json"))
             .env("ASM_NATIVE_EXE", std::env::current_exe()?);
         let mut flag_env = serde_json::Map::new();
@@ -210,6 +247,9 @@ impl ClaudeDriver {
             "spinnerTipsEnabled": false,
             "enabledPlugins": {
                 "cc-plugin-agents-md@builtin": false,
+                "cc-plugin-flag-gate@builtin": false,
+                "cc-plugin-flag@builtin": false,
+                "cc-plugin-verbs@builtin": false,
                 "cc-plugin-plugin-authoring@builtin": false,
                 "cc-plugin-mods-guide@builtin": false,
                 "cc-plugin-tips@builtin": false,
@@ -240,11 +280,12 @@ impl ClaudeDriver {
             command.arg("--autocompact").arg(window);
         }
         flag_settings["env"] = json!(flag_env);
-        command.arg("--settings").arg(flag_settings.to_string());
+        let plugin_path = directory
+            .to_str()
+            .context("Claude bridge path must be UTF-8")?;
         if let Some(effort) = options.effort {
             command.arg("--effort").arg(effort);
         }
-        command.args(["--disallowedTools", "ToolSearch"]);
         options
             .queued_input_count
             .store(/*val*/ 0, std::sync::atomic::Ordering::SeqCst);
@@ -262,6 +303,7 @@ impl ClaudeDriver {
             mid_turn_delivery: watch::channel(false).0,
             queued_input_count: options.queued_input_count,
             background_work: false,
+            transcript_uncertain: false,
             first_frame: None,
             active_agents: HashMap::new(),
             last_assistant_uuid: None,
@@ -275,7 +317,12 @@ impl ClaudeDriver {
                 .process
                 .write_frame(json!({
                     "type": "control_request", "request_id": id,
-                    "request": {"subtype": "initialize"},
+                    "request": {
+                        "subtype": "initialize",
+                        "settings": flag_settings,
+                        "disallowedTools": ["ToolSearch"],
+                        "plugins": [{"type": "local", "path": plugin_path}],
+                    },
                 }))
                 .await?;
             let frame = driver
@@ -284,21 +331,45 @@ impl ClaudeDriver {
                 .recv()
                 .await
                 .context("Claude closed during initialization")??;
+            if frame["type"] == "result"
+                && frame["subtype"] == "error_during_execution"
+                && let Some(reason) = frame["startup_failure_reason"].as_str()
+                && !reason.is_empty()
+                && reason.len() <= 80
+                && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            {
+                bail!("Claude refused startup: {reason}");
+            }
             anyhow::ensure!(
                 frame["type"] == "control_response"
                     && frame["response"]["request_id"] == id
                     && frame["response"]["subtype"] == "success",
                 "Claude did not confirm isolated initialization"
             );
+            let init = &frame["response"]["response"];
+            for receipt in [
+                "settings_applied",
+                "disallowed_tools_applied",
+                "plugins_applied",
+            ] {
+                anyhow::ensure!(
+                    init[receipt] == true,
+                    "Claude did not confirm {receipt}; check the CLI version and plugin policy"
+                );
+            }
+            for name in ["commands", "agents"] {
+                anyhow::ensure!(
+                    init[name].as_array().is_some_and(Vec::is_empty),
+                    "Claude exposed native {name} or omitted its startup inventory"
+                );
+            }
             anyhow::ensure!(
-                frame["response"]["response"]["commands"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty),
-                "Claude exposed native commands or omitted its startup inventory"
+                init["resumes_deferred_tool"] != true,
+                "Claude resumed a deferred tool before input"
             );
             driver
                 .process
-                .record_cli_version(&frame["response"]["response"]["claude_code_version"]);
+                .record_cli_version(&init["claude_code_version"]);
             Ok::<(), anyhow::Error>(())
         })
         .await
@@ -306,7 +377,9 @@ impl ClaudeDriver {
         .and_then(std::convert::identity);
         if let Err(error) = initialized {
             driver.process.kill().await;
-            return Err(error);
+            return Err(error).context(
+                "Claude initialization failed; check that Claude Code is 2.1.354 or newer",
+            );
         }
         Ok(driver)
     }
@@ -365,6 +438,7 @@ impl ClaudeDriver {
                     .recv()
                     .await
                     .context("Claude closed during effort change")??;
+                self.observe_session_frame(&frame)?;
                 self.failure_result = Some(frame.clone());
                 anyhow::ensure!(
                     frame["type"] == "control_response" && frame["response"]["request_id"] == id,
@@ -475,13 +549,21 @@ impl ClaudeDriver {
         let mut idle = false;
 
         loop {
+            if idle
+                && interrupt_id.is_none()
+                && pending_failure.is_none()
+                && !cancelled_commands.is_empty()
+            {
+                bail!(
+                    "Claude cancelled submitted input without a SEN interrupt; explicit recovery is required"
+                );
+            }
             if interrupt_id.is_none()
                 && idle
-                && (submitted_steering_count == 0
-                    || (latest_command_succeeded && commands.is_empty()))
+                && commands.is_empty()
+                && (submitted_steering_count == 0 || latest_command_succeeded)
                 && (pending_failure.is_none()
-                    || (commands.is_empty()
-                        && self.active_agents.is_empty()
+                    || (self.active_agents.is_empty()
                         && !self.background_work
                         && (pending_failure == Some(ExternalTurnFailure::UsageLimit)
                             || cancelled_commands.contains(user_message_uuid))))
@@ -532,7 +614,7 @@ impl ClaudeDriver {
                         Some(receiver) => receiver.recv().await,
                         None => std::future::pending().await,
                     }
-                }, if interrupt_id.is_none() && pending_failure.is_none() => {
+                }, if interrupt_id.is_none() && pending_failure.is_none() && !self.transcript_uncertain => {
                     let prompt = match prompt {
                         crate::claude_steering::SteeringInput::Prompt(prompt) => prompt,
                         crate::claude_steering::SteeringInput::Cancelled => continue,
@@ -566,6 +648,9 @@ impl ClaudeDriver {
                 } => frame?,
             };
             self.observe_session_frame(&frame)?;
+            if is_session_writes_lost(&frame) {
+                continue;
+            }
             if frame["type"] == "user"
                 && frame["uuid"]
                     .as_str()
@@ -612,6 +697,12 @@ impl ClaudeDriver {
                             latest_command_succeeded = true;
                         }
                     }
+                    Some("discarded" | "refused") => {
+                        self.failure_result = Some(frame);
+                        bail!(
+                            "Claude did not accept submitted input; explicit recovery is required"
+                        );
+                    }
                     _ => {}
                 }
             }
@@ -652,6 +743,13 @@ impl ClaudeDriver {
                 {
                     self.failure_result = Some(frame);
                     bail!("Claude interrupt did not confirm an empty input queue");
+                }
+                if response
+                    .pointer("/response/cancelled")
+                    .is_some_and(|ids| !ids.as_array().is_some_and(Vec::is_empty))
+                {
+                    self.failure_result = Some(frame);
+                    bail!("Claude unexpectedly removed queued input on interrupt");
                 }
                 interrupt_acknowledged = true;
             }
@@ -739,20 +837,23 @@ impl ClaudeDriver {
                     bail!("Claude result did not confirm the requested session ID");
                 }
                 let abort_reason = execution_abort_reason(&frame);
+                let result_commands = result_user_uuids(&frame)?;
+                let matched_input = result_commands
+                    .iter()
+                    .any(|id| submitted_commands.contains(*id));
                 let interrupted_execution = interrupt_id.is_some()
                     && matches!(abort_reason, Some("aborted_streaming" | "aborted_tools"))
-                    && (frame
-                        .get("user_message_uuid")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| {
-                            commands.contains(id) || cancelled_commands.contains(id)
-                        })
-                        || (user_message_uuid.is_empty()
-                            && frame.get("user_message_uuid").is_none_or(Value::is_null)));
-
-                let result_command = frame.get("user_message_uuid").and_then(Value::as_str);
-                if interrupted_execution && let Some(id) = result_command {
-                    interrupted_commands.insert(id.to_owned());
+                    && (result_commands
+                        .iter()
+                        .any(|id| commands.contains(*id) || cancelled_commands.contains(*id))
+                        || (user_message_uuid.is_empty() && result_commands.is_empty()));
+                if interrupted_execution {
+                    interrupted_commands.extend(
+                        result_commands
+                            .iter()
+                            .filter(|id| submitted_commands.contains(**id))
+                            .map(|&id| id.to_owned()),
+                    );
                 }
                 // Native reports provider failures as an error result with the `success` subtype.
                 // A usage limit can end a turn after tool work; authentication fails before any.
@@ -764,12 +865,12 @@ impl ClaudeDriver {
                 } else if authentication_error
                     && !tool_work_observed
                     && submitted_steering_count == 0
-                    && result_command == Some(user_message_uuid)
+                    && result_commands.contains(&user_message_uuid)
                 {
                     Some(ExternalTurnFailure::Authentication)
                 } else if frame.get("api_error").and_then(Value::as_str)
                     == Some("usage_limit_reached")
-                    && result_command.is_some_and(|id| submitted_commands.contains(id))
+                    && matched_input
                 {
                     Some(ExternalTurnFailure::UsageLimit)
                 } else {
@@ -799,27 +900,34 @@ impl ClaudeDriver {
                     failure_deadline = Some(Instant::now() + STOP_TIMEOUT);
                     idle = false;
                 }
-                if result_command == Some(latest_command.as_str()) && !interrupted_execution {
-                    latest_command_succeeded = true;
-                }
                 // A notification turn can run while ASM is between turns, for example after
                 // an interrupt leaves a background shell live. Accept one only after this turn's
                 // own input succeeded, so a stale notification never answers new input.
                 let notification = frame.pointer("/origin/kind").and_then(Value::as_str)
                     == Some("task-notification");
-                if (user_message_uuid.is_empty()
-                    || (submitted_steering_count == 0 && !notification && result_command.is_none()))
-                    || (result_command.is_some_and(|id| submitted_commands.contains(id))
-                        && !interrupted_execution)
-                    || (result_command.is_none()
-                        && notification
-                        && latest_command_succeeded
-                        && commands.is_empty())
+                let legacy_foreground_result = !user_message_uuid.is_empty()
+                    && submitted_steering_count == 0
+                    && !notification
+                    && result_commands.is_empty();
+                if !interrupted_execution {
+                    latest_command_succeeded |= result_commands.contains(&latest_command.as_str());
+                    for id in &result_commands {
+                        commands.remove(*id);
+                    }
+                    if legacy_foreground_result {
+                        commands.remove(user_message_uuid);
+                    }
+                }
+                if user_message_uuid.is_empty()
+                    || (!interrupted_execution
+                        && (legacy_foreground_result
+                            || matched_input
+                            || (result_commands.is_empty()
+                                && notification
+                                && latest_command_succeeded
+                                && commands.is_empty())))
                 {
                     pending_result = Some(frame.clone());
-                }
-                if let Some(id) = result_command {
-                    commands.remove(id);
                 }
             }
             // A result ends one generation, not necessarily the native agent's run.
@@ -830,6 +938,7 @@ impl ClaudeDriver {
                 }
                 if interrupt_acknowledged
                     && idle
+                    && commands.is_empty()
                     && self.active_agents.is_empty()
                     && interrupted_commands.is_subset(&cancelled_commands)
                 {
@@ -861,6 +970,27 @@ impl ClaudeDriver {
             && id != self.session_id
         {
             bail!("Claude returned a different session ID than requested");
+        }
+        if is_session_writes_lost(frame)
+            && let Some(lost) = frame["lost"].as_array()
+        {
+            if lost.iter().any(|kind| kind == "transcript")
+                && frame["transcript_session_ids"]
+                    .as_array()
+                    .is_some_and(|ids| {
+                        ids.iter()
+                            .any(|id| id.as_str() == Some(self.session_id.as_str()))
+                    })
+                && !self.transcript_uncertain
+            {
+                self.transcript_uncertain = true;
+                tracing::warn!(
+                    "Claude could not save this session's full transcript; it is unsafe to resume"
+                );
+            }
+            if lost.iter().any(|kind| kind == "global_config") {
+                tracing::warn!("Claude could not save changes to its global configuration");
+            }
         }
         if frame["type"] == "system"
             && matches!(
@@ -934,7 +1064,35 @@ impl ClaudeDriver {
     #[tracing::instrument(skip_all)]
     pub async fn shutdown(&mut self) -> Result<()> {
         self.usable = false;
-        self.process.shutdown().await
+        self.process.close_stdin();
+        // The CLI reports lost writes on stdout after the final result, immediately before exit.
+        // Read concurrently with shutdown so a full frame channel cannot prevent its exit.
+        let drain = timeout(STOP_TIMEOUT, async {
+            while let Some(frame) = self.process.frames.recv().await {
+                match frame {
+                    Ok(frame) if is_session_writes_lost(&frame) => {
+                        self.observe_session_frame(&frame)?;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.is::<frames::StdoutClosed>() => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            let status = self.process.child.wait().await?;
+            anyhow::ensure!(
+                status.success(),
+                "Claude exited without confirming transcript persistence: {status}"
+            );
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        .context("Claude did not finish its shutdown output before the deadline")
+        .and_then(std::convert::identity);
+        // On unsuccessful exit Claude can report lost writes only on stderr.
+        self.transcript_uncertain |= drain.is_err();
+        let cleanup = self.process.terminate().await;
+        self.process.wait_for_stderr().await;
+        drain.and(cleanup)
     }
 }
 

@@ -41,7 +41,10 @@ async fn claude(mut rules: Value) -> anyhow::Result<(TempDir, ClaudeRuntime)> {
         /*index*/ 0,
         json!([
             "initialize", [{"type": "control_response", "response": {
-                "subtype": "success", "request_id": "$initialize", "response": {"commands": []}
+                "subtype": "success", "request_id": "$initialize", "response": {
+                    "commands": [], "agents": [], "settings_applied": true,
+                    "disallowed_tools_applied": true, "plugins_applied": true
+                }
             }}]
         ]),
     );
