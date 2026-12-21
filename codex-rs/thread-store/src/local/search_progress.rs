@@ -79,6 +79,7 @@ impl SearchProgressContext<'_, '_> {
                 self.cursor,
                 self.sort_key,
                 self.sort_direction,
+                codex_rollout::ThreadListScope::All,
                 &self.params.allowed_sources,
                 /*model_providers*/ None,
                 /*cwd_filters*/ None,

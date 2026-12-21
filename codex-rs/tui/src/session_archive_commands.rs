@@ -83,6 +83,15 @@ pub async fn run_session_archive_command(
     target: String,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
+    if matches!(
+        action,
+        SessionArchiveAction::Delete(DeleteConfirmation::Skip)
+    ) && ThreadId::from_string(&target).is_err()
+    {
+        return Err(eyre!(
+            "--force requires a session UUID; names must be confirmed interactively"
+        ));
+    }
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut app_server = start_app_server_for_session_command(
         options,
@@ -178,21 +187,6 @@ async fn resolve_session_target(
     )
     .await?
     {
-        // A remote title can come from a prompt; the wire does not attest to a
-        // rename. Require the UUID for non-interactive deletion in that case.
-        if matches!(
-            action,
-            SessionArchiveAction::Delete(DeleteConfirmation::Skip)
-        ) && (app_server.uses_remote_workspace()
-            || thread
-                .name
-                .as_deref()
-                .is_none_or(|name| name.trim().is_empty()))
-        {
-            return Err(eyre!(
-                "Use a session UUID to delete an unnamed or remote session with --force."
-            ));
-        }
         return session_target_from_app_server_thread(thread);
     }
     Err(eyre!(

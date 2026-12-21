@@ -45,6 +45,7 @@ use super::list::SortDirection;
 use super::list::ThreadItem;
 use super::list::ThreadListConfig;
 use super::list::ThreadListLayout;
+use super::list::ThreadListScope;
 use super::list::ThreadSortKey;
 use super::list::ThreadsPage;
 use super::list::get_threads;
@@ -473,6 +474,7 @@ impl RolloutRecorder {
         cursor: Option<&Cursor>,
         sort_key: ThreadSortKey,
         sort_direction: SortDirection,
+        scope: ThreadListScope,
         allowed_sources: &[SessionSource],
         model_providers: Option<&[String]>,
         cwd_filters: Option<&[PathBuf]>,
@@ -487,6 +489,7 @@ impl RolloutRecorder {
             cursor,
             sort_key,
             sort_direction,
+            scope,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -520,6 +523,7 @@ impl RolloutRecorder {
             cursor,
             sort_key,
             sort_direction,
+            ThreadListScope::All,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -541,6 +545,7 @@ impl RolloutRecorder {
         cursor: Option<&Cursor>,
         sort_key: ThreadSortKey,
         sort_direction: SortDirection,
+        scope: ThreadListScope,
         allowed_sources: &[SessionSource],
         model_providers: Option<&[String]>,
         cwd_filters: Option<&[PathBuf]>,
@@ -555,6 +560,7 @@ impl RolloutRecorder {
             cursor,
             sort_key,
             sort_direction,
+            scope,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -575,6 +581,7 @@ impl RolloutRecorder {
         cursor: Option<&Cursor>,
         sort_key: ThreadSortKey,
         sort_direction: SortDirection,
+        scope: ThreadListScope,
         allowed_sources: &[SessionSource],
         model_providers: Option<&[String]>,
         cwd_filters: Option<&[PathBuf]>,
@@ -600,6 +607,7 @@ impl RolloutRecorder {
                 cursor,
                 sort_key,
                 sort_direction,
+                scope,
                 allowed_sources,
                 model_providers,
                 cwd_filters,
@@ -618,7 +626,8 @@ impl RolloutRecorder {
             return Ok(ThreadsPage::default());
         }
 
-        let listing_has_metadata_filters = !allowed_sources.is_empty()
+        let listing_has_metadata_filters = scope == ThreadListScope::UserSessions
+            || !allowed_sources.is_empty()
             || model_providers.is_some()
             || cwd_filters.is_some()
             || search_term.is_some();
@@ -626,6 +635,7 @@ impl RolloutRecorder {
         // SQLite rows before returning the scan page for filtered listings or the DB page for
         // unfiltered listings.
         let file_config = ThreadListConfig {
+            scope,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -656,9 +666,19 @@ impl RolloutRecorder {
                 .await?
             }
             SortDirection::Desc => {
+                // A full filesystem page already carries a continuation cursor. Don't
+                // read through a run of workers to fill an unused second page.
+                let scan_size = if scope == ThreadListScope::UserSessions
+                    && search_term.is_none()
+                    && sort_key != ThreadSortKey::RecencyAt
+                {
+                    page_size
+                } else {
+                    page_size.saturating_mul(2)
+                };
                 list_threads_from_files_desc(
                     codex_home,
-                    page_size.saturating_mul(2),
+                    scan_size,
                     cursor,
                     sort_key,
                     file_config,
@@ -723,6 +743,7 @@ impl RolloutRecorder {
             cursor,
             sort_key,
             sort_direction,
+            scope,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -755,6 +776,7 @@ impl RolloutRecorder {
                     cursor,
                     sort_key,
                     sort_direction,
+                    scope,
                     allowed_sources,
                     model_providers,
                     cwd_filters,
@@ -798,6 +820,7 @@ impl RolloutRecorder {
                         cursor,
                         sort_key,
                         sort_direction,
+                        scope,
                         allowed_sources,
                         model_providers,
                         cwd_filters,
@@ -880,6 +903,7 @@ impl RolloutRecorder {
                     db_cursor.as_ref(),
                     sort_key,
                     SortDirection::Desc,
+                    ThreadListScope::All,
                     allowed_sources,
                     model_providers,
                     cwd_filter.as_ref().map(std::slice::from_ref),

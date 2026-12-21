@@ -302,6 +302,7 @@ pub async fn list_threads_db(
     cursor: Option<&Cursor>,
     sort_key: ThreadSortKey,
     sort_direction: SortDirection,
+    scope: crate::ThreadListScope,
     allowed_sources: &[SessionSource],
     model_providers: Option<&[String]>,
     cwd_filters: Option<&[PathBuf]>,
@@ -384,6 +385,14 @@ pub async fn list_threads_db(
         next_anchor = page.next_anchor;
 
         for item in page.items {
+            // Refill here so hidden rows never trigger a second filesystem repair scan.
+            if scope == crate::ThreadListScope::UserSessions
+                && !item
+                    .session_source()
+                    .is_user_session(item.thread_source.as_ref())
+            {
+                continue;
+            }
             if let Some(existing_path) =
                 crate::compression::existing_rollout_path(item.rollout_path.as_path()).await
             {

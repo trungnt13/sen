@@ -205,6 +205,7 @@ async fn finish_search(
     let mut page_cursor = cursor;
     let scan_page_size = params.page_size.saturating_mul(8).clamp(256, 2048);
     let scan_params = ListThreadsParams {
+        scope: codex_rollout::ThreadListScope::All,
         included_thread_ids: None,
         page_size: scan_page_size,
         cursor: None,

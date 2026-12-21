@@ -528,7 +528,7 @@ In V2 and V3, `disable_direct_message` hides `send_message`, including in Code M
 
 ### CLI resume matching
 
-`sen resume <text>` searches eligible active sessions across working directories under existing provider rules. Match trimmed, lowercase-normalized substrings of displayed names or unnamed-session previews, or match UUID prefixes. Resume a unique match or filter the existing picker to matching IDs. Keep direct full-UUID lookup. Do not prefer exact names. Keep exact matching and duplicate rejection for fork, archive/delete, and queue commands. Count matching previews for ambiguity, but require a UUID for forced deletion of unnamed or remote sessions.
+`sen resume <text>` searches eligible active sessions across working directories under existing provider rules. Match trimmed, lowercase-normalized substrings of displayed names or unnamed-session previews, or match UUID prefixes. Resume a unique match or filter the existing picker to matching IDs. Keep direct full-UUID lookup. Do not prefer exact names. Keep exact matching and duplicate rejection for fork, archive/delete, and queue commands. Count matching previews for ambiguity. Require a UUID for every forced deletion; names always require confirmation.
 
 ### TUI automatic session names
 

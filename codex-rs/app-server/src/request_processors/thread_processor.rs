@@ -6738,17 +6738,8 @@ impl ThreadRequestProcessor {
 
         let parent_scoped =
             relation_filter.is_some_and(StoreThreadRelationFilter::is_parent_scoped);
-        // Keep the all-provider selection explicit for ordinary user history. The
-        // recorder then pages the rollout scan (filename clock) during cold repair,
-        // rather than applying a SQLite cursor (UTC) to the next filesystem page.
         let model_provider_filter = match model_providers {
-            Some(providers)
-                if providers.is_empty()
-                    && (parent_scoped
-                        || source_kinds.as_ref().is_some_and(|kinds| !kinds.is_empty())) =>
-            {
-                None
-            }
+            Some(providers) if providers.is_empty() => None,
             Some(providers) => Some(providers),
             None if parent_scoped => None,
             None => Some(vec![self.config.model_provider_id.clone()]),
@@ -6757,6 +6748,12 @@ impl ThreadRequestProcessor {
             (Vec::new(), None)
         } else {
             compute_source_filters(source_kinds)
+        };
+        let scope = match source_kind_filter.as_deref() {
+            Some([codex_thread_store::ThreadSearchSourceKind::UserSession]) => {
+                codex_rollout::ThreadListScope::UserSessions
+            }
+            _ => codex_rollout::ThreadListScope::All,
         };
         let allowed_sources = allowed_sources_vec.as_slice();
         let store_sort_direction = match sort_direction {
@@ -6769,6 +6766,7 @@ impl ThreadRequestProcessor {
             let page = self
                 .thread_store
                 .list_threads(StoreListThreadsParams {
+                    scope,
                     page_size,
                     included_thread_ids: included_thread_ids.clone(),
                     cursor: cursor_obj.clone(),

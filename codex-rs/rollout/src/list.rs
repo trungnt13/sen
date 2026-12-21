@@ -179,8 +179,17 @@ pub enum ThreadListLayout {
     Flat,
 }
 
+/// Which thread roles can occupy a page, independently of explicit origin filters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ThreadListScope {
+    #[default]
+    All,
+    UserSessions,
+}
+
 #[derive(Clone, Copy)]
 pub struct ThreadListConfig<'a> {
+    pub scope: ThreadListScope,
     pub allowed_sources: &'a [SessionSource],
     pub model_providers: Option<&'a [String]>,
     pub cwd_filters: Option<&'a [PathBuf]>,
@@ -369,6 +378,7 @@ pub async fn get_threads(
         cursor,
         sort_key,
         ThreadListConfig {
+            scope: ThreadListScope::All,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -399,6 +409,7 @@ pub async fn get_threads_in_root(
     let anchor = cursor.cloned();
 
     let filters = Arc::new(SummaryFilters {
+        scope: config.scope,
         allowed_sources: config.allowed_sources.to_vec(),
         provider_matcher: config
             .model_providers
@@ -827,6 +838,7 @@ pub async fn read_thread_item_from_rollout(path: PathBuf) -> Option<ThreadItem> 
     build_thread_item(
         path,
         Arc::new(SummaryFilters {
+            scope: ThreadListScope::All,
             allowed_sources: Vec::new(),
             provider_matcher: None,
             cwd_filters: None,
@@ -917,6 +929,7 @@ impl ProviderMatcher {
 }
 
 struct SummaryFilters {
+    scope: ThreadListScope,
     allowed_sources: Vec<SessionSource>,
     provider_matcher: Option<ProviderMatcher>,
     cwd_filters: Option<Vec<PathBuf>>,
@@ -927,6 +940,11 @@ impl SummaryFilters {
     /// Filters only the rollout's first session metadata; copied fork metadata cannot override it.
     fn matches(&self, summary: &HeadTailSummary) -> bool {
         (self.include_attached_threads || summary.attached_to_thread_id.is_none())
+            && (self.scope == ThreadListScope::All
+                || summary
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.is_user_session(summary.thread_source.as_ref())))
             && (self.allowed_sources.is_empty()
                 || summary
                     .source

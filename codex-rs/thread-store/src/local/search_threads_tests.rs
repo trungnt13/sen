@@ -429,6 +429,7 @@ async fn write_named_rollout(home: &Path, id: Uuid, attached_to: Option<Uuid>) -
 
 fn inclusive_title_search() -> ListThreadsParams {
     ListThreadsParams {
+        scope: codex_rollout::ThreadListScope::All,
         included_thread_ids: None,
         page_size: 10,
         cursor: None,

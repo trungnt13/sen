@@ -215,6 +215,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -245,6 +246,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -275,6 +277,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -305,6 +308,7 @@ mod tests {
         let page = ThreadStore::list_threads(
             &store,
             ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
