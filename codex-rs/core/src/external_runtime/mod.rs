@@ -439,6 +439,17 @@ async fn run_conversation(
                 .await
                 .map_err(NativePromptRejected)?;
         }
+        // Refuse a busy settings change before taking mail. The owner checks again
+        // at dispatch because native activity can start while preparing context.
+        if let Some(runtime) = &lease.runtime
+            && let RuntimeProcess::Claude(process) = &runtime.runtime
+            && runtime.checkpoint.effort != effort
+            && (process.has_background_work() || process.has_unprojected_activity())
+        {
+            return Err(NativePromptRejected(anyhow::anyhow!(
+                "Claude has pending native activity. Wait until idle before changing effort; no input was sent."
+            )).into());
+        }
         let needs_pending_input = input.is_empty();
         if let Some(context) = turn.extension_data.remove::<SubmittedAdditionalContext>() {
             if needs_pending_input {
@@ -969,9 +980,19 @@ async fn run_conversation(
                             .map_or(&runtime.linkage, |_| &Linkage::Temporary);
                         let changed = match &mut runtime.runtime {
                             RuntimeProcess::Claude(process) => {
-                                runtime.checkpoint.in_flight = true;
-                                linkage.save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-                                process.set_effort(requested.as_deref()).await?;
+                                match process.set_effort(requested.as_deref()).await? {
+                                    codex_external_runtime::ClaudeEffortChange::Busy => {
+                                        if !needs_binding {
+                                            runtime.bridge.clear_turn().await?;
+                                        }
+                                        return Err(NativePromptRejected(anyhow::anyhow!(
+                                            "Claude has pending native activity. Wait until idle before changing effort; no input was sent."
+                                        )).into());
+                                    }
+                                    codex_external_runtime::ClaudeEffortChange::Applied => {
+                                        runtime.checkpoint.in_flight = true;
+                                    }
+                                }
                                 runtime
                                     .checkpoint
                                     .effort

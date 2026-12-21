@@ -17,6 +17,7 @@ pub use claude::ClaudeSession;
 pub use claude::ClaudeSessionKind;
 pub use claude::validate_prompt as validate_claude_prompt;
 pub use claude_owner::ClaudeContinuation;
+pub use claude_owner::ClaudeEffortChange;
 pub use claude_owner::ClaudeRuntime;
 pub use claude_steering::ClaudeSteering;
 pub use cursor::CursorEffortRejected;

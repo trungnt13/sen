@@ -34,9 +34,15 @@ struct TurnRequest {
     reply: oneshot::Sender<Result<(ExternalTurnOutcome, u64)>>,
 }
 
+/// Busy means no control request was sent and the native owner remains usable.
+pub enum ClaudeEffortChange {
+    Applied,
+    Busy,
+}
+
 enum Request {
     Turn(TurnRequest),
-    Effort(Option<String>, oneshot::Sender<Result<()>>),
+    Effort(Option<String>, oneshot::Sender<Result<ClaudeEffortChange>>),
     Shutdown(oneshot::Sender<Result<()>>),
 }
 
@@ -83,7 +89,9 @@ async fn shutdown_driver(
     snapshots: &watch::Sender<Snapshot>,
     checkpoint: &Mutex<Option<CheckpointInvalidator>>,
 ) -> Result<()> {
-    let result = driver.shutdown().await;
+    let result = driver
+        .shutdown(|driver| publish_snapshot(driver, snapshots, checkpoint))
+        .await;
     publish_snapshot(driver, snapshots, checkpoint);
     result
 }
@@ -120,7 +128,7 @@ impl ClaudeRuntime {
         let active_cancel = Arc::new(Mutex::new(None));
         let cancellation = Arc::clone(&active_cancel);
         let owner = tokio::spawn(async move {
-            loop {
+            'owner: loop {
                 let request = tokio::select! {
                     biased;
                     frame = driver.process.frames.recv() => {
@@ -156,7 +164,7 @@ impl ClaudeRuntime {
                         let (steering_tx, steering_rx) = crate::ClaudeSteering::channel();
                         let (events_tx, events) = mpsc::channel(/*buffer*/ 32);
                         let (outcome_tx, outcome) = oneshot::channel();
-                        let (admitted, admission) = oneshot::channel();
+                        let (admitted, mut admission) = oneshot::channel();
                         let superseded = CancellationToken::new();
                         let cancel = CancellationToken::new();
                         if continuation_tx.send(ClaudeContinuation {
@@ -167,26 +175,26 @@ impl ClaudeRuntime {
                         driver.first_frame = Some(frame);
                         // A foreground task can win admission before the notification. In that
                         // case its real task envelope owns projection, but input waits for idle.
-                        let foreground = tokio::select! {
-                            biased;
-                            admitted = admission => {
-                                if admitted.is_err() { break; }
-                                None
-                            },
-                            request = receiver.recv() => match request {
-                                Some(Request::Turn(request)) => { superseded.cancel(); Some(request) },
-                                Some(Request::Effort(_, reply)) => {
-                                    let _ = reply.send(Err(anyhow::anyhow!("Claude has pending native activity; wait until idle")));
-                                    superseded.cancel();
-                                    break;
+                        let foreground = loop {
+                            tokio::select! {
+                                biased;
+                                admitted = &mut admission => {
+                                    if admitted.is_err() { break 'owner; }
+                                    break None;
                                 },
-                                Some(Request::Shutdown(reply)) => {
-                                    superseded.cancel();
-                                    let _ = reply.send(shutdown_driver(&mut driver, &snapshot_tx, &publication).await);
-                                    return;
+                                request = receiver.recv() => match request {
+                                    Some(Request::Turn(request)) => { superseded.cancel(); break Some(request) },
+                                    Some(Request::Effort(_, reply)) => {
+                                        let _ = reply.send(Ok(ClaudeEffortChange::Busy));
+                                    },
+                                    Some(Request::Shutdown(reply)) => {
+                                        superseded.cancel();
+                                        let _ = reply.send(shutdown_driver(&mut driver, &snapshot_tx, &publication).await);
+                                        return;
+                                    },
+                                    None => break 'owner,
                                 },
-                                None => break,
-                            },
+                            }
                         };
                         let sink = foreground.as_ref().map_or(&events_tx, |request| &request.events);
                         let cancel = foreground.as_ref().map_or(cancel, |request| request.cancel.clone());
@@ -251,9 +259,23 @@ impl ClaudeRuntime {
                             )));
                             break;
                         }
+                        if driver.has_background_work() {
+                            let _ = reply.send(Ok(ClaudeEffortChange::Busy));
+                            continue;
+                        }
+                        // Mark the saved session uncertain only after admission, before writing.
+                        let ready = publication
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .as_ref()
+                            .map_or(Ok(()), |invalidate| invalidate());
+                        if let Err(error) = ready {
+                            let _ = reply.send(Err(error));
+                            break;
+                        }
                         let result = driver.set_effort(effort.as_deref()).await;
                         let failed = result.is_err();
-                        let _ = reply.send(result);
+                        let _ = reply.send(result.map(|()| ClaudeEffortChange::Applied));
                         if failed {
                             break;
                         }
@@ -345,7 +367,7 @@ impl ClaudeRuntime {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn set_effort(&mut self, effort: Option<&str>) -> Result<()> {
+    pub async fn set_effort(&mut self, effort: Option<&str>) -> Result<ClaudeEffortChange> {
         let (reply, result) = oneshot::channel();
         self.requests
             .send(Request::Effort(effort.map(str::to_owned), reply))

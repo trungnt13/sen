@@ -73,6 +73,7 @@ pub(crate) struct ClaudeDriver {
     session_id: String,
     usable: bool,
     failure_result: Option<Value>,
+    reconciled_failure: bool,
     mid_turn_delivery: watch::Sender<bool>,
     queued_input_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     // Native reports this level per process; live tasks can start another native turn.
@@ -140,6 +141,19 @@ impl ClaudeDriver {
                 "Claude auto-compaction window must be between 100000 and 1000000 tokens"
             );
         }
+        if matches!(
+            options.session,
+            ClaudeSession::New { .. } | ClaudeSession::Resume { .. }
+        ) && std::env::var("CLAUDE_CODE_SKIP_PROMPT_HISTORY").is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        }) {
+            bail!(
+                "Saved Claude chats require native transcripts. Unset CLAUDE_CODE_SKIP_PROMPT_HISTORY or use a temporary chat."
+            );
+        }
         let temporary = matches!(options.session, ClaudeSession::NewTemporary { .. });
         let (session_id, session_flag, fork_parent) = match options.session {
             ClaudeSession::New { id } | ClaudeSession::NewTemporary { id } => {
@@ -171,6 +185,7 @@ impl ClaudeDriver {
             "ANTHROPIC_BASE_URL",
             "ANTHROPIC_PROFILE",
             "CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
+            "CLAUDE_CODE_EXIT_AFTER_STOP_DELAY",
             "CURSOR_API_KEY",
             "CLAUDE_CODE_USE_BEDROCK",
             "CLAUDE_CODE_USE_VERTEX",
@@ -300,6 +315,7 @@ impl ClaudeDriver {
             session_id,
             usable: true,
             failure_result: None,
+            reconciled_failure: false,
             mid_turn_delivery: watch::channel(false).0,
             queued_input_count: options.queued_input_count,
             background_work: false,
@@ -527,6 +543,7 @@ impl ClaudeDriver {
         user_message_uuid: &str,
         mut steering: Option<crate::claude_steering::Steering>,
     ) -> Result<ExternalTurnOutcome> {
+        self.reconciled_failure = false;
         let mut pending_result = None;
         let mut latest_command = user_message_uuid.to_owned();
         let mut commands = HashSet::new();
@@ -572,6 +589,7 @@ impl ClaudeDriver {
                     .as_mut()
                     .is_none_or(crate::claude_steering::Steering::close_at_idle)
             {
+                self.reconciled_failure = pending_failure.is_some();
                 return Ok(ExternalTurnOutcome {
                     result: pending_result.take(),
                     interrupted: false,
@@ -1062,7 +1080,7 @@ impl ClaudeDriver {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn shutdown(&mut self) -> Result<()> {
+    pub async fn shutdown(&mut self, publish: impl Fn(&Self)) -> Result<()> {
         self.usable = false;
         self.process.close_stdin();
         // The CLI reports lost writes on stdout after the final result, immediately before exit.
@@ -1072,6 +1090,7 @@ impl ClaudeDriver {
                 match frame {
                     Ok(frame) if is_session_writes_lost(&frame) => {
                         self.observe_session_frame(&frame)?;
+                        publish(self);
                     }
                     Ok(_) => {}
                     Err(error) if error.is::<frames::StdoutClosed>() => break,
@@ -1079,17 +1098,26 @@ impl ClaudeDriver {
                 }
             }
             let status = self.process.child.wait().await?;
-            anyhow::ensure!(
-                status.success(),
-                "Claude exited without confirming transcript persistence: {status}"
-            );
+            // After a reconciled auth or usage error, closing stdin yields status 1.
+            // In this case Claude reports lost writes only on stderr; require a clean EOF.
+            if !status.success() {
+                anyhow::ensure!(
+                    self.reconciled_failure
+                        && status.code() == Some(1)
+                        && self.process.wait_for_stderr().await
+                        && self.process.stderr_is_empty(),
+                    "Claude exited without confirming transcript persistence: {status}"
+                );
+            }
             Ok::<(), anyhow::Error>(())
         })
         .await
         .context("Claude did not finish its shutdown output before the deadline")
         .and_then(std::convert::identity);
-        // On unsuccessful exit Claude can report lost writes only on stderr.
-        self.transcript_uncertain |= drain.is_err();
+        if drain.is_err() {
+            self.transcript_uncertain = true;
+            publish(self);
+        }
         let cleanup = self.process.terminate().await;
         self.process.wait_for_stderr().await;
         drain.and(cleanup)

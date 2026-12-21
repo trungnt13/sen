@@ -158,11 +158,12 @@ async fn read_frame(
 pub(crate) async fn drain_stderr(
     mut stderr: impl AsyncRead + Unpin,
     tail: Arc<Mutex<VecDeque<u8>>>,
-) {
+) -> std::io::Result<()> {
     let mut buffer = [0; 4096];
     loop {
         match stderr.read(&mut buffer).await {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return Ok(()),
+            Err(error) => return Err(error),
             Ok(length) => {
                 let mut tail = tail
                     .lock()
