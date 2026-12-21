@@ -663,10 +663,14 @@ async fn queues_non_interactive_and_custom_sessions_by_server_label() -> color_e
     .await
     .expect_err("different sources with the same label need a thread ID");
     app_server.shutdown().await?;
+    // A single catalog breaks creation-time ties by descending thread ID.
+    let mut ids = [thread_id.to_string(), custom_thread_id.to_string()];
+    ids.sort();
+    let [second, first] = ids;
     assert_eq!(
         duplicate_error.to_string(),
         format!(
-            "Multiple sessions match 'saved-session' (including {thread_id} and {custom_thread_id}); use a session UUID to disambiguate."
+            "Multiple sessions match 'saved-session' (including {first} and {second}); use a session UUID to disambiguate."
         )
     );
     Ok(())
