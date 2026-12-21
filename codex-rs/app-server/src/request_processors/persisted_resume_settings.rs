@@ -121,10 +121,13 @@ fn unattributed_read_only_profile(
     profile: &PermissionProfile,
     active_profile: Option<&ActivePermissionProfile>,
 ) -> Option<PermissionProfile> {
-    // Unattributed history can preserve built-in read-only access. Other concrete
-    // profiles may carry grants that belong to another thread or executor.
-    let read_only = PermissionProfile::read_only();
-    (active_profile.is_none() && *profile == read_only).then_some(read_only)
+    // Retain a sandbox without replaying another thread's concrete grants or
+    // allowing an unnamed legacy workspace to inherit unrestricted defaults.
+    if active_profile.is_none() && matches!(profile, PermissionProfile::Managed { .. }) {
+        profile.intersect_with_read_only()
+    } else {
+        None
+    }
 }
 
 pub(super) fn latest_persisted_model_settings(

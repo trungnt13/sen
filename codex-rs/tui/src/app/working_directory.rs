@@ -538,15 +538,27 @@ impl App {
         let read_only = ActivePermissionProfile::read_only();
         let inherited_profile = source
             .as_ref()
-            .filter(|p| {
-                config.permissions.permission_profile() != &PermissionProfile::read_only()
-                    && (p.active.as_ref() == Some(&read_only)
-                        || p.profile.file_system_sandbox_policy()
+            .and_then(|parent| {
+                if config.permissions.permission_profile() != &PermissionProfile::read_only()
+                    && (parent.active.as_ref() == Some(&read_only)
+                        || parent.profile.file_system_sandbox_policy()
                             == PermissionProfile::read_only().file_system_sandbox_policy())
+                {
+                    return Some(read_only.id);
+                }
+                // A destination default cannot widen a saved workspace fork.
+                parent
+                    .active
+                    .as_ref()
+                    .filter(|profile| {
+                        profile.id == BUILT_IN_PERMISSION_PROFILE_WORKSPACE
+                            && config.uses_implicit_full_access()
+                    })
+                    .map(|profile| profile.id.clone())
             })
-            .map(|_| PermissionProfileSelection {
-                display_label: read_only.id.clone(),
-                profile_id: read_only.id,
+            .map(|profile_id| PermissionProfileSelection {
+                display_label: profile_id.clone(),
+                profile_id,
                 approval_policy: Some(config.permissions.approval_policy.value().into()),
                 approvals_reviewer: Some(config.approvals_reviewer),
             });

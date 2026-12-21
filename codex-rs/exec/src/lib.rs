@@ -1256,7 +1256,10 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                     approval_policy: settings.approval_policy,
                     approvals_reviewer: settings.approvals_reviewer,
                     sandbox: settings.sandbox,
-                    permissions: settings.permissions,
+                    // A local default must not replace the source thread's restrictions.
+                    permissions: settings
+                        .permissions
+                        .filter(|_| !config.uses_implicit_full_access()),
                     config: thread_config_overrides_from_config(&config),
                     ephemeral: config.ephemeral,
                     thread_source: Some(thread_source.clone()),

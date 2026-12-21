@@ -455,26 +455,57 @@ fn has_permission_override(
         })
 }
 
-fn apply_persisted_permission_profile(
-    settings: &PersistedResumeSettings,
+fn apply_persisted_permissions(
+    settings: Option<&PersistedResumeSettings>,
     request_overrides: Option<&HashMap<String, serde_json::Value>>,
     config_overrides: &mut ConfigOverrides,
 ) {
+    if let Some(settings) = settings {
+        if config_overrides.approvals_reviewer.is_none()
+            && !request_overrides
+                .is_some_and(|overrides| overrides.contains_key("approvals_reviewer"))
+        {
+            config_overrides.approvals_reviewer = settings.approvals_reviewer;
+        }
+        // A saved built-in Full Access ID can be an implicit default. Resolve it
+        // and its no-prompt default against current trust and destination settings.
+        let full_access = settings
+            .active_permission_profile
+            .as_ref()
+            .is_some_and(|profile| {
+                profile.id == codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS
+            });
+        if config_overrides.approval_policy.is_none()
+            && !request_overrides.is_some_and(|overrides| overrides.contains_key("approval_policy"))
+            && !(full_access
+                && settings.approval_policy == codex_protocol::protocol::AskForApproval::Never)
+        {
+            config_overrides.approval_policy = Some(settings.approval_policy);
+        }
+        if full_access {
+            return;
+        }
+    }
     if has_permission_override(request_overrides, config_overrides) {
         return;
     }
     config_overrides.persisted_permission_profile_id = settings
-        .active_permission_profile
-        .as_ref()
+        .and_then(|settings| settings.active_permission_profile.as_ref())
         .map(|profile| profile.id.clone());
-    if !request_overrides.is_some_and(|overrides| {
-        overrides.keys().any(|key| {
-            key == "sandbox_workspace_write" || key.starts_with("sandbox_workspace_write.")
+    if config_overrides.persisted_permission_profile_id.is_none()
+        && !request_overrides.is_some_and(|overrides| {
+            overrides.keys().any(|key| {
+                key == "sandbox_workspace_write" || key.starts_with("sandbox_workspace_write.")
+            })
         })
-    }) {
-        config_overrides
-            .persisted_permission_profile
-            .clone_from(&settings.unnamed_permission_profile);
+    {
+        // A named but unstarted thread or a legacy checkpoint may have no
+        // reusable grant. Never substitute the new-session default.
+        config_overrides.persisted_permission_profile = Some(
+            settings
+                .and_then(|settings| settings.unnamed_permission_profile.clone())
+                .unwrap_or_else(codex_protocol::models::PermissionProfile::read_only),
+        );
     }
 }
 
@@ -1744,8 +1775,12 @@ impl ThreadRequestProcessor {
         // permissions after managed constraints can imply project trust.
         let effective_permission_profile = config.permissions.effective_permission_profile();
         let effective_permissions_trust_project = match &effective_permission_profile {
-            codex_protocol::models::PermissionProfile::Disabled
-            | codex_protocol::models::PermissionProfile::External { .. } => true,
+            // A named full-access profile can be inherited by a background task.
+            // Only the legacy full-access selection still implies project trust.
+            codex_protocol::models::PermissionProfile::Disabled => {
+                config.permissions.active_permission_profile().is_none()
+            }
+            codex_protocol::models::PermissionProfile::External { .. } => true,
             codex_protocol::models::PermissionProfile::Managed { .. } => {
                 effective_permission_profile
                     .file_system_sandbox_policy()
@@ -5094,23 +5129,11 @@ impl ThreadRequestProcessor {
         let InitialHistory::Resumed(resumed_history) = thread_history else {
             return None;
         };
-        if let Some(persisted_settings) = persisted_settings {
-            if typesafe_overrides.approval_policy.is_none() {
-                typesafe_overrides.approval_policy = Some(persisted_settings.approval_policy);
-            }
-            if typesafe_overrides.approvals_reviewer.is_none()
-                && !request_overrides
-                    .as_ref()
-                    .is_some_and(|overrides| overrides.contains_key("approvals_reviewer"))
-            {
-                typesafe_overrides.approvals_reviewer = persisted_settings.approvals_reviewer;
-            }
-            apply_persisted_permission_profile(
-                persisted_settings,
-                request_overrides.as_ref(),
-                typesafe_overrides,
-            );
-        }
+        apply_persisted_permissions(
+            persisted_settings,
+            request_overrides.as_ref(),
+            typesafe_overrides,
+        );
         let state_db_ctx = self.state_db.clone()?;
         let persisted_metadata = state_db_ctx
             .get_thread(resumed_history.conversation_id)
@@ -6208,19 +6231,11 @@ impl ThreadRequestProcessor {
                 .unwrap_or_else(|| source_history_items.as_ref());
             PersistedResumeSettings::from_history(history, source_thread_id)
         });
-        if let Some(persisted_settings) = persisted_settings {
-            if restore_approval_policy {
-                typesafe_overrides.approval_policy = Some(persisted_settings.approval_policy);
-            }
-            if restore_approvals_reviewer {
-                typesafe_overrides.approvals_reviewer = persisted_settings.approvals_reviewer;
-            }
-            apply_persisted_permission_profile(
-                &persisted_settings,
-                request_overrides.as_ref(),
-                &mut typesafe_overrides,
-            );
-        }
+        apply_persisted_permissions(
+            persisted_settings.as_ref(),
+            request_overrides.as_ref(),
+            &mut typesafe_overrides,
+        );
         let saved_model = source_thread.model.as_deref().or_else(|| {
             source_history_items
                 .iter()
