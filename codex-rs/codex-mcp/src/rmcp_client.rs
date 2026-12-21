@@ -889,6 +889,13 @@ impl AsyncManagedClient {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum StartupRetry {
+    Http(TokioInstant),
+    #[cfg(unix)]
+    DesktopSocket(std::path::PathBuf),
+}
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub(crate) enum StartupOutcomeError {
     #[error("MCP startup cancelled")]
@@ -899,7 +906,7 @@ pub(crate) enum StartupOutcomeError {
     Failed {
         error: String,
         http_status: Option<u16>,
-        retryable_since: Option<TokioInstant>,
+        retryable_since: Option<StartupRetry>,
         is_authentication_required: bool,
         is_ema_authentication_required: bool,
         shutdown: Option<StartupShutdown>,
@@ -937,7 +944,7 @@ impl From<anyhow::Error> for StartupOutcomeError {
             error: format!("{error:#}"),
             http_status: startup_http_status(&error),
             retryable_since: RmcpClient::is_transient_http_initialize_error(&error)
-                .then(TokioInstant::now),
+                .then(|| StartupRetry::Http(TokioInstant::now())),
             is_authentication_required,
             is_ema_authentication_required: is_authentication_required
                 && (error.downcast_ref::<EmaTokenSourceError>().is_some()
@@ -1588,6 +1595,8 @@ pub(crate) async fn make_rmcp_client(
     runtime_auth_provider: Option<McpAuthProvider>,
     protocol_mode: McpProtocolMode,
 ) -> Result<RmcpClient, StartupOutcomeError> {
+    #[cfg(unix)]
+    let started_at = TokioInstant::now();
     let server_name = server_key.name();
     let config = server.config().clone();
     if server.credential_policy() == McpCredentialPolicy::ExecutorOnly {
@@ -1763,9 +1772,13 @@ pub(crate) async fn make_rmcp_client(
                         .into());
                     }
                     let id = uuid::Uuid::parse_str(id).map_err(anyhow::Error::from)?;
-                    let client = runtime_context
-                        .desktop_http_client(id)
-                        .map_err(anyhow::Error::from)?;
+                    let deadline = started_at.checked_add(
+                        server
+                            .config()
+                            .startup_timeout_sec
+                            .unwrap_or(DEFAULT_STARTUP_TIMEOUT),
+                    );
+                    let client = runtime_context.desktop_http_client(id, deadline).await?;
                     // Only the HTTP path and Host go on the wire. The socket supplies the peer.
                     let url = "http://127.0.0.1:0/mcp";
                     let client = crate::runtime::apply_http_headers_helper_at(

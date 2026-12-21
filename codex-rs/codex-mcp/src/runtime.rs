@@ -1397,12 +1397,37 @@ impl McpRuntimeContext {
     }
 
     #[cfg(unix)]
-    pub(crate) fn desktop_http_client(
+    pub(crate) async fn desktop_http_client(
         &self,
         id: uuid::Uuid,
-    ) -> std::io::Result<Arc<dyn HttpClient>> {
-        let path =
-            codex_uds::prepare_shared_daemon_socket_directory()?.join(format!("desktop-{id}.sock"));
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Arc<dyn HttpClient>, crate::rmcp_client::StartupOutcomeError> {
+        use crate::rmcp_client::StartupOutcomeError;
+        use crate::rmcp_client::StartupRetry;
+
+        let path = codex_uds::prepare_shared_daemon_socket_directory()
+            .map_err(anyhow::Error::from)?
+            .join(format!("desktop-{id}.sock"));
+        // SSH may publish the forward after thread startup. Preserve the initial
+        // handshake retry window without running header helpers against a missing socket.
+        let mut delays = [250, 1_000].into_iter().map(Duration::from_millis);
+        while !path.try_exists().map_err(anyhow::Error::from)? {
+            let Some(delay) = delays.next().filter(|delay| {
+                deadline.is_none_or(|end| {
+                    end.saturating_duration_since(tokio::time::Instant::now()) > *delay
+                })
+            }) else {
+                return Err(StartupOutcomeError::Failed {
+                    error: "Desktop MCP socket is not available".to_string(),
+                    http_status: None,
+                    retryable_since: Some(StartupRetry::DesktopSocket(path)),
+                    is_authentication_required: false,
+                    is_ema_authentication_required: false,
+                    shutdown: None,
+                });
+            };
+            tokio::time::sleep(delay).await;
+        }
         Ok(Arc::new(RouteAwareHttpClient::for_unix_socket(
             self.environment_manager.http_client_factory().clone(),
             path,
