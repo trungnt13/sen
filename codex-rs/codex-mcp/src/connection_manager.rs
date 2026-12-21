@@ -56,6 +56,7 @@ use crate::rmcp_client::DEFAULT_STARTUP_TIMEOUT;
 use crate::rmcp_client::DEFAULT_TOOL_TIMEOUT;
 use crate::rmcp_client::ManagedClient;
 use crate::rmcp_client::StartupOutcomeError;
+use crate::rmcp_client::StartupRetry;
 use crate::rmcp_client::discovery_tags;
 use crate::rmcp_client::prepare_codex_apps_tools_for_model;
 use crate::rmcp_client::prepare_regular_mcp_tools_for_model;
@@ -272,14 +273,23 @@ impl McpServerView {
     fn retry_due(&self) -> bool {
         let client = &self.connection.client;
         let retries = self.connection.startup_retries;
+        let Some(Err(StartupOutcomeError::Failed {
+            retryable_since: Some(retry),
+            ..
+        })) = client.client.peek()
+        else {
+            return false;
+        };
         client.startup_reconnect.is_none()
             && client.ema_auth.is_none()
             && !client.cancel_token.is_cancelled()
-            && matches!(
-                client.client.peek(),
-                Some(Err(StartupOutcomeError::Failed { retryable_since: Some(at), .. }))
-                    if retries == 0 || at.elapsed() >= crate::rmcp_client::reconnect_backoff(retries)
-            )
+            && match retry {
+                StartupRetry::Http(at) => {
+                    retries == 0 || at.elapsed() >= crate::rmcp_client::reconnect_backoff(retries)
+                }
+                #[cfg(unix)]
+                StartupRetry::DesktopSocket(path) => path.exists(),
+            }
     }
 
     fn allows_cached_startup(&self) -> bool {
