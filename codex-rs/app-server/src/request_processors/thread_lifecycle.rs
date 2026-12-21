@@ -17,6 +17,7 @@ use codex_core::ThreadEvictionPolicy;
 use codex_core::ThreadRegistration;
 use codex_extension_api::ThreadIdleCause;
 use codex_protocol::config_types::MultiAgentMode;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_thread_store::ThreadHistoryHead;
@@ -538,6 +539,22 @@ async fn start_listener(
         ..
     } = listener_task_context;
     let outgoing_for_task = Arc::clone(&outgoing);
+    // Print mode reports aggregate spending, not individual responses. Seed
+    // before accepting a new turn; never synthesize raw response IDs for it.
+    let mut print_total = if matches!(
+        NativeRuntime::for_model(&config_snapshot.model),
+        Some((NativeRuntime::Agy, _))
+    ) {
+        Some(
+            conversation
+                .token_usage_info()
+                .await
+                .map(|info| info.total_token_usage)
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
     let verify_mcp_results = config_snapshot.history_mode
         == codex_protocol::protocol::ThreadHistoryMode::Paginated
         && conversation.rollout_path().is_some();
@@ -610,6 +627,18 @@ async fn start_listener(
                     let (raw_events_enabled, terminal_summary) = {
                         let mut thread_state = thread_state.lock().await;
                         thread_state.track_current_turn_event(&event.id, &event.msg);
+                        if let Some(previous) = &mut print_total
+                            && let EventMsg::TokenCount(count) = &event.msg
+                            && let Some(info) = &count.info
+                            && let Some(summary) = thread_state.turn_summaries.get_mut(&event.id)
+                        {
+                            let total = &info.total_token_usage;
+                            let usage = total.delta_since(previous);
+                            if !usage.is_zero() {
+                                summary.token_usage.get_or_insert_default().add_assign(&usage);
+                            }
+                            previous.clone_from(total);
+                        }
                         let terminal = matches!(event.msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
                             .then(|| thread_state.turn_summaries.get(&event.id).cloned().unwrap_or_default());
                         (thread_state.experimental_raw_events, terminal)

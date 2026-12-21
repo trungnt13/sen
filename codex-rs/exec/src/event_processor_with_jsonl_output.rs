@@ -23,7 +23,6 @@ use codex_protocol::models::LocalShellStatus;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::VIEW_IMAGE_TOOL_NAME;
 use codex_protocol::models::WebSearchAction;
-use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::SessionConfiguredEvent;
 use codex_utils_path_uri::PathUri;
 use serde_json::json;
@@ -76,7 +75,7 @@ pub struct EventProcessorWithJsonOutput {
     running_mcp_calls: HashMap<String, McpToolCallItem>,
     spawned_thread_ids: HashSet<String>,
     running_todo_list: Option<RunningTodoList>,
-    claude: bool,
+    resumed: bool,
     last_total: Usage,
     turn_usage: Usage,
     last_critical_error: Option<ThreadErrorEvent>,
@@ -121,12 +120,19 @@ impl EventProcessorWithJsonOutput {
             running_mcp_calls: HashMap::new(),
             spawned_thread_ids: HashSet::new(),
             running_todo_list: None,
-            claude: false,
+            resumed: false,
             last_total: Usage::default(),
             turn_usage: Usage::default(),
             last_critical_error: None,
             final_message: None,
             emit_final_message_on_shutdown: false,
+        }
+    }
+
+    pub(crate) fn for_resume(last_message_path: Option<PathBuf>) -> Self {
+        Self {
+            resumed: true,
+            ..Self::new(last_message_path)
         }
     }
 
@@ -709,9 +715,9 @@ impl EventProcessorWithJsonOutput {
                 CodexStatus::Running
             }
             ServerNotification::ModelVerification(_) => CodexStatus::Running,
-            // Claude reports a restored thread total even when the resumed turn's
-            // usage is unknown. Use only its reconciled per-turn summary below.
-            ServerNotification::ThreadTokenUsageUpdated(_) if self.claude => CodexStatus::Running,
+            // On resume there is no initial thread baseline. Use the server's
+            // turn summary even when it is missing rather than charging old work.
+            ServerNotification::ThreadTokenUsageUpdated(_) if self.resumed => CodexStatus::Running,
             ServerNotification::ThreadTokenUsageUpdated(notification) => {
                 // Compaction can reset the cumulative counters before completion.
                 // Keep tokens already observed and start counting from the reset.
@@ -769,7 +775,7 @@ impl EventProcessorWithJsonOutput {
                             self.final_message = Some(final_message);
                         }
                         self.emit_final_message_on_shutdown = true;
-                        if self.claude
+                        if self.resumed
                             && let Some(usage) = notification.turn.token_usage
                         {
                             self.turn_usage = Usage {
@@ -867,10 +873,6 @@ impl EventProcessor for EventProcessorWithJsonOutput {
         session_configured: &SessionConfiguredEvent,
         _: &[PathUri],
     ) {
-        self.claude = matches!(
-            NativeRuntime::for_model(&session_configured.model),
-            Some((NativeRuntime::ClaudeCode, _))
-        );
         self.emit(Self::thread_started_event(session_configured));
     }
 

@@ -4,6 +4,8 @@ use super::Linkage;
 use super::RuntimeProcess;
 use super::cursor;
 use super::events;
+use super::state::counter_delta;
+use super::state::usage_from_counts;
 use crate::session::TokenUsageContext;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
@@ -185,36 +187,20 @@ pub(super) async fn complete_response(
 
 fn claude_main_loop_usage(usage: &Value) -> Option<TokenUsage> {
     let count = |field: &str| usage[field].as_i64().filter(|n| *n >= 0);
-    let cached = count("cache_read_input_tokens")?;
-    let written = count("cache_creation_input_tokens")?;
-    let input = count("input_tokens")?
-        .checked_add(cached)?
-        .checked_add(written)?;
-    let output = count("output_tokens")?;
-    let thinking = usage["output_tokens_details"]["thinking_tokens"].as_i64()?;
-    let total = input.checked_add(output)?;
-    (total > 0 && (0..=output).contains(&thinking)).then_some(TokenUsage {
-        input_tokens: input,
-        cached_input_tokens: cached,
-        cache_write_input_tokens: written,
-        output_tokens: output,
-        reasoning_output_tokens: thinking,
-        total_tokens: total,
-        codex_rollout_budget_units: None,
-    })
+    usage_from_counts([
+        count("input_tokens")?,
+        count("cache_read_input_tokens")?,
+        count("cache_creation_input_tokens")?,
+        count("output_tokens")?,
+        usage["output_tokens_details"]["thinking_tokens"].as_i64()?,
+    ])
+    .filter(|usage| !usage.is_zero())
 }
 
 fn agy_usage_delta(baseline: &mut Option<[i64; 4]>, result: &Value) -> Option<TokenUsage> {
     let current = agy_usage_counts(&result["usage"]);
-    let [old_input, old_cached, old_output, old_thinking] = std::mem::replace(baseline, current)?;
-    let [input, cached, output, thinking] = current?;
-    let delta = |current: i64, old| current.checked_sub(old).filter(|count| *count >= 0);
-    agy_token_usage([
-        delta(input, old_input)?,
-        delta(cached, old_cached)?,
-        delta(output, old_output)?,
-        delta(thinking, old_thinking)?,
-    ])
+    let previous = std::mem::replace(baseline, current)?;
+    agy_token_usage(counter_delta(current?, previous)?)
 }
 
 fn agy_usage_counts(usage: &Value) -> Option<[i64; 4]> {
@@ -230,15 +216,7 @@ fn agy_usage_counts(usage: &Value) -> Option<[i64; 4]> {
 }
 
 fn agy_token_usage([uncached, cached, output, thinking]: [i64; 4]) -> Option<TokenUsage> {
-    let input_tokens = uncached.checked_add(cached)?;
-    Some(TokenUsage {
-        input_tokens,
-        cached_input_tokens: cached,
-        output_tokens: output,
-        reasoning_output_tokens: (thinking <= output).then_some(thinking)?,
-        total_tokens: input_tokens.checked_add(output)?,
-        ..Default::default()
-    })
+    usage_from_counts([uncached, cached, 0, output, thinking])
 }
 
 #[tracing::instrument(skip_all)]

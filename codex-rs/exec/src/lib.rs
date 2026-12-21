@@ -899,6 +899,9 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     } = args;
 
     let mut event_processor: Box<dyn EventProcessor> = match json_mode {
+        true if matches!(command, Some(ExecCommand::Resume(_))) => Box::new(
+            EventProcessorWithJsonOutput::for_resume(last_message_file.clone()),
+        ),
         true => Box::new(EventProcessorWithJsonOutput::new(last_message_file.clone())),
         false => Box::new(EventProcessorWithHumanOutput::create_with_ansi(
             stderr_with_ansi,

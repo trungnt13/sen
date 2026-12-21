@@ -335,53 +335,53 @@ impl ExternalSession {
         let (Some(previous), Some(current)) = (previous, &self.checkpoint.claude_usage) else {
             return None;
         };
-        let mut reasoning_available = true;
-        let delta = (|| {
-            if previous.keys().any(|model| !current.contains_key(model)) {
-                return None;
+        if previous.keys().any(|model| !current.contains_key(model)) {
+            return None;
+        }
+        let mut totals = [0i64; 5];
+        for (model, counters) in current {
+            let baseline = previous.get(model).copied().unwrap_or(ModelUsage {
+                billing: [0; 4],
+                thinking: Some(0),
+            });
+            let billing = counter_delta(counters.billing, baseline.billing)?;
+            let thinking = match (counters.thinking, baseline.thinking) {
+                (Some(current), Some(previous)) => current
+                    .checked_sub(previous)
+                    .filter(|n| (0..=billing[3]).contains(n))?,
+                // An inactive legacy model cannot add thinking without adding output.
+                _ if billing[3] == 0 => 0,
+                _ => return None,
+            };
+            for (total, count) in totals.iter_mut().zip(billing.into_iter().chain([thinking])) {
+                *total = total.checked_add(count)?;
             }
-            let mut totals = [0i64; 5];
-            for (model, counters) in current {
-                let baseline = previous.get(model).copied().unwrap_or(ModelUsage {
-                    billing: [0; 4],
-                    thinking: Some(0),
-                });
-                let mut billing = [0i64; 4];
-                for index in 0..4 {
-                    billing[index] = counters.billing[index]
-                        .checked_sub(baseline.billing[index])
-                        .filter(|delta| *delta >= 0)?;
-                    totals[index] = totals[index].checked_add(billing[index])?;
-                }
-                let thinking = match (counters.thinking, baseline.thinking) {
-                    (Some(current), Some(previous)) => current
-                        .checked_sub(previous)
-                        .filter(|thinking| *thinking >= 0 && *thinking <= billing[3])?,
-                    // An inactive legacy model cannot add thinking without adding output.
-                    _ if billing[3] == 0 => 0,
-                    _ => {
-                        reasoning_available = false;
-                        0
-                    }
-                };
-                totals[4] = totals[4].checked_add(thinking)?;
-            }
-            let [uncached, cached, written, output, thinking] = totals;
-            let input = uncached.checked_add(cached)?.checked_add(written)?;
-            Some(TokenUsage {
-                input_tokens: input,
-                cached_input_tokens: cached,
-                cache_write_input_tokens: written,
-                output_tokens: output,
-                // Thinking is a subset of output, not additional billable tokens.
-                reasoning_output_tokens: thinking,
-                total_tokens: input.checked_add(output)?,
-                codex_rollout_budget_units: None,
-            })
-        })();
-        // The current snapshot is still a valid baseline for the next warm turn.
-        delta.filter(|_| reasoning_available)
+        }
+        usage_from_counts(totals)
     }
+}
+
+/// Native cumulative counters are usable only when every component is monotonic.
+pub(super) fn counter_delta(mut current: [i64; 4], previous: [i64; 4]) -> Option<[i64; 4]> {
+    for (count, old) in current.iter_mut().zip(previous) {
+        *count = count.checked_sub(old).filter(|delta| *delta >= 0)?;
+    }
+    Some(current)
+}
+
+pub(super) fn usage_from_counts(
+    [uncached, cached, written, output, thinking]: [i64; 5],
+) -> Option<TokenUsage> {
+    let input = uncached.checked_add(cached)?.checked_add(written)?;
+    (0..=output).contains(&thinking).then_some(TokenUsage {
+        input_tokens: input,
+        cached_input_tokens: cached,
+        cache_write_input_tokens: written,
+        output_tokens: output,
+        reasoning_output_tokens: thinking,
+        total_tokens: input.checked_add(output)?,
+        codex_rollout_budget_units: None,
+    })
 }
 
 pub(crate) struct RuntimeSlot {
