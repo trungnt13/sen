@@ -901,9 +901,17 @@ impl ModelClient {
     }
 
     pub(crate) fn reasoning_effort_override_enabled(&self, model_info: &ModelInfo) -> bool {
+        let provider = self.state.provider.info();
+        // The public API accepts the same append-only updates. Do not grant the
+        // standalone API provider OpenAI login or private replay privileges.
         self.state.reasoning_effort_override_enabled
-            && self.state.provider.info().is_openai()
             && model_info.supports_reasoning_effort_updates
+            && provider.wire_api == WireApi::Responses
+            && (provider.is_openai()
+                || provider
+                    .base_url
+                    .as_deref()
+                    .is_some_and(|url| url.trim_end_matches('/') == "https://api.openai.com/v1"))
     }
 
     fn uses_fireworks_function_exec(&self, model: &ModelInfo) -> bool {

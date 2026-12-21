@@ -174,7 +174,16 @@ pub(super) async fn update(
         || updates.step_settings.collaboration_mode.is_some();
     let updates_model =
         updates.step_settings.model.is_some() || updates.step_settings.collaboration_mode.is_some();
+    let explicit_effort = updates.step_settings.effort.is_some();
     let commit = session.update_settings(updates).await?;
+    // Even reselecting the configured effort supersedes a cached automatic choice.
+    if explicit_effort
+        && let crate::state::ReasoningEffortPin::Request(pin) =
+            &mut session.state.lock().await.reasoning_effort_pin
+    {
+        // Disarm reuse without changing what compaction must send for the old prefix.
+        Arc::make_mut(pin).baseline = pin.effort.clone();
+    }
     if updates_effort || updates_model {
         session.invalidate_system1();
     }

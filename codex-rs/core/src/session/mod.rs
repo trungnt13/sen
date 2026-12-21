@@ -2627,6 +2627,16 @@ impl Session {
         file_audio::resolve(self, file_audio::file_ids(&history).cloned().collect()).await;
         {
             let mut state = self.state.lock().await;
+            if !matches!(
+                state.reasoning_effort_pin,
+                ReasoningEffortPin::Active { .. }
+            ) && let Some(pin) = history
+                .iter()
+                .rev()
+                .find_map(|item| item.metadata.as_ref()?.request_effort.as_ref())
+            {
+                state.reasoning_effort_pin = ReasoningEffortPin::Request(Arc::clone(pin));
+            }
             state.replace_annotated_history(
                 history,
                 reference_context_item,
@@ -5308,6 +5318,8 @@ impl Session {
                 &state.session_configuration,
                 &turn_context,
             );
+            let settings =
+                self.pinned_step_settings(settings, &turn_context, &state.reasoning_effort_pin);
             if !Arc::ptr_eq(&current, &settings) {
                 turn_context.next_step_settings.store(Arc::clone(&settings));
             }
@@ -6042,6 +6054,10 @@ impl Session {
                 .assign_prefix_ids(fresh.map(|entry| Arc::make_mut(&mut entry.item)));
             for envelope in &mut items {
                 assign_missing_shared_item_id(&mut envelope.item, &self.context_ids);
+                // Retained output belongs to the old prefix, including on cold replay.
+                if let Some(metadata) = &mut envelope.metadata {
+                    metadata.request_effort = None;
+                }
             }
             // Goal edits are published outside the running task. Keep edits accepted after
             // the compaction input snapshot, in their original order, after its replacement.

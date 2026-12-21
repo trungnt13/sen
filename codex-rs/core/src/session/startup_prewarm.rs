@@ -629,6 +629,23 @@ async fn schedule_startup_prewarm_inner(
     if !client_session.is_websocket_generation_active() {
         return Ok(client_session);
     }
+    // A speculative request must not lock request-only models to manual
+    // effort before System1 sees the task. Keep the connected socket.
+    if step_context.turn.provider.runtime_auth().is_none()
+        && session.system1_enabled(step_context.turn.config.system1.enabled)
+        && !session
+            .services
+            .model_client
+            .reasoning_effort_override_enabled(&step_context.settings.model_info)
+        && session.system1_model_eligible(
+            &step_context.turn.config.system1,
+            &step_context.settings.model_info,
+            &step_context.turn.session_source,
+        )
+        && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip
+    {
+        return Ok(client_session);
+    }
     if socket_only && request.commit(WarmupDecision::Skip) == WarmupDecision::Skip {
         session
             .reasoning_effort_for_request(&step_context.settings, RequestEffortUsage::Sampling)

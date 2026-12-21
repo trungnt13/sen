@@ -102,6 +102,9 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
         .sampled_through_sequence
         .map(|sequence| CodexHarnessMetadata {
             sampled_through_sequence: Some(sequence),
+            request_effort: step_context
+                .extension_data
+                .get::<codex_history::RequestEffort>(),
             ..Default::default()
         });
     if let ResponseItem::Message { role, .. } = item

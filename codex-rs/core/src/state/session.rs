@@ -41,6 +41,9 @@ pub(crate) enum ReasoningEffortPin {
     Unset,
     /// Agent forks and successful compactions can use the first request as their baseline.
     UseFirstRequest,
+    /// Request-only transports may render effort into the first prompt tokens.
+    /// Keep the automatic choice separate from the user's configured effort.
+    Request(Arc<codex_history::RequestEffort>),
     Active {
         model: String,
         effort: ReasoningEffort,
@@ -54,7 +57,7 @@ impl ReasoningEffortPin {
                 model: pinned_model,
                 effort,
             } if pinned_model == model => Some(effort.clone()),
-            Self::Unset | Self::UseFirstRequest | Self::Active { .. } => None,
+            Self::Unset | Self::UseFirstRequest | Self::Request(_) | Self::Active { .. } => None,
         }
     }
 

@@ -13,6 +13,7 @@ use super::system1_task::System1DecisionGuard;
 use super::system1_task::run_decision;
 use super::turn_context::TurnContext;
 use crate::config::Config;
+use crate::state::ReasoningEffortPin;
 use crate::tools::context::ToolCallSource;
 use codex_api::DecisionsClient;
 use codex_api::DecisionsError;
@@ -341,7 +342,7 @@ impl Session {
         .await;
     }
 
-    fn system1_model_eligible(
+    pub(super) fn system1_model_eligible(
         &self,
         config: &System1Config,
         model: &ModelInfo,
@@ -352,21 +353,15 @@ impl Session {
     }
 
     fn system1_model_supported(&self, config: &System1Config, model: &ModelInfo) -> bool {
-        if crate::external_runtime::is_native_model(&model.slug) {
-            config.update_on.contains(&System1Trigger::TurnStart)
-                && self
-                    .features
-                    .enabled(codex_features::Feature::StepModelSwitching)
-                && self
-                    .features
-                    .enabled(codex_features::Feature::ReasoningEffortOverride)
-        } else {
-            !config.update_on.is_empty()
-                && self
-                    .services
-                    .model_client
-                    .reasoning_effort_override_enabled(model)
-        }
+        !config.update_on.is_empty()
+            && self
+                .features
+                .enabled(codex_features::Feature::StepModelSwitching)
+            && self
+                .features
+                .enabled(codex_features::Feature::ReasoningEffortOverride)
+            && (!crate::external_runtime::is_native_model(&model.slug)
+                || config.update_on.contains(&System1Trigger::TurnStart))
     }
 
     pub(crate) fn native_system1_eligible(
@@ -395,19 +390,13 @@ impl Session {
         let Some(model) = self.services.thread_extension_data.get::<ModelInfo>() else {
             return false;
         };
-        if !self
-            .services
-            .model_client
-            .reasoning_effort_override_enabled(&model)
+        if !self.system1_model_eligible(&config.system1, &model, &source.session_source)
             || source
                 .step_settings
                 .collaboration_mode
                 .reasoning_effort()
                 .or_else(|| model.default_reasoning_level.clone())
                 .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
-            || allowed_efforts(&config.system1, &model, &source.session_source)
-                .nth(1)
-                .is_none()
         {
             return false;
         }
@@ -736,6 +725,18 @@ impl Session {
             {
                 return None;
             }
+            // Do not pay for a decision we cannot apply without changing the
+            // cached prefix. Successful compaction clears the request pin.
+            if native_efforts.is_none()
+                && !self
+                    .services
+                    .model_client
+                    .reasoning_effort_override_enabled(&expected.model_info)
+                && matches!(&state.reasoning_effort_pin, ReasoningEffortPin::Request(pin)
+                    if pin.model == expected.model_info.slug)
+            {
+                return None;
+            }
             if !cadence_due() {
                 tracing::debug!(thread.id = %self.thread_id(), reason = "cadence", "System1 skipped");
                 return None;
@@ -958,7 +959,7 @@ impl TurnContext {
     }
 }
 
-fn allowed_efforts(
+pub(super) fn allowed_efforts(
     config: &System1Config,
     model: &ModelInfo,
     source: &SessionSource,

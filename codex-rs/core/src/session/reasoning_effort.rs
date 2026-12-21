@@ -10,6 +10,8 @@
 use super::session::Session;
 use super::step_context::StepContext;
 use super::step_settings::ResolvedStepSettings;
+use super::system1::System1Baseline;
+use super::turn_context::TurnContext;
 use crate::state::ReasoningEffortPin;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
@@ -17,6 +19,7 @@ use codex_protocol::models::ConfigurationReasoning;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ReasoningEffort;
+use std::sync::Arc;
 
 /// Sampling can establish a pin; compaction must not change live state before it succeeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +33,9 @@ impl Session {
     pub(crate) async fn active_reasoning_effort_pin(&self) -> Option<ReasoningEffortPin> {
         let state = self.state.lock().await;
         match &state.reasoning_effort_pin {
-            pin @ ReasoningEffortPin::Active { .. } => Some(pin.clone()),
+            pin @ (ReasoningEffortPin::Active { .. } | ReasoningEffortPin::Request(_)) => {
+                Some(pin.clone())
+            }
             ReasoningEffortPin::Unset | ReasoningEffortPin::UseFirstRequest => None,
         }
     }
@@ -39,6 +44,26 @@ impl Session {
     pub(crate) async fn record_reasoning_effort_override(&self, step_context: &StepContext) {
         let settings = &step_context.settings;
         let Some(effort) = self.effort_for_configuration_update(settings) else {
+            if !self
+                .services
+                .model_client
+                .reasoning_effort_override_enabled(&settings.model_info)
+                && settings.model_info.supported_reasoning_levels.len() >= 2
+            {
+                let turn = &step_context.turn;
+                let pin =
+                    step_context
+                        .extension_data
+                        .get_or_init(|| codex_history::RequestEffort {
+                            model: settings.model_info.slug.clone(),
+                            baseline: turn.extension_data.get::<System1Baseline>().map_or_else(
+                                || turn.reasoning_effort().cloned(),
+                                |value| value.0.clone(),
+                            ),
+                            effort: settings.reasoning_effort().cloned(),
+                        });
+                self.state.lock().await.reasoning_effort_pin = ReasoningEffortPin::Request(pin);
+            }
             return;
         };
         let should_skip = {
@@ -105,6 +130,37 @@ impl Session {
         .await;
     }
 
+    /// Carry a request-only selection into the next turn without changing saved
+    /// defaults. Explicit effort changes always win, including live overrides.
+    pub(super) fn pinned_step_settings(
+        &self,
+        settings: Arc<ResolvedStepSettings>,
+        turn: &TurnContext,
+        pin: &ReasoningEffortPin,
+    ) -> Arc<ResolvedStepSettings> {
+        if let ReasoningEffortPin::Request(pin) = pin
+            && pin.model == settings.model_info.slug
+            && let Some(effort) = &pin.effort
+            && settings.reasoning_effort() == pin.baseline.as_ref()
+            && settings.effective_reasoning_effort().as_ref() != Some(effort)
+            && turn.extension_data.get::<System1Baseline>().is_none()
+            && self.system1_enabled(turn.config.system1.enabled)
+            && !self
+                .services
+                .model_client
+                .reasoning_effort_override_enabled(&settings.model_info)
+            && super::system1::allowed_efforts(
+                &turn.config.system1,
+                &settings.model_info,
+                &turn.session_source,
+            )
+            .any(|level| level == effort)
+        {
+            return Arc::new(settings.with_effort(effort));
+        }
+        settings
+    }
+
     /// Sampling and compaction share the original request effort for this context window.
     pub(crate) async fn reasoning_effort_for_request(
         &self,
@@ -117,8 +173,33 @@ impl Session {
             .model_client
             .reasoning_effort_override_enabled(&settings.model_info)
         {
+            let mut state = self.state.lock().await;
+            if let ReasoningEffortPin::Request(pin) = &state.reasoning_effort_pin
+                && pin.model == settings.model_info.slug
+            {
+                if usage == RequestEffortUsage::Compaction
+                    && pin.effort.as_ref().is_some_and(|effort| {
+                        settings
+                            .model_info
+                            .supported_reasoning_levels
+                            .iter()
+                            .any(|level| &level.effort == effort)
+                    })
+                {
+                    return pin.effort.clone();
+                }
+                if pin.effort == selected_effort {
+                    return selected_effort;
+                }
+            }
             if usage == RequestEffortUsage::Sampling {
-                self.state.lock().await.reasoning_effort_pin = ReasoningEffortPin::Unset;
+                // A committed explicit prewarm can establish the baseline before any turn.
+                state.reasoning_effort_pin =
+                    ReasoningEffortPin::Request(Arc::new(codex_history::RequestEffort {
+                        model: settings.model_info.slug.clone(),
+                        baseline: selected_effort.clone(),
+                        effort: selected_effort.clone(),
+                    }));
             }
             return selected_effort;
         }
