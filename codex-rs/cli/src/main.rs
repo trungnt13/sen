@@ -216,7 +216,7 @@ enum Subcommand {
     #[clap(hide = true)]
     Execpolicy(ExecpolicyCommand),
 
-    /// Resume a previous interactive session (picker by default; use --last to continue the most recent).
+    /// Resume a saved session (picker by default; use --last to continue the most recent).
     Resume(ResumeCommand),
 
     /// Queue a message for an existing session.
@@ -244,7 +244,7 @@ enum Subcommand {
     /// Unarchive a saved session by id or session name.
     Unarchive(SessionArchiveCommand),
 
-    /// Fork a previous interactive session (picker by default; use --last to fork the most recent).
+    /// Fork a saved session (picker by default; use --last to fork the most recent).
     Fork(ForkCommand),
 
     /// [EXPERIMENTAL] Run the standalone exec-server service.
