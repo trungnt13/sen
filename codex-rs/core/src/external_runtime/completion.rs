@@ -4,6 +4,8 @@ use super::Linkage;
 use super::RuntimeProcess;
 use super::cursor;
 use super::events;
+use super::state::counter_delta;
+use super::state::usage_from_counts;
 use crate::session::TokenUsageContext;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
@@ -26,6 +28,21 @@ pub(super) async fn complete_response(
     generation: Option<u64>,
 ) -> anyhow::Result<Option<String>> {
     let interrupted = outcome.interrupted;
+    if native_runtime == NativeRuntime::ClaudeCode {
+        let delivered = outcome.submitted_steering_count;
+        let starts = &mut stream.claude_steering_starts;
+        anyhow::ensure!(
+            delivered == starts.len() || (interrupted && delivered < starts.len()),
+            "Claude did not reconcile recorded steering messages; explicit recovery is required"
+        );
+        if delivered < starts.len() {
+            // The unread suffix stays in canonical history for the next new input.
+            (
+                runtime.checkpoint.input_count,
+                runtime.checkpoint.input_prefix,
+            ) = starts.swap_remove(delivered);
+        }
+    }
     let failure = outcome.failure;
     let has_result = outcome.result.is_some();
     let result = outcome.result.unwrap_or(Value::Null);
@@ -37,11 +54,26 @@ pub(super) async fn complete_response(
     }
     let mut budget_error = None;
     for response in &stream.results {
-        let usage = runtime.measure_usage_delta(response);
-        if usage.is_none() {
-            session.send_event(turn, EventMsg::Warning(WarningEvent {
-                message: "Claude token usage is unavailable for this response: the first result after resume or missing/reset cumulative counters cannot be counted safely.".to_owned(),
-            })).await;
+        let mut usage = runtime.measure_usage_delta(response);
+        // Claude may restore only part of its cost state. Verify a cold delta
+        // independently before treating it as a full accounting of this turn.
+        let verify_resume = std::mem::take(&mut runtime.verify_resumed_usage);
+        let main_usage = claude_main_loop_usage(&response["usage"]);
+        if usage.is_none() || (verify_resume && usage != main_usage) {
+            usage = main_usage;
+            let message = if usage.is_some() {
+                "Claude reported only main-loop usage that could be verified. Token totals and budgets may exclude auxiliary calls."
+            } else {
+                "Claude token usage is unavailable for this response: missing, reset or inconsistent counters cannot be counted safely."
+            };
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(WarningEvent {
+                        message: message.to_owned(),
+                    }),
+                )
+                .await;
         }
         let response_id = response["uuid"]
             .as_str()
@@ -59,8 +91,8 @@ pub(super) async fn complete_response(
             budget_error.get_or_insert(error);
         }
     }
-    if !has_result && cumulative_usage {
-        runtime.usage_baseline = None;
+    if stream.results.is_empty() && cumulative_usage {
+        runtime.checkpoint.claude_usage = None;
     }
     if cursor || (native_runtime == NativeRuntime::Agy && has_result) {
         budget_error = record_native_spending_usage(
@@ -153,17 +185,22 @@ pub(super) async fn complete_response(
     Ok(stream.final_answer)
 }
 
+fn claude_main_loop_usage(usage: &Value) -> Option<TokenUsage> {
+    let count = |field: &str| usage[field].as_i64().filter(|n| *n >= 0);
+    usage_from_counts([
+        count("input_tokens")?,
+        count("cache_read_input_tokens")?,
+        count("cache_creation_input_tokens")?,
+        count("output_tokens")?,
+        usage["output_tokens_details"]["thinking_tokens"].as_i64()?,
+    ])
+    .filter(|usage| !usage.is_zero())
+}
+
 fn agy_usage_delta(baseline: &mut Option<[i64; 4]>, result: &Value) -> Option<TokenUsage> {
     let current = agy_usage_counts(&result["usage"]);
-    let [old_input, old_cached, old_output, old_thinking] = std::mem::replace(baseline, current)?;
-    let [input, cached, output, thinking] = current?;
-    let delta = |current: i64, old| current.checked_sub(old).filter(|count| *count >= 0);
-    agy_token_usage([
-        delta(input, old_input)?,
-        delta(cached, old_cached)?,
-        delta(output, old_output)?,
-        delta(thinking, old_thinking)?,
-    ])
+    let previous = std::mem::replace(baseline, current)?;
+    agy_token_usage(counter_delta(current?, previous)?)
 }
 
 fn agy_usage_counts(usage: &Value) -> Option<[i64; 4]> {
@@ -179,15 +216,7 @@ fn agy_usage_counts(usage: &Value) -> Option<[i64; 4]> {
 }
 
 fn agy_token_usage([uncached, cached, output, thinking]: [i64; 4]) -> Option<TokenUsage> {
-    let input_tokens = uncached.checked_add(cached)?;
-    Some(TokenUsage {
-        input_tokens,
-        cached_input_tokens: cached,
-        output_tokens: output,
-        reasoning_output_tokens: (thinking <= output).then_some(thinking)?,
-        total_tokens: input_tokens.checked_add(output)?,
-        ..Default::default()
-    })
+    usage_from_counts([uncached, cached, 0, output, thinking])
 }
 
 #[tracing::instrument(skip_all)]

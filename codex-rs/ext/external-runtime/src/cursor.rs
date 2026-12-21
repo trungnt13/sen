@@ -4,12 +4,14 @@ use crate::ExternalTurnOutcome;
 use crate::InputBlock;
 use crate::NativeRunFailed;
 use crate::Prompt;
+use crate::SteeringReceiver;
 use crate::frames::FramePolicy;
 use crate::frames::StdoutClosed;
 use crate::process::ExternalProcess;
 use crate::process::STOP_TIMEOUT;
 use crate::process::StderrPolicy;
 use crate::process::TurnGuard;
+use crate::steering::SteeringInput;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -46,18 +48,6 @@ pub enum CursorResume {
     /// The latest persisted state of the owned agent after a failed turn.
     Retry { agent_id: String },
 }
-
-/// Cursor rejected an effort change without altering the running session.
-#[derive(Debug)]
-pub struct CursorEffortRejected;
-
-impl std::fmt::Display for CursorEffortRejected {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Cursor SDK does not support the requested reasoning effort")
-    }
-}
-
-impl std::error::Error for CursorEffortRejected {}
 
 /// How an interrupted Cursor transport can replay the prompt after the tool bridge drains.
 #[derive(Clone, Copy, Debug)]
@@ -237,7 +227,7 @@ impl CursorRuntime {
             )
             .await?;
             if response["type"] == "error" && response["code"] == "invalid_effort" {
-                return Err(CursorEffortRejected.into());
+                return Err(crate::EffortRejected::CursorUnsupported.into());
             }
             let ready = Ready::parse(&response, effort)?;
             ensure!(
@@ -254,7 +244,7 @@ impl CursorRuntime {
         .await;
         match &updated {
             Ok(()) => self.usable = true,
-            Err(error) if error.is::<CursorEffortRejected>() => self.usable = true,
+            Err(error) if error.is::<crate::EffortRejected>() => self.usable = true,
             Err(_) => self.process.kill().await,
         }
         guard.armed = false;
@@ -267,7 +257,7 @@ impl CursorRuntime {
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
-        mut steering: mpsc::Receiver<Prompt>,
+        mut steering: SteeringReceiver,
     ) -> Result<ExternalTurnOutcome> {
         ensure!(self.usable, "Cursor SDK session is no longer usable");
         ensure!(
@@ -538,7 +528,7 @@ async fn request(process: &mut ExternalProcess, request: Value) -> Result<Value>
 #[tracing::instrument(skip_all)]
 async fn read_result(
     process: &mut ExternalProcess,
-    mut events: Option<(&mpsc::Sender<Value>, &mut mpsc::Receiver<Prompt>)>,
+    mut events: Option<(&mpsc::Sender<Value>, &mut SteeringReceiver)>,
     checkpoint_required: bool,
     run_id: &mut Option<String>,
 ) -> Result<Value> {
@@ -546,7 +536,7 @@ async fn read_result(
         let frame = tokio::select! {
             biased;
             frame = process.frames.recv() => frame.context("Cursor SDK stream reader stopped")??,
-            Some(Prompt::Text(text)) = async { events.as_mut().expect("steering enabled").1.recv().await }, if events.is_some() && run_id.is_some() => {
+            SteeringInput::Prompt(Prompt::Text(text)) = async { events.as_mut().expect("steering enabled").1.recv().await }, if events.is_some() && run_id.is_some() => {
                 timeout(SETUP_TIMEOUT, process.write_frame(json!({"type":"steer", "runId":run_id,"text":text}))).await??;
                 continue;
             }

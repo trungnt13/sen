@@ -75,6 +75,7 @@ pub struct EventProcessorWithJsonOutput {
     running_mcp_calls: HashMap<String, McpToolCallItem>,
     spawned_thread_ids: HashSet<String>,
     running_todo_list: Option<RunningTodoList>,
+    resumed: bool,
     last_total: Usage,
     turn_usage: Usage,
     last_critical_error: Option<ThreadErrorEvent>,
@@ -119,11 +120,19 @@ impl EventProcessorWithJsonOutput {
             running_mcp_calls: HashMap::new(),
             spawned_thread_ids: HashSet::new(),
             running_todo_list: None,
+            resumed: false,
             last_total: Usage::default(),
             turn_usage: Usage::default(),
             last_critical_error: None,
             final_message: None,
             emit_final_message_on_shutdown: false,
+        }
+    }
+
+    pub(crate) fn for_resume(last_message_path: Option<PathBuf>) -> Self {
+        Self {
+            resumed: true,
+            ..Self::new(last_message_path)
         }
     }
 
@@ -706,6 +715,9 @@ impl EventProcessorWithJsonOutput {
                 CodexStatus::Running
             }
             ServerNotification::ModelVerification(_) => CodexStatus::Running,
+            // On resume there is no initial thread baseline. Use the server's
+            // turn summary even when it is missing rather than charging old work.
+            ServerNotification::ThreadTokenUsageUpdated(_) if self.resumed => CodexStatus::Running,
             ServerNotification::ThreadTokenUsageUpdated(notification) => {
                 // Compaction can reset the cumulative counters before completion.
                 // Keep tokens already observed and start counting from the reset.
@@ -763,6 +775,17 @@ impl EventProcessorWithJsonOutput {
                             self.final_message = Some(final_message);
                         }
                         self.emit_final_message_on_shutdown = true;
+                        if self.resumed
+                            && let Some(usage) = notification.turn.token_usage
+                        {
+                            self.turn_usage = Usage {
+                                input_tokens: usage.input_tokens,
+                                cached_input_tokens: usage.cached_input_tokens,
+                                cache_write_input_tokens: usage.cache_write_input_tokens,
+                                output_tokens: usage.output_tokens,
+                                reasoning_output_tokens: usage.reasoning_output_tokens,
+                            };
+                        }
                         events.push(ThreadEvent::TurnCompleted(TurnCompletedEvent {
                             usage: std::mem::take(&mut self.turn_usage),
                         }));

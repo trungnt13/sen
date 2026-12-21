@@ -79,7 +79,11 @@ pub(super) async fn run(cli: Cli, endpoint: RemoteAppServerEndpoint) -> anyhow::
         .as_deref()
         .map(codex_exec_server::BoundOutput::open)
         .transpose()?;
-    let mut processor: Box<dyn EventProcessor> = if cli.json {
+    let mut processor: Box<dyn EventProcessor> = if cli.json && session_id.is_some() {
+        Box::new(EventProcessorWithJsonOutput::for_resume(
+            cli.last_message_file,
+        ))
+    } else if cli.json {
         Box::new(EventProcessorWithJsonOutput::new(cli.last_message_file))
     } else {
         let ansi = match cli.color {

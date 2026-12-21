@@ -10,6 +10,7 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::SessionConfiguredEvent;
 use codex_protocol::protocol::SessionNetworkProxyRuntime;
 use codex_protocol::protocol::ThreadSource;
+use codex_protocol::protocol::TokenUsage;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::path::PathBuf;
 
@@ -19,6 +20,8 @@ use std::path::PathBuf;
 pub struct ThreadStartupMetadata {
     pub session_id: SessionId,
     pub thread_id: ThreadId,
+    /// Restored spending before the first live event for aggregate-only runtimes.
+    pub aggregate_usage_baseline: Option<Box<TokenUsage>>,
     forked_from_id: Option<ThreadId>,
     parent_thread_id: Option<ThreadId>,
     thread_source: Option<ThreadSource>,
@@ -68,6 +71,7 @@ impl From<&SessionConfiguredEvent> for ThreadStartupMetadata {
         Self {
             session_id: *session_id,
             thread_id: *thread_id,
+            aggregate_usage_baseline: None,
             forked_from_id: *forked_from_id,
             parent_thread_id: *parent_thread_id,
             thread_source: thread_source.clone(),

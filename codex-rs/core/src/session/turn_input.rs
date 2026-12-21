@@ -41,6 +41,7 @@ use codex_protocol::config_types::ModeKind;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::NonSteerableTurnKind;
@@ -1096,11 +1097,10 @@ impl Session {
         }
 
         let wait_for_native_turn = expected_turn_id.is_none()
-            && self
-                .collaboration_mode()
-                .await
-                .model()
-                .starts_with("cursor-agent/");
+            && matches!(
+                NativeRuntime::for_model(self.collaboration_mode().await.model()),
+                Some((NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent, _))
+            );
         // Input ordering can wait for persistence. Keep the offer intact until
         // we can commit to the same running task, even if its turn ID is reused.
         let mut prepared = None;

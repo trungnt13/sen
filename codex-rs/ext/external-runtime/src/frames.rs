@@ -99,6 +99,13 @@ pub(crate) async fn read_frames(
         let frame = read_frame(&mut reader, policy).await;
         let terminal = !matches!(&frame, Ok(Some(_)));
         let frame = match frame {
+            // Claude can emit heartbeats before initialize, between replies, or at idle.
+            // They neither answer a control request nor start a continuation.
+            Ok(Some(frame))
+                if matches!(policy, FramePolicy::ClaudeImages) && frame["type"] == "keep_alive" =>
+            {
+                continue;
+            }
             Ok(Some(frame)) => Ok(frame),
             Ok(None) => Err(StdoutClosed.into()),
             Err(error) => Err(error),
@@ -151,11 +158,12 @@ async fn read_frame(
 pub(crate) async fn drain_stderr(
     mut stderr: impl AsyncRead + Unpin,
     tail: Arc<Mutex<VecDeque<u8>>>,
-) {
+) -> std::io::Result<()> {
     let mut buffer = [0; 4096];
     loop {
         match stderr.read(&mut buffer).await {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return Ok(()),
+            Err(error) => return Err(error),
             Ok(length) => {
                 let mut tail = tail
                     .lock()

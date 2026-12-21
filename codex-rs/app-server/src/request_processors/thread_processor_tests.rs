@@ -1183,7 +1183,7 @@ mod thread_processor_behavior_tests {
     }
 
     #[test]
-    fn merge_persisted_resume_metadata_preserves_provider_when_reasoning_effort_overridden()
+    fn merge_persisted_resume_metadata_preserves_model_and_provider_when_reasoning_effort_overridden()
     -> Result<()> {
         let mut request_overrides = Some(HashMap::from([(
             "model_reasoning_effort".to_string(),
@@ -1199,7 +1199,10 @@ mod thread_processor_behavior_tests {
             &persisted_metadata,
         );
 
-        assert_eq!(typesafe_overrides.model, None);
+        assert_eq!(
+            typesafe_overrides.model,
+            Some("gpt-5.1-codex-max".to_string())
+        );
         assert_eq!(
             typesafe_overrides.model_provider,
             Some("mock_provider".to_string())
