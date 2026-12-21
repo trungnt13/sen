@@ -147,13 +147,15 @@ async fn claude_submits_input_queued_while_the_idle_frame_is_forwarded() -> anyh
     let prompt = Prompt::Text("hello".to_owned());
     // The consumer lags one frame behind, so the runtime holds `idle` when input arrives.
     let (events, mut received) = mpsc::channel(/*buffer*/ 1);
-    let (queue, steering) = mpsc::channel(/*buffer*/ 1);
+    let (queue, steering) = ClaudeSteering::channel();
 
     let turn = runtime.run_turn(&prompt, events, CancellationToken::new(), Some(steering));
     let (outcome, ()) = tokio::join!(turn, async {
         received.recv().await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let _ = queue.try_send(Prompt::Text("queued".to_owned()));
+        if let Some(reservation) = queue.reserve() {
+            let _ = reservation.send(Prompt::Text("queued".to_owned()));
+        }
         while received.recv().await.is_some() {}
     });
     assert_eq!(outcome?.submitted_steering_count, 1);

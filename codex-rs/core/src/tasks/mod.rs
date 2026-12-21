@@ -61,6 +61,7 @@ use codex_otel::TURN_TOOL_CALL_METRIC;
 use codex_otel::TURN_UNIFIED_EXEC_RUNNING_PROCESSES_METRIC;
 use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
@@ -476,7 +477,7 @@ impl Session {
                 cancellation_token,
                 turn_context: Arc::clone(&turn_context),
                 admission,
-                slot_released: self.track_worker_slot(),
+                slot_released: self.track_worker_slot(&turn_context),
                 outcome_handoff,
                 _diagnostics_guard: ACTIVE_TURNS.track(),
                 _timer: timer,
@@ -731,9 +732,12 @@ impl Session {
         turn_context
             .turn_metadata_state
             .cancel_git_enrichment_task();
-        let cursor =
-            regular_output.is_some() && turn_context.model_info().slug.starts_with("cursor-agent/");
-        let followup = cursor
+        // A steer can arrive between native idle's final drain and closing admission.
+        let followup = regular_output.is_some()
+            && matches!(
+                NativeRuntime::for_model(&turn_context.model_info().slug),
+                Some((NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent, _))
+            )
             && !sampling_interrupted
             && !self.turn_starts_closed()
             && !self.work_budget().is_exhausted()

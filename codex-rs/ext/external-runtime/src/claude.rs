@@ -488,12 +488,12 @@ impl ClaudeDriver {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn run_turn(
+    pub(super) async fn run_turn(
         &mut self,
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
-        steering: Option<mpsc::Receiver<Prompt>>,
+        steering: Option<crate::ClaudeSteeringReceiver>,
     ) -> Result<ExternalTurnOutcome> {
         if !self.usable {
             bail!("Claude session requires explicit recovery after an unfinished turn");
@@ -520,7 +520,7 @@ impl ClaudeDriver {
                 }
                 result = self.process.write_frame(user_frame(prompt, &user_message_uuid)) => result?,
             }
-            self.read_result(&events, cancel, &user_message_uuid, steering.map(crate::claude_steering::Steering::Foreground))
+            self.read_result(&events, cancel, &user_message_uuid, steering)
                 .await
         }
         .await;
@@ -541,7 +541,7 @@ impl ClaudeDriver {
         events: &mpsc::Sender<Value>,
         cancel: CancellationToken,
         user_message_uuid: &str,
-        mut steering: Option<crate::claude_steering::Steering>,
+        mut steering: Option<crate::ClaudeSteeringReceiver>,
     ) -> Result<ExternalTurnOutcome> {
         self.reconciled_failure = false;
         let mut pending_result = None;
@@ -553,8 +553,10 @@ impl ClaudeDriver {
         let mut submitted_commands = commands.clone();
         let mut latest_command_succeeded = false;
         let mut cancelled_commands = HashSet::new();
-        let mut submitted_steering_count = 0;
         let mut queued_steering = HashSet::new();
+        let mut steering_order = Vec::<String>::new();
+        let mut withdrawals = HashMap::new();
+        let mut withdrawn = HashSet::new();
         let mut interrupt_id = None;
         let mut interrupt_deadline = None;
         let mut interrupt_acknowledged = false;
@@ -578,7 +580,7 @@ impl ClaudeDriver {
             if interrupt_id.is_none()
                 && idle
                 && commands.is_empty()
-                && (submitted_steering_count == 0 || latest_command_succeeded)
+                && (steering_order.is_empty() || latest_command_succeeded)
                 && (pending_failure.is_none()
                     || (self.active_agents.is_empty()
                         && !self.background_work
@@ -587,13 +589,13 @@ impl ClaudeDriver {
                 && (pending_result.is_some() || user_message_uuid.is_empty())
                 && steering
                     .as_mut()
-                    .is_none_or(crate::claude_steering::Steering::close_at_idle)
+                    .is_none_or(crate::ClaudeSteeringReceiver::close_at_idle)
             {
                 self.reconciled_failure = pending_failure.is_some();
                 return Ok(ExternalTurnOutcome {
                     result: pending_result.take(),
                     interrupted: false,
-                    submitted_steering_count,
+                    submitted_steering_count: steering_order.len(),
                     failure: pending_failure,
                 });
             }
@@ -606,7 +608,17 @@ impl ClaudeDriver {
                     }
                     let request_id = Uuid::new_v4().to_string();
                     let deadline = Instant::now() + STOP_TIMEOUT;
-                    timeout(STOP_TIMEOUT, self.process.write_frame(json!({
+                    // Withdraw only our unread steers. A queue-wide Stop also drops
+                    // unnumbered task notifications. All writes share the Stop deadline.
+                    for id in steering_order.iter().rev().filter(|id| queued_steering.contains(*id)) {
+                        let withdraw = Uuid::new_v4().to_string();
+                        tokio::time::timeout_at(deadline, self.process.write_frame(json!({
+                            "type":"control_request", "request_id":withdraw,
+                            "request":{"subtype":"cancel_async_message", "message_uuid":id}
+                        }))).await.context("Claude queued input withdrawal timed out")??;
+                        withdrawals.insert(withdraw, id.clone());
+                    }
+                    tokio::time::timeout_at(deadline, self.process.write_frame(json!({
                         "type":"control_request", "request_id":request_id,
                         "request":{"subtype":"interrupt"}
                     }))).await.context("Claude interrupt submission timed out")??;
@@ -643,6 +655,7 @@ impl ClaudeDriver {
                     }
                     let command_uuid = Uuid::new_v4().to_string();
                     queued_steering.insert(command_uuid.clone());
+                    steering_order.push(command_uuid.clone());
                     // No Send now or interrupt: native queues the message and folds it in at
                     // its next tool boundary, so running tools finish instead of being rejected.
                     // Persisted input is never replayed if the write fails partway through.
@@ -653,7 +666,6 @@ impl ClaudeDriver {
                     submitted_commands.insert(command_uuid.clone());
                     latest_command = command_uuid;
                     latest_command_succeeded = false;
-                    submitted_steering_count += 1;
                     pending_result = None;
                     idle = false;
                     continue;
@@ -741,6 +753,23 @@ impl ClaudeDriver {
                 bail!(
                     "Claude requested an unsupported approval or control callback; no permission was granted"
                 );
+            }
+            if frame["type"] == "control_response"
+                && let Some(request) = frame["response"]["request_id"].as_str()
+                && let Some(id) = withdrawals.remove(request)
+            {
+                let response = &frame["response"];
+                let receipt = &response["response"];
+                anyhow::ensure!(
+                    response["subtype"] == "success"
+                        && receipt["message_uuid"] == id
+                        && receipt["cancelled"].is_boolean(),
+                    "Claude did not confirm the disposition of queued input"
+                );
+                if receipt["cancelled"] == true {
+                    withdrawn.insert(id);
+                }
+                continue;
             }
             if frame.get("type").and_then(Value::as_str) == Some("control_response")
                 && let Some(response) = frame.get("response")
@@ -856,6 +885,12 @@ impl ClaudeDriver {
                 }
                 let abort_reason = execution_abort_reason(&frame);
                 let result_commands = result_user_uuids(&frame)?;
+                for id in &result_commands {
+                    if queued_steering.remove(*id) {
+                        self.queued_input_count
+                            .fetch_sub(/*val*/ 1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
                 let matched_input = result_commands
                     .iter()
                     .any(|id| submitted_commands.contains(*id));
@@ -882,7 +917,7 @@ impl ClaudeDriver {
                     None
                 } else if authentication_error
                     && !tool_work_observed
-                    && submitted_steering_count == 0
+                    && steering_order.is_empty()
                     && result_commands.contains(&user_message_uuid)
                 {
                     Some(ExternalTurnFailure::Authentication)
@@ -924,7 +959,7 @@ impl ClaudeDriver {
                 let notification = frame.pointer("/origin/kind").and_then(Value::as_str)
                     == Some("task-notification");
                 let legacy_foreground_result = !user_message_uuid.is_empty()
-                    && submitted_steering_count == 0
+                    && steering_order.is_empty()
                     && !notification
                     && result_commands.is_empty();
                 if !interrupted_execution {
@@ -955,15 +990,27 @@ impl ClaudeDriver {
                     bail!("Claude became idle before interrupted local agents stopped");
                 }
                 if interrupt_acknowledged
+                    && withdrawals.is_empty()
                     && idle
                     && commands.is_empty()
                     && self.active_agents.is_empty()
                     && interrupted_commands.is_subset(&cancelled_commands)
                 {
+                    // Only an explicitly withdrawn, unconsumed suffix can stay
+                    // pending in SEN. Never rewind across a delivered command.
+                    let delivered = steering_order.len() - withdrawn.len();
+                    anyhow::ensure!(
+                        withdrawn.is_subset(&cancelled_commands)
+                            && withdrawn.is_subset(&queued_steering)
+                            && steering_order[delivered..]
+                                .iter()
+                                .all(|id| withdrawn.contains(id)),
+                        "Claude did not reconcile withdrawn steering input"
+                    );
                     return Ok(ExternalTurnOutcome {
                         result: pending_result,
                         interrupted: true,
-                        submitted_steering_count,
+                        submitted_steering_count: delivered,
                         failure: None,
                     });
                 }

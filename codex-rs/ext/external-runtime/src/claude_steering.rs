@@ -9,13 +9,10 @@ pub struct ClaudeSteering {
     closed: Arc<Mutex<bool>>,
 }
 
-pub(crate) enum Steering {
-    Foreground(mpsc::Receiver<Prompt>),
-    Continuation {
-        receiver: mpsc::Receiver<oneshot::Receiver<Prompt>>,
-        closed: Arc<Mutex<bool>>,
-        pending: Option<oneshot::Receiver<Prompt>>,
-    },
+pub struct ClaudeSteeringReceiver {
+    receiver: mpsc::Receiver<oneshot::Receiver<Prompt>>,
+    closed: Arc<Mutex<bool>>,
+    pending: Option<oneshot::Receiver<Prompt>>,
 }
 
 pub(crate) enum SteeringInput {
@@ -25,7 +22,7 @@ pub(crate) enum SteeringInput {
 }
 
 impl ClaudeSteering {
-    pub(crate) fn channel() -> (Self, Steering) {
+    pub fn channel() -> (Self, ClaudeSteeringReceiver) {
         let (sender, receiver) = mpsc::channel(/*buffer*/ 1);
         let closed = Arc::new(Mutex::new(/*t*/ false));
         (
@@ -33,7 +30,7 @@ impl ClaudeSteering {
                 sender,
                 closed: Arc::clone(&closed),
             },
-            Steering::Continuation {
+            ClaudeSteeringReceiver {
                 receiver,
                 closed,
                 pending: None,
@@ -49,6 +46,7 @@ impl ClaudeSteering {
             && self.sender.capacity() > 0
     }
 
+    /// Reserve delivery before recording input so native idle cannot close admission mid-write.
     pub fn reserve(&self) -> Option<oneshot::Sender<Prompt>> {
         let closed = self
             .closed
@@ -63,50 +61,32 @@ impl ClaudeSteering {
     }
 }
 
-impl Steering {
+impl ClaudeSteeringReceiver {
     #[tracing::instrument(skip_all)]
     pub(crate) async fn recv(&mut self) -> SteeringInput {
-        match self {
-            Self::Foreground(receiver) => match receiver.recv().await {
-                Some(prompt) => SteeringInput::Prompt(prompt),
-                None => SteeringInput::Closed,
-            },
-            Self::Continuation {
-                receiver, pending, ..
-            } => {
-                if pending.is_none() {
-                    *pending = receiver.recv().await;
-                }
-                let Some(reservation) = pending.as_mut() else {
-                    return SteeringInput::Closed;
-                };
-                let delivered = reservation.await;
-                *pending = None;
-                match delivered {
-                    Ok(prompt) => SteeringInput::Prompt(prompt),
-                    Err(_) => SteeringInput::Cancelled,
-                }
-            }
+        if self.pending.is_none() {
+            self.pending = self.receiver.recv().await;
+        }
+        let Some(reservation) = self.pending.as_mut() else {
+            return SteeringInput::Closed;
+        };
+        let delivered = reservation.await;
+        self.pending = None;
+        match delivered {
+            Ok(prompt) => SteeringInput::Prompt(prompt),
+            Err(_) => SteeringInput::Cancelled,
         }
     }
 
     pub(crate) fn close_at_idle(&mut self) -> bool {
-        match self {
-            Self::Foreground(receiver) => receiver.is_empty(),
-            Self::Continuation {
-                receiver,
-                closed,
-                pending,
-            } => {
-                let mut closed = closed
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if pending.is_some() || !receiver.is_empty() {
-                    return false;
-                }
-                *closed = true;
-                true
-            }
+        let mut closed = self
+            .closed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.pending.is_some() || !self.receiver.is_empty() {
+            return false;
         }
+        *closed = true;
+        true
     }
 }

@@ -26,6 +26,21 @@ pub(super) async fn complete_response(
     generation: Option<u64>,
 ) -> anyhow::Result<Option<String>> {
     let interrupted = outcome.interrupted;
+    if native_runtime == NativeRuntime::ClaudeCode {
+        let delivered = outcome.submitted_steering_count;
+        let starts = &mut stream.claude_steering_starts;
+        anyhow::ensure!(
+            delivered == starts.len() || (interrupted && delivered < starts.len()),
+            "Claude did not reconcile recorded steering messages; explicit recovery is required"
+        );
+        if delivered < starts.len() {
+            // The unread suffix stays in canonical history for the next new input.
+            (
+                runtime.checkpoint.input_count,
+                runtime.checkpoint.input_prefix,
+            ) = starts.swap_remove(delivered);
+        }
+    }
     let failure = outcome.failure;
     let has_result = outcome.result.is_some();
     let result = outcome.result.unwrap_or(Value::Null);

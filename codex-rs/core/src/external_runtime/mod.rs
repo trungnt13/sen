@@ -48,6 +48,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
+use codex_external_runtime::ClaudeSteering;
 use codex_external_runtime::CursorEffortRejected;
 use codex_external_runtime::CursorReplay;
 use codex_external_runtime::ExternalTurnFailure;
@@ -1127,61 +1128,76 @@ async fn run_conversation(
             let mut stream = events::MessageStream::default();
             stream.activity.messaging = true;
             stream.activity.server = native_runtime.id();
-            let (steering, mut mid_turn_delivery) = match &runtime.runtime {
-                RuntimeProcess::Claude(process) => (true, process.subscribe_mid_turn_delivery()),
+            let mut mid_turn_delivery = match &runtime.runtime {
+                RuntimeProcess::Claude(process) => process.subscribe_mid_turn_delivery(),
                 RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
-                    (false, tokio::sync::watch::channel(false).1)
+                    tokio::sync::watch::channel(/*init*/ false).1
                 }
             };
             let (mut activity, mut pending_activity) = session
                 .subscribe_input_activity(|ctx| ctx.same_execution(turn))
                 .await;
-            let (steering_tx, steering_rx) = tokio::sync::mpsc::channel(1);
             let result = {
-                let mut run = match &mut runtime.runtime {
-                    RuntimeProcess::Claude(process) => Box::pin(process.run_turn(
-                        &prompt,
-                        events_tx,
-                        cancellation.clone(),
-                        steering.then_some(steering_rx),
-                    ))
-                        as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>>,
-                    RuntimeProcess::Cursor(process) => Box::pin(process.run_turn(
-                        &prompt,
-                        events_tx,
-                        cancellation.clone(),
-                        steering_rx,
-                    )),
-                    RuntimeProcess::Agy(process) => {
-                        Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
-                    }
-                };
+                let mut claude_steering = None;
+                let mut cursor_steering = None;
+                let mut run: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>> =
+                    match &mut runtime.runtime {
+                        RuntimeProcess::Claude(process) => {
+                            let (sender, receiver) = ClaudeSteering::channel();
+                            claude_steering = Some(sender);
+                            Box::pin(process.run_turn(
+                                &prompt,
+                                events_tx,
+                                cancellation.clone(),
+                                Some(receiver),
+                            ))
+                        }
+                        RuntimeProcess::Cursor(process) => {
+                            let (sender, receiver) = tokio::sync::mpsc::channel(/*buffer*/ 1);
+                            cursor_steering = Some(sender);
+                            Box::pin(process.run_turn(
+                                &prompt,
+                                events_tx,
+                                cancellation.clone(),
+                                receiver,
+                            ))
+                        }
+                        RuntimeProcess::Agy(process) => {
+                            Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
+                        }
+                    };
                 loop {
-                    let cursor_ready = native_runtime == NativeRuntime::CursorAgent
+                    let cursor_ready = cursor_steering
+                        .as_ref()
+                        .is_some_and(|sender| sender.capacity() > 0)
                         && stream.pending_steer.is_none()
                         && !stream.steer_declined;
+                    let claude_ready = claude_steering
+                        .as_ref()
+                        .is_some_and(ClaudeSteering::is_ready)
+                        && *mid_turn_delivery.borrow();
                     tokio::select! {
                         biased;
                         result = &mut run => break result,
                         _ = async {
                             if pending_activity.is_some() { return; }
                             let _ = activity.changed().await;
-                        }, if (cursor_ready || steering && *mid_turn_delivery.borrow()) && steering_tx.capacity() > 0 && !cancellation.is_cancelled() => {
+                        }, if (cursor_ready || claude_ready) && !cancellation.is_cancelled() => {
                             pending_activity = None;
-                            if cursor_ready {
+                            if let Some(steering) = cursor_steering.as_ref() {
                                 let active = session.active_turn.lock().await;
                                 if let Some(task) = active.as_ref().and_then(|slot| slot.task_for(turn))
                                     && let Some((order, text)) = task.pending_input.front_text_steer() {
-                                    steering_tx.try_send(codex_external_runtime::Prompt::Text(text.to_owned())).context("Cursor steering channel stopped")?;
+                                    steering.try_send(codex_external_runtime::Prompt::Text(text.to_owned())).context("Cursor steering channel stopped")?;
                                     stream.pending_steer = Some(order);
                                     stream.submitted_steering_count += 1;
                                 }
-                            } else if continuation::submit_steering(session, turn, &mut runtime.checkpoint,
-                                &runtime.linkage, &runtime.checkpoint_path, page_context, continuation::SteeringSubmission::Foreground(&steering_tx)).await? {
-                                stream.submitted_steering_count += 1;
+                            } else if let Some(steering) = claude_steering.as_ref() {
+                                continuation::submit_steering(session, turn, &mut runtime.checkpoint,
+                                    (&runtime.linkage, &runtime.checkpoint_path), page_context, steering, &mut stream).await?;
                             }
                         }
-                        changed = mid_turn_delivery.changed(), if steering => {
+                        changed = mid_turn_delivery.changed(), if claude_steering.is_some() => {
                             if changed.is_err() { bail!("Claude steering capability channel closed"); }
                         }
                         Some(frame) = events_rx.recv() => {
@@ -1295,13 +1311,6 @@ async fn run_conversation(
                 }
             }
         };
-        if native_runtime == NativeRuntime::ClaudeCode
-            && outcome.submitted_steering_count != stream.submitted_steering_count
-        {
-            bail!(
-                "Claude did not submit all recorded steering messages; explicit recovery is required"
-            );
-        }
         let final_answer = complete_response(
             session,
             turn,

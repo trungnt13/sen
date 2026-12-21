@@ -20,6 +20,7 @@ pub use claude_owner::ClaudeContinuation;
 pub use claude_owner::ClaudeEffortChange;
 pub use claude_owner::ClaudeRuntime;
 pub use claude_steering::ClaudeSteering;
+pub use claude_steering::ClaudeSteeringReceiver;
 pub use cursor::CursorEffortRejected;
 pub use cursor::CursorOptions;
 pub use cursor::CursorReplay;
@@ -94,6 +95,7 @@ impl std::error::Error for NativeRunFailed {}
 pub struct ExternalTurnOutcome {
     pub result: Option<Value>,
     pub interrupted: bool,
+    /// Number of steering submissions retained by the runtime, excluding confirmed withdrawals.
     pub submitted_steering_count: usize,
     pub failure: Option<ExternalTurnFailure>,
 }

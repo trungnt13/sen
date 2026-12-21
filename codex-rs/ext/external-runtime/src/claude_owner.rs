@@ -30,7 +30,7 @@ struct TurnRequest {
     prompt: Prompt,
     events: mpsc::Sender<Value>,
     cancel: CancellationToken,
-    steering: Option<mpsc::Receiver<Prompt>>,
+    steering: Option<crate::ClaudeSteeringReceiver>,
     reply: oneshot::Sender<Result<(ExternalTurnOutcome, u64)>>,
 }
 
@@ -382,7 +382,7 @@ impl ClaudeRuntime {
         prompt: &Prompt,
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
-        steering: Option<mpsc::Receiver<Prompt>>,
+        steering: Option<crate::ClaudeSteeringReceiver>,
     ) -> Result<ExternalTurnOutcome> {
         let (reply, result) = oneshot::channel();
         self.requests
