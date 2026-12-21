@@ -316,6 +316,7 @@ Apply configured `rubric_instructions` verbatim in place of the built-in rubric.
 ### Evidence and privacy
 
 - Prioritize this turn’s latest genuine user message and a distinct original task, then recent assistant, tool and user evidence, newest first. Do not duplicate prompts, borrow another turn’s task, treat assignments as corrections or include injected instructions, compaction output, encrypted reasoning or call arguments.
+- Treat model-requested `get_additional_context` results like other tool evidence, including content the model emits through Code Mode. The configured Decisions endpoint may receive excerpts. Do not separately inject the store, its index or eager client context.
 - Preserve both ends of long text and count truncation markers. Share space without shortening a fitting tool result. Use only a supplied name or the immediately preceding matching call. An invocation success flag is not an exit code or proof of completion.
 - **P0 review:** byte caps are not token limits. Rubric and individual descriptions can exceed 1,000 tokens. Bound them separately from the evidence and baseline prefix. Split evidence into ordered chunks of at most 8,192 UTF-8 bytes, preferring line breaks. Use OpenAI messages or TypeSafe state strings; keep a single string for one TypeSafe chunk. Keep individual items below 10K tokens.
 - Only a profile’s explicit `include_images` allows current-turn user attachments at that endpoint. Inspect a bounded 128–512 history/input items and 32–128 parts according to budget. Do not fetch remote URLs or send file IDs, prior attachments or tool images. Skip image-only decisions without an eligible image. Preserve main-model input.
@@ -353,6 +354,14 @@ With `diagnostic_log_capture = true`, append sanitized credential failure, API o
 Report latency and fallbacks without sensitive input. Deadlines bound result eligibility and local publication, not API latency. Preserved prefixes do not guarantee cache hits. Verify live update order and backend acceptance with isolated, cost-limited real binaries before making claims.
 
 ## Context and tools
+
+### Opt-in deferred context
+
+Keep `features.additional_context_getter` off by default. On SEN-managed turns, defer untrusted additional context unless it supplies the task (including automation and goal objectives) or the model lists the key in `injected_additional_context_keys`. Missing or empty lists add no exceptions. Keep application entries, built-in sections and native runtime input eager.
+
+- Publish a complete local [key index](../codex-rs/core/src/context/world_state/deferred_world_state_keys.rs) only with a discoverable [getter](../codex-rs/core/src/tools/handlers/get_additional_context.rs). Check nested Code Mode or namespaced tool search on the actual route. Fall back to ordinary eager rendering for inaccessible routes, index collisions or oversized indexes. Keep the original string for local lookup and recovery so Code Mode can select a slice before emitting output. Eager rendering and model-visible tool results still have their existing limits; large direct results can truncate.
+- A delivered map replaces the turn’s selection. Omission within a turn keeps it; an empty map clears it. Preserve active keys across compaction and matching same-turn recovery. On full-history spawn, apply the child’s capabilities to inherited values. Fresh children do not inherit the store.
+- **P0 review:** the index and individual results can exceed 1,000 tokens. Compare [aggregate eligible volume](../codex-rs/otel/README.md#additional-context-volume-diagnostics), task success, total tokens including cache and retrieval, latency, RSS and binary size before enabling by default or broadening eligibility.
 
 ### Opt-in per-environment context
 

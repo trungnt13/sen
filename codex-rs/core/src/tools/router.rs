@@ -10,6 +10,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 #[cfg(test)]
 use crate::tools::handlers::ToolSearchHandlerCache;
+use crate::tools::handlers::get_additional_context::GetAdditionalContext;
 use crate::tools::handlers::list_agent_models::LIST_AGENT_MODELS_TOOL_NAME;
 use crate::tools::handlers::mcp_resource_spec::mcp_resource_tool_namespace;
 use crate::tools::handlers::request_tool_namespace;
@@ -19,6 +20,7 @@ use crate::tools::registry::AnyToolResult;
 use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolArgumentDiffConsumer;
+use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 #[cfg(test)]
@@ -36,6 +38,7 @@ use codex_protocol::openai_models::ToolMode;
 use codex_tool_call_id::ToolCallId;
 use codex_tools::DiscoverableTool;
 use codex_tools::ResponsesApiNamespaceTool;
+use codex_tools::TOOL_SEARCH_TOOL_NAME;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use serde::Deserialize;
@@ -209,6 +212,34 @@ impl ToolRouter {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn can_manage_children(&self) -> bool {
         self.can_manage_children
+    }
+
+    /// Whether this plan provides a discoverable route to the built-in context getter.
+    pub(crate) fn supports_additional_context(&self) -> bool {
+        let nested = GetAdditionalContext::CodeMode.tool_name();
+        if self.registered_tool(&nested).is_some_and(|tool| tool.is_trusted)
+            && self.code_mode_tool_names.get(&nested.name) == Some(&nested)
+            && self.model_visible_specs.iter().any(|spec| {
+                matches!(spec, ToolSpec::Freeform(tool) if tool.name == codex_code_mode::PUBLIC_TOOL_NAME)
+            })
+        {
+            // The final binding also appears in exec's ALL_TOOLS without ranked search.
+            return true;
+        }
+
+        let native = GetAdditionalContext::NativeSearch.tool_name();
+        self.registered_tool(&native)
+            .is_some_and(|tool| tool.is_trusted && tool.exposure == ToolExposure::DeferredModelOnly)
+            && self
+                .registered_tool(&ToolName::plain(TOOL_SEARCH_TOOL_NAME))
+                .is_some_and(|tool| tool.is_trusted)
+            && self.model_visible_specs.iter().any(|spec| match spec {
+                ToolSpec::ToolSearch { execution, .. } => execution == "client",
+                ToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
+                ToolSpec::Freeform(_) | ToolSpec::Namespace(_) | ToolSpec::WebSearch { .. } => {
+                    false
+                }
+            })
     }
 
     pub(crate) fn exposes_agent_model_lookup(&self) -> bool {

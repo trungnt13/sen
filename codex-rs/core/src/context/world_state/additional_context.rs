@@ -1,5 +1,7 @@
 //! Renders client input as standalone items. WorldState tracks their fingerprints and history IDs.
 
+use super::DEFERRED_VALUES;
+use super::INPUT_SECTIONS;
 use super::PreviousSectionState;
 use super::SectionTransition;
 use super::WorldStateHash;
@@ -26,7 +28,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-const MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS: usize = 10_000;
+pub(super) const MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS: usize = 10_000;
 const MAX_DERIVED_TOOL_NAME_CHARS: usize = 128;
 
 /// A delivered client submission replaces the active sources. Extension inputs only update their own keys.
@@ -172,10 +174,16 @@ impl WorldStateSection for AdditionalContextState {
 }
 
 impl WorldStateSnapshot {
-    /// Steps have no new client submission. Carry the delivered section forward unchanged.
-    pub(crate) fn retain_input_context(&mut self, previous: &Self) {
-        if let Some(context) = previous.section(AdditionalContextState::ID) {
-            self.insert_section(AdditionalContextState::ID, context.clone());
+    /// Steps have no new client submission. Carry the delivered sections forward unchanged.
+    pub(crate) fn retain_input_context(&mut self, previous: &Self, retain_deferred: bool) {
+        for id in INPUT_SECTIONS.into_iter().chain([DEFERRED_VALUES]) {
+            // Eager inputs retain their normal lifetime. A new turn cannot
+            // resolve a previous turn's index, even when it omits the client map.
+            if (retain_deferred || id == AdditionalContextState::ID)
+                && let Some(context) = previous.section(id)
+            {
+                self.insert_section(id, context.clone());
+            }
         }
     }
 }
@@ -186,15 +194,19 @@ pub(crate) struct ActiveInputContext<'a>(HashMap<ResponseItemId, &'a ResponseIte
 
 impl<'a> ActiveInputContext<'a> {
     pub(crate) fn from_history(history: &'a crate::context_manager::ContextManager) -> Self {
-        let Some(context) = history
-            .world_state_baseline()
-            .and_then(|baseline| baseline.section(AdditionalContextState::ID))
-            .and_then(|section| Snapshot::deserialize(section).ok())
-        else {
+        let Some(baseline) = history.world_state_baseline() else {
             return Self::default();
         };
-        let mut active: std::collections::HashSet<_> =
-            context.into_values().map(|(_, id)| id).collect();
+        let mut active: std::collections::HashSet<_> = INPUT_SECTIONS
+            .into_iter()
+            .filter_map(|id| baseline.section(id))
+            .filter_map(|section| Snapshot::deserialize(section).ok())
+            .flat_map(BTreeMap::into_values)
+            .map(|(_, id)| id)
+            .collect();
+        if active.is_empty() {
+            return Self::default();
+        }
         Self(
             history
                 .annotated_items()
@@ -236,7 +248,7 @@ fn message(role: &'static str, key: &str, text: String) -> ResponseItem {
     RenderedFragment::new(role, content).into()
 }
 
-fn tool_name_from_key(key: &str) -> String {
+pub(super) fn tool_name_from_key(key: &str) -> String {
     let derived: String = key
         .chars()
         .map(|ch| if ch == ' ' { '_' } else { ch })

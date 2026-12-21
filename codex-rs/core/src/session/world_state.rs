@@ -10,13 +10,13 @@ use crate::agent::host::AgentRuntimeServices;
 use crate::agent::host::AgentSessionReader;
 use crate::connectors;
 use crate::context::TokenBudgetContext;
-use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::AgentsMdState;
 use crate::context::world_state::AppsInstructionsState;
 use crate::context::world_state::CollaborationModeState;
 use crate::context::world_state::CompactPermissionsState;
 use crate::context::world_state::ContextWindowGuidanceState;
 use crate::context::world_state::CurrentAgentState;
+use crate::context::world_state::DeferredWorldState;
 use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
@@ -61,20 +61,90 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolName;
 
 impl Session {
+    fn getter_available(&self, step: &StepContext) -> bool {
+        step.turn
+            .config
+            .features
+            .enabled(Feature::AdditionalContextGetter)
+            && !self.preserve_parent_tool_declarations()
+            && step.tool_router.supports_additional_context()
+    }
+
+    /// The incoming map replaces the old one. Never promote superseded values
+    /// just because a steer also removed access to the getter.
+    pub(super) fn prepare_deferred_submission(&self, step: &StepContext) {
+        if self.getter_available(step) {
+            step.turn
+                .extension_data
+                .get_or_init(DeferredWorldState::default);
+        } else {
+            step.turn.extension_data.remove::<DeferredWorldState>();
+        }
+    }
+
+    /// Recheck the actual sampling route after model switches and effort adaptation.
+    pub(super) async fn sync_deferred_context(&self, step: &StepContext) {
+        let turn = &step.turn;
+        let model = &step.settings.model_info;
+        let available = self.getter_available(step);
+        let current = turn.extension_data.get::<DeferredWorldState>();
+        if let Some(active) = &current
+            && (!available || !active.fits(turn, model))
+        {
+            // Demotion is one way until another submission. Append the original
+            // values without rewriting the index or older retrievals in history.
+            turn.extension_data.remove::<DeferredWorldState>();
+            if !active.is_empty() {
+                self.extend_with_deferred_input(step, active).await;
+            }
+        }
+        if available {
+            turn.extension_data.get_or_init(DeferredWorldState::default);
+        }
+    }
+
+    /// Only a full-history spawn inherits the live parent's unread values.
+    /// Apply the child's catalog and route, retaining eager parts of the prefix.
+    pub(super) async fn inherit_deferred_context(&self, step: &StepContext) {
+        if let Some(inherited) = self
+            .services
+            .thread_extension_data
+            .remove::<DeferredWorldState>()
+            && step
+                .turn
+                .extension_data
+                .get::<crate::session::SubmittedAdditionalContext>()
+                .is_none()
+        {
+            self.extend_with_deferred_input(step, &inherited).await;
+        }
+    }
+
+    async fn extend_with_deferred_input(&self, step: &StepContext, active: &DeferredWorldState) {
+        let model = &step.settings.model_info;
+        let input = WorldState::input_state(
+            self.services.extensions.context_only_input_source(),
+            &step.turn,
+            model,
+            &active.as_submission(),
+            &self.context_ids,
+            /*extend*/ true,
+        );
+        self.record_input_world_state(&step.turn, model, input)
+            .await;
+    }
+
     pub(super) async fn record_submission_context(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        section: Option<AdditionalContextState>,
+        input: Option<WorldState>,
     ) {
-        let input = turn_context.extension_data.remove::<WorldState>();
-        if input.is_none() && section.is_none() {
+        let step = turn_context.extension_data.remove::<WorldState>();
+        if step.is_none() && input.is_none() {
             return;
         }
-        let mut input = input.map(WorldState::for_input).unwrap_or_default();
-        if let Some(section) = section {
-            input.add_section(section);
-        }
+        let input = input.unwrap_or_default().with_input_step(step);
         self.record_input_world_state(turn_context, model_info, input)
             .await;
     }
@@ -90,7 +160,7 @@ impl Session {
             .lock()
             .await
             .history
-            .render_input_world_state(&input);
+            .render_input_world_state(&input, self.thread_id(), turn_context);
         input.resolve_host_roster(&mut updates).await;
         let items = self
             .annotated_additional_context_updates(updates)
@@ -271,6 +341,10 @@ impl Session {
             String::new()
         };
         let mut world_state = WorldState::default();
+        world_state.retain_deferred_input = turn_context
+            .extension_data
+            .get::<DeferredWorldState>()
+            .is_some_and(|state| !state.is_empty());
         let sessions = if turn_context
             .config
             .features

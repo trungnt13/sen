@@ -5987,7 +5987,8 @@ impl Session {
                 CompactedHistoryInstallation::Complete(metadata, _) => {
                     let mut world_state_baseline = world_state_baseline;
                     if let Some(previous) = state.history.world_state_baseline() {
-                        world_state_baseline.retain_input_context(previous);
+                        world_state_baseline
+                            .retain_input_context(previous, /*retain_deferred*/ true);
                     }
                     CompactedHistoryReplacement {
                         items,

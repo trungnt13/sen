@@ -738,6 +738,7 @@ async fn start_if_idle(
         responsesapi_client_metadata,
         ..
     } = request;
+    let recovering = kind == TurnStartKind::Recovery && expected_previous_turn_id.is_none();
     if expected_previous_turn_id.is_none() && session.input_queue.has_trigger_turn_mailbox_items() {
         return Ok(TurnInputSubmission::NotSubmitted {
             reason: NotSubmittedReason::PendingTriggerTurn,
@@ -844,6 +845,11 @@ async fn start_if_idle(
             return Err(error);
         }
     };
+    // Only recovery reuses a turn ID. ContinueIfIdle starts a fresh chain.
+    if recovering && let Some(snapshot) = session.state.lock().await.history.world_state_baseline()
+    {
+        snapshot.restore_deferred_values(session.thread_id(), &turn_context);
+    }
     turn_context
         .turn_metadata_state
         .apply_start_responsesapi_client_metadata(responsesapi_client_metadata);
@@ -898,17 +904,18 @@ impl Session {
         else {
             return;
         };
-        let section = AdditionalContextState::new(
-            &BTreeMap::from([(
-                key.to_owned(),
-                AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
-            )]),
-            self.enabled(Feature::UntrustedAsToolOutput),
-            &task.turn_context.session_telemetry,
-            &self.context_ids,
-        )
-        .extending();
+        let context = SubmittedAdditionalContext(BTreeMap::from([(
+            key.to_owned(),
+            AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
+        )]));
         if crate::external_runtime::is_native_model(&task.turn_context.model_info().slug) {
+            let section = AdditionalContextState::new(
+                &context.0,
+                self.enabled(Feature::UntrustedAsToolOutput),
+                &task.turn_context.session_telemetry,
+                &self.context_ids,
+            )
+            .extending();
             let input = self.render_native_additional_context(section);
             task.pending_input.extend(input);
             return;
@@ -919,7 +926,7 @@ impl Session {
             .get_or_init(super::turn_recording::PendingToolContext::default)
             .lock()
             .await
-            .push(section);
+            .push(context);
     }
 
     /// Called under the active-turn lock when registering a task (or a realtime transcript turn).

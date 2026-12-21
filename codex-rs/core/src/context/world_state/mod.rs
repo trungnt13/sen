@@ -5,6 +5,7 @@ mod collaboration_mode;
 mod command_sessions;
 mod compact_permissions;
 mod context_window_guidance;
+mod deferred_world_state_keys;
 mod environment;
 mod environments_instructions;
 mod managed_developer_instructions;
@@ -23,9 +24,11 @@ mod top_level_tools;
 use crate::AgentSessionReader;
 use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetContext;
+use crate::session::turn_context::TurnContext;
 use codex_extension_api::PreviousWorldStateSection;
 use codex_extension_api::RenderedWorldStateFragment;
 use codex_extension_api::WorldStateSectionContribution;
+use codex_protocol::ThreadId;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ResponseItem;
@@ -52,6 +55,8 @@ pub(crate) use command_sessions::CommandSessionStatus;
 pub(crate) use command_sessions::CommandSessionsState;
 pub(crate) use compact_permissions::CompactPermissionsState;
 pub(crate) use context_window_guidance::ContextWindowGuidanceState;
+pub(crate) use deferred_world_state_keys::DeferredWorldState;
+use deferred_world_state_keys::DeferredWorldStateKeys;
 pub(crate) use environment::EnvironmentContextMode;
 pub(crate) use environment::EnvironmentInfo;
 pub(crate) use environment::EnvironmentState;
@@ -493,19 +498,32 @@ pub(crate) struct WorldState {
     pub(crate) host_roster_reader: Option<Arc<dyn AgentSessionReader>>,
     sections: IndexMap<&'static str, Box<dyn ErasedWorldStateSection>>,
     pub(crate) with_input: bool,
+    pub(crate) retain_deferred_input: bool,
     input_step: Option<Arc<WorldState>>,
     // Initialized only when the step leaves an environment update for input.
     input_roster: std::sync::OnceLock<Option<String>>,
 }
 
-/// Compact comparison state for each model-visible world-state section.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
+const INPUT_SECTIONS: [&str; 2] = [AdditionalContextState::ID, DeferredWorldStateKeys::ID];
+pub(crate) const DEFERRED_VALUES: &str = "deferred_world_state_values";
+
+/// Comparison state and private recovery data for the active input.
+#[derive(Clone, Default, PartialEq, Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub(crate) struct WorldStateSnapshot {
     sections: BTreeMap<String, Value>,
     // Rendering may need a refresh while persistence still needs the exact prior state.
     #[serde(skip)]
     invalidated_sections: BTreeSet<String>,
+}
+
+impl fmt::Debug for WorldStateSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorldStateSnapshot")
+            .field("sections", &self.comparison_state())
+            .field("invalidated_sections", &self.invalidated_sections)
+            .finish()
+    }
 }
 
 impl From<&Map<String, Value>> for WorldStateSnapshot {
@@ -521,6 +539,46 @@ impl From<&Map<String, Value>> for WorldStateSnapshot {
 }
 
 impl WorldStateSnapshot {
+    /// Recovery rebuilds step sections, but the host does not resend the delivered input.
+    /// Checkpoint it even if the keys (and therefore the visible index) are unchanged.
+    pub(crate) fn record_deferred_values(&mut self, thread_id: ThreadId, turn: &TurnContext) {
+        if let Some(deferred) = turn.extension_data.get::<DeferredWorldState>()
+            && !deferred.is_empty()
+        {
+            self.insert_section(
+                DEFERRED_VALUES,
+                serde_json::json!({
+                    "thread_id": thread_id,
+                    "turn_id": turn.sub_id,
+                    "input": deferred.input,
+                    "names": deferred.names,
+                    "revision": deferred.revision,
+                }),
+            );
+        } else {
+            self.remove_section(DEFERRED_VALUES);
+        }
+    }
+
+    pub(crate) fn restore_deferred_values(&self, thread_id: ThreadId, turn: &TurnContext) {
+        if let Some(saved) = self.section(DEFERRED_VALUES)
+            && saved["thread_id"] == thread_id.to_string()
+            && saved["turn_id"] == turn.sub_id
+            && let Ok(deferred) = DeferredWorldState::deserialize(saved)
+        {
+            turn.extension_data.insert(deferred);
+        }
+    }
+
+    /// Extension contributors and Guardian forks only receive comparison state.
+    pub(crate) fn comparison_state(&self) -> Map<String, Value> {
+        self.sections
+            .iter()
+            .filter(|(id, _)| id.as_str() != DEFERRED_VALUES)
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect()
+    }
+
     pub(crate) fn remove_section(&mut self, id: &str) {
         self.sections.remove(id);
         self.invalidated_sections.remove(id);
@@ -690,7 +748,12 @@ impl WorldState {
     pub(crate) fn add_extension_section(&mut self, section: WorldStateSectionContribution) {
         let id = section.id();
         assert!(
-            id != plugins_instructions::RETIRED_CHECKPOINT_ID && !self.sections.contains_key(id),
+            !matches!(
+                id,
+                plugins_instructions::RETIRED_CHECKPOINT_ID
+                    | DEFERRED_VALUES
+                    | DeferredWorldStateKeys::ID
+            ) && !self.sections.contains_key(id),
             "duplicate world-state section ID: {id}"
         );
         let section = Box::new(ExtensionWorldStateSection(section));
@@ -712,11 +775,9 @@ impl WorldState {
         (snapshot, updates)
     }
 
-    pub(crate) fn for_input(step: Arc<Self>) -> Self {
-        Self {
-            input_step: Some(step),
-            ..Self::default()
-        }
+    pub(crate) fn with_input_step(mut self, step: Option<Arc<Self>>) -> Self {
+        self.input_step = step;
+        self
     }
 
     /// Input renders its own additional context first, then borrows the user

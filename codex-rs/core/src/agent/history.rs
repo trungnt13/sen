@@ -16,6 +16,7 @@ use crate::context::ModelInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::MultiAgentUsageHint;
 use crate::context::is_legacy_multi_agent_mode;
+use crate::context::world_state::DeferredWorldState;
 use crate::context::world_state::IncrementalToolsUpdate;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::PersistentModeState;
@@ -126,12 +127,16 @@ fn sanitize_forked_rollout_item(
             }
             true
         }
-        RolloutItem::WorldState(world_state)
-            if version.uses_v2_runtime() || preserve_fork_prefix =>
-        {
-            // Reassert identity after the child boundary even if the parent is also a subagent.
-            world_state.state.remove("current_agent");
-            world_state.state.remove("multi_agent_usage_hint");
+        RolloutItem::WorldState(world_state) => {
+            // Recovery belongs to the originating turn, never to its copied prefix.
+            world_state
+                .state
+                .remove(crate::context::world_state::DEFERRED_VALUES);
+            if version.uses_v2_runtime() || preserve_fork_prefix {
+                // Reassert identity after the child boundary even if the parent is also a subagent.
+                world_state.state.remove("current_agent");
+                world_state.state.remove("multi_agent_usage_hint");
+            }
             true
         }
         _ => true,
@@ -373,6 +378,7 @@ pub(super) struct ForkedHistory {
     pub(super) initial_history: InitialHistory,
     pub(super) history_mode: Option<ThreadHistoryMode>,
     pub(super) limit: Option<ChildForkLimit>,
+    pub(super) deferred: Option<DeferredWorldState>,
 }
 
 pub(crate) struct ChildForkLimit {
@@ -691,7 +697,20 @@ pub(super) async fn prepare_forked_history(
             subagent_usage_hint_message.into(),
         ));
     }
+    // Only the invoking live turn can supply values, not an arbitrary ancestor
+    // checkpoint. Both local and host-reserved children reselect on their router.
+    let deferred = if let Some(id) = options.parent_turn_id.as_deref()
+        && let Some(turn) = parent_thread.session.turn_context_for_sub_id(id).await
+    {
+        turn.extension_data
+            .get::<DeferredWorldState>()
+            .filter(|values| !values.is_empty())
+            .map(|values| (*values).clone())
+    } else {
+        None
+    };
     Ok(ForkedHistory {
+        deferred,
         initial_history: InitialHistory::Forked(forked_rollout_items),
         history_mode: destination_history_mode,
         limit,

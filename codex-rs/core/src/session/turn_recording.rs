@@ -1,14 +1,13 @@
 //! Records prompts and queued input in delivery order.
 //! A failed write must not discard unrelated input from a drained batch.
 
-use crate::context::world_state::AdditionalContextState;
+use crate::context::world_state::WorldState;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::TurnInputQueue;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use codex_features::Feature;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::FunctionCallOutputItem;
@@ -123,10 +122,16 @@ pub(crate) async fn record_input_entries(
     if (!interrupted || matches!(initial_input, Some([])))
         && let Some(pending) = turn_context.extension_data.get::<PendingToolContext>()
     {
-        let sections = std::mem::take(&mut *pending.lock().await);
-        for section in sections {
-            let mut input = crate::context::world_state::WorldState::default();
-            input.add_section(section);
+        let contexts = std::mem::take(&mut *pending.lock().await);
+        for context in contexts {
+            let input = WorldState::input_state(
+                sess.services.extensions.context_only_input_source(),
+                turn_context,
+                model_info,
+                &context,
+                &sess.context_ids,
+                /*extend*/ true,
+            );
             sess.record_input_world_state(turn_context, model_info, input)
                 .await;
         }
@@ -165,7 +170,7 @@ pub(crate) async fn record_input_entries(
         if let Some(context) = additional_context {
             record_delivered_additional_context(sess, turn_context, model_info, context).await;
         } else if !interrupted {
-            sess.record_submission_context(turn_context, model_info, /*section*/ None)
+            sess.record_submission_context(turn_context, model_info, /*input*/ None)
                 .await;
         }
         if batch_hosted_mail && let TurnInput::InterAgentCommunication(mail) = input_item.as_ref() {
@@ -318,13 +323,15 @@ pub(crate) async fn record_delivered_additional_context(
     model_info: &ModelInfo,
     context: &SubmittedAdditionalContext,
 ) {
-    let section = AdditionalContextState::new(
-        &context.0,
-        sess.enabled(Feature::UntrustedAsToolOutput),
-        &turn_context.session_telemetry,
+    let input = WorldState::input_state(
+        sess.services.extensions.context_only_input_source(),
+        turn_context,
+        model_info,
+        context,
         &sess.context_ids,
+        /*extend*/ false,
     );
-    sess.record_submission_context(turn_context, model_info, Some(section))
+    sess.record_submission_context(turn_context, model_info, Some(input))
         .await;
 }
 
@@ -352,7 +359,7 @@ pub(crate) async fn record_context_only_prompt(
     }
 }
 
-pub(super) type PendingToolContext = tokio::sync::Mutex<Vec<AdditionalContextState>>;
+pub(super) type PendingToolContext = tokio::sync::Mutex<Vec<SubmittedAdditionalContext>>;
 
 /// Yields usable input with its context in order, then reports unsupported audio after valid siblings can be recorded.
 fn recordable_inputs<'a>(

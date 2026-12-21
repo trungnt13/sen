@@ -57,20 +57,22 @@ async fn prepare_spawn_inputs(
     let version = parent
         .multi_agent_version()
         .ok_or_else(|| CodexErr::InvalidRequest("missing invoking agent version".into()))?;
-    let (initial_history, history_mode, limit, dynamic_tools) = if options.fork_mode.is_some() {
-        let forked = prepare_forked_history(&state, &source, &options, &config, version)
-            .await
-            .map_err(|error| error.with_agent_context(AgentErrorContext::ForkHistory))?;
-        (
-            forked.initial_history,
-            forked.history_mode,
-            forked.limit,
-            Vec::new(),
-        )
-    } else {
-        let (mode, tools) = fresh_child_history_and_tools(parent, &config, version).await;
-        (InitialHistory::New, mode, None, tools)
-    };
+    let (initial_history, history_mode, limit, deferred, dynamic_tools) =
+        if options.fork_mode.is_some() {
+            let forked = prepare_forked_history(&state, &source, &options, &config, version)
+                .await
+                .map_err(|error| error.with_agent_context(AgentErrorContext::ForkHistory))?;
+            (
+                forked.initial_history,
+                forked.history_mode,
+                forked.limit,
+                forked.deferred,
+                Vec::new(),
+            )
+        } else {
+            let (mode, tools) = fresh_child_history_and_tools(parent, &config, version).await;
+            (InitialHistory::New, mode, None, None, tools)
+        };
     if !std::ptr::eq(state.get_thread(caller).await?.as_ref(), parent) {
         return Err(CodexErr::ThreadNotFound(caller));
     }
@@ -92,6 +94,9 @@ async fn prepare_spawn_inputs(
             .prompt_cache_key_policy(),
         ..StartThreadOptions::new(config)
     };
+    if let Some(deferred) = deferred {
+        thread_options.thread_extension_init.insert(deferred);
+    }
     if let Some(limit) = limit {
         thread_options.thread_extension_init.insert(limit);
     }
