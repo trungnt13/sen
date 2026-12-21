@@ -37,11 +37,26 @@ pub(super) async fn complete_response(
     }
     let mut budget_error = None;
     for response in &stream.results {
-        let usage = runtime.measure_usage_delta(response);
-        if usage.is_none() {
-            session.send_event(turn, EventMsg::Warning(WarningEvent {
-                message: "Claude token usage is unavailable for this response: the first result after resume or missing/reset cumulative counters cannot be counted safely.".to_owned(),
-            })).await;
+        let mut usage = runtime.measure_usage_delta(response);
+        // Claude may restore only part of its cost state. Verify a cold delta
+        // independently before treating it as a full accounting of this turn.
+        let verify_resume = std::mem::take(&mut runtime.verify_resumed_usage);
+        let main_usage = claude_main_loop_usage(&response["usage"]);
+        if usage.is_none() || (verify_resume && usage != main_usage) {
+            usage = main_usage;
+            let message = if usage.is_some() {
+                "Claude reported only main-loop usage that could be verified. Token totals and budgets may exclude auxiliary calls."
+            } else {
+                "Claude token usage is unavailable for this response: missing, reset or inconsistent counters cannot be counted safely."
+            };
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(WarningEvent {
+                        message: message.to_owned(),
+                    }),
+                )
+                .await;
         }
         let response_id = response["uuid"]
             .as_str()
@@ -59,8 +74,8 @@ pub(super) async fn complete_response(
             budget_error.get_or_insert(error);
         }
     }
-    if !has_result && cumulative_usage {
-        runtime.usage_baseline = None;
+    if stream.results.is_empty() && cumulative_usage {
+        runtime.checkpoint.claude_usage = None;
     }
     if cursor || (native_runtime == NativeRuntime::Agy && has_result) {
         budget_error = record_native_spending_usage(
@@ -151,6 +166,27 @@ pub(super) async fn complete_response(
         session.defer_mailbox_delivery_to_next_turn(turn).await;
     }
     Ok(stream.final_answer)
+}
+
+fn claude_main_loop_usage(usage: &Value) -> Option<TokenUsage> {
+    let count = |field: &str| usage[field].as_i64().filter(|n| *n >= 0);
+    let cached = count("cache_read_input_tokens")?;
+    let written = count("cache_creation_input_tokens")?;
+    let input = count("input_tokens")?
+        .checked_add(cached)?
+        .checked_add(written)?;
+    let output = count("output_tokens")?;
+    let thinking = usage["output_tokens_details"]["thinking_tokens"].as_i64()?;
+    let total = input.checked_add(output)?;
+    (total > 0 && (0..=output).contains(&thinking)).then_some(TokenUsage {
+        input_tokens: input,
+        cached_input_tokens: cached,
+        cache_write_input_tokens: written,
+        output_tokens: output,
+        reasoning_output_tokens: thinking,
+        total_tokens: total,
+        codex_rollout_budget_units: None,
+    })
 }
 
 fn agy_usage_delta(baseline: &mut Option<[i64; 4]>, result: &Value) -> Option<TokenUsage> {

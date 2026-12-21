@@ -38,6 +38,8 @@ pub(super) struct Checkpoint {
     pub(super) cursor_checkpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agy_usage: Option<[i64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) claude_usage: Option<BTreeMap<String, ModelUsage>>,
 }
 
 impl Checkpoint {
@@ -181,10 +183,10 @@ pub(crate) struct ExternalSession {
     pub(super) linkage: Linkage,
     pub(super) _lock: File,
     pub(super) diagnostic_capture: bool,
-    pub(super) usage_baseline: Option<BTreeMap<String, ModelUsage>>,
+    pub(super) verify_resumed_usage: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct ModelUsage {
     billing: [i64; 4],
     thinking: Option<i64>,
@@ -326,9 +328,11 @@ impl ExternalSession {
 
     pub(super) fn measure_usage_delta(&mut self, result: &serde_json::Value) -> Option<TokenUsage> {
         let current = decode_model_usage(result);
-        // Native resume restores cost-state only when present; its first baseline is unknown.
-        let previous = std::mem::replace(&mut self.usage_baseline, current);
-        let (Some(previous), Some(current)) = (previous, &self.usage_baseline) else {
+        let previous = std::mem::replace(&mut self.checkpoint.claude_usage, current);
+        // An empty pre-login session has no per-model counters. A zero baseline is
+        // safe only if the independent turn report below confirms every field.
+        let previous = previous.or_else(|| self.verify_resumed_usage.then(Default::default));
+        let (Some(previous), Some(current)) = (previous, &self.checkpoint.claude_usage) else {
             return None;
         };
         let mut reasoning_available = true;
@@ -375,10 +379,7 @@ impl ExternalSession {
                 codex_rollout_budget_units: None,
             })
         })();
-        if delta.is_none() {
-            self.usage_baseline = None;
-        }
-        // Keep a valid snapshot even when legacy reasoning data needs a new baseline.
+        // The current snapshot is still a valid baseline for the next warm turn.
         delta.filter(|_| reasoning_available)
     }
 }

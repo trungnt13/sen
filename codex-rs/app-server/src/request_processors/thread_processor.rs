@@ -398,7 +398,11 @@ fn merge_persisted_resume_metadata(
 
     typesafe_overrides.model = persisted_metadata.model.clone();
 
-    if let Some(reasoning_effort) = persisted_metadata.reasoning_effort.as_ref() {
+    if let Some(reasoning_effort) = persisted_metadata.reasoning_effort.as_ref()
+        && !request_overrides
+            .as_ref()
+            .is_some_and(|overrides| overrides.contains_key("model_reasoning_effort"))
+    {
         request_overrides.get_or_insert_with(HashMap::new).insert(
             "model_reasoning_effort".to_string(),
             serde_json::Value::String(reasoning_effort.to_string()),
@@ -439,8 +443,6 @@ fn has_model_resume_override(
         || request_overrides.is_some_and(|overrides| {
             overrides.contains_key("model") || overrides.contains_key("model_provider")
         })
-        || request_overrides
-            .is_some_and(|overrides| overrides.contains_key("model_reasoning_effort"))
 }
 
 fn has_permission_override(
@@ -4741,6 +4743,8 @@ impl ThreadRequestProcessor {
         };
         let restore_service_tier =
             typesafe_overrides.service_tier.is_none() && !has_override("service_tier");
+        let restore_reasoning_effort =
+            !has_explicit_model_resume_override && !has_override("model_reasoning_effort");
         let restore_summary = !has_override("model_reasoning_summary");
         let restore_personality =
             typesafe_overrides.personality.is_none() && !has_override("personality");
@@ -4759,7 +4763,7 @@ impl ThreadRequestProcessor {
             )
             .await;
 
-        let clear_reasoning_effort = !has_explicit_model_resume_override
+        let clear_reasoning_effort = restore_reasoning_effort
             && persisted_metadata
                 .as_ref()
                 .is_some_and(|metadata| metadata.reasoning_effort.is_none());

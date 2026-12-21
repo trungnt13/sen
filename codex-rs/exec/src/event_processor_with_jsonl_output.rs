@@ -23,6 +23,7 @@ use codex_protocol::models::LocalShellStatus;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::VIEW_IMAGE_TOOL_NAME;
 use codex_protocol::models::WebSearchAction;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::SessionConfiguredEvent;
 use codex_utils_path_uri::PathUri;
 use serde_json::json;
@@ -75,6 +76,7 @@ pub struct EventProcessorWithJsonOutput {
     running_mcp_calls: HashMap<String, McpToolCallItem>,
     spawned_thread_ids: HashSet<String>,
     running_todo_list: Option<RunningTodoList>,
+    claude: bool,
     last_total: Usage,
     turn_usage: Usage,
     last_critical_error: Option<ThreadErrorEvent>,
@@ -119,6 +121,7 @@ impl EventProcessorWithJsonOutput {
             running_mcp_calls: HashMap::new(),
             spawned_thread_ids: HashSet::new(),
             running_todo_list: None,
+            claude: false,
             last_total: Usage::default(),
             turn_usage: Usage::default(),
             last_critical_error: None,
@@ -706,6 +709,9 @@ impl EventProcessorWithJsonOutput {
                 CodexStatus::Running
             }
             ServerNotification::ModelVerification(_) => CodexStatus::Running,
+            // Claude reports a restored thread total even when the resumed turn's
+            // usage is unknown. Use only its reconciled per-turn summary below.
+            ServerNotification::ThreadTokenUsageUpdated(_) if self.claude => CodexStatus::Running,
             ServerNotification::ThreadTokenUsageUpdated(notification) => {
                 // Compaction can reset the cumulative counters before completion.
                 // Keep tokens already observed and start counting from the reset.
@@ -763,6 +769,17 @@ impl EventProcessorWithJsonOutput {
                             self.final_message = Some(final_message);
                         }
                         self.emit_final_message_on_shutdown = true;
+                        if self.claude
+                            && let Some(usage) = notification.turn.token_usage
+                        {
+                            self.turn_usage = Usage {
+                                input_tokens: usage.input_tokens,
+                                cached_input_tokens: usage.cached_input_tokens,
+                                cache_write_input_tokens: usage.cache_write_input_tokens,
+                                output_tokens: usage.output_tokens,
+                                reasoning_output_tokens: usage.reasoning_output_tokens,
+                            };
+                        }
                         events.push(ThreadEvent::TurnCompleted(TurnCompletedEvent {
                             usage: std::mem::take(&mut self.turn_usage),
                         }));
@@ -850,6 +867,10 @@ impl EventProcessor for EventProcessorWithJsonOutput {
         session_configured: &SessionConfiguredEvent,
         _: &[PathUri],
     ) {
+        self.claude = matches!(
+            NativeRuntime::for_model(&session_configured.model),
+            Some((NativeRuntime::ClaudeCode, _))
+        );
         self.emit(Self::thread_started_event(session_configured));
     }
 

@@ -610,6 +610,8 @@ async fn run_conversation(
                             fork_point: None,
                             cursor_checkpoint: None,
                             agy_usage: agy.then(Default::default),
+                            claude_usage: (native_runtime == NativeRuntime::ClaudeCode)
+                                .then(Default::default),
                         },
                         SessionStart::New { id },
                         linkage,
@@ -708,9 +710,8 @@ async fn run_conversation(
                     )
                     .await;
             }
-            let usage_baseline = (native_runtime == NativeRuntime::ClaudeCode
-                && matches!(&session_start, SessionStart::New { .. }))
-            .then(Default::default);
+            let verify_resumed_usage = native_runtime == NativeRuntime::ClaudeCode
+                && matches!(&session_start, SessionStart::Resume { .. });
             let mut system_instructions = session.get_prompt_base_instructions().await.text;
             if let Some(parent) = session
                 .services
@@ -837,7 +838,7 @@ async fn run_conversation(
                 linkage,
                 _lock: lock,
                 diagnostic_capture: turn.config.diagnostic_log_capture,
-                usage_baseline,
+                verify_resumed_usage,
             });
             prepared
         };
