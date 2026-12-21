@@ -17,7 +17,6 @@ use codex_core::ThreadEvictionPolicy;
 use codex_core::ThreadRegistration;
 use codex_extension_api::ThreadIdleCause;
 use codex_protocol::config_types::MultiAgentMode;
-use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_thread_store::ThreadHistoryHead;
@@ -539,22 +538,11 @@ async fn start_listener(
         ..
     } = listener_task_context;
     let outgoing_for_task = Arc::clone(&outgoing);
-    // Print mode reports aggregate spending, not individual responses. Seed
-    // before accepting a new turn; never synthesize raw response IDs for it.
-    let mut print_total = if matches!(
-        NativeRuntime::for_model(&config_snapshot.model),
-        Some((NativeRuntime::Agy, _))
-    ) {
-        Some(
-            conversation
-                .token_usage_info()
-                .await
-                .map(|info| info.total_token_usage)
-                .unwrap_or_default(),
-        )
-    } else {
-        None
-    };
+    let mut print_total = conversation
+        .startup_metadata()
+        .aggregate_usage_baseline
+        .as_deref()
+        .cloned();
     let verify_mcp_results = config_snapshot.history_mode
         == codex_protocol::protocol::ThreadHistoryMode::Paginated
         && conversation.rollout_path().is_some();

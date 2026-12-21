@@ -3716,6 +3716,18 @@ impl ThreadManagerState {
             }
         };
 
+        // A turn can finish after registration but before the listener drains its first event.
+        // Capture print mode's restored total now, not from mutable state at listener startup.
+        let aggregate_usage_baseline = if matches!(
+            NativeRuntime::for_model(&session_configured.model),
+            Some((NativeRuntime::Agy, _))
+        ) {
+            Some(Box::new(
+                session.total_token_usage().await.unwrap_or_default(),
+            ))
+        } else {
+            None
+        };
         let mut startup_config = session.get_config().await;
         let mcp_ema_cancellation = startup_config
             .config_layer_stack
@@ -3789,10 +3801,12 @@ impl ThreadManagerState {
                     break "Session policy changed during startup; retry starting the thread"
                         .to_owned();
                 }
+                let mut metadata = ThreadStartupMetadata::from(&session_configured);
+                metadata.aggregate_usage_baseline = aggregate_usage_baseline;
                 let thread = Arc::new(CodexThread::new(
                     Arc::clone(&session),
                     io,
-                    ThreadStartupMetadata::from(&session_configured),
+                    metadata,
                     session_configured.rollout_path.clone(),
                     session_source,
                 ));
