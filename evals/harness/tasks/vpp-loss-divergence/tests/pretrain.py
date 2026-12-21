@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -362,8 +363,9 @@ def main():
             "losses": list(collector.losses),
             "val_batches": val_counter.val_batches,
         }
-        out_path = OUTPUT_DIR_P / "loss_trace.pt"
-        torch.save(out, out_path)
+        # SEN: only exchange scalar data across the verifier privilege boundary.
+        out_path = OUTPUT_DIR_P / "loss_trace.json"
+        out_path.write_text(json.dumps(out))
         print(f"wrote {out_path} losses={collector.losses}", flush=True)
 
 

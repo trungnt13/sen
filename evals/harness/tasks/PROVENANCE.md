@@ -38,7 +38,10 @@ for prepared, isolated runs. Task-specific changes:
   with no ancestor commits. Pack compression may differ between Git versions.
 - SGLang and microarch invoke their preinstalled verifier dependencies directly
   in `tests/test.sh`, without dependency resolution during grading.
-- VPP repeats the PyTorch CPU pin during NeMo dependency resolution and uses
+- VPP runs submitted modules as an unprivileged user with a private output
+  directory. The verifier exchanges only a bounded JSON loss trace, restores
+  clean packages before reference generation and keeps them for grading.
+  It repeats the PyTorch CPU pin during NeMo dependency resolution and uses
   one OpenMP and MKL thread per rank in both images.
 - Microarch downloads the original traces only at preparation time.
   The trace README and microarch task.toml record their hashes.
