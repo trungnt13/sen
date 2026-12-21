@@ -10,6 +10,7 @@ use super::token_budget::HistoryNotesAvailable;
 use super::token_budget::has_explicit_settings;
 use super::token_budget::resolve_token_budget;
 use super::*;
+use crate::agent::model_catalog::SubagentCatalogUse;
 use crate::agent::model_catalog::subagent_catalog_enabled;
 use crate::agent::model_catalog::turn_model_catalog;
 use crate::config::TokenBudgetConfig;
@@ -959,6 +960,7 @@ impl TurnContext {
             &config,
             &model_info.slug,
             self.multi_agent_version,
+            SubagentCatalogUse::Turn,
         );
         let model_info = Arc::new(model_info);
         let mut selected = self.initial_settings.selected().clone();
@@ -1213,6 +1215,7 @@ impl Session {
             &per_turn_config,
             &model_info.slug,
             multi_agent_version,
+            SubagentCatalogUse::Turn,
         );
 
         let mut per_turn_config = per_turn_config;

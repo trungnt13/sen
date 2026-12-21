@@ -101,6 +101,7 @@ impl SessionInner {
             ExecuteRequest {
                 tool_call_id: request.tool_call_id,
                 enabled_tools: Vec::new(),
+                namespace_instructions: request.namespace_instructions,
                 source: request.source,
                 yield_time_ms: request.yield_time_ms,
                 max_output_tokens: request.max_output_tokens,
@@ -139,8 +140,12 @@ impl SessionInner {
         );
         let trace = codex_otel::span_w3c_trace_context(&execute_span);
         let admission = self.catalog.as_ref().and_then(|cache| match &catalog {
-            ExecutionCatalog::Owned(tools) => CatalogAdmission::prepare(cache, tools),
-            ExecutionCatalog::Shared(tools) => CatalogAdmission::prepare_shared(cache, tools),
+            ExecutionCatalog::Owned(tools) => {
+                CatalogAdmission::prepare(cache, tools, &request.namespace_instructions)
+            }
+            ExecutionCatalog::Shared(tools) => {
+                CatalogAdmission::prepare_shared(cache, tools, &request.namespace_instructions)
+            }
         });
         let allowlist = admission.as_ref().map_or_else(
             || match &catalog {
@@ -153,6 +158,7 @@ impl SessionInner {
             .as_ref()
             .is_some_and(CatalogAdmission::reuses_catalog)
         {
+            request.namespace_instructions.clear();
             drop(catalog);
             Vec::new()
         } else {
@@ -169,6 +175,9 @@ impl SessionInner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .begin_execution(&request, allowlist, delegate)?;
+        if !self.supports_namespace_instructions {
+            conversion::inline_namespace_instructions(&mut request);
+        }
         let ownership = ExecutionOwnership {
             session: Arc::clone(self),
             execution_id: execution_id.clone(),

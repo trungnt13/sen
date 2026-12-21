@@ -154,7 +154,10 @@ impl<T: HttpTransport> EndpointSession<T> {
                     }
                     // Each retry gets its own start; failed attempts and backoff are excluded.
                     let request_started_at = Instant::now();
-                    let stream = transport.stream(req).await?;
+                    // The request timeout would also interrupt a healthy, long-running SSE body.
+                    let deadline =
+                        request_started_at.checked_add(self.provider.stream_idle_timeout);
+                    let stream = transport.stream_with_deadline(req, deadline).await?;
                     Ok((stream, request_started_at))
                 }
             },

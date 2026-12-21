@@ -1,5 +1,6 @@
 //! Picker access gates new threads. The announcement gates restores and opt-ins.
 use super::*;
+use crate::app::model_defaults::DefaultSave;
 use crate::config_update::replace_config_value;
 use crate::local_settings::LocalSettings;
 use crate::service_tier_resolution::effective_service_tier;
@@ -303,12 +304,24 @@ impl App {
         if let Some(plan) = &plan {
             edits.push(replace_config_value(PLAN_EFFORT, serde_json::json!(plan)));
         }
-        let save = self.persist_model_defaults(server.request_handle(), edits, "model defaults");
-        if let Err(err) = save.await {
-            let error = crate::config_update::format_config_error(&err);
-            let message = format!("Changed this thread. Failed to save default model: {error}");
-            self.chat_widget.add_error_message(message);
-            return;
+        match self
+            .persist_model_defaults(server.request_handle(), edits, "model defaults")
+            .await
+        {
+            Ok(DefaultSave::Saved) => {}
+            Ok(DefaultSave::SessionOnly) => {
+                self.chat_widget.add_info_message(
+                    "Changed this thread only; the default model was not saved.".into(),
+                    /*hint*/ None,
+                );
+                return;
+            }
+            Err(err) => {
+                let error = crate::config_update::format_config_error(&err);
+                let message = format!("Changed this thread. Failed to save default model: {error}");
+                self.chat_widget.add_error_message(message);
+                return;
+            }
         }
         // A later Ultra selection recovers the last saved effort from App's config.
         self.config.model = Some(model.into());

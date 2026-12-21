@@ -8,6 +8,8 @@ use codex_config::types::MemoriesConfig;
 use codex_features::Feature;
 use codex_git_utils::diff_since_latest_init;
 use codex_git_utils::reset_git_repository;
+use codex_login::AuthCredentialsStoreMode;
+use codex_login::AuthKeyringBackendKind;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_model_provider::ModelProvider;
@@ -21,6 +23,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelServiceTier;
 use codex_protocol::openai_models::ModelsResponse;
@@ -28,6 +31,7 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
+use codex_protocol::turn_input::CyberAccessProgram;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutLine;
 use codex_state::Phase2JobClaimOutcome;
@@ -574,7 +578,17 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
     let home = Arc::new(TempDir::new()?);
     // Keep the fixture outside Git: workspace enrichment is best effort and can
     // time out independently of the detached request metadata checked here.
-    let test = build_test_codex(&server, home).await?;
+    let test = memory_test_codex(Arc::clone(&home), startup_test_memories_config())
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_model_info_override(MOCK_PROVIDER_PHASE_ONE_MODEL, advertise_memory_programs)
+        .with_config(|config| {
+            config
+                .features
+                .disable(Feature::ApiKeyCyberAccessPrograms)
+                .expect("disable API-key program forwarding");
+        })
+        .build(&server)
+        .await?;
     assert_eq!(test.config.service_tier, None);
 
     core_test_support::submit_thread_settings(
@@ -617,6 +631,16 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
         Some(ServiceTier::Fast.request_value().to_string())
     );
 
+    // The model was discovered with ChatGPT credentials. A later API-key
+    // request must respect disabled forwarding, even with that same model.
+    codex_login::login_with_api_key(
+        home.path(),
+        "test-key",
+        AuthCredentialsStoreMode::File,
+        AuthKeyringBackendKind::default(),
+    )?;
+    assert!(test.thread_manager.auth_manager().reload().await);
+
     let stage_one = mount_sse_once(
         &server,
         sse(vec![
@@ -635,6 +659,7 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
         )
         .await?;
     let request = wait_for_single_request(&stage_one).await;
+    assert_eq!(request.body_json().get("access_programs"), None);
     let metadata_header = request
         .header("x-codex-turn-metadata")
         .expect("detached memory request should include turn metadata");
@@ -682,15 +707,23 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
 async fn memories_startup_phase1_provider_default_drives_request_model() -> anyhow::Result<()> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
-    let memories = startup_test_memories_config();
-    let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
+    let request = run_memory_phase_one_model_request_test(
+        &server,
+        home,
+        startup_test_memories_config(),
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+    )
+    .await?;
 
     assert_eq!(
         request.body_json()["model"].as_str(),
         Some(MOCK_PROVIDER_PHASE_ONE_MODEL)
     );
     assert_eq!(request.body_json()["reasoning"]["effort"], "low");
-
+    assert_eq!(
+        request.body_json()["access_programs"],
+        json!({"cyber":"standard"})
+    );
     Ok(())
 }
 
@@ -706,6 +739,10 @@ async fn memories_startup_phase2_provider_default_drives_request_model() -> anyh
         Some(MOCK_PROVIDER_PHASE_TWO_MODEL)
     );
     assert_eq!(request.body_json()["reasoning"]["effort"], "medium");
+    assert_eq!(
+        request.body_json()["access_programs"],
+        json!({"cyber":"standard"})
+    );
     assert_eq!(request.body_json().get("service_tier"), None);
 
     Ok(())
@@ -719,13 +756,20 @@ async fn memories_startup_phase1_explicit_model_override_drives_request_model() 
     let mut memories = startup_test_memories_config();
     memories.extract_reasoning_effort = Some(ReasoningEffort::Max);
     memories.extract_model = Some("override.phase-one".to_string());
-    let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
+    let request = run_memory_phase_one_model_request_test(
+        &server,
+        home,
+        memories,
+        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+    )
+    .await?;
 
     assert_eq!(
         request.body_json()["model"].as_str(),
         Some("override.phase-one")
     );
     assert_eq!(request.body_json()["reasoning"]["effort"], "max");
+    assert_eq!(request.body_json().get("access_programs"), None);
 
     Ok(())
 }
@@ -745,14 +789,32 @@ async fn memories_startup_phase2_explicit_model_override_drives_request_model() 
         Some("override.phase-two")
     );
     assert_eq!(request.body_json()["reasoning"]["effort"], "high");
+    assert_eq!(request.body_json().get("access_programs"), None);
+
+    Ok(())
+}
+
+fn advertise_memory_programs(model: &mut ModelInfo) {
+    model.available_access_programs = Some(ModelAccessPrograms {
+        cyber: vec![
+            CyberAccessProgram::Standard,
+            CyberAccessProgram::DaybreakBlue,
+        ],
+        daybreak_availability: Default::default(),
+        has_unknown_cyber_programs: false,
+    });
 }
 
 async fn run_memory_phase_one_model_request_test(
     server: &wiremock::MockServer,
     home: Arc<TempDir>,
     memories: MemoriesConfig,
+    auth: CodexAuth,
 ) -> anyhow::Result<ResponsesRequest> {
     let test = memory_test_codex(Arc::clone(&home), memories)
+        .with_auth(auth)
+        .with_model_info_override(MOCK_PROVIDER_PHASE_ONE_MODEL, advertise_memory_programs)
+        .with_model("mock.interactive")
         .build(server)
         .await?;
     let provider = Arc::new(MockMemoryModelProvider::new(
@@ -975,7 +1037,10 @@ async fn run_memory_phase_two_model_request_test(
         model.default_service_tier = Some("ultrafast".to_string());
     };
     let test = memory_test_codex(Arc::clone(&home), memories)
-        .with_model_info_override(MOCK_PROVIDER_PHASE_TWO_MODEL, advertise_ultrafast)
+        .with_model_info_override(MOCK_PROVIDER_PHASE_TWO_MODEL, move |model| {
+            advertise_memory_programs(model);
+            advertise_ultrafast(model);
+        })
         .with_model_info_override("mock.interactive", advertise_ultrafast)
         .with_config(|config| {
             config
@@ -1448,8 +1513,18 @@ async fn memories_startup_phase1_v2_preserves_human_evidence_and_redacts_storage
 -> anyhow::Result<()> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
-    let mut memories = startup_test_memories_config();
-    let request = run_memory_phase_one_model_request_test(&server, home, memories).await?;
+    let memories = startup_test_memories_config();
+    let request = run_memory_phase_one_model_request_test(
+        &server,
+        home,
+        memories,
+        CodexAuth::from_api_key("test-key"),
+    )
+    .await?;
+    assert_eq!(
+        request.body_json()["access_programs"],
+        json!({"cyber":"standard"})
+    );
     let input = request.message_input_texts("user").join("");
     for marker in [
         "Keep the migration read-only.",
@@ -1504,6 +1579,10 @@ async fn memories_startup_phase2_v2_consolidates_without_a_handbook() -> anyhow:
     let mut memories = startup_test_memories_config();
     memories.consolidation_service_tier = "flex".to_string();
     let request = run_memory_phase_two_model_request_test(&server, home, memories).await?;
+    assert_eq!(
+        request.body_json()["access_programs"],
+        json!({"cyber":"standard"})
+    );
     assert_eq!(request.body_json()["service_tier"], "flex");
     Ok(())
 }

@@ -86,6 +86,27 @@ fn local_desktop_session() -> bool {
         )
 }
 
+/// Only probe an identified local desktop. A shared terminal can paste from another client.
+pub(crate) fn direct_clipboard_session() -> bool {
+    let terminal = terminal_info();
+    let term = std::env::var("TERM");
+    local_desktop_session()
+        && !screen_active()
+        && !is_wsl_session()
+        && !matches!(terminal.name, TerminalName::Rex | TerminalName::WezTerm)
+        && !matches!(term.as_deref(), Ok("xterm-rex" | "wezterm" | "wezterm-mux"))
+        && std::env::var("REMOTE_CONTAINERS").as_deref() != Ok("true")
+        && [
+            "WEZTERM_VERSION",
+            "WEZTERM_EXECUTABLE",
+            "WEZTERM_PANE",
+            "REX_SERVER",
+            "REX_BLOCK",
+        ]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none_or(|value| value.is_empty()))
+}
+
 fn attachable_session() -> bool {
     std::env::var("HERDR_ENV").is_ok_and(|value| value == "1")
         || std::env::var_os("HC_TERMINAL_ID").is_some_and(|value| !value.is_empty())

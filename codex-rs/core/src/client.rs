@@ -144,6 +144,7 @@ use crate::client_common::Prompt;
 use crate::client_common::ResponseEvent;
 use crate::client_common::ResponseStream;
 use crate::client_common::SamplingStream;
+use crate::client_common::service_tier_for_request;
 use crate::config::SpawnRestriction;
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
@@ -452,7 +453,7 @@ pub struct ModelClient {
     budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
     executed_tool_calls: Option<ExecutedToolCalls>,
     // Resolved once when the session is created, like other session feature flags.
-    api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
+    cyber_policy: cyber_access_program::SessionPolicy,
     required_cyber_access_programs: Option<Arc<cyber_access_program::RequiredCyberAccessPrograms>>,
 }
 
@@ -876,8 +877,7 @@ impl ModelClient {
             request_contributors,
             budget_policy: None,
             executed_tool_calls: None,
-            api_key_cyber_access_programs:
-                cyber_access_program::ApiKeyCyberAccessPrograms::UnsupportedProvider,
+            cyber_policy: cyber_access_program::SessionPolicy::DETACHED,
             required_cyber_access_programs: None,
         }
     }
@@ -917,13 +917,30 @@ impl ModelClient {
         self
     }
 
+    /// Stage-one extraction runs outside a thread. Give its dedicated client the
+    /// same access policy as the memory consolidation agent. Use the catalog
+    /// that resolved the extraction model, without inheriting a turn selection.
+    pub fn with_memory_access_policy(
+        mut self,
+        config: &crate::config::Config,
+        thread: &crate::CodexThread,
+    ) -> Self {
+        self.cyber_policy = cyber_access_program::SessionPolicy::for_session(
+            config,
+            &SessionSource::Internal(InternalSessionSource::MemoryConsolidation),
+            codex_extension_api::SessionIsolation::Inherit,
+            &thread.session.services.models_manager,
+        );
+        self
+    }
+
     pub(crate) fn with_session_context(
         mut self,
         prompt_cache_key: PromptCacheKey,
         session_id_override: Option<String>,
         event_sender: Sender<ProtocolEvent>,
         thread_extension_data: &codex_extension_api::ExtensionData,
-        api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
+        cyber_policy: cyber_access_program::SessionPolicy,
         continue_when_model_at_capacity: bool,
         required_cyber_access_programs: Option<
             Arc<cyber_access_program::RequiredCyberAccessPrograms>,
@@ -941,7 +958,7 @@ impl ModelClient {
             .get::<UsageAttributionPolicy>()
             .map(|policy| *policy)
             .unwrap_or_default();
-        self.api_key_cyber_access_programs = api_key_cyber_access_programs;
+        self.cyber_policy = cyber_policy;
         self.continue_when_model_at_capacity = continue_when_model_at_capacity;
         self.required_cyber_access_programs = required_cyber_access_programs;
         self.external_models = external_models;
@@ -952,16 +969,20 @@ impl ModelClient {
         &self,
         prompt: &Prompt,
         setup: &CurrentClientSetup,
+        generation_model: Option<&ModelInfo>,
     ) -> Result<Option<codex_api::AccessPrograms>> {
         if let Some(saved) = &prompt.saved_program
             && setup.auth_owner.as_ref() != Some(saved.validate()?)
         {
             return Err(CodexErr::TurnAborted);
         }
-        let programs = cyber_access_program::for_auth(
+        let programs = self.cyber_policy.resolve(
             setup.auth.as_ref(),
             prompt.cyber_access_program,
-            self.api_key_cyber_access_programs,
+            // A host requirement or saved choice must never be satisfied by a default.
+            generation_model.filter(|_| {
+                self.required_cyber_access_programs.is_none() && prompt.saved_program.is_none()
+            }),
         )?;
         self.validate_required_cyber_access_program(programs)?;
         Ok(programs)
@@ -1251,10 +1272,15 @@ impl ModelClient {
         &self,
         mut extra_headers: ApiHeaderMap,
         base_url: &str,
+        use_voice_backend_auth: bool,
         auth_context: &codex_model_provider::ProviderAuthContext,
         http_client_factory: HttpClientFactory,
     ) -> Result<(SharedAuthProvider, ApiHeaderMap, HttpClientFactory)> {
         let provider = self.state.provider.info();
+        // Voice Backend must not inherit gateway credentials, headers or query parameters.
+        let voice_backend_provider = use_voice_backend_auth
+            .then(|| ModelProviderInfo::create_openai_provider(Some(base_url.to_owned())));
+        let provider = voice_backend_provider.as_ref().unwrap_or(provider);
         let setup = self
             .realtime_client_setup(
                 provider,
@@ -1265,6 +1291,16 @@ impl ModelClient {
                 /*call_setup*/ None,
             )
             .await?;
+        if voice_backend_provider.is_some()
+            && !setup
+                .auth
+                .as_ref()
+                .is_some_and(|auth| auth.is_chatgpt_auth() && auth.get_account_id().is_some())
+        {
+            return Err(CodexErr::InvalidRequest(
+                "Voice Backend requires a signed-in ChatGPT account".into(),
+            ));
+        }
         if let Some(header_value) = self.generate_attestation_header_for().await {
             extra_headers.insert(X_OAI_ATTESTATION_HEADER, header_value);
         }
@@ -1624,7 +1660,8 @@ impl ModelClient {
             &prompt.output_schema,
             prompt.output_schema_strict,
         );
-        let service_tier = model_info.service_tier_for_request(service_tier);
+        let service_tier =
+            service_tier_for_request(self.state.provider.info(), model_info, service_tier);
         let (model, service_tier) =
             fireworks::route(&self.external_models, &model_info.slug, service_tier);
         let request = ResponsesApiRequest {
@@ -2469,7 +2506,9 @@ impl ResponsesHttpExecutor<'_> {
                     .extra_headers
                     .insert(X_CODEX_ROUTING_HINT_HEADER, header_value);
             }
-            request.access_programs = self.client.request_access_programs(prompt, &client_setup)?;
+            request.access_programs =
+                self.client
+                    .request_access_programs(prompt, &client_setup, Some(model_info))?;
             let mut history_ids =
                 inference_trace.stripped_output_ids(request.input.iter().map(Arc::as_ref));
             self.client
@@ -2731,7 +2770,11 @@ impl ModelClientSession {
             if self.client.uses_codex_backend(client_setup.auth.as_ref()) {
                 request.request_country = responses_metadata.request_country.clone();
             }
-            request.access_programs = self.client.request_access_programs(prompt, &client_setup)?;
+            request.access_programs = self.client.request_access_programs(
+                prompt,
+                &client_setup,
+                (!warmup).then_some(model_info),
+            )?;
             let mut websocket_metadata = responses_metadata.clone();
             websocket_metadata.routing_hint = self.client.build_routing_hint_header(
                 client_setup.auth.as_ref(),

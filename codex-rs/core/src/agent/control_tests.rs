@@ -3698,14 +3698,18 @@ async fn spawn_agent_can_fork_parent_thread_history_with_sanitized_items() {
 
 #[tokio::test]
 async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
-    let harness = AgentControlHarness::new().await;
+    let (home, mut config) = test_config().await;
+    // At the default depth limit, SEN substitutes a non-delegating role.
+    config.agent_max_depth = 2;
+    let harness = AgentControlHarness::new_with_config(home, config).await;
     let mut parent_config = harness.config.clone();
     let _ = parent_config.features.enable(Feature::MultiAgentV2);
     parent_config.developer_instructions = Some("Parent developer instructions.".to_string());
     parent_config.multi_agent_v2.root_agent_usage_hint_text =
         Some("Parent root guidance.".to_string());
-    parent_config.multi_agent_v2.subagent_usage_hint_text =
-        Some("Parent subagent guidance.".to_string());
+    // Older fork histories can contain configured role guidance without markers.
+    let legacy_worker_role = "Parent subagent guidance.".to_owned();
+    parent_config.multi_agent_v2.subagent_usage_hint_text = Some(legacy_worker_role.clone());
     let mut child_config = harness.config.clone();
     child_config.multi_agent_v2.preserve_fork_prefix = false;
     let _ = child_config.features.enable(Feature::MultiAgentV2);
@@ -3796,6 +3800,9 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
                 ContentItem::InputText {
                     text: "<multi_agent_mode>Proactive multi-agent delegation is active.</multi_agent_mode>"
                         .to_string(),
+                },
+                ContentItem::InputText {
+                    text: legacy_worker_role.clone(),
                 },
                 ContentItem::InputText {
                     text: "Preserved compacted developer context.".to_string(),
@@ -3951,6 +3958,10 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
             .raw_items()
             .any(|item| matches!(item, ResponseItem::AgentMessage { .. })),
         "forked child history should not inherit compacted parent agent messages"
+    );
+    assert!(
+        !history_contains_text(history.raw_items(), &legacy_worker_role),
+        "a fork retained its parent's unmarked worker role"
     );
     assert!(
         !history_contains_text(history.raw_items(), "Previous parent root guidance."),

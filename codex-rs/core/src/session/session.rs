@@ -2092,7 +2092,12 @@ impl Session {
                 prompt_cache_key.map(|key| key.to_string()),
                 tx_event.clone(),
                 &thread_extension_data,
-                crate::cyber_access_program::ApiKeyCyberAccessPrograms::from_config(&config),
+                crate::cyber_access_program::SessionPolicy::for_session(
+                    &config,
+                    &session_configuration.session_source,
+                    isolation,
+                    &models_manager,
+                ),
                 config.continue_when_model_at_capacity,
                 required_cyber_access_programs,
                 Arc::clone(&config.external_models),

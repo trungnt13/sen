@@ -6,6 +6,17 @@ use toml::Value;
 
 #[derive(clap::Args, Debug, Default, PartialEq)]
 pub struct ServerStartupOptions {
+    /// Select a built-in or locally configured model provider at server startup.
+    #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    model_provider: Option<String>,
+
+    /// Load the model catalog from a JSON file.
+    ///
+    /// Relative paths resolve from the server's launch directory.
+    /// Keep the file available while the server is running.
+    #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath, value_parser = startup_path)]
+    model_catalog_file: Option<String>,
+
     /// Select a login method, subject to managed login restrictions.
     ///
     /// This server ignores saved credentials that use a different method.
@@ -46,6 +57,18 @@ impl ServerStartupOptions {
                 "forced_login_method",
                 "--forced-login-method <METHOD>",
                 self.forced_login_method.map(Value::String),
+            ),
+            (
+                "model_catalog_json",
+                "--model-catalog-file <PATH> to select a catalog from the launch directory. \
+                 For a trusted project's threads, set model_catalog_json in its .codex/config.toml \
+                 instead (paths are relative to .codex). By default, model/list uses the launch catalog",
+                self.model_catalog_file.map(Value::String),
+            ),
+            (
+                "model_provider",
+                "--model-provider <ID>",
+                self.model_provider.map(Value::String),
             ),
         ]
     }

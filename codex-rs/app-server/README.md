@@ -126,6 +126,13 @@ Each entry contains `turnId`, a nullable `sourceItemId`, `firstSeenOrdinal`
 and a typed `record`. One item can produce several entries across pages.
 Use `thread/items/read` with the source item ID for details.
 
+New `steerInlineImage` and `generatedImage` records can include an `imageRef`
+with the same coordinates and optional dimensions as deferred history items.
+Pass its coordinates and the thread ID to `thread/images/read` for the original
+pixels. Older records lack the reference and can still require an item read.
+The `deferImages` request option controls images in the summary's items.
+Metadata records never include inline image pixels.
+
 A `fileEdits` record carries one patch's ordered paths and preceding command
 working directory. Only a file's last occurrence carries its net added and
 removed lines. Both counts are null for a full revert. Missing or ambiguous
@@ -443,6 +450,17 @@ directory. Starting a task there does not preapprove project configuration added
 later. SEN also does not infer project trust from the built-in `:danger-full-access`
 profile. A background task can inherit that profile without a user trust decision.
 This does not change saved trust decisions or the legacy `sandbox` override.
+
+Clients with `experimentalApi` can set `disableImplicitProjectTrust: true` on
+`thread/start`. If the effective permissions would implicitly grant project
+trust, the server rejects the request before granting trust or creating the
+thread. Omitting the field or setting it to `false` preserves normal behavior.
+
+For example, a client preparing a thread while the user types can wait until
+submission to retry a rejected start without the flag. Verify server support
+first because older servers can ignore this field. An accepted start uses the
+usual permissions, instructions and hooks for the requested `sessionStartSource`.
+An unused thread can still run `SessionEnd` hooks.
 
 ## Isolated dynamic tools (experimental)
 
@@ -956,6 +974,10 @@ response. Clients should also accept an absent field from older app servers.
 PAT sessions continue to return no bearer token from `getAuthStatus`.
 
 The experimental `account/voiceSettings/read` method returns the selected ChatGPT voice and the available voice IDs, display names, descriptions, accents, and preview URLs. Pass an optional `spokenLanguage` to request localized previews. Pass an ID as `{ "voice": "juniper" }` to `account/voiceSettings/write` to save it. Both methods use the connected app-server's ChatGPT account, including when the client connects to a remote host.
+
+## Local realtime calls
+
+For an accepted Live offer, send `thread/realtime/start` with version `v3` and transport `{ "type": "existingCall", "callId": "live_…", "useVoiceBackendObserver": true }`. The server chooses the observer endpoint and authenticates the connection. Omitting the flag or setting it to false keeps the ordinary observer. Only embedded Core and stdio connections can request this observer.
 
 # Selected workspace routing
 

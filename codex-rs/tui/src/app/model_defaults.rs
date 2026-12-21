@@ -5,20 +5,105 @@
 
 use super::App;
 use super::model_welcome::launch::skipped_upgrade;
+use super::new_session::server_provider;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use crate::app_server_session::ThreadSettingsOwner;
 use crate::config_update::replace_config_value;
+use crate::legacy_core::config::Config;
+use crate::model_catalog::same_catalog_source;
 use crate::service_tier_resolution;
 use codex_app_server_client::AppServerRequestHandle;
+use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ConfigEdit;
 use codex_app_server_protocol::WriteStatus;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ReasoningEffort;
 use color_eyre::eyre::Result;
+use std::collections::HashMap;
+
+pub(super) enum DefaultSave {
+    Saved,
+    SessionOnly,
+}
+
+fn picker_matches_saved_provider(
+    picker: &Config,
+    current: &codex_app_server_protocol::Config,
+    layers: &[serde_json::Value],
+) -> bool {
+    let id = picker.model_provider_id.as_str();
+    let Some(original) = picker.model_providers.get(id) else {
+        return false;
+    };
+    if current
+        .model_provider
+        .as_deref()
+        .unwrap_or(OPENAI_PROVIDER_ID)
+        != id
+    {
+        return false;
+    }
+    let matches = |config: &codex_app_server_protocol::Config| {
+        let Some(mut connection) = server_provider(config, id) else {
+            return false;
+        };
+        // Invocation-specific retries and timeouts do not change the model destination.
+        connection.request_max_retries = original.request_max_retries;
+        connection.stream_max_retries = original.stream_max_retries;
+        connection.stream_idle_timeout_ms = original.stream_idle_timeout_ms;
+        connection.websocket_connect_timeout_ms = original.websocket_connect_timeout_ms;
+        same_catalog_source(original, &connection)
+    };
+    if !matches(current) {
+        return false;
+    }
+
+    // An invocation can mask a different saved connection under the same provider ID.
+    let enabled = layers
+        .iter()
+        .filter(|layer| layer["disabledReason"].is_null());
+    let mut flags = enabled
+        .clone()
+        .filter(|layer| layer["name"]["type"] == "sessionFlags");
+    let persistent = enabled.filter(|layer| layer["name"]["type"] != "sessionFlags");
+    if flags
+        .clone()
+        .any(|layer| layer["config"].get("model_provider").is_some())
+        && persistent
+            .clone()
+            .find_map(|layer| layer["config"]["model_provider"].as_str())
+            .unwrap_or(OPENAI_PROVIDER_ID)
+            != id
+    {
+        return false;
+    }
+    if !flags.any(|layer| {
+        let config = &layer["config"];
+        (id == OPENAI_PROVIDER_ID && config.get("openai_base_url").is_some())
+            || config["model_providers"].get(id).is_some()
+    }) {
+        return true;
+    }
+
+    // Profiles can override just one field of an inherited provider.
+    let mut saved = toml::Value::Table(toml::Table::new());
+    for layer in persistent.rev() {
+        let fields = ["model_providers", "openai_base_url"]
+            .into_iter()
+            .filter_map(|key| Some((key, layer["config"].get(key)?)))
+            .collect::<HashMap<_, _>>();
+        let Ok(overlay) = toml::Value::try_from(fields) else {
+            return false;
+        };
+        codex_config::merge_toml_values(&mut saved, &overlay);
+    }
+    saved.try_into().is_ok_and(|config| matches(&config))
+}
 
 impl App {
     pub(super) async fn apply_default_model_selection(
@@ -43,7 +128,7 @@ impl App {
             self.sync_active_thread_service_tier_to_cached_session()
                 .await;
         }
-        self.on_update_reasoning_effort(effort.clone());
+        self.on_update_session_reasoning_effort(effort.clone());
         self.sync_active_thread_reasoning_setting(app_server, effort.clone())
             .await;
         self.persist_default_model_selection(app_server.request_handle(), model, effort)
@@ -65,7 +150,13 @@ impl App {
             )
             .await
         {
-            Ok(()) => {
+            Ok(DefaultSave::SessionOnly) => {
+                self.chat_widget.add_info_message(
+                    session_model_confirmation(&model, effort.as_ref(), /*service_tier*/ None),
+                    /*hint*/ None,
+                );
+            }
+            Ok(DefaultSave::Saved) => {
                 let effort_label = effort
                     .as_ref()
                     .map(std::string::ToString::to_string)
@@ -76,6 +167,7 @@ impl App {
                     message.push(' ');
                     message.push_str(&label);
                 }
+                self.config.model_reasoning_effort = effort;
                 self.chat_widget.add_info_message(message, /*hint*/ None);
             }
             Err(err) => {
@@ -310,9 +402,60 @@ impl App {
         request_handle: AppServerRequestHandle,
         mut edits: Vec<ConfigEdit>,
         setting: &str,
-    ) -> Result<()> {
+    ) -> Result<DefaultSave> {
+        // Another client may have switched the default while the picker was open.
+        // Check the server's default without project layers, just like modelProvider/list.
+        let version = if edits.iter().any(|edit| {
+            matches!(
+                edit.key_path.as_str(),
+                "model" | "model_reasoning_effort" | "plan_mode_reasoning_effort"
+            )
+        }) {
+            let current = crate::config_update::read_effective_config_with_optional_layers(
+                &request_handle,
+                /*cwd*/ None,
+                /*include_layers*/ true,
+            )
+            .await?;
+            let layers = current.layers.as_deref().unwrap_or_default();
+            if !picker_matches_saved_provider(
+                self.chat_widget.config_ref(),
+                &current.config,
+                layers,
+            ) {
+                return Ok(DefaultSave::SessionOnly);
+            }
+            // Layers are ordered highest first. The first user layer is the write target,
+            // including when a profile is active.
+            let Some(version) = layers
+                .iter()
+                .find(|layer| layer["name"]["type"] == "user" && layer["disabledReason"].is_null())
+                .and_then(|layer| layer["version"].as_str())
+            else {
+                return Ok(DefaultSave::SessionOnly);
+            };
+            Some(version.to_owned())
+        } else {
+            None
+        };
         let declined = self.opt_out_edit(&mut edits);
-        let response = crate::config_update::write_config_batch(request_handle, edits).await?;
+        let response = match crate::config_update::write_config_batch_at_version(
+            request_handle,
+            edits,
+            version,
+        )
+        .await
+        {
+            Err(err)
+                if matches!(err.downcast_ref::<TypedRequestError>(),
+                    Some(TypedRequestError::Server { source, .. }) if source.data.as_ref()
+                        .is_some_and(|data| data["config_write_error_code"] == "configVersionConflict")
+                ) =>
+            {
+                return Ok(DefaultSave::SessionOnly);
+            }
+            result => result?,
+        };
         let notices = &mut self.local_settings.notices;
         notices.model_migrations.extend(declined);
         if response.status == WriteStatus::OkOverridden {
@@ -320,7 +463,7 @@ impl App {
                 "Saved {setting}, but a higher-priority configuration layer overrides the saved value."
             ));
         }
-        Ok(())
+        Ok(DefaultSave::Saved)
     }
 }
 

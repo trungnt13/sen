@@ -60,6 +60,12 @@ pub(crate) fn subagent_catalog_enabled(config: &Config, version: MultiAgentVersi
         && !config.multi_agent_v2.disable_native_tools
 }
 
+/// Tool lookup uses the merged catalog even when the host supplies the spawn tool.
+pub(crate) enum SubagentCatalogUse {
+    Turn,
+    Lookup,
+}
+
 pub(crate) fn turn_model_catalog(
     manager: &dyn ModelsManager,
     mut active_models: Vec<ModelInfo>,
@@ -67,6 +73,7 @@ pub(crate) fn turn_model_catalog(
     config: &Config,
     parent_model: &str,
     version: MultiAgentVersion,
+    catalog_use: SubagentCatalogUse,
 ) -> (Vec<ModelPreset>, Arc<HashMap<String, String>>) {
     let base_provider = base_catalog
         .as_ref()
@@ -79,7 +86,8 @@ pub(crate) fn turn_model_catalog(
             Ok(SubagentModelRoute::BaseProvider(_)) | Err(_) => false,
         },
     );
-    if !subagent_catalog_enabled(config, version) {
+    if matches!(catalog_use, SubagentCatalogUse::Turn) && !subagent_catalog_enabled(config, version)
+    {
         return (
             manager.build_available_models(active_models),
             Arc::default(),
@@ -118,7 +126,8 @@ pub(crate) fn turn_model_catalog(
         presets.sort_by_key(|model| metadata.get(&model.model).map(|(priority, _)| *priority));
         ModelPreset::mark_default_by_picker_visibility(&mut presets);
     }
-    if !config.include_model_catalog_in_spawn_agent_list
+    if matches!(catalog_use, SubagentCatalogUse::Turn)
+        && !config.include_model_catalog_in_spawn_agent_list
         && !config.features.enabled(Feature::ModelCatalogLookup)
     {
         return (presets, Arc::default());

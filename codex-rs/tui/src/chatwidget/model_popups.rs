@@ -494,7 +494,9 @@ impl ChatWidget {
                 AstraModelPickerAction::UpdateModel
                     .into_picker_event(sparkle_thread, model.clone()),
             ));
-            tx.send(scoped(AppEvent::UpdateReasoningEffort(effort.clone())));
+            tx.send(scoped(AppEvent::UpdateSessionReasoningEffort(
+                effort.clone(),
+            )));
             tx.send(scoped(AppEvent::UpdatePlanModeReasoningEffort(
                 effort.clone(),
             )));

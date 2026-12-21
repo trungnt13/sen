@@ -3,6 +3,7 @@
 //! This module contains the exhaustive `AppEvent` dispatcher and exit-mode handling. Large domain
 //! actions are delegated to focused app submodules so the central match remains the routing layer.
 
+use super::model_defaults::DefaultSave;
 use super::rate_limit_refresh::RateLimitReadStatus;
 use super::rate_limit_refresh::RateLimitRefreshOutcome;
 use super::session_lifecycle::FreshSessionStart;
@@ -2628,6 +2629,11 @@ impl App {
                 self.sync_active_thread_reasoning_setting(app_server, effort)
                     .await;
             }
+            AppEvent::UpdateSessionReasoningEffort(effort) => {
+                self.on_update_session_reasoning_effort(effort.clone());
+                self.sync_active_thread_reasoning_setting(app_server, effort)
+                    .await;
+            }
             AppEvent::UpdateLunaReserveReasoning { thread_id, effort } => {
                 self.update_luna_reserve_reasoning(app_server, thread_id, effort)
                     .await;
@@ -2841,6 +2847,8 @@ impl App {
                 }
                 let model_changed = self.chat_widget.current_model() != model
                     || self.chat_widget.current_collaboration_mode().model() != model;
+                let saved_model = self.config.model.clone();
+                let saved_effort = self.config.model_reasoning_effort.clone();
                 let default_effort =
                     self.on_apply_advanced_reasoning(model.as_str(), effort.clone());
                 if model_changed {
@@ -2860,8 +2868,8 @@ impl App {
                 self.sync_active_thread_service_tier_to_cached_session()
                     .await;
 
-                if let Some(default_effort) = default_effort.as_ref()
-                    && let Err(err) = self.persist_model_defaults(
+                let result = if let Some(default_effort) = default_effort.as_ref() {
+                    self.persist_model_defaults(
                         app_server.request_handle(),
                         crate::config_update::build_model_selection_edits(
                             model.as_str(),
@@ -2870,7 +2878,14 @@ impl App {
                         "default model and reasoning effort",
                     )
                     .await
-                {
+                } else {
+                    Ok(DefaultSave::SessionOnly)
+                };
+                if !matches!(&result, Ok(DefaultSave::Saved)) {
+                    self.config.model = saved_model;
+                    self.config.model_reasoning_effort = saved_effort;
+                }
+                if let Err(err) = result {
                     let error = format_config_error(&err);
                     tracing::error!(error = %error, "failed to persist conversation model");
                     self.chat_widget
@@ -3231,7 +3246,7 @@ impl App {
                 match self.persist_model_defaults(app_server.request_handle(), edits, "default service tier")
                     .await
                 {
-                    Ok(()) => {
+                    Ok(_) => {
                         let message = if let Some(service_tier) = service_tier {
                             format!("Service tier set to {service_tier}")
                         } else {
@@ -3401,7 +3416,7 @@ impl App {
             AppEvent::PersistPlanModeReasoningEffort(effort) => {
                 self.request_follow_transcript();
                 let key_path = "plan_mode_reasoning_effort";
-                let edit = if let Some(effort) = effort {
+                let edit = if let Some(effort) = &effort {
                     crate::config_update::replace_config_value(
                         key_path,
                         serde_json::json!(effort.to_string()),
@@ -3409,20 +3424,25 @@ impl App {
                 } else {
                     crate::config_update::clear_config_value(key_path)
                 };
-                if let Err(err) = self.persist_model_defaults(
-                    app_server.request_handle(),
-                    vec![edit],
-                    "Plan mode reasoning effort",
-                )
-                .await
+                match self
+                    .persist_model_defaults(
+                        app_server.request_handle(),
+                        vec![edit],
+                        "Plan mode reasoning effort",
+                    )
+                    .await
                 {
-                    tracing::error!(
-                        error = %err,
-                        "failed to persist plan mode reasoning effort"
-                    );
-                    self.chat_widget.add_error_message(format!(
-                        "Failed to save Plan mode reasoning effort: {err}"
-                    ));
+                    Ok(DefaultSave::Saved) => self.config.plan_mode_reasoning_effort = effort,
+                    Ok(DefaultSave::SessionOnly) => self.chat_widget.add_info_message(
+                        "Plan mode reasoning changed for this session only".to_string(),
+                        /*hint*/ None,
+                    ),
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to persist plan mode reasoning effort");
+                        self.chat_widget.add_error_message(format!(
+                            "Failed to save Plan mode reasoning effort: {err}"
+                        ));
+                    }
                 }
             }
             AppEvent::PersistModelMigrationPromptAcknowledged {

@@ -1,5 +1,6 @@
 use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 pub use codex_api::ResponseEvent;
+use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::models::BaseInstructions;
@@ -123,6 +124,30 @@ fn image_details(item: &ResponseItem) -> impl Iterator<Item = Option<ImageDetail
         | FunctionCallOutputContentItem::EncryptedContent { .. } => None,
     });
     message.chain(output)
+}
+
+/// Apply the same model and provider restrictions to model requests and MCP calls.
+pub(crate) fn service_tier_for_request(
+    provider: &ModelProviderInfo,
+    model: &ModelInfo,
+    service_tier: Option<String>,
+) -> Option<String> {
+    model
+        .service_tier_for_request(service_tier)
+        .filter(|tier| provider_allows_service_tier(provider, model, tier))
+}
+
+pub(crate) fn provider_allows_service_tier(
+    provider: &ModelProviderInfo,
+    model: &ModelInfo,
+    service_tier: &str,
+) -> bool {
+    // Bedrock requires an advertised tier, even for Flex.
+    !provider.is_amazon_bedrock()
+        || model
+            .service_tiers
+            .iter()
+            .any(|tier| tier.id == service_tier)
 }
 
 fn normalize_image_details(item: &mut ResponseItem, model_info: &ModelInfo) {

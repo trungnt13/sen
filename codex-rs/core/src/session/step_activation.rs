@@ -32,7 +32,10 @@ use tokio::sync::Mutex;
 
 mod confirmed;
 pub(crate) use confirmed::ProposedSettings;
+pub(crate) use confirmed::SettingsDestination;
 pub(crate) use confirmed::SettingsOutcome;
+pub use confirmed::ThreadSettingsPersistence;
+pub(crate) use confirmed::await_settings_host;
 
 /// Temporary restrictions while approvals and Guardian still read the admitted
 /// `TurnContext`. Ordinary live authorization is validated separately. Remove
@@ -154,11 +157,15 @@ impl LiveTurn {
 impl Session {
     pub(crate) fn supports_subagent_limit_update(&self, turn: &TurnContext) -> bool {
         turn.multi_agent_version.uses_v2_runtime()
-            && self
-                .services
-                .local_agent_runtime
-                .supports_subagent_limit_update()
-            && self.host_turn_admission().is_none()
+            && match self.host_turn_admission() {
+                Some(host) => host
+                    .concurrency_limit()
+                    .is_some_and(|limit| limit.can_increase()),
+                None => self
+                    .services
+                    .local_agent_runtime
+                    .supports_subagent_limit_update(),
+            }
     }
 
     pub(crate) async fn live_turn_settings(&self, turn_id: &str) -> Option<LiveTurn> {

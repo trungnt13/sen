@@ -35,6 +35,7 @@ fn request(execution_id: &str) -> grpc::ExecuteRequest {
         tool_call_id: "call".to_string(),
         source: String::new(),
         enabled_tools: Vec::new(),
+        namespace_instructions: HashMap::new(),
         yield_time_ms: None,
         max_output_tokens: None,
     }
