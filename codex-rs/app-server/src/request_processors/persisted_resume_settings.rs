@@ -123,8 +123,11 @@ fn unattributed_read_only_profile(
 ) -> Option<PermissionProfile> {
     // Retain a sandbox without replaying another thread's concrete grants or
     // allowing an unnamed legacy workspace to inherit unrestricted defaults.
-    (active_profile.is_none() && matches!(profile, PermissionProfile::Managed { .. }))
-        .then(PermissionProfile::read_only)
+    if active_profile.is_none() && matches!(profile, PermissionProfile::Managed { .. }) {
+        profile.intersect_with_read_only()
+    } else {
+        None
+    }
 }
 
 pub(super) fn latest_persisted_model_settings(

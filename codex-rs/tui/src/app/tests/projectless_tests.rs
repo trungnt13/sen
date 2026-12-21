@@ -34,7 +34,7 @@ async fn projectless_new_uses_the_reviewer_for_the_final_permissions() -> Result
     assert_ne!(app.chat_widget.thread_id().expect("fresh thread"), previous);
     assert_eq!(
         app.chat_widget.config_ref().approvals_reviewer,
-        ApprovalsReviewer::AutoReview
+        ApprovalsReviewer::User
     );
     server.shutdown().await?;
     Ok(())
@@ -372,19 +372,17 @@ async fn local_projectless_defaults_respect_trust_scope_and_explicit_settings() 
         );
         assert_eq!(startup.approval_policy, None);
         assert!(!startup.prompt_windows_sandbox);
+        let (profile, policy) = if expected_profile == ":danger-full-access" {
+            (PermissionProfile::Disabled, Approval::Never)
+        } else {
+            (PermissionProfile::read_only(), Approval::OnRequest)
+        };
         assert_eq!(
             (
                 config.permissions.permission_profile(),
                 config.permissions.approval_policy.value()
             ),
-            (
-                &if expected_profile == ":danger-full-access" {
-                    PermissionProfile::Disabled
-                } else {
-                    PermissionProfile::read_only()
-                },
-                expected_approval.unwrap_or(Approval::Never)
-            )
+            (&profile, expected_approval.unwrap_or(policy))
         );
         server.shutdown().await?;
         proxy.await??;

@@ -4396,10 +4396,10 @@ impl Config {
             .unwrap_or_else(|| {
                 if active_project.is_untrusted() {
                     AskForApproval::UnlessTrusted
-                } else if !full_access_allowed {
-                    AskForApproval::OnRequest
-                } else {
+                } else if full_access_allowed && matches!(permission_profile, PermissionProfile::Disabled) {
                     AskForApproval::Never
+                } else {
+                    AskForApproval::OnRequest
                 }
             });
         if !approval_policy_was_explicit
