@@ -2551,6 +2551,7 @@ async fn existing_call_sideband_headers_include_attestation() {
         .realtime_sideband_auth(
             http::HeaderMap::new(),
             "https://api.openai.com/v1",
+            /*use_voice_backend_auth*/ false,
             &context,
             model_client.http_client_factory.clone(),
         )
@@ -2741,6 +2742,7 @@ async fn realtime_uses_openai_credentials_with_custom_inference() {
         .realtime_sideband_auth(
             http::HeaderMap::new(),
             "https://api.openai.com/v1",
+            /*use_voice_backend_auth*/ false,
             &context,
             model_client.http_client_factory.clone(),
         )
@@ -2874,6 +2876,7 @@ async fn realtime_registration_failure_does_not_fall_back_to_bearer_auth() {
         .realtime_sideband_auth(
             http::HeaderMap::new(),
             "https://api.openai.com/v1",
+            /*use_voice_backend_auth*/ false,
             &context,
             model_client.http_client_factory.clone(),
         )

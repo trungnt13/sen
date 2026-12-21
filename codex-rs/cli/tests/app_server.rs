@@ -218,6 +218,52 @@ fn managed_daemon_rejects_the_server_login_method() -> Result<()> {
 }
 
 #[test]
+fn app_server_loads_the_catalog_relative_to_the_launch_directory() -> Result<()> {
+    let home = TempDir::new()?;
+    let launch_dir = TempDir::new()?;
+    std::fs::write(
+        launch_dir.path().join("empty catalog.json"),
+        r#"{"models":[]}"#,
+    )?;
+    codex_command(home.path())?
+        .current_dir(launch_dir.path())
+        .args([
+            "app-server",
+            "--model-catalog-file",
+            "empty catalog.json",
+            "--print-startup-config",
+        ])
+        .assert()
+        .failure()
+        .stdout(contains("must contain at least one model"));
+    Ok(())
+}
+
+#[test]
+fn app_server_selects_a_configured_model_provider() -> Result<()> {
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        r#"
+model_provider = "missing"
+[model_providers."123"]
+name = "Example"
+base_url = "https://example.invalid/v1"
+"#,
+    )?;
+    codex_command(home.path())?
+        .args([
+            "app-server",
+            "--model-provider",
+            "123",
+            "--print-startup-config",
+        ])
+        .assert()
+        .success();
+    Ok(())
+}
+
+#[test]
 fn app_server_log_dir_is_relative_to_the_launch_directory() -> Result<()> {
     let home = TempDir::new()?;
     let launch_dir = TempDir::new()?;

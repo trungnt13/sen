@@ -376,6 +376,107 @@ pub(crate) fn validate_requested_service_tier(
 }
 
 #[tracing::instrument(skip_all)]
+pub(crate) async fn resolve_spawn_agent_model_overrides(
+    session: &Session,
+    step_context: &StepContext,
+    config: &Config,
+    requested_model: Option<&str>,
+    requested_reasoning_effort: Option<ReasoningEffort>,
+) -> Result<Option<(String, Option<ReasoningEffort>)>, String> {
+    let turn = step_context.turn.as_ref();
+    let requested_model = requested_model.or(turn.config.agent_default_subagent_model.as_deref());
+    let requested_reasoning_effort = requested_reasoning_effort
+        .or_else(|| turn.config.agent_default_subagent_reasoning_effort.clone());
+
+    if let Some(requested_model) = requested_model {
+        let mut config = config.clone();
+        config.model = Some(requested_model.to_owned());
+        config
+            .apply_subagent_model_provider()
+            .map_err(|error| error.to_string())?;
+        config
+            .validate_external_subagent_model()
+            .map_err(|error| error.to_string())?;
+        let changed_provider = config.model_provider_id != turn.config.model_provider_id;
+        let models_manager = if changed_provider {
+            session
+                .services
+                .local_agent_runtime
+                .upgrade()
+                .map_err(|error| error.to_string())?
+                .models_for_child_config(&config, session)
+                .await
+        } else {
+            Arc::clone(&session.services.models_manager)
+        };
+        let native_model = crate::external_runtime::is_native_model(requested_model);
+        let catalog_bound_model = config
+            .external_models
+            .provider_for_model(requested_model)
+            .is_some()
+            && config.model_catalog.is_none()
+            && config.model_provider.model_catalog_url.is_none();
+        if !native_model && !catalog_bound_model {
+            let refresh = if changed_provider {
+                RefreshStrategy::InMemory
+            } else {
+                RefreshStrategy::Offline
+            };
+            let available_models = models_manager
+                .list_models(refresh, config.http_client_factory())
+                .await;
+            validate_spawn_agent_model(
+                &available_models,
+                requested_model,
+                turn.multi_agent_version,
+            )?;
+        }
+        let model_info = models_manager
+            .get_model_info(requested_model, &config.to_models_manager_config())
+            .await;
+        if catalog_bound_model
+            && turn.multi_agent_version.uses_v2_runtime()
+            && model_info.multi_agent_version == Some(MultiAgentVersion::Disabled)
+        {
+            return Err(format!(
+                "Model `{requested_model}` does not support spawning."
+            ));
+        }
+        if let Some(effort) = &requested_reasoning_effort
+            && model_info.origin != ModelOrigin::Synthetic
+        {
+            validate_spawn_agent_reasoning_effort(
+                requested_model,
+                &model_info.supported_reasoning_levels,
+                effort,
+            )?;
+        }
+        let effort = requested_reasoning_effort.or_else(|| {
+            if native_model && model_info.origin == ModelOrigin::Synthetic {
+                None
+            } else {
+                model_info.default_reasoning_level.clone()
+            }
+        });
+        return Ok(Some((requested_model.to_owned(), effort)));
+    }
+
+    if let Some(effort) = requested_reasoning_effort {
+        let model = &step_context.settings.model_info;
+        if model.origin != ModelOrigin::Synthetic {
+            validate_spawn_agent_reasoning_effort(
+                &model.slug,
+                &model.supported_reasoning_levels,
+                &effort,
+            )?;
+        }
+        return Ok(Some((model.slug.clone(), Some(effort))));
+    }
+
+    Ok(None)
+}
+
+#[tracing::instrument(skip_all)]
 pub(crate) async fn apply_spawn_agent_service_tier(
     session: &Session,
     config: &mut Config,

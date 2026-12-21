@@ -311,6 +311,7 @@ pub trait CodeModeSession: Send + Sync {
         self.execute(
             ExecuteRequest {
                 tool_call_id: request.tool_call_id,
+                namespace_instructions: request.namespace_instructions,
                 enabled_tools: request
                     .enabled_tools
                     .iter()

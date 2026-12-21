@@ -96,7 +96,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `b758c4ec54e544cf0ed758b32181f1650f68b75b`, 2026-12-20. Subject: Use the XL runner for x86-64 musl Cargo releases and check CPU compatibility (#69689).
+Last incorporated commit: `223c75678f8ea16b2d6ddb52bdfb7aa19f4f8e1d`, 2026-12-21. Subject: Preserve the Statsig environment tier across refreshes (#69918).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 

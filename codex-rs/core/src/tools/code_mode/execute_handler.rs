@@ -14,6 +14,7 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -45,6 +46,7 @@ pub struct CodeModeExecuteHandler {
     spec: ToolSpec,
     catalog_format: ToolCatalogFormat,
     nested_tool_specs: Vec<CodeModeNestedTool>,
+    namespace_instructions: HashMap<String, String>,
 }
 
 impl CodeModeExecuteHandler {
@@ -53,10 +55,30 @@ impl CodeModeExecuteHandler {
         nested_tool_specs: Vec<CodeModeNestedTool>,
         catalog_format: ToolCatalogFormat,
     ) -> Self {
+        // A connector can supply different guidance per tool, and long server
+        // names can share a truncated namespace. Only share identical text.
+        let mut shared = HashMap::<&str, Option<&str>>::new();
+        for (spec, _) in &nested_tool_specs {
+            if let ToolSpec::Namespace(namespace) = spec.as_ref() {
+                let instructions = namespace.description.trim();
+                let common = shared.entry(&namespace.name).or_insert(Some(instructions));
+                if *common != Some(instructions) {
+                    *common = None;
+                }
+            }
+        }
+        let namespace_instructions = shared
+            .into_iter()
+            .filter_map(|(name, text)| {
+                let text = text.filter(|text| !text.is_empty())?;
+                Some((name.to_owned(), text.to_owned()))
+            })
+            .collect();
         Self {
             spec,
             nested_tool_specs,
             catalog_format,
+            namespace_instructions,
         }
     }
 
@@ -93,6 +115,7 @@ impl CodeModeExecuteHandler {
                 SharedExecuteRequest {
                     tool_call_id: call_id.clone(),
                     enabled_tools,
+                    namespace_instructions: self.namespace_instructions.clone(),
                     source: args.code.clone(),
                     yield_time_ms: args.yield_time_ms,
                     max_output_tokens: args.max_output_tokens,
@@ -235,14 +258,27 @@ impl CodeModeExecuteHandler {
                 schema_options,
                 self.catalog_format,
             );
+            let start = enabled_tools.len();
             match definitions {
                 Cow::Borrowed(definitions) => enabled_tools.extend_from_slice(definitions),
                 Cow::Owned(definitions) => enabled_tools.extend(definitions),
             }
+            if let ToolSpec::Namespace(namespace) = spec.as_ref()
+                && !self.namespace_instructions.contains_key(&namespace.name)
+                && !namespace.description.trim().is_empty()
+            {
+                for tool in &mut enabled_tools[start..] {
+                    tool.description = codex_code_mode::description_with_instructions(
+                        &tool.description,
+                        tool.signature.as_deref(),
+                        namespace.description.trim(),
+                    );
+                }
+            }
         }
         enabled_tools.sort_by(|left, right| left.name.cmp(&right.name));
         enabled_tools.dedup_by(|left, right| left.name == right.name);
-        indirect_prefixes.apply_code_mode(&mut enabled_tools);
+        indirect_prefixes.apply_code_mode(&mut enabled_tools, &self.namespace_instructions);
         let enabled_tools: Arc<[Arc<ToolDefinition>]> =
             ToolDefinition::shared_catalog(&enabled_tools).into();
         let prepared = PreparedCodeModeCatalog {
@@ -352,3 +388,7 @@ impl CoreToolRuntime for CodeModeExecuteHandler {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "execute_handler_tests.rs"]
+mod tests;

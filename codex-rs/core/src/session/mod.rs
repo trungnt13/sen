@@ -354,7 +354,10 @@ use self::session::SessionSettingsCommit;
 pub(crate) use self::session::SessionSettingsUpdate;
 pub(crate) use self::step_activation::LiveTurn;
 pub(crate) use self::step_activation::ProposedSettings;
+pub(crate) use self::step_activation::SettingsDestination;
 pub(crate) use self::step_activation::SettingsOutcome;
+pub use self::step_activation::ThreadSettingsPersistence;
+pub(crate) use self::step_activation::await_settings_host;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
 use self::turn::PreparedToolRecommendations;
@@ -2788,18 +2791,13 @@ impl Session {
             credential_masking_warning,
         ) = {
             let mut state = self.state.lock().await;
-            let mut updated =
-                match self.apply_session_settings(&state.session_configuration, &updates) {
-                    Ok(updated) => updated,
-                    Err(err) => {
-                        warn!("rejected session settings update: {err}");
-                        return Err(err);
-                    }
-                };
-
-            if let Some(catalog) = self.services.models_manager.refreshed_model_catalog() {
-                model_catalog_settings::normalize(&mut updated.step_settings, &catalog);
-            }
+            let updated = match self.prepare_settings(&state.session_configuration, &updates) {
+                Ok(updated) => updated,
+                Err(err) => {
+                    warn!("rejected session settings update: {err}");
+                    return Err(err);
+                }
+            };
 
             if !should_commit(&state.session_configuration, &updated) {
                 return Ok(None);
@@ -2940,17 +2938,27 @@ impl Session {
         Ok(Some(commit))
     }
 
+    fn prepare_settings(
+        &self,
+        current: &SessionConfiguration,
+        updates: &SessionSettingsUpdate,
+    ) -> ConstraintResult<SessionConfiguration> {
+        let mut candidate = self.apply_session_settings(current, updates)?;
+        if let Some(catalog) = self.services.models_manager.refreshed_model_catalog() {
+            model_catalog_settings::normalize(&mut candidate.step_settings, &catalog);
+        }
+        Ok(candidate)
+    }
+
     pub(crate) async fn preview_settings(
         &self,
         updates: &SessionSettingsUpdate,
     ) -> ConstraintResult<ThreadConfigSnapshot> {
         let configuration = {
             let state = self.state.lock().await;
-            self.apply_session_settings(&state.session_configuration, updates)?
+            self.prepare_settings(&state.session_configuration, updates)?
         };
-        Ok(self
-            .effective_thread_config_snapshot(&configuration, configuration.environments.clone())
-            .await)
+        Ok(configuration.thread_config_snapshot(configuration.environments.clone()))
     }
 
     pub(crate) async fn selected_model_info(&self) -> Arc<ModelInfo> {
@@ -5264,10 +5272,6 @@ impl Session {
             ) || crate::agent::host::host_child_uses_shared_service_tier(self))
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "step settings and environments require active_turn then state; cloud snapshots require the catalog publication lock"
-    )]
     #[tracing::instrument(
         name = "step_context.capture",
         level = "info",
@@ -5294,12 +5298,10 @@ impl Session {
             let _settings_guard = thread_settings::acquire_persistence_lock(self)
                 .or_cancel(cancellation_token)
                 .await?;
-            let _active = self
-                .active_turn
-                .lock()
+            let (_active, state) = self
+                .lock_active_with(&self.state)
                 .or_cancel(cancellation_token)
                 .await?;
-            let state = self.state.lock().or_cancel(cancellation_token).await?;
             let current = turn_context.next_step_settings.load_full();
             let settings = self.system1_fallback_settings(
                 Arc::clone(&current),
@@ -5389,6 +5391,10 @@ impl Session {
             self.emit_instruction_warnings(warnings).await;
             loaded_agents_md.map(|docs| (docs, Instant::now()))
         });
+        #[expect(
+            clippy::await_holding_invalid_type,
+            reason = "cloud snapshots require the catalog publication lock"
+        )]
         let prepare_tools = Box::pin(async {
             let selected_capability_roots = self
                 .resolve_selected_capability_roots_for_step(&environments)
@@ -5526,6 +5532,14 @@ impl Session {
                 extension_data.insert(messages.clone());
             }
             let captured_executor_discovery_v2 = executor_capability_discovery_v2.as_deref();
+            // Let Apps list skills and plugins during warmup without serializing
+            // the parallel read of project instructions behind the first tool list.
+            if turn_context.sub_id == INITIAL_SUBMIT_ID {
+                self.services
+                    .mcp_runtime
+                    .wait_for_initial_apps_inventory()
+                    .await;
+            }
             let catalogs = self.lock_cloud_catalogs().await;
             let (mcp, prepared_recommendations) = tokio::join!(
                 // MCP refresh can be large; keep it off the sampling request's stack.

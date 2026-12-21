@@ -3,6 +3,7 @@
 use super::multi_agents_common::function_arguments;
 use super::multi_agents_spec::spawn_agent_models_description;
 use super::parse_arguments;
+use crate::agent::model_catalog::SubagentCatalogUse;
 use crate::agent::model_catalog::turn_model_catalog;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
@@ -94,6 +95,7 @@ pub(crate) async fn agent_model_listing(
         &turn.config,
         parent_model,
         turn.multi_agent_version,
+        SubagentCatalogUse::Lookup,
     );
     for model in &mut models {
         model.service_tiers.retain(|tier| {

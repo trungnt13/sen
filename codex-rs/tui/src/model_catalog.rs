@@ -1,6 +1,8 @@
 //! Cache models by provider within one backend and account. Collaboration modes are shared.
 
 use crate::backend_id::BackendId;
+use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::uses_builtin_auth;
 use codex_models_manager::ExternalModels;
 use codex_protocol::config_types::CollaborationModeMask;
 use codex_protocol::openai_models::ModelPreset;
@@ -13,6 +15,23 @@ use tokio::sync::Mutex;
 /// Held during the config RPC. A confirmed or possible switch makes this backend's untagged model list
 /// unsafe to apply for the rest of this TUI session, including after reconnecting.
 pub(crate) type ProviderWrite = Arc<Mutex<bool>>;
+
+// A custom gateway's label is cosmetic unless it selects built-in authentication.
+fn is_display_rename(before: &str, after: &str) -> bool {
+    !uses_builtin_auth(before) && !uses_builtin_auth(after)
+}
+
+pub(crate) fn same_catalog_source(before: &ModelProviderInfo, after: &ModelProviderInfo) -> bool {
+    if before.name == after.name {
+        return before == after;
+    }
+    is_display_rename(&before.name, &after.name)
+        && *before
+            == ModelProviderInfo {
+                name: before.name.clone(),
+                ..after.clone()
+            }
+}
 
 pub(crate) const LUNA_RESERVE_MODEL: &str = "gpt-reserve";
 pub(crate) const LUNA_MODEL: &str = "gpt-6-luna";

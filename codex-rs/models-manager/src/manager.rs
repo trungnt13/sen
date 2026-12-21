@@ -179,6 +179,7 @@ type SharedModelsEndpointClient = Arc<dyn ModelsEndpointClient>;
 /// A successful in-process provider response, before bundled fallback is merged in.
 #[derive(Debug)]
 pub struct RefreshedModelCatalog {
+    fetched_at: DateTime<Utc>,
     identity: String,
     models: Arc<[ModelInfo]>,
 }
@@ -207,6 +208,12 @@ pub trait ModelsManager: fmt::Debug + Send + Sync {
     /// Latest successful provider response, only while its credentials are still current.
     fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
         None
+    }
+
+    /// Confirm a complete exact match before inferring a program. Model settings may
+    /// come from a prefix, a namespaced suffix, or a cached account snapshot.
+    fn confirms_access_programs(&self, _model: &ModelInfo) -> bool {
+        false
     }
 
     /// Refresh already-created originator catalogs using their own endpoint and credentials.
@@ -688,14 +695,12 @@ impl ModelsManager for OpenAiModelsManager {
     }
 
     fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
-        let catalog = self.catalog_updates.borrow();
-        let catalog = catalog.as_ref()?;
-        if self.api_key_discovery_disabled()
-            || self.endpoint_client.identity().as_ref() != Some(&catalog.identity)
-        {
-            return None;
-        }
-        Some(Arc::clone(&catalog.models))
+        Some(Arc::clone(&self.current_provider_catalog()?.models))
+    }
+
+    fn confirms_access_programs(&self, model: &ModelInfo) -> bool {
+        self.fresh_provider_catalog()
+            .is_some_and(|catalog| matches_access_programs(&catalog.models, model))
     }
 
     fn refresh_originator_catalogs(
@@ -945,6 +950,24 @@ impl OpenAiModelsManager {
         catalog.initialized
             && catalog.entry.identity.is_some()
             && catalog.entry.identity == self.endpoint_client.identity()
+    }
+
+    fn current_provider_catalog(&self) -> Option<Arc<RefreshedModelCatalog>> {
+        let catalog = self.catalog_updates.borrow().clone()?;
+        if self.api_key_discovery_disabled()
+            || self.endpoint_client.identity().as_ref() != Some(&catalog.identity)
+        {
+            return None;
+        }
+        Some(catalog)
+    }
+
+    fn fresh_provider_catalog(&self) -> Option<Arc<RefreshedModelCatalog>> {
+        let catalog = self.current_provider_catalog()?;
+        if (Utc::now() - catalog.fetched_at).to_std().ok()? > DEFAULT_MODEL_CACHE_TTL {
+            return None;
+        }
+        Some(catalog)
     }
 
     /// Selects the catalog available under the current provider and auth identity.
@@ -1207,12 +1230,14 @@ impl OpenAiModelsManager {
         {
             return Ok(Resolution::Fetched(None));
         }
+        let fetched_at = Utc::now();
         let refreshed = Arc::new(RefreshedModelCatalog {
+            fetched_at,
             identity: identity.clone(),
             models: models.clone().into(),
         });
         let entry = ModelsCacheEntry {
-            fetched_at: Utc::now(),
+            fetched_at,
             etag,
             client_version: Some(client_version),
             identity: Some(identity),
@@ -1364,6 +1389,13 @@ impl OpenAiModelsManager {
 }
 
 impl ModelsManager for StaticModelsManager {
+    fn confirms_access_programs(&self, model: &ModelInfo) -> bool {
+        match &self.source {
+            StaticCatalogSource::Supplied { models, .. } => matches_access_programs(models, model),
+            StaticCatalogSource::BoundProvider { .. } => false,
+        }
+    }
+
     fn needs_initialization(&self) -> bool {
         false
     }
@@ -1531,6 +1563,18 @@ fn requested_model_is_available(
             .iter()
             .any(|available_model| available_model.model == requested_model)
     })
+}
+
+fn matches_access_programs(catalog: &[ModelInfo], model: &ModelInfo) -> bool {
+    let mut matches = catalog.iter().filter(|entry| entry.slug == model.slug);
+    matches.next().is_some_and(|entry| {
+        entry
+            .available_access_programs
+            .as_ref()
+            .is_some_and(|programs| !programs.has_unknown_cyber_programs)
+            && entry.available_access_programs == model.available_access_programs
+            && entry.model_specialty == model.model_specialty
+    }) && matches.next().is_none()
 }
 
 fn find_model_by_longest_prefix(model: &str, candidates: &[ModelInfo]) -> Option<ModelInfo> {

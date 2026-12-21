@@ -16,6 +16,7 @@ use tokio::sync::OwnedMutexGuard;
 pub(crate) struct Catalog {
     revision: u64,
     tools: Option<Vec<Arc<ToolDefinition>>>,
+    namespace_instructions: HashMap<String, String>,
     source_catalog: Option<Weak<[Arc<ToolDefinition>]>>,
     allowlist: Option<Arc<HashMap<ToolName, i32>>>,
 }
@@ -34,12 +35,18 @@ pub(crate) struct CatalogAdmission {
 impl CatalogAdmission {
     /// Takes ownership of a new snapshot until the host acknowledges admission.
     /// Clearing the old snapshot first keeps cancellation from reusing a stale revision.
-    pub(crate) fn prepare(cache: &Arc<Mutex<Catalog>>, tools: &[ToolDefinition]) -> Option<Self> {
+    pub(crate) fn prepare(
+        cache: &Arc<Mutex<Catalog>>,
+        tools: &[ToolDefinition],
+        namespace_instructions: &HashMap<String, String>,
+    ) -> Option<Self> {
         if tools.is_empty() {
             return None;
         }
         let mut cache = Arc::clone(cache).try_lock_owned().ok()?;
-        if let (Some(cached), Some(allowlist)) = (&cache.tools, &cache.allowlist) {
+        if cache.namespace_instructions == *namespace_instructions
+            && let (Some(cached), Some(allowlist)) = (&cache.tools, &cache.allowlist)
+        {
             if cached.len() == tools.len() && cached.iter().map(Arc::as_ref).eq(tools.iter()) {
                 let allowlist = Arc::clone(allowlist);
                 return Some(Self {
@@ -52,6 +59,7 @@ impl CatalogAdmission {
 
         *cache = Catalog {
             revision: cache.revision.checked_add(1)?,
+            namespace_instructions: namespace_instructions.clone(),
             ..Catalog::default()
         };
         Some(Self {
@@ -67,12 +75,15 @@ impl CatalogAdmission {
     pub(crate) fn prepare_shared(
         cache: &Arc<Mutex<Catalog>>,
         tools: &Arc<[Arc<ToolDefinition>]>,
+        namespace_instructions: &HashMap<String, String>,
     ) -> Option<Self> {
         if tools.is_empty() {
             return None;
         }
         let mut cache = Arc::clone(cache).try_lock_owned().ok()?;
-        if let (Some(cached), Some(allowlist)) = (&cache.tools, &cache.allowlist) {
+        if cache.namespace_instructions == *namespace_instructions
+            && let (Some(cached), Some(allowlist)) = (&cache.tools, &cache.allowlist)
+        {
             let same_source = cache
                 .source_catalog
                 .as_ref()
@@ -99,6 +110,7 @@ impl CatalogAdmission {
 
         *cache = Catalog {
             revision: cache.revision.checked_add(1)?,
+            namespace_instructions: namespace_instructions.clone(),
             ..Catalog::default()
         };
         Some(Self {

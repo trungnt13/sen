@@ -963,13 +963,17 @@ fn multi_agent_v2_enabled(turn_context: &TurnContext) -> bool {
 }
 
 fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
+    !turn_context.config.multi_agent_v2.disable_native_tools
+        && model_allows_delegation(turn_context, model_info)
+}
+
+fn model_allows_delegation(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
     match turn_context.multi_agent_version {
         MultiAgentVersion::Disabled | MultiAgentVersion::V1 => false,
         MultiAgentVersion::V2 | MultiAgentVersion::V3 => {
-            !turn_context.config.multi_agent_v2.disable_native_tools
-                && !turn_context
-                    .config
-                    .subagent_collaboration_disabled(&turn_context.session_source)
+            !turn_context
+                .config
+                .subagent_collaboration_disabled(&turn_context.session_source)
                 && (turn_context.session_source.get_agent_path().is_none()
                     || match model_info.multi_agent_version {
                         Some(MultiAgentVersion::V2 | MultiAgentVersion::V3) => true,
@@ -1825,7 +1829,10 @@ fn add_core_utility_tools(
 #[instrument(level = "trace", skip_all)]
 fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistry) {
     let turn_context = context.turn_context;
-    if collab_tools_enabled(turn_context, context.model_info) {
+    let native_tools = collab_tools_enabled(turn_context, context.model_info);
+    let hosted_tools = turn_context.config.multi_agent_v2.disable_native_tools
+        && model_allows_delegation(turn_context, context.model_info);
+    if native_tools || hosted_tools {
         let lookup_enabled = turn_context
             .config
             .features
@@ -1856,12 +1863,15 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 .child_spawn_depth(&turn_context.session_source)
                 .is_err()
             {
-                return register_multi_agent_v2_communication_tools(
-                    turn_context,
-                    model_messages,
-                    exposure,
-                    registry,
-                );
+                if native_tools {
+                    register_multi_agent_v2_communication_tools(
+                        turn_context,
+                        model_messages,
+                        exposure,
+                        registry,
+                    );
+                }
+                return;
             }
             let tool_namespace = turn_context.config.multi_agent_v2.tool_namespace.as_deref();
             let native_review = if turn_context
@@ -1872,14 +1882,23 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
             } else {
                 NativeReview::Disabled
             };
-            if lookup_enabled
-                && expose_spawn_agent_model_overrides
-                && context.tool_policy.allows(&ToolName::new(
+            let spawn_allowed = if native_tools {
+                context.tool_policy.allows(&ToolName::new(
                     tool_namespace.map(str::to_owned),
                     "spawn_agent",
                 ))
-            {
+            } else {
+                context.mcp.tools().iter().any(|tool| {
+                    tool.tool.name == "spawn_agent"
+                        && context.tool_policy.allows(&tool.canonical_tool_name())
+                })
+            };
+            if lookup_enabled && expose_spawn_agent_model_overrides && spawn_allowed {
                 registry.add_with_exposure(ListAgentModelsHandler, exposure);
+            }
+            // Hosted spawns share the model catalog but supply their own agent tools.
+            if !native_tools {
+                return;
             }
             let agent_type_description =
                 agent_type_description(turn_context, context.default_agent_type_description);

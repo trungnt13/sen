@@ -213,6 +213,7 @@ mod tests {
         model.available_access_programs = Some(ModelAccessPrograms {
             cyber: vec![CyberAccessProgram::DaybreakRed],
             daybreak_availability: Default::default(),
+            has_unknown_cyber_programs: false,
         });
         assert_eq!(select(&model, SavedDaybreakChoice::Unset), Ok(None));
         assert!(

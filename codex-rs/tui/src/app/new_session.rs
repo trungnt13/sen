@@ -2,6 +2,8 @@
 //!
 //! Build the replacement configuration without replacing the active task's settings.
 
+use std::collections::HashMap;
+
 use super::resume_preparation::BackendSettings;
 use super::*;
 use crate::app_server_session::StartupLaunchChoices;
@@ -10,6 +12,10 @@ use crate::local_settings::LocalSettings;
 use codex_config::config_toml::is_reserved_model_provider_id;
 use codex_model_provider_info::GEMINI_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::bundled_model_provider_defaults;
+use codex_model_provider_info::merge_configured_model_providers;
 
 pub(crate) fn has_launch_setting(
     config: &Config,
@@ -37,30 +43,65 @@ pub(super) fn overlay_model_providers(
     config: &mut Config,
     defaults: &codex_app_server_protocol::Config,
 ) {
+    // OpenAI's inference URL is configured outside model_providers.
+    if let Some(provider) = server_provider(defaults, OPENAI_PROVIDER_ID) {
+        config
+            .model_providers
+            .insert(OPENAI_PROVIDER_ID.to_owned(), provider);
+    }
     if let Some(providers) = defaults
         .additional
         .get("model_providers")
         .and_then(serde_json::Value::as_object)
     {
         for (id, definition) in providers {
-            if is_reserved_model_provider_id(id) {
-                continue;
-            }
-            let mut definition = definition.clone();
-            // Older SEN servers include the retired value in config/read.
-            if id == GEMINI_PROVIDER_ID
-                && let Some(fields) = definition.as_object_mut()
-                && fields.get("wire_api").and_then(serde_json::Value::as_str)
-                    == Some("gemini_interactions")
+            if !is_reserved_model_provider_id(id)
+                && let Some(provider) = parse_server_provider(id, definition.clone())
             {
-                fields.remove("wire_api");
-            }
-            if let Ok(mut provider) = serde_json::from_value::<ModelProviderInfo>(definition) {
-                provider.wire_api = provider.wire_api.for_provider(id);
                 config.model_providers.insert(id.clone(), provider);
             }
         }
     }
+}
+
+fn parse_server_provider(id: &str, mut definition: serde_json::Value) -> Option<ModelProviderInfo> {
+    // Older SEN servers include the retired value in config/read.
+    if id == GEMINI_PROVIDER_ID
+        && let Some(fields) = definition.as_object_mut()
+        && fields.get("wire_api").and_then(serde_json::Value::as_str) == Some("gemini_interactions")
+    {
+        fields.remove("wire_api");
+    }
+    let mut provider = serde_json::from_value::<ModelProviderInfo>(definition).ok()?;
+    provider.wire_api = provider.wire_api.for_provider(id);
+    Some(provider)
+}
+
+// config/read returns only configured overrides, not the bundled provider definitions.
+pub(super) fn server_provider(
+    defaults: &codex_app_server_protocol::Config,
+    id: &str,
+) -> Option<ModelProviderInfo> {
+    let entry = defaults
+        .additional
+        .get("model_providers")
+        .and_then(|rows| rows.get(id))
+        .cloned();
+    let base_url = defaults
+        .additional
+        .get("openai_base_url")
+        .and_then(serde_json::Value::as_str)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned);
+    let configured = match entry {
+        Some(value) => HashMap::from([(id.to_owned(), parse_server_provider(id, value)?)]),
+        None => HashMap::new(),
+    };
+    let mut providers =
+        merge_configured_model_providers(built_in_model_providers(base_url), configured).ok()?;
+    providers
+        .remove(id)
+        .or_else(|| bundled_model_provider_defaults().get(id).cloned())
 }
 
 pub(super) fn overlay_startup_defaults(
@@ -162,7 +203,7 @@ impl App {
         config.model_provider_id = server
             .explicit_model_provider(config)
             .or_else(|| defaults?.model_provider.clone())
-            .unwrap_or_else(|| codex_model_provider_info::OPENAI_PROVIDER_ID.to_owned());
+            .unwrap_or_else(|| OPENAI_PROVIDER_ID.to_owned());
         if let Some(defaults) = defaults {
             overlay_model_providers(config, defaults);
         }

@@ -502,13 +502,15 @@ impl CodexThread {
         crate::agent::host::create(self, invocation, request, reservation).await
     }
 
-    /// Reads the parent settings for this live tool invocation, including the dynamic tools
-    /// currently inheritable by a fresh child. The host chooses the child's name, role, and history.
+    /// Captures inherited settings and resolves model overrides for this live invocation.
+    /// The host chooses the child's name, role, and history.
     pub async fn prepare_child(
         &self,
         invocation: &crate::ToolInvocationContext,
+        model: Option<&str>,
+        reasoning_effort: Option<ReasoningEffort>,
     ) -> Result<crate::PreparedChildContext, crate::ThreadSpawnError> {
-        crate::agent::host::prepare(self, invocation).await
+        crate::agent::host::prepare(self, invocation, model, reasoning_effort).await
     }
 
     /// The tool allowlist captured at startup, for hosts starting a child thread.
@@ -1120,7 +1122,7 @@ impl CodexThread {
             .await
     }
 
-    /// Preview persistent thread settings overrides without committing them.
+    /// Preview the settings Core would save, including the selected service tier.
     pub async fn preview_thread_settings_overrides(
         &self,
         overrides: CodexThreadSettingsOverrides,
@@ -2009,19 +2011,18 @@ impl CodexThread {
             .await
     }
 
-    /// Returns the requested inventory from eligible connections on the page.
-    pub async fn matching_mcp_status_snapshot(
+    /// Selects the page's reusable connections without waiting for them to finish starting.
+    pub async fn select_mcp_status_servers(
         &self,
         config: &codex_mcp::McpConfig,
         auth: Option<&codex_login::CodexAuth>,
         keys: &std::collections::HashSet<codex_mcp::McpServerKey>,
-        detail: codex_mcp::McpSnapshotDetail,
         context: &codex_mcp::McpRuntimeContext,
-    ) -> codex_mcp::McpServerStatusSnapshot {
+    ) -> Option<codex_mcp::McpStatusSelection> {
         self.session
             .services
             .mcp_runtime
-            .matching_status_snapshot(config, auth, keys, detail, context)
+            .select_status_servers(config, auth, keys, context)
             .await
     }
 

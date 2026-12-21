@@ -385,6 +385,7 @@ async fn file_cache_implements_models_cache_contract() {
         models: vec![ModelInfo {
             available_access_programs: Some(ModelAccessPrograms {
                 daybreak_availability: DaybreakAvailability::EnrollmentRequired,
+                has_unknown_cyber_programs: false,
                 cyber: vec![CyberAccessProgram::Standard],
             }),
             ..remote_model("file-cached", "File Cached", /*priority*/ 0)
@@ -1614,6 +1615,7 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
     let granted_model = ModelInfo {
         available_access_programs: Some(ModelAccessPrograms {
             daybreak_availability: Default::default(),
+            has_unknown_cyber_programs: false,
             cyber: vec![
                 CyberAccessProgram::Standard,
                 CyberAccessProgram::DaybreakBlue,
@@ -1625,6 +1627,7 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
         available_access_programs: Some(ModelAccessPrograms {
             cyber: Vec::new(),
             daybreak_availability: Default::default(),
+            has_unknown_cyber_programs: false,
         }),
         ..granted_model.clone()
     };
@@ -1638,7 +1641,7 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
     let manager = openai_manager_for_tests(codex_home.path().to_path_buf(), endpoint.clone());
 
     // Caller-specific access can change without changing the catalog ETag.
-    for model in [granted_model, revoked_model] {
+    for model in [granted_model.clone(), revoked_model] {
         let mut expected = ModelPreset::from(model.clone());
         expected.is_default = true;
         let mut expected = vec![expected];
@@ -1653,7 +1656,11 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
         );
         assert_eq!(
             manager.get_remote_models().await,
-            with_external_models(vec![model])
+            with_external_models(vec![model.clone()])
+        );
+        assert_eq!(
+            manager.confirms_access_programs(&granted_model),
+            model == granted_model
         );
         assert_eq!(
             manager.remote_models.read().await.entry.etag.as_deref(),
@@ -1680,6 +1687,7 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
             expected
         );
         assert_eq!(cache_endpoint.fetch_count(), 0);
+        assert!(!cache_manager.confirms_access_programs(&granted_model));
         assert_eq!(
             cache_manager
                 .remote_models

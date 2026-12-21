@@ -657,16 +657,19 @@ impl Session {
             world_state.add_section(usage_hint);
         }
         let max_concurrency = if turn_context.multi_agent_version.uses_v2_runtime() {
-            self.services
-                .local_agent_runtime
-                .subagent_limit_override()
-                .map_or(
-                    turn_context
-                        .config
-                        .multi_agent_v2
-                        .max_concurrent_threads_per_session,
-                    |limit| limit.saturating_add(1),
-                )
+            match self.host_turn_admission() {
+                Some(host) => host
+                    .concurrency_limit()
+                    .and_then(|limit| limit.last_known()),
+                None => self.services.local_agent_runtime.subagent_limit_override(),
+            }
+            .map_or(
+                turn_context
+                    .config
+                    .multi_agent_v2
+                    .max_concurrent_threads_per_session,
+                |limit| limit.saturating_add(1),
+            )
         } else {
             0
         };

@@ -11,6 +11,7 @@ use crate::session::step_context::StepContext;
 use crate::session::step_settings::StepSettings;
 use crate::session::system1_task::System1DecisionGuard;
 use crate::session::tests::HeldStepTask;
+use crate::session::tests::finish_active_task;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::update_selected_settings_for_test;
 use crate::session::tests::update_turn_settings_for_test;
@@ -311,6 +312,10 @@ async fn next_step_waits_for_environment_publication_before_capturing() {
         let mut state = session.state.lock().await;
         let mut context = std::task::Context::from_waker(futures::task::noop_waker_ref());
         assert!(std::future::Future::poll(capture.as_mut(), &mut context).is_pending());
+        assert!(
+            session.active_turn.try_lock().is_ok(),
+            "step capture must release active_turn while waiting for state"
+        );
         session
             .services
             .turn_environments
@@ -734,17 +739,6 @@ struct ActivationFixture {
     turn: Arc<TurnContext>,
     finish: Arc<Notify>,
     lookup: Arc<ModelLookupGate>,
-}
-
-async fn finish_active_task(session: &Session, finish: &Notify) {
-    finish.notify_one();
-    timeout(Duration::from_secs(/*secs*/ 10), async {
-        while session.active_turn.lock().await.is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("original task completed");
 }
 
 async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
