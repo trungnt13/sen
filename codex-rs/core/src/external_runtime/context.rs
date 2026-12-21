@@ -139,3 +139,32 @@ where
     }
     Ok(())
 }
+
+/// Native runtimes own the sampling loop. Only submit evidence after admission,
+/// while we can still apply the selection before the next native prompt.
+#[tracing::instrument(skip_all)]
+pub(super) async fn select_effort(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    input: &[TurnInput],
+    supported: &[&str],
+    cancellation: &CancellationToken,
+) -> Option<codex_protocol::openai_models::ReasoningEffort> {
+    for item in input {
+        if matches!(
+            item,
+            TurnInput::UserInput { .. } | TurnInput::InterAgentCommunication(_)
+        ) {
+            session.record_system1_input(turn, item);
+        }
+    }
+    session
+        .adapt_reasoning(
+            turn,
+            codex_config::System1Trigger::TurnStart,
+            /*pending_input*/ &[],
+            cancellation,
+            Some(supported),
+        )
+        .await
+}

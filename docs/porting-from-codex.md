@@ -268,10 +268,22 @@ Top-level `continue_when_model_at_capacity = true` enables unlimited `ServerOver
 System1 selects reasoning effort for the next eligible request, not the model, service tier, permissions or saved defaults. It runs in the shared backend, not the TUI. A client must use that backend. See [settings and default descriptions](../codex-rs/config/src/system1.rs) and [runtime eligibility](../codex-rs/core/src/session/system1.rs).
 
 - Opt in under `[system1]` with a selected profile, `features.step_model_switching` and `features.reasoning_effort_override`. Use HTTP for Decisions, not the Responses WebSocket.
-- Adapt ordinary roots and spawned children, not internal workers. SEN-managed requests require an OpenAI-classified provider and model support for live effort updates. [Native Claude and Cursor](model-providers.md#native-system1-adaptation) adapt only at turn start, without warmup. Require confirmed native support.
+- Use the same System1 mode, selector, bounds, evidence limits and failure handling on every provider and runtime. Adapt ordinary roots and spawned children, not internal workers. A provider name is not an eligibility check. A selected profile can receive evidence from any eligible route.
 - Keep Ultra/Persistent and manual settings intact. With fewer than two supported choices in bounds, skip adaptation and warmup. Never clamp a manual or fallback effort.
 
 Accept former `[adaptive_reasoning]` config, including deny-only roles, and former rollout fields on resume. Emit only canonical names. Preserve layer precedence across spellings. Reject both tables in one layer. Before canonical writes, rename any old table. Reject conflicting writes without changing the file.
+
+### Preserve the cached prefix
+
+Apply decisions at the most frequent boundary that keeps the existing prompt prefix intact. A provider accepting an effort field is not proof that changing it preserves cached tokens. Never rewrite a prefix, restart a conversation, or reset a client session to force a decision. Routing, expiry and eviction remain outside SEN's control.
+
+| Transport | When System1 can select effort | How to apply it |
+| --- | --- | --- |
+| OpenAI Responses, including the public API, with model support for [configuration updates](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation) | Turn start and after tools, subject to cadence | Keep request effort pinned. Append only trusted configuration changes. Do not extend OpenAI authentication or private replay to other providers. |
+| Request-only Responses, including Fireworks and Together, Chat Completions and Gemini Interactions | Before the first request in a context window, then after successful compaction | Use the provider's ordinary effort field. Hold the selection across tools, turns and resume. Preserve it for compaction. Skip decisions that cannot change the active prefix safely. |
+| [Native runtimes](model-providers.md#native-system1-adaptation) | Before the first prompt; also at idle turn starts when Claude confirms per-turn effort is active | Use native controls, never prompt text. A tool callback is not control of the next native model request. Do not warm up Decisions. |
+
+Keep automatic selections separate from manual defaults. Explicit changes win. For request-only routes, retain the sampled effort and its baseline in harness metadata, not model input. Keep speculative WebSocket setup from choosing effort before the task arrives. Honor explicit warmups and history uploads. Require evidence of cross-effort cache reuse before enabling more frequent changes; compare a warm same-effort control with a change of effort alone. [Together documents why](https://docs.together.ai/docs/inference/chat/prompt-caching#maximize-cache-hits) stable request IDs or cache keys alone are insufficient.
 
 ### Profiles and limits
 

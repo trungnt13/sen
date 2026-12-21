@@ -83,7 +83,7 @@ pub(crate) struct ClaudeDriver {
     active_agents: HashMap<String, Option<String>>,
     // Last top-level assistant message of the latest turn, for pinned native forks.
     last_assistant_uuid: Option<String>,
-    per_turn_effort_active: Option<bool>,
+    pub(super) per_turn_effort_active: Option<bool>,
     initialized: bool,
 }
 

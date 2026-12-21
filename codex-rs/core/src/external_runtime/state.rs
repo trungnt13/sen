@@ -22,6 +22,7 @@ use std::path::PathBuf;
 pub(super) struct Checkpoint {
     pub(super) format_version: u8,
     pub(super) model: String,
+    /// Configured effort, kept separate from the native selection across resume.
     pub(super) effort: Option<String>,
     #[serde(default)]
     pub(super) auto_compact_window: Option<i64>,
@@ -40,9 +41,23 @@ pub(super) struct Checkpoint {
     pub(super) agy_usage: Option<[i64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) claude_usage: Option<BTreeMap<String, ModelUsage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) adaptive_effort: Option<String>,
 }
 
 impl Checkpoint {
+    pub(super) fn native_effort(&self) -> Option<&str> {
+        self.adaptive_effort.as_deref().or(self.effort.as_deref())
+    }
+
+    pub(super) fn retained_effort(&self, model: &str, baseline: &Option<String>) -> Option<String> {
+        if self.model == model && &self.effort == baseline {
+            self.adaptive_effort.clone()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn path(session: &Session, turn: &TurnContext) -> PathBuf {
         native_runtime_directory(turn.config.codex_home.as_path())
             .join(format!("{}.json", session.thread_id()))
@@ -283,7 +298,7 @@ impl ExternalSession {
             };
             let runtime = CursorRuntime::spawn(codex_external_runtime::CursorOptions {
                 model: model.to_owned(),
-                effort: checkpoint.effort.clone(),
+                effort: checkpoint.native_effort().map(str::to_owned),
                 system_instructions,
                 bridge_directory: bridge.directory().to_owned(),
                 store_directory,
@@ -308,7 +323,7 @@ impl ExternalSession {
             executable: PathBuf::from("claude"),
             cwd: checkpoint.cwd.clone(),
             model,
-            effort: checkpoint.effort.clone(),
+            effort: checkpoint.native_effort().map(str::to_owned),
             auto_compact_window: checkpoint.auto_compact_window,
             session_kind,
             system_prompt: system_instructions,

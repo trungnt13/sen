@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
 pub(super) type Prewarm = AbortOnDropHandle<anyhow::Result<(PrintSession, File)>>;
+pub(super) const LAUNCH_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 pub(super) struct PrintSession {
     pub(super) process: AgyRuntime,
@@ -51,12 +52,29 @@ async fn prepare(session: Arc<Session>) -> anyhow::Result<(PrintSession, File)> 
     session.validate_agy_turn(&turn).await?;
     let path = Checkpoint::path(&session, &turn);
     let lock = Checkpoint::lock(&path)?;
-    let id = Checkpoint::read(&path)?.map(|saved| saved.session_id);
+    let checkpoint = Checkpoint::read(&path)?;
     let step = session
         .capture_speculative_step_context(turn, &CancellationToken::new())
         .await?;
+    let settings = &step.turn.initial_settings;
+    let baseline = settings
+        .effective_reasoning_effort()
+        .map(|effort| effort.to_string());
+    let effort = checkpoint
+        .as_ref()
+        .and_then(|saved| saved.retained_effort(&settings.model_info.slug, &baseline))
+        .or(baseline);
+    let id = checkpoint.map(|saved| saved.session_id);
     let instructions = session.get_prompt_base_instructions().await.text;
-    let print = PrintSession::start(&step, Some(&path), id, instructions, /*warm*/ None).await?;
+    let print = PrintSession::start(
+        &step,
+        Some(&path),
+        id,
+        instructions,
+        effort,
+        /*warm*/ None,
+    )
+    .await?;
     Ok((print, lock))
 }
 
@@ -67,6 +85,7 @@ impl PrintSession {
         path: Option<&Path>,
         conversation_id: Option<String>,
         system_instructions: String,
+        effort: Option<String>,
         warm: Option<Self>,
     ) -> anyhow::Result<Self> {
         let settings = &step.turn.initial_settings;
@@ -80,9 +99,7 @@ impl PrintSession {
                 |p| p.with_extension("agy-workspace"),
             ),
             model: model.to_owned(),
-            effort: settings
-                .effective_reasoning_effort()
-                .map(|effort| effort.to_string()),
+            effort: effort.clone(),
             auto_compact_window: settings.model_info.max_context_window,
             conversation_id: conversation_id.clone(),
             system_instructions: system_instructions.clone(),

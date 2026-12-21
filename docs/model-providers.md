@@ -261,7 +261,9 @@ Delete all thread-private runtime files (linkage, diagnostics, login markers) on
 
 See the fork guide for shared [System1 settings and cadence](porting-from-codex.md#system1).
 
-- Native Claude Code and Cursor use the same opt-in mode, but only `turn_start`, without warmup or mid-turn adaptation. Native Decisions uses validated input without SEN `UserPromptSubmit` filtering of text or enabled images. Intersect configured bounds and pinned model choices with native control support. Cursor must advertise choices on the active session. Keep configured effort without a decision. An accepted decision is not a settings receipt. Confirm effort on the same native session before submitting input or reporting it active. Abort before submission if confirmation fails.
+- Use the shared selector after validating the pending prompt, with `turn_start` only. Native Decisions uses validated input without SEN `UserPromptSubmit` filtering of text or enabled images. Intersect configured bounds and model choices with native controls. Without a selection, keep the configured effort. Store the automatic choice separately from the manual baseline.
+- Claude Code and Cursor must confirm the effort on the same session before input. Abort if confirmation fails. Only Claude's active `per_turn_effort_active` signal permits later automatic changes. Cursor must advertise choices on the active session; its send-time override does not attest cache reuse, so retain the first selection.
+- AGY accepts `--effort` at process launch. Choose before the first prompt of a new conversation, reuse matching prewarm, and retain the launch option on resume with unchanged settings. Never reopen a submitted conversation for System1. The effort reported after startup is the launch setting, not independent server telemetry.
 
 ### Claude Code thread runtime
 
