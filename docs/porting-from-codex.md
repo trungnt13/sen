@@ -104,6 +104,8 @@ Before opening or updating a sync or port PR, add every meaningful skipped or pa
 
 Keep only outstanding work relevant to supported SEN workflows. Exclude intentional product differences and equivalent implementations. After each sync or follow-up merges, check affected entries against `main` and remove resolved or superseded items. Upstream ancestry alone does not prove a port landed.
 
+Use the [Full Access workflow](#full-access-and-restricted-execution) to judge performance ports. Keep security, correctness and compatibility fixes for restricted execution. Do not expand sandbox features or track sandbox-only optimizations without a demonstrated need in a supported workflow.
+
 ### Local validation for upstream rebases
 
 - Keep builds, generators and focused compatibility checks local. Run no provider inference by default; the read-only catalog check still applies.
@@ -190,12 +192,12 @@ On Linux, display `sen` as argv[0] for normal CLI and standalone app-server comm
 
 ## Runtime boundaries
 
-Keep Desktop protocol and config compatibility, canonical rollouts, user approvals and existing permissions. Preserve inherited cloud configuration for Desktop startup; it does not enable Cloud conversations. Do not restore retired implementations when resolving conflicts. A surviving config key or reader does not imply a runnable feature.
+Keep Desktop protocol and config compatibility, canonical rollouts and the effective permissions and approval policy of each request. Preserve inherited cloud configuration for Desktop startup; it does not enable Cloud conversations. Do not restore retired implementations when resolving conflicts. A surviving config key or reader does not imply a runnable feature.
 
 | Area | Preserve | Exclude |
 | --- | --- | --- |
 | Execution | Local execution, Noise, Desktop SSH proxy, workspace delegation, `exec` and `review` | Direct exec-server transport and AWS signing, managed network proxy and credential broker, TCP tunnel, workload identity, `--oss` |
-| Approvals | User review, legacy Guardian data and policy decoding. Reject requests requiring the unavailable reviewer. | Guardian engines and pools, new Guardian context, automatic substitution of another reviewer |
+| Approvals | User review when policy permits it, legacy Guardian data and policy decoding. Reject requests requiring the unavailable reviewer. | Guardian engines and pools, new Guardian context, automatic substitution of another reviewer |
 | Automation | Plugin declarations, Desktop verification, allowlisted cleanup and historical records. Capture the environment only for configured `notify`. | Configurable lifecycle hooks, hook trust writes, execution, input rewrites and payload generation |
 | Sessions | Ordinary history, resume, shared config and immutable migrations | External-agent import of configs or sessions, including its UI, RPCs, history APIs, flags and telemetry |
 | Clients | Desktop `thread/realtime/*` RPCs, estimated audio durations, themes, Mermaid source and plain-text fallback | TUI voice, Cloud conversations, Dot, Work Pets, inline Mermaid, Windows MXC backend, voice host and WebRTC crates |
@@ -205,6 +207,16 @@ Keep declarative `prefix_rule(...)`, `network_rule(...)` and `host_executable(..
 For Desktop SSH without the TUI, keep the complete Unix headless package intact and point an external `codex` command link at `bin/codex-app-server`. Support `codex app-server daemon` lifecycle commands and `codex app-server proxy` alongside direct stdio startup. Preserve existing daemon selections. A fresh daemon home stages its own copy; an externally selected package can use the same files for both processes.
 
 On Linux, TUI text copy uses OSC 52 with terminal clipboard support and available `wl-copy`, `xclip`, or `xsel` helpers. macOS retains native clipboard access. Linux uses file-backed login (`auth.json`), not the OS keyring. For privileged grants, select explicit file storage rather than relying on automatic fallback from a previous keyring identity.
+
+### Full Access and restricted execution
+
+SEN’s primary workflow is [Full Access](../codex-rs/utils/approval-presets/src/lib.rs) (`sandbox_mode = "danger-full-access"`, `approval_policy = "never"`). Do not assume these settings on a fresh install. Prioritize startup and interactive latency, CPU, RSS and binary size without sacrificing session durability or recovery.
+
+- Full Access runs commands with the host account’s privileges, subject to OS controls. With `never`, do not prompt for tool execution. Run allowed operations and reject those that still require approval. Keep account verification and requests for user input separate.
+- Review project trust separately before changing defaults. With an explicit working directory and no prior trust decision, [app-server](../codex-rs/app-server/src/request_processors/thread_processor.rs) can persist trust on `thread/start` and load project-local configuration when the profile permits writes there.
+- Preserve restricted profiles, including per-command overrides, saved permissions and narrower worker grants. Never silently substitute Full Access if a required sandbox cannot start. Keep Linux Bubblewrap and macOS Seatbelt enforcement separate from the V8 sandbox.
+- Check the effective profile on the execution host. With full disk read access, [local reads](../codex-rs/exec-server/src/local_file_system.rs) skip the sandbox helper even if writes are restricted. On Linux, [app-server](../codex-rs/app-server/src/lib.rs) skips the [Bubblewrap probe](../codex-rs/sandboxing/src/bwrap.rs) when its startup profile is Full Access. A later thread selection cannot change that check. A host denial is not an approval request.
+- Validate enforcement changes in a working sandbox. Check that prohibited operations fail and permitted ones succeed. Do not weaken host protections or block unrelated Full Access work if that environment is unavailable.
 
 ### Catalog-bound model providers
 
