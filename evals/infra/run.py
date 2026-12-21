@@ -13,14 +13,19 @@ import tomllib
 from itertools import product
 from pathlib import Path
 
+from audit import scrub_payloads
+from grades import verifier_checks
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
+from harbor.tasks.client import TaskClient
 from harbor.trial.hooks import TrialEvent
 from harbor.trial.trial import Trial
 from report import report
 from sen import system1_enabled
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path.cwd()
+RATES = tomllib.loads(Path(__file__).with_name("models.toml").read_text())
 SUITE = tomllib.loads((ROOT / "tasks.toml").read_text())
+LOCAL = SUITE.get("local", [])
 
 
 def digest(path):
@@ -40,7 +45,7 @@ def agents(args, parser):
         )
     if args.baseline and not args.candidate:
         parser.error("--baseline needs --candidate")
-    configs = args.configs or [ROOT / "fixed-high.toml"]
+    configs = args.configs or [ROOT / SUITE.get("config", "fixed-high.toml")]
     if sum([bool(args.baseline), len(args.models) > 1, len(configs) > 1]) > 1:
         parser.error("vary one axis at a time: binary, model or config")
     binaries = [args.candidate or shutil.which("codex")]
@@ -70,14 +75,20 @@ def agents(args, parser):
             import_path="sen:Sen",
             model_name=model,
             skip_model_parsing=True,
-            override_timeout_sec=args.timeout,
+            model_api_key_name="CODEX_API_KEY" if LOCAL else None,
+            exclude_logs=["*"] if LOCAL else [],
+            extra_allowed_hosts=SUITE.get("agent_hosts", []),
+            # The in-container timer owns the deadline. Allow for shutdown and Docker I/O.
+            override_timeout_sec=args.timeout + 5,
             kwargs={
+                **({"audit": True} if LOCAL else {}),
                 "binary": cli,
+                "timeout": args.timeout,
                 "hashes": hashes,
                 "config": config,
                 "config_hash": config_hash,
                 "env_names": args.env,
-                "rates": args.rates or SUITE["rates"].get(model),
+                "rates": args.rates or RATES.get(model),
             },
         )
         for (cli, hashes), (config, config_hash), model in product(
@@ -87,18 +98,23 @@ def agents(args, parser):
 
 
 def tasks_for_run(selection, directory, parser):
-    public = SUITE["public"]
-    private = SUITE["private"]["tasks"]
-    groups = {"public": public, "private": private, **SUITE["groups"]}
+    public = SUITE.get("public", {})
+    private = SUITE.get("private", {}).get("tasks", [])
+    groups = dict(public=public, private=private, **SUITE.get("groups", {}))
     names = dict.fromkeys(name for key in selection for name in groups.get(key, [key]))
     tasks = {}
     for name in names:
-        if name in public:
+        if name in LOCAL:
+            tasks[name] = TaskConfig(path=ROOT / "tasks" / name)
+        elif name in public:
             package, rev = public[name].split("@")
             tasks[name] = TaskConfig(name=package, ref=rev)
         elif name in private:
             # Freeze one standalone Harbor task for all variants and repeats.
             path = directory / "tasks" / name
+            if (path / "task.toml").exists():
+                tasks[name] = TaskConfig(path=path)
+                continue
             for source in ("_base", name):
                 shutil.copytree(
                     ROOT / "tasks" / source,
@@ -110,6 +126,8 @@ def tasks_for_run(selection, directory, parser):
             tasks[name] = TaskConfig(path=path)
         else:
             parser.error(f"unknown task: {name}")
+    if not tasks:
+        parser.error("no tasks selected")
     return tasks
 
 
@@ -136,7 +154,7 @@ def outcome(result):
 
     agent = result.agent_result
     meta = agent.metadata if agent and agent.metadata else {}
-    elapsed = meta.get("seconds")
+    elapsed = meta.get("seconds", meta.get("timeout_seconds"))
     timing = result.agent_execution
     if elapsed is None and timing and timing.finished_at:
         elapsed = (timing.finished_at - timing.started_at).total_seconds()
@@ -144,10 +162,15 @@ def outcome(result):
 
 
 async def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--resume", type=int, help="Continue a stopped run with identical settings"
+    )
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--candidate", type=Path)
-    parser.add_argument("--models", nargs="+", default=["gpt-6.1-terra"])
+    parser.add_argument(
+        "--models", nargs="+", default=SUITE.get("models", ["gpt-6.1-terra"])
+    )
     parser.add_argument("--configs", nargs="+", type=Path)
     parser.add_argument(
         "--env",
@@ -159,10 +182,13 @@ async def main():
     parser.add_argument(
         "--rates", nargs=4, type=float, metavar=("INPUT", "CACHED", "WRITE", "OUTPUT")
     )
-    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--timeout", type=int, default=SUITE.get("timeout", 180))
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument(
-        "--repeats", type=int, default=1, help="Paired attempts per task"
+        "--repeats",
+        type=int,
+        default=SUITE.get("repeats", 1),
+        help="Paired attempts per task",
     )
     parser.add_argument(
         "--check", action="store_true", help="Run Harbor nop and oracle instead of SEN"
@@ -170,19 +196,65 @@ async def main():
     parser.add_argument(
         "--tasks",
         nargs="+",
-        default=["public", "private"],
-        help="Names from tasks.toml, public, private or quick",
+        default=LOCAL or ["public", "private"],
+        help="Task or group names from the suite manifest",
     )
+    if LOCAL:
+        parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
+    preparation = {}
+    if LOCAL:
+        from offline import prepared
+
+        if args.configs:
+            parser.error("Harness uses only the pinned OpenAI profile")
+        if args.prepare and args.check:
+            parser.error("--prepare must be used alone")
+        preparation = prepared(LOCAL, args.prepare)
+        if args.prepare:
+            return
+        if not args.check and (
+            args.env != ["CODEX_API_KEY"]
+            or not os.getenv("CODEX_API_KEY")
+            or os.getenv("SEN_EVAL_AUTH")
+        ):
+            parser.error(
+                "Harness requires --env CODEX_API_KEY only; unset SEN_EVAL_AUTH"
+            )
+
+    if args.check and "repeats" in SUITE:
+        args.repeats = 1
     if min(args.timeout, args.jobs, args.repeats) < 1:
         parser.error("timeout, jobs and repeats must be positive")
     if args.rates and len(args.models) > 1:
-        parser.error("set per-model rates in tasks.toml instead")
+        parser.error("set per-model rates in infra/models.toml instead")
     variants = agents(args, parser)
-    directory = ROOT / "results" / str(time.time_ns())
-    directory.mkdir(parents=True)
+    directory = ROOT / "results" / str(args.resume or time.time_ns())
+    plan = directory / "plan.json"
+    settings = json.dumps(
+        {
+            **({"preparation": preparation} if LOCAL else {}),
+            "suite": SUITE,
+            "tasks": args.tasks,
+            "jobs": args.jobs,
+            "repeats": args.repeats,
+            "variants": [v.model_dump(mode="json") for v in variants],
+        },
+        sort_keys=True,
+    )
+    if args.resume:
+        if not plan.is_file() or plan.read_text() != settings:
+            parser.error("missing run or changed settings; repeat the original options")
+    else:
+        directory.mkdir(parents=True)
     tasks = tasks_for_run(args.tasks, directory, parser)
     print(directory, flush=True)
+    if not LOCAL:
+        remote = [t.get_task_id() for t in tasks.values() if t.is_package_task()]
+        if remote:
+            await TaskClient().download_tasks(remote)
+    if not args.resume:
+        plan.write_text(settings)
     limit = asyncio.Semaphore(args.jobs)
     db = sqlite3.connect(directory.parent / "evals.db")
     db.execute("""CREATE TABLE IF NOT EXISTS attempts (
@@ -191,28 +263,56 @@ async def main():
         checksum TEXT, trial TEXT, repeat INTEGER, position INTEGER, metadata TEXT,
         PRIMARY KEY(run,task,repeat,variant))""")
 
+    completed = set(
+        db.execute(
+            "SELECT task,repeat,variant FROM attempts WHERE run=? AND status != 'error'",
+            (directory.name,),
+        )
+    )
+
     async def execute(name, repeat, position, i):
+        if (name, repeat, i) in completed:
+            return
         async with limit:
             config = TrialConfig(
                 task=tasks[name], trials_dir=directory, agent=variants[i]
             )
+            if LOCAL:
+                config.environment.import_path = "offline:OfflineDocker"
+                config.environment.kwargs["image_ids"] = preparation["images"]
             checksum = None
             try:
                 trial = await Trial.create(config)
                 if not args.check:
                     trial.add_hook(TrialEvent.AGENT_END, trial.agent.collect)
-                result = await trial.run()
+                try:
+                    result = await trial.run()
+                finally:
+                    if LOCAL and not args.check:
+                        scrub_payloads(trial.paths.trial_dir)
                 checksum = result.task_checksum
                 status, elapsed, cost, meta = outcome(result)
+                if result.reward_valid and (
+                    checks := verifier_checks(
+                        name, trial.paths.verifier_dir, result.verifier_result.rewards
+                    )
+                ):
+                    meta = meta | {"checks": checks}
                 if error := result.exception_info:
                     print(name, i, error.exception_type, flush=True)
             except Exception as exc:  # noqa: BLE001 - record the error without losing the batch
-                print(name, i, type(exc).__name__, flush=True)
+                print(
+                    name,
+                    i,
+                    type(exc).__name__,
+                    str(exc)[:500] if args.check else "",
+                    flush=True,
+                )
                 status, elapsed, cost, meta = "error", None, None, {}
             print(name, repeat, i, status, flush=True)
             with db:
                 db.execute(
-                    "INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         directory.name,
                         name,

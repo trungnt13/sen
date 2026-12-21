@@ -1,0 +1,5 @@
+# Standard USD per million: input, cached input, cache write, output.
+# https://developers.openai.com/api/docs/pricing
+"gpt-6-luna" = [0.1, 0.01, 0.125, 0.5]
+"gpt-6.1-terra" = [1.0, 0.05, 1.25, 5.0]
+"gpt-6.2-sol" = [2.0, 0.1, 2.5, 10.0]

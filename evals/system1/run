@@ -1,11 +1,4 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-[ -x .venv/bin/python ] || uv venv .venv
-.venv/bin/python -c '
-import platform, sys
-if sys.platform != "linux" or platform.python_version() != sys.argv[1]:
-    sys.exit(f"System1 evals require a Linux .venv with Python {sys.argv[1]}")
-' "$(cat .python-version)"
-uv pip sync --python .venv/bin/python --require-hashes --strict requirements.txt
-exec .venv/bin/python run.py "$@"
+exec ../infra/run "$@"

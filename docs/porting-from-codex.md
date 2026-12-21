@@ -52,6 +52,8 @@ Before PR readiness, follow [sen-live-check](../.agents/skills/sen-live-check/SK
 
 Use the opt-in [Harbor runner](../evals/system1/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/system1/tasks](../evals/system1/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
 
+[Harness calibration](../evals/harness/README.md) shares [Harbor infrastructure](../evals/infra/) with System1. Keep the five pinned engineering tasks and fixed Medium baseline separate from System1’s short reasoning suite. Prepare harness images online with `--prepare`. Check controls and grade offline, restrict live agent networking to the model endpoint, and keep audit evidence private. [V8](../evals/v8/README.md) measures the host without providers or Harbor.
+
 ### Shared config compatibility
 
 - Managed policy, MDM and administrator controls are outside SEN’s scope. Do not add policy gates to fork code or reviews. Preserve inherited compatibility plumbing. SEN skips Unix system `requirements.toml` and `managed_config.toml`, customer-hosted policy enrollment and managed gateways.
