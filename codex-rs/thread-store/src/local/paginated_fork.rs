@@ -47,7 +47,10 @@ pub(super) async fn prepare(
     }
     let (history_base, model_context, preview_before_compaction) = lineage
         .read_with_fallback(store, |lineage| {
-            read_fork_history(store, thread_id, &boundary, lineage)
+            let boundary = &boundary;
+            store.with_history_recovery(move || {
+                read_fork_history(store, thread_id, boundary, lineage.clone())
+            })
         })
         .await?;
     let mut fork = PreparedFork::with_source_reservation(

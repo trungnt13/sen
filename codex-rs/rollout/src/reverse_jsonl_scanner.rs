@@ -4,8 +4,8 @@ use std::io::Seek;
 use std::io::SeekFrom;
 
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
+use crate::RolloutItem;
 use crate::RolloutLine;
 
 const READ_CHUNK_SIZE: usize = 64 * 1024;
@@ -76,6 +76,24 @@ where
     where
         T: DeserializeOwned,
     {
+        self.scan_next_with(|bytes| serde_json::from_slice(bytes))
+    }
+
+    /// Scans the next rollout record through the canonical persisted JSON decoder.
+    pub fn scan_next_rollout_line(&mut self) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
+        self.scan_next_with(crate::parse_rollout_line_bytes)
+    }
+
+    /// Reads an item for model reconstruction, omitting display-only tool data.
+    /// Use [`Self::scan_next_rollout_line`] for the full transcript.
+    pub fn scan_next_model_context_item(&mut self) -> io::Result<Option<ScanOutcome<RolloutItem>>> {
+        self.scan_next_with(crate::model_context::parse_model_context_line)
+    }
+
+    fn scan_next_with<T>(
+        &mut self,
+        decode: impl Fn(&[u8]) -> serde_json::Result<T>,
+    ) -> io::Result<Option<ScanOutcome<T>>> {
         loop {
             if self.chunk_position == 0 {
                 if self.next_chunk_end == 0 {
@@ -109,13 +127,13 @@ where
             }
 
             let outcome = if record_complete && self.record_reversed.is_empty() {
-                Self::parse_record(fragment)
+                Self::parse_record(fragment, &decode)
             } else {
                 self.record_reversed.extend(fragment.iter().rev().copied());
                 if !record_complete {
                     continue;
                 }
-                self.finish_record()
+                self.finish_record(&decode)
             };
             if let Some(outcome) = outcome {
                 return Ok(Some(outcome));
@@ -123,35 +141,24 @@ where
         }
     }
 
-    /// Scans the next rollout record through the canonical persisted JSON decoder.
-    pub fn scan_next_rollout_line(&mut self) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
-        Ok(self.scan_next::<Value>()?.map(|outcome| match outcome {
-            ScanOutcome::Parsed(value) => match crate::decode_rollout_line(value) {
-                Ok(line) => ScanOutcome::Parsed(line),
-                Err(error) => ScanOutcome::Rejected(error),
-            },
-            ScanOutcome::Rejected(error) => ScanOutcome::Rejected(error),
-        }))
-    }
-
-    fn finish_record<T>(&mut self) -> Option<ScanOutcome<T>>
-    where
-        T: DeserializeOwned,
-    {
+    fn finish_record<T>(
+        &mut self,
+        decode: &impl Fn(&[u8]) -> serde_json::Result<T>,
+    ) -> Option<ScanOutcome<T>> {
         self.record_reversed.reverse();
-        let outcome = Self::parse_record(&self.record_reversed);
+        let outcome = Self::parse_record(&self.record_reversed, decode);
         self.record_reversed.clear();
         outcome
     }
 
-    fn parse_record<T>(record: &[u8]) -> Option<ScanOutcome<T>>
-    where
-        T: DeserializeOwned,
-    {
+    fn parse_record<T>(
+        record: &[u8],
+        decode: &impl Fn(&[u8]) -> serde_json::Result<T>,
+    ) -> Option<ScanOutcome<T>> {
         if record.iter().all(u8::is_ascii_whitespace) {
             None
         } else {
-            Some(match serde_json::from_slice(record) {
+            Some(match decode(record) {
                 Ok(value) => ScanOutcome::Parsed(value),
                 Err(error) => ScanOutcome::Rejected(error),
             })

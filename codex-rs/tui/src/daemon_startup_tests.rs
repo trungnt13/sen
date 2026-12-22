@@ -181,7 +181,8 @@ async fn daemon_feature_compatibility_respects_required_and_optional_attachment(
             if cli_overrides.is_empty() {
                 drop(listener);
                 let result =
-                    daemon_startup::compatibility_warning(&target, &config, &cli_overrides).await;
+                    daemon_startup::compatibility_warning(&target, &config.cwd, &cli_overrides)
+                        .await;
                 assert!(matches!(
                     (allow_embedded_fallback, result),
                     (true, Ok(Some(_))) | (false, Err(_))
@@ -232,7 +233,7 @@ async fn daemon_feature_compatibility_respects_required_and_optional_attachment(
                 }
             });
             let result =
-                daemon_startup::compatibility_warning(&target, &config, &cli_overrides).await;
+                daemon_startup::compatibility_warning(&target, &config.cwd, &cli_overrides).await;
             server.await?;
             if matches!(scenario, "matching" | "managed" | "legacy managed") {
                 assert_eq!(result?, None);
@@ -345,7 +346,10 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
         let result = start_app_server(
             &mut target,
             Arg0DispatchPaths::default(),
-            config,
+            || {
+                assert!(matches!(scenario, "missing socket" | "failed handshake"));
+                Ok(config)
+            },
             Vec::new(),
             LoaderOverrides::default(),
             /*strict_config*/ false,

@@ -559,15 +559,16 @@ pub(crate) async fn run_turn(
         Some(first_step_context)
     };
     let mut unfinished_plan_id = None;
+    let mut attempted_sampling = false;
     loop {
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.
-        let pending_input = if can_drain_pending_input
+        let can_take_input = can_drain_pending_input
             && sess
                 .work_budget()
-                .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id)
-        {
+                .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id);
+        let pending_input = if can_take_input {
             sess.take_for_sampling(&turn_context).await?
         } else {
             Vec::new()
@@ -675,13 +676,45 @@ pub(crate) async fn run_turn(
                 .await;
         }
 
+        // Capture once so context, advertised tools, and tool calls share one request view.
+        let check_late_steer = attempted_sampling
+            && can_take_input
+            && next_step_context.is_none()
+            && pending_input.is_empty()
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::InstantInterrupt);
         // A System1 decision or concurrent settings change may replace a prepared step.
         let step_context = match (input_step, next_step_context.take()) {
             (Some(step), _) if !needs_recapture(&step).await => step,
             (None, Some(step)) if pending_input.is_empty() => step,
+            (None, None) if check_late_steer => {
+                sess.capture_speculative_step_context_with_required_mcp_servers(
+                    Arc::clone(&turn_context),
+                    &cancellation_token,
+                    required_servers,
+                    required_plugins,
+                )
+                .await?
+            }
             (Some(_), _) => capture_step(/*pending_input*/ &[]).await?,
             (None, _) => capture_step(&pending_input).await?,
         };
+        let input_watch = if let Some(preempt) = &step_context.preempt {
+            let watch = sess.watch_user_input(&turn_context, preempt.clone()).await;
+            if check_late_steer && preempt.is_cancelled() {
+                // The continuation's empty drain raced a steer. Do not retain or send this step.
+                continue;
+            }
+            watch
+        } else {
+            None
+        };
+        if check_late_steer {
+            sess.set_last_known_step_context(&step_context).await;
+        }
+        attempted_sampling = true;
         // A decision can arrive while the model is writing a text-only reply.
         let prompt_pending_before_sampling = turn_context
             .retained_prompts
@@ -740,6 +773,7 @@ pub(crate) async fn run_turn(
             Ok(response)
         }
         .await;
+        drop(input_watch);
         match sampling_request_result {
             Ok((sampling_request_output, notify_messages)) => {
                 let SamplingRequestResult {
@@ -1655,7 +1689,10 @@ async fn maybe_run_previous_model_inline_compact(
         let Some(new_context_window) = turn_context.model_context_window() else {
             return Ok(false);
         };
-        let active_context_tokens = sess.get_total_token_usage().await;
+        let active_context_tokens =
+            super::context_window::context_window_token_status(sess, turn_context)
+                .await
+                .active_context_tokens;
         let previous_model_limit_reached =
             match turn_context.config.model_auto_compact_token_limit_scope {
                 AutoCompactTokenLimitScope::Total => {
@@ -1917,11 +1954,6 @@ async fn run_sampling_request(
 ) -> CodexResult<(SamplingRequestResult, Vec<String>)> {
     let turn_context = Arc::clone(&step_context.turn);
     let preempt = step_context.preempt.clone().unwrap_or_default();
-    let _input_watch = if let Some(preempt) = &step_context.preempt {
-        sess.watch_user_input(&turn_context, preempt.clone()).await
-    } else {
-        None
-    };
 
     let mut tool_runtime = ToolCallRuntime::new(
         Arc::clone(&sess),

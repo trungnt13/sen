@@ -17,6 +17,8 @@ use std::collections::HashMap;
 impl App {
     pub(super) fn disconnect_backend(&mut self, owner: BackendId) {
         self.backend_registry.disconnect(owner);
+        self.pending_toggles
+            .retain(|(backend, _), _| *backend != owner);
         let belongs = |id| self.backend_registry.owner(id) == Some(owner);
         for (&id, companion) in &mut self.threads.side_companions {
             if belongs(id) {

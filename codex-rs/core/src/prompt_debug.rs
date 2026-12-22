@@ -1,3 +1,4 @@
+use codex_core_plugins::CompositePluginProvider;
 use std::sync::Arc;
 
 use codex_api::ResponsesApiRequest;
@@ -64,6 +65,7 @@ pub async fn build_prompt_input(
         &config,
         startup,
         crate::CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         Arc::new(
             EnvironmentManager::from_codex_home(

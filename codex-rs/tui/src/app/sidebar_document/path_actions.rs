@@ -46,6 +46,8 @@ pub(super) fn path_with_location(path: &PathUri, location: Option<SourceLocation
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum FileAction {
     Desktop(LocalFile, Action),
+    OpenEntry(usize),
+    Back,
     CopyPath,
     TogglePath,
 }
@@ -107,23 +109,44 @@ impl App {
         server: &AppServerSession,
         choice: FileAction,
     ) {
-        let pane = self.sidebar_mut();
-        let Some(content @ SidebarContent::Document(_)) = pane.visible_content() else {
+        let Some(parent) = self.sidebar_parent() else {
             return;
         };
-        let Some(doc) = pane.active_document() else {
+        let tx = self.app_event_tx.clone();
+        let pane = self.sidebar_mut();
+        let Some(content @ SidebarContent::Document(id)) = pane.visible_content() else {
+            return;
+        };
+        let Some(doc) = pane.documents.get_mut(&id) else {
             return;
         };
         if !doc.path_actions_available()
-            || (doc.path_actions.scroll.is_some() && matches!(choice, FileAction::Desktop(..)))
+            || (doc.path_actions.scroll.is_some()
+                && matches!(
+                    choice,
+                    FileAction::Desktop(..) | FileAction::OpenEntry(_) | FileAction::Back
+                ))
             || doc.backend != server.backend_id()
         {
             return;
         }
         match choice {
+            FileAction::OpenEntry(_) | FileAction::Back => {
+                match doc.navigate(choice, &mut pane.opened_files) {
+                    Ok(true) => {
+                        doc.subscribe(id, parent, server, tx);
+                        pane.tabs_revision += 1;
+                    }
+                    Ok(false) => return,
+                    Err(error) => {
+                        self.chat_widget.add_error_message(error.to_string());
+                        return;
+                    }
+                }
+            }
             FileAction::CopyPath => {
                 let result = tui.copy_transcript_selection(
-                    &path_with_location(&doc.path, doc.location),
+                    &path_with_location(&doc.path, doc.target.location()),
                     CopyFormat::PlainText,
                 );
                 doc.path_actions.copy_result(&result);
@@ -281,7 +304,16 @@ impl PathActions {
         available: impl Fn(KeyCode) -> bool,
         focus: HintFocus,
     ) -> Vec<Line<'static>> {
-        let mut base = base.into_iter();
+        let mut base = base.into_iter().peekable();
+        let back = base.next_if(|hint| {
+            matches!(
+                hint,
+                Hint::Button {
+                    action: FileAction::Back,
+                    ..
+                }
+            )
+        });
         let feedback = self.feedback_hint().map(Hint::Status);
         // A long error needs its own row. Temporarily replace the close hint so
         // both path buttons still fit at the minimum sidebar width.
@@ -326,8 +358,9 @@ impl PathActions {
         } else {
             (None, feedback)
         };
-        let hints = close
+        let hints = back
             .into_iter()
+            .chain(close)
             .chain(status)
             .chain(desktop)
             .chain(paths)

@@ -1,10 +1,13 @@
-//! Gateway runtime eligibility preserves primary authentication without leaking assertions.
+//! Gateway authentication and logout across HTTP and WebSocket clients.
 #![cfg(test)]
 
 use super::*;
 use base64::Engine;
+use codex_api::ApiError;
 use codex_api::Compression;
 use codex_api::ResponsesClient;
+use codex_api::TransportError;
+use codex_http_client::DestinationPolicy;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_login::CodexAuth;
@@ -18,11 +21,14 @@ use codex_protocol::openai_models::ModelsResponse;
 use codex_runtime_agent_instance::AgentHostAuthorization;
 use codex_runtime_agent_instance::RuntimeRegistrationMetadata;
 use codex_runtime_agent_instance::RuntimeRole;
+use http::HeaderMap;
+use http::StatusCode;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
+use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
@@ -62,6 +68,193 @@ fn runtime(server: &MockServer, credentials: &Arc<AuthManager>) -> Arc<RuntimeAu
         },
         format!("{}/agent/register", server.uri()).parse().unwrap(),
     ))
+}
+
+#[tokio::test]
+async fn usage_rejects_a_login_revoked_during_gateway_refresh() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    let mut info = gateway_info(&base, &format!("{base}/models"));
+    info.usage_url = Some(format!("{base}/usage").into());
+    let Some(GatewayOAuthConfig::OAuth(oauth)) = &mut info.gateway_oauth else {
+        unreachable!()
+    };
+    oauth.token_url = format!("{base}/token");
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(json!({
+            "access_token": "refreshed", "expires_in": 3600
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let controller = codex_http_client::NetworkPolicyController::default();
+    let policy = controller.policy();
+    assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
+    let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
+        .with_network_policy(policy.clone());
+    let owner = AuthManager::from_api_key(
+        "primary-key",
+        codex_login::AuthRuntimeConfig {
+            codex_home: home.path().to_path_buf(),
+            auth_route_config: codex_login::AuthRouteConfig::from_http_client_factory(
+                factory.clone(),
+            ),
+        },
+    );
+    let _gateway = crate::test_support::seed_gateway_auth(
+        &info,
+        &owner,
+        json!({"access_token": "expired", "refresh_token": "refresh", "expires_at": 0}),
+    );
+    let mut events = codex_login::subscribe_gateway_auth_status(&owner.runtime_config());
+    let usage = crate::read_provider_usage(&info, owner, factory);
+    tokio::pin!(usage);
+    // The refresh task publishes success before returning the token to the usage read.
+    let event = tokio::select! {
+        biased;
+        event = events.recv() => event.unwrap(),
+        _ = &mut usage => panic!("usage finished before gateway refresh"),
+    };
+    assert_eq!(event.status, codex_login::GatewayAuthStatus::Succeeded);
+
+    // Simulate an account switch where the new account also permits this destination.
+    policy.invalidate();
+    assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
+    assert!(usage.await.is_err());
+    // Only the refresh request reached the gateway.
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn logout_blocks_http_retry_and_handshake_headers() {
+    let server = MockServer::start().await;
+    let first_post = Arc::new(tokio::sync::Notify::new());
+    let notify = Arc::clone(&first_post);
+    Mock::given(header("x-gateway-auth", "Bearer gateway-token"))
+        .and(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            notify.notify_one();
+            ResponseTemplate::new(StatusCode::SERVICE_UNAVAILABLE)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let home = tempfile::tempdir().unwrap();
+    let owner = AuthManager::from_auth_for_testing_with_home(
+        CodexAuth::from_api_key("primary-key"),
+        home.path().to_path_buf(),
+    );
+    let info = gateway_info(&server.uri(), &format!("{}/models", server.uri()));
+    let gateway = crate::test_support::seed_gateway_auth(
+        &info,
+        &owner,
+        json!({"access_token": "gateway-token", "expires_at": i64::MAX}),
+    );
+    let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+    let provider = ConfiguredModelProvider::new(info, Some(owner), /*runtime_auth*/ None);
+    let queued = crate::request_auth_owner(&provider).unwrap();
+    let prepared = crate::resolve_request(
+        &provider, /*scope*/ None, /*routing*/ None, factory,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.auth_owner.as_ref(), Some(&queued));
+    assert!(queued.is_current());
+
+    // Realtime reconnects reuse the auth provider to prepare handshake headers.
+    let auth = Arc::clone(&prepared.api_auth);
+    let handshake = || auth.apply_auth_headers(HeaderMap::new());
+    assert_eq!(
+        handshake().await.unwrap()["x-gateway-auth"],
+        "Bearer gateway-token"
+    );
+
+    let responses = ResponsesClient::new(
+        prepared.http_transport("responses").unwrap(),
+        prepared.api_provider,
+        prepared.api_auth,
+    );
+    let stream = responses.stream(
+        json!({"model": "test", "input": []}),
+        HeaderMap::new(),
+        Compression::None,
+        /*turn_state*/ None,
+    );
+    tokio::pin!(stream);
+    // Stop polling the client after dispatch so logout completes before its automatic retry.
+    tokio::select! {
+        biased;
+        () = first_post.notified() => {},
+        _ = &mut stream => panic!("Responses request ended before reaching the gateway"),
+    }
+    assert!(gateway.logout().await.unwrap());
+    tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 2), queued.changed())
+        .await
+        .unwrap();
+    assert!(!queued.is_current());
+    assert_ne!(Some(queued), crate::request_auth_owner(&provider));
+
+    assert!(matches!(
+        stream.await,
+        Err(ApiError::Transport(TransportError::Build(_)))
+    ));
+    assert!(matches!(
+        handshake().await,
+        Err(codex_api::AuthError::Build(_))
+    ));
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn local_logout_invalidates_queued_work_without_changing_the_primary_account() {
+    let home = tempfile::tempdir().unwrap();
+    let primary = AuthManager::from_auth_for_testing_with_home(
+        CodexAuth::from_api_key("unchanged"),
+        home.path().to_path_buf(),
+    );
+    let mut info = gateway_info(
+        "https://gateway.example.test",
+        "https://gateway.example.test/models",
+    );
+    info.requires_openai_auth = false;
+    let seed = |id: &str| {
+        crate::test_support::seed_gateway_auth(
+            &info,
+            &primary,
+            json!({"authorization_id": id, "access_token": id, "expires_at": i64::MAX}),
+        )
+    };
+    let _live = seed("first");
+    let provider = ConfiguredModelProvider::new(
+        info.clone(),
+        Some(primary.clone()),
+        /*runtime_auth*/ None,
+    );
+    let resolve = || {
+        crate::resolve_request(
+            &provider,
+            /*scope*/ None,
+            /*routing*/ None,
+            HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+        )
+    };
+    let account = primary.auth_owner();
+    let queued = crate::request_auth_owner(&provider).unwrap();
+    assert_eq!(resolve().await.unwrap().auth_owner.as_ref(), Some(&queued));
+
+    let peer = seed("first");
+    assert!(peer.logout().await.unwrap());
+    let _replacement = seed("second");
+    // A late result can arrive before this client has resolved another request.
+    assert!(!queued.is_current());
+    let current = resolve().await.unwrap().auth_owner.unwrap();
+    assert_ne!(queued, current);
+    assert!(current.is_current());
+    assert_eq!(primary.auth_owner(), account);
 }
 
 #[tokio::test]

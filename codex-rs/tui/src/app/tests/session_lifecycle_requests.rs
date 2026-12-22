@@ -1,5 +1,7 @@
 #[path = "archived_thread_tests.rs"]
 mod archived_thread_tests;
+#[path = "dynamic_tool_test_support.rs"]
+mod dynamic_tool_test_support;
 
 use super::realtime_requests::test_agent_message;
 use super::realtime_requests::test_user_message;
@@ -2755,6 +2757,7 @@ pub(super) enum HistoryCapabilities {
     ThreadStartWhileShuttingDown,
     ThreadStartDuringLegacyShutdown,
     ConfigReadUnsupported(i64),
+    MissingDaybreakMetadata,
     ConfigReadFails,
     LegacyRateLimits,
     LegacyRateLimitsIgnoresThreadId,
@@ -3254,6 +3257,15 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                     | ClientRequest::ThreadFork { .. }
                             ) || matches!(&request, ClientRequest::ThreadRead { params, .. } if params.include_turns);
                             let mut result = embedded.request(request).await?;
+                            if history_capabilities == HistoryCapabilities::MissingDaybreakMetadata
+                                && let Ok(value) = &mut result
+                                && let Some(thread) = value
+                                    .get_mut("thread")
+                                    .and_then(serde_json::Value::as_object_mut)
+                            {
+                                thread.remove("daybreakEnabled");
+                                thread.remove("daybreakProgramPropagationEnrolled");
+                            }
                             if returning_thread
                                 && let HistoryCapabilities::MismatchedThreadId(id) =
                                     history_capabilities
@@ -5053,24 +5065,53 @@ async fn dynamic_tool_requests_ignore_other_namespaces_and_dispatch_tui_namespac
     use codex_app_server_protocol::AuthMode::ApiKey;
     use codex_app_server_protocol::AuthMode::Chatgpt;
 
+    let on = Some(true);
+    let blue = Some("daybreakBlue");
     for (
         rollout_enabled,
         auth_mode,
         api_key_cyber_access_programs,
+        configured_daybreak,
         history_capabilities,
         expected_program,
     ) in [
-        (true, Chatgpt, false, Current, Some("daybreakBlue")),
-        (false, Chatgpt, false, Current, None),
-        (true, ApiKey, false, Current, None),
-        (true, ApiKey, true, Current, Some("daybreakBlue")),
-        (true, Chatgpt, false, ConfigReadUnsupported(-32601), None),
-        (true, Chatgpt, false, ConfigReadUnsupported(-32600), None),
+        (true, Chatgpt, false, on, Current, blue),
+        (true, Chatgpt, false, None, Current, blue),
+        (false, Chatgpt, false, on, Current, None),
+        (true, ApiKey, false, on, Current, None),
+        (true, ApiKey, true, on, Current, blue),
+        (true, ApiKey, false, None, Current, None),
+        (true, ApiKey, true, None, Current, None),
+        (
+            true,
+            Chatgpt,
+            false,
+            on,
+            ConfigReadUnsupported(-32601),
+            None,
+        ),
+        (
+            true,
+            Chatgpt,
+            false,
+            on,
+            ConfigReadUnsupported(-32600),
+            None,
+        ),
+        (
+            true,
+            Chatgpt,
+            false,
+            None,
+            HistoryCapabilities::MissingDaybreakMetadata,
+            None,
+        ),
     ] {
         boxed_future!(check_dynamic_tool_requests(
             rollout_enabled,
             auth_mode,
             api_key_cyber_access_programs,
+            configured_daybreak,
             history_capabilities,
             expected_program,
         ))
@@ -5083,6 +5124,7 @@ async fn check_dynamic_tool_requests(
     rollout_enabled: bool,
     auth_mode: codex_app_server_protocol::AuthMode,
     api_key_cyber_access_programs: bool,
+    configured_daybreak: Option<bool>,
     history_capabilities: HistoryCapabilities,
     expected_program: Option<&str>,
 ) -> Result<()> {
@@ -5110,10 +5152,13 @@ async fn check_dynamic_tool_requests(
     let catalog_path = codex_home.path().join("models.json");
     std::fs::write(&catalog_path, serde_json::to_vec(&catalog)?)?;
     // The server's target-thread config may differ from the launching TUI's defaults.
+    let daybreak = configured_daybreak
+        .map(|enabled| format!("daybreak = {enabled}\n"))
+        .unwrap_or_default();
     std::fs::write(
         codex_home.path().join("config.toml"),
         format!(
-            "daybreak = true\nmodel_catalog_json = {:?}\nchatgpt_base_url = {backend_url:?}\ncli_auth_credentials_store = \"file\"\nopenai_base_url = {api_url:?}\nfeatures.cli_daybreak = {rollout_enabled}\nfeatures.api_key_cyber_access_programs = {api_key_cyber_access_programs}\n",
+            "{daybreak}model_catalog_json = {:?}\nchatgpt_base_url = {backend_url:?}\ncli_auth_credentials_store = \"file\"\nopenai_base_url = {api_url:?}\nfeatures.cli_daybreak = {rollout_enabled}\nfeatures.api_key_cyber_access_programs = {api_key_cyber_access_programs}\n",
             catalog_path.display().to_string()
         ),
     )?;
@@ -5360,7 +5405,7 @@ async fn check_dynamic_tool_requests(
     } else {
         serde_json::to_value(source_settings.sandbox)?
     };
-    spawn_approved_task_tool_call(
+    dynamic_tool_test_support::spawn_approved_task_tool_call(
         &app,
         &app_server,
         AppServerRequestId::Integer(103),
@@ -5444,8 +5489,7 @@ async fn check_dynamic_tool_requests(
     assert_eq!(
         recorded_params(&requests, "thread/start").last().unwrap()["daybreakEnabled"],
         serde_json::json!(
-            (rollout_enabled && history_capabilities == HistoryCapabilities::Current)
-                .then_some(true)
+            configured_daybreak.filter(|_| rollout_enabled && history_capabilities == HistoryCapabilities::Current)
         )
     );
     assert_eq!(
@@ -5496,12 +5540,23 @@ async fn check_dynamic_tool_requests(
 
     let config_path = codex_home.path().join("config.toml");
     let config = std::fs::read_to_string(&config_path)?;
-    std::fs::write(
-        &config_path,
-        config.replace("daybreak = true", "daybreak = false"),
-    )?;
+    if configured_daybreak.is_some() {
+        std::fs::write(
+            &config_path,
+            config.replacen("daybreak = true", "daybreak = false", 1),
+        )?;
+    } else if auth_mode == codex_app_server_protocol::AuthMode::ApiKey {
+        // Refreshed settings can advertise forwarding on a running session that started without it.
+        std::fs::write(
+            &config_path,
+            config.replace(
+                "features.api_key_cyber_access_programs = false",
+                "features.api_key_cyber_access_programs = true",
+            ),
+        )?;
+    }
 
-    spawn_approved_task_tool_call(
+    dynamic_tool_test_support::spawn_approved_task_tool_call(
         &app,
         &app_server,
         AppServerRequestId::Integer(104),

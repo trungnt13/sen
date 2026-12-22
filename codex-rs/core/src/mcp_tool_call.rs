@@ -857,6 +857,18 @@ async fn handle_approved_mcp_tool_call(
     if let Err(error) = &result {
         tracing::warn!("MCP tool call error: {error:?}");
     }
+    let mut result = result;
+    if server == CODEX_APPS_MCP_SERVER_NAME
+        && turn_context
+            .config
+            .features
+            .enabled(Feature::AppsResourceLinks)
+        && let Ok(result) = &mut result
+    {
+        sess.services
+            .mcp_runtime
+            .annotate_resource_links(call_id.as_str(), result);
+    }
     let duration = start.elapsed();
     if let Some(elicitation_type) = elicitation_type {
         track_mcp_tool_call_elicitation(sess, turn_context, call_id, elicitation_type);

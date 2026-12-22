@@ -45,6 +45,7 @@ use crate::tui::SelectionCopy;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position as ScreenPosition;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::Clear;
@@ -577,23 +578,16 @@ impl TranscriptView {
             self.unseen_activity = false;
         }
         self.render_selection(buf);
-        self.render_select_cursor(buf);
         if self.history == TranscriptHistoryState::LoadingBeginning && self.is_following() {
             self.scroll(current_cells, /*rows*/ 0);
         }
         self.render_search(buf);
+        self.render_select_cursor(buf);
     }
 
     pub(crate) fn trim_parked_cache(&mut self) {
         self.cache.retain_shared_layouts();
         self.painted_rows = None;
-    }
-
-    pub(crate) fn has_document_link_at(&self, pointer: ScreenPosition) -> bool {
-        self.document_links
-            && self
-                .raw_link_at(pointer)
-                .is_some_and(TerminalHyperlink::is_document)
     }
 
     fn visible_row(&self, y: u16) -> Option<&VisibleRow> {
@@ -648,14 +642,15 @@ impl TranscriptView {
             .collect()
     }
 
-    pub(crate) fn paint_document_links(&self, buf: &mut Buffer, pointer: Option<ScreenPosition>) {
-        let Some(pointer) = pointer.filter(|&pointer| {
-            !self.has_active_interaction() && self.has_document_link_at(pointer)
-        }) else {
-            return;
-        };
-        for area in self.link_areas_at(pointer) {
-            buf.set_style(area, ratatui::style::Style::default().bold());
+    pub(crate) fn paint_link_hover(buf: &mut Buffer, areas: &[Rect]) {
+        for point in areas.iter().copied().flat_map(Rect::positions) {
+            let cell = &mut buf[point];
+            // A Find hit already uses reverse video. Keep the match visible within the link.
+            if cell.modifier.contains(Modifier::REVERSED) {
+                cell.modifier.toggle(Modifier::BOLD);
+                cell.modifier.remove(Modifier::UNDERLINED);
+            }
+            cell.modifier.insert(Modifier::REVERSED);
         }
     }
 

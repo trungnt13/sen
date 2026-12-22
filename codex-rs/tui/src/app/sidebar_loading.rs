@@ -142,6 +142,19 @@ impl Openings {
         })
     }
 
+    /// A new buffer defaults to Live before its resume completes. An existing
+    /// live channel still owns its subscription while we fill a history gap.
+    pub(super) fn created_channel(
+        &self,
+        key: crate::backend_id::ThreadKey,
+        channel: &ThreadEventChannel,
+    ) -> bool {
+        self.active
+            .get(&(key.backend_id, key.thread_id))
+            .and_then(|flight| flight.incoming.as_ref())
+            .is_some_and(|incoming| incoming.created_channel && incoming.uses_channel(channel))
+    }
+
     pub(super) fn abandon(&mut self) {
         for flight in self.active.values_mut() {
             flight.retired = true;

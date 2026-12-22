@@ -918,6 +918,9 @@
                 }
               ]
             },
+            "apps_resource_links": {
+              "type": "boolean"
+            },
             "async_compaction": {
               "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
             },
@@ -1125,6 +1128,9 @@
             "executor_capability_discovery_v2": {
               "type": "boolean"
             },
+            "executor_plugin_reconciliation": {
+              "type": "boolean"
+            },
             "experimental_use_unified_exec_tool": {
               "type": "boolean"
             },
@@ -1135,6 +1141,9 @@
               "type": "boolean"
             },
             "file_backed_tool_audio": {
+              "type": "boolean"
+            },
+            "file_image_token_accounting": {
               "type": "boolean"
             },
             "gateway_setup_wizard": {
@@ -1213,6 +1222,12 @@
               "type": "boolean"
             },
             "image_generation_animation": {
+              "type": "boolean"
+            },
+            "image_generation_minimal_rewrite": {
+              "type": "boolean"
+            },
+            "image_generation_prompt_guidance": {
               "type": "boolean"
             },
             "image_resize_notice": {
@@ -1570,6 +1585,9 @@
               "type": "boolean"
             },
             "transcript_v2": {
+              "type": "boolean"
+            },
+            "truncate_mcp_arguments": {
               "type": "boolean"
             },
             "tui_app_server": {
@@ -8986,6 +9004,9 @@
             }
           ]
         },
+        "apps_resource_links": {
+          "type": "boolean"
+        },
         "async_compaction": {
           "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
         },
@@ -9193,6 +9214,9 @@
         "executor_capability_discovery_v2": {
           "type": "boolean"
         },
+        "executor_plugin_reconciliation": {
+          "type": "boolean"
+        },
         "experimental_use_unified_exec_tool": {
           "type": "boolean"
         },
@@ -9203,6 +9227,9 @@
           "type": "boolean"
         },
         "file_backed_tool_audio": {
+          "type": "boolean"
+        },
+        "file_image_token_accounting": {
           "type": "boolean"
         },
         "gateway_setup_wizard": {
@@ -9281,6 +9308,12 @@
           "type": "boolean"
         },
         "image_generation_animation": {
+          "type": "boolean"
+        },
+        "image_generation_minimal_rewrite": {
+          "type": "boolean"
+        },
+        "image_generation_prompt_guidance": {
           "type": "boolean"
         },
         "image_resize_notice": {
@@ -9638,6 +9671,9 @@
           "type": "boolean"
         },
         "transcript_v2": {
+          "type": "boolean"
+        },
+        "truncate_mcp_arguments": {
           "type": "boolean"
         },
         "tui_app_server": {
