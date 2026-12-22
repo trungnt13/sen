@@ -201,7 +201,14 @@ impl ChatWidget {
     }
 
     fn refresh_status_line_from_selections(&mut self, selections: &StatusSurfaceSelections) {
-        if self.refresh_provider_footer() {
+        let provider_active = self.refresh_provider_footer();
+        self.sync_memento_status(
+            !provider_active
+                && selections
+                    .status_line_items
+                    .contains(&StatusLineItem::Memento),
+        );
+        if provider_active {
             return;
         }
         let enabled = !selections.status_line_items.is_empty();
@@ -949,6 +956,12 @@ impl ChatWidget {
                 )
             }),
             StatusLineItem::OutputTps => self.output_tps.clone(),
+            StatusLineItem::Memento => Some(
+                self.memento_status
+                    .text
+                    .clone()
+                    .unwrap_or_else(|| "C?·R?·S?".into()),
+            ),
             StatusLineItem::ActiveAgents => match self.active_agents {
                 (0, _, 0) => None,
                 (0, _, sides) => Some(format!("◫{sides}")),
@@ -1029,6 +1042,7 @@ impl ChatWidget {
             StatusSurfacePreviewItem::CacheHitRate => StatusLineItem::CacheHitRate,
             StatusSurfacePreviewItem::TotalOutputTokens => StatusLineItem::TotalOutputTokens,
             StatusSurfacePreviewItem::OutputTps => StatusLineItem::OutputTps,
+            StatusSurfacePreviewItem::Memento => return self.memento_status.text.clone(),
             StatusSurfacePreviewItem::ThreadCredits => StatusLineItem::ThreadCredits,
             StatusSurfacePreviewItem::EstimatedThreadCost => StatusLineItem::EstimatedThreadCost,
             StatusSurfacePreviewItem::SessionId => StatusLineItem::SessionId,

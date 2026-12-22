@@ -526,6 +526,14 @@ In V2 and V3, `disable_direct_message` hides `send_message`, including in Code M
 
 ## TUI and Desktop
 
+### Context audit
+
+Use one read-only `/context-audit` for the selected thread: applied instructions and recorded messages, Memento activity and current files, local Board discussions, and context windows with model and provider changes. Show unavailable records explicitly. A matching read is evidence of access, not understanding. Keep current data distinct from historical evidence and provider internals. Do not fetch remote data, run inference, or append inspection results to history.
+
+- Gate `thread/contextAudit` on `asmTranscript/enable` v1. Read only the loaded thread and its bound stores. Use original owned rollout records, not copied fork prefixes. A portable handoff starts a separate audit; inspect the original on its source thread.
+- Persist transition kind and initiator with the existing compaction checkpoint. Never count attempts, generic completion notifications, audio evictions or native SDK state saves as summaries. Do not infer hidden transitions from changes in token usage.
+- Opt in to `memento` in the status line for `C1·R1·S0`: confirmed writes to `checkpoint` or `checkpoint.md`, resets and summaries. Other filenames cannot establish checkpoint intent. Show `?` for unknown totals. Load counts only on demand and reuse the append-only suffix under the same writer. Never use a display cursor for model recovery.
+
 ### CLI resume matching
 
 `sen resume <text>` searches eligible active sessions across working directories under existing provider rules. Match trimmed, lowercase-normalized substrings of displayed names or unnamed-session previews, or match UUID prefixes. Resume a unique match or filter the existing picker to matching IDs. Keep direct full-UUID lookup. Do not prefer exact names. Keep exact matching and duplicate rejection for fork, archive/delete, and queue commands. Count matching previews for ambiguity. Require a UUID for every forced deletion; names always require confirmation.

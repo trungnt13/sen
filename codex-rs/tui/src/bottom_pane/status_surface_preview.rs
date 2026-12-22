@@ -53,6 +53,7 @@ pub(crate) enum StatusSurfacePreviewItem {
     Profile,
     Provider,
     TaskProgress,
+    Memento,
 }
 
 impl StatusSurfacePreviewItem {
@@ -96,6 +97,7 @@ impl StatusSurfacePreviewItem {
             StatusSurfacePreviewItem::Profile => "profile: <name>",
             StatusSurfacePreviewItem::Provider => "provider: <id>",
             StatusSurfacePreviewItem::TaskProgress => "Tasks 0/0",
+            StatusSurfacePreviewItem::Memento => "C4·R2·S0",
         }
     }
 
@@ -139,6 +141,7 @@ impl StatusSurfacePreviewItem {
             Self::Profile,
             Self::Provider,
             Self::TaskProgress,
+            Self::Memento,
         ]
         .into_iter()
     }

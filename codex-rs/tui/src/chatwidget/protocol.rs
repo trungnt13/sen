@@ -216,6 +216,9 @@ impl ChatWidget {
                 }
             }
             ServerNotification::TurnCompleted(notification) => {
+                if !from_replay && notification.turn.status != TurnStatus::InProgress {
+                    self.refresh_memento_counts();
+                }
                 self.restore_realtime_transcripts_before_turn(&notification.turn.id);
                 self.handle_turn_completed_notification(notification, replay_kind);
             }
@@ -226,6 +229,14 @@ impl ChatWidget {
                 self.handle_mcp_progress_now(progress);
             }
             ServerNotification::ItemCompleted(notification) => {
+                if !from_replay
+                    && matches!(
+                        &notification.item.payload,
+                        ThreadItemPayload::ContextCompaction { .. }
+                    )
+                {
+                    self.refresh_memento_counts();
+                }
                 self.handle_item_completed_notification(notification, replay_kind);
             }
             ServerNotification::AgentMessageDelta(notification) => {

@@ -612,6 +612,11 @@ impl ChatWidget {
                     self.add_error_message("No session ID to copy.".to_string());
                 }
             }
+            SlashCommand::ContextAudit => {
+                self.app_event_tx.send(AppEvent::ContextAudit(
+                    crate::app::context_audit::Event::Open,
+                ));
+            }
             SlashCommand::Export => {
                 self.show_transcript_export_popup();
             }
@@ -1497,6 +1502,7 @@ impl ChatWidget {
             }
             SlashCommand::Feedback
             | SlashCommand::Warnings
+            | SlashCommand::ContextAudit
             | SlashCommand::Export
             | SlashCommand::New
             | SlashCommand::Archive
