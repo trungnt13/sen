@@ -28,7 +28,6 @@ use crate::tools::sandboxing::executor_windows_sandbox_selection;
 use crate::turn_metadata::TurnGitEnrichment;
 use arc_swap::ArcSwap;
 use codex_core_plugins::PluginCommandAttribution;
-use codex_core_plugins::ResolvedPluginMetricsOperation;
 use codex_core_plugins::TrustedPluginRoots;
 use codex_exec_server::Environment;
 use codex_exec_server::ExecutorFileSystem;
@@ -815,26 +814,6 @@ impl TurnContext {
         }
     }
 
-    pub(crate) async fn plugin_metrics_operation_for_command(
-        &self,
-        command: &[String],
-        cwd: &PathUri,
-        environment: &Environment,
-    ) -> Option<ResolvedPluginMetricsOperation> {
-        let trusted_roots = self.extension_data.get::<TrustedPluginRoots>()?;
-        if environment.is_remote() {
-            trusted_roots
-                .resolve_metrics_operation_in_filesystem(
-                    command,
-                    cwd,
-                    environment.get_filesystem().as_ref(),
-                )
-                .await
-        } else {
-            trusted_roots.resolve_metrics_operation(command, &cwd.to_abs_path().ok()?)
-        }
-    }
-
     /// Returns the thread's permissions unless its sole selected environment is ready.
     pub(crate) fn permission_profile(&self) -> PermissionProfile {
         self.initial_environments
@@ -1085,7 +1064,7 @@ fn local_time_context() -> (String, String) {
     match iana_time_zone::get_timezone() {
         Ok(timezone) => (Local::now().format("%Y-%m-%d").to_string(), timezone),
         Err(_) => (
-            Utc::now().format("%Y-%m-%d").to_string(),
+            chrono::Utc::now().format("%Y-%m-%d").to_string(),
             "Etc/UTC".to_string(),
         ),
     }
