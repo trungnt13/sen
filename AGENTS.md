@@ -2,6 +2,8 @@
 
 Read [the fork guide](docs/porting-from-codex.md) first. It is authoritative for fork intent, workflow, validation, platforms, CI, releases, and installation; it overrides conflicting upstream instructions. Keep fork-specific intent there rather than duplicating it here.
 
+Follow the [owner visibility and confidentiality policy](docs/porting-from-codex.md#owner-visibility-and-confidentiality). Make work verifiable to the owner. Permission to inspect is not permission to publish.
+
 ## Rust
 
 Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
