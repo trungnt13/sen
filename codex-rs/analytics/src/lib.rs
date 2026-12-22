@@ -1,6 +1,6 @@
 //! No-op analytics facade for SEN.
 //!
-//! Preserves public event types and client signatures for upstream compatibility without
+//! Keeps the event types and signatures still used by SEN without
 //! retaining any reducer, queue worker, or HTTP export runtime.
 
 #![allow(dead_code)]
@@ -9,7 +9,6 @@ mod client;
 mod event_transport;
 mod events;
 mod facts;
-mod guardian_v2;
 mod mcp_runtime_refresh;
 mod product_attribution;
 mod thread_hint;
@@ -23,21 +22,10 @@ pub use event_transport::AnalyticsEventDelivery;
 pub use event_transport::AnalyticsEventTransport;
 pub use event_transport::AnalyticsTransportEvent;
 pub use events::AppServerRpcTransport;
-pub use events::GuardianAdditionalPermissions;
 pub use events::GuardianApprovalRequestSource;
-pub use events::GuardianReviewAnalyticsResult;
-pub use events::GuardianReviewDecision;
-pub use events::GuardianReviewEventParams;
-pub use events::GuardianReviewFailureReason;
-pub use events::GuardianReviewSessionAnalyticsParams;
 pub use events::GuardianReviewSessionKind;
-pub use events::GuardianReviewTerminalStatus;
-pub use events::GuardianReviewTrackContext;
-pub use events::GuardianReviewedAction;
 pub use facts::AnalyticsJsonRpcError;
 pub use facts::AppInvocation;
-pub use facts::ArtifactOperation;
-pub use facts::ArtifactOperationLifecycle;
 pub use facts::CodexCompactionEvent;
 pub use facts::CodexErrKind;
 pub use facts::CodexGoalEvent;
@@ -48,8 +36,6 @@ pub use facts::CompactionReason;
 pub use facts::CompactionStatus;
 pub use facts::CompactionStrategy;
 pub use facts::CompactionTrigger;
-pub use facts::ControlToolCallFact;
-pub use facts::ControlToolCallStatus;
 pub use facts::ElicitationType;
 pub use facts::GoalEventKind;
 pub use facts::HookRunFact;
@@ -77,8 +63,6 @@ pub use facts::TurnSteerRequestError;
 pub use facts::TurnSteerResult;
 pub use facts::TurnTokenUsageFact;
 pub use facts::build_track_events_context;
-pub use guardian_v2::GuardianV2Event;
-pub use guardian_v2::GuardianV2EventKind;
 pub use mcp_runtime_refresh::McpRuntimeRefreshEvent;
 pub use product_attribution::ThreadProductUpdate;
 pub use thread_hint::ThreadHintStatus;

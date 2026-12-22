@@ -1,16 +1,11 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::event_transport::AnalyticsEventTransport;
 use crate::events::AppServerRpcTransport;
-use crate::events::GuardianReviewAnalyticsResult;
-use crate::events::GuardianReviewTrackContext;
 use crate::facts::AnalyticsJsonRpcError;
 use crate::facts::AppInvocation;
-use crate::facts::ArtifactOperation;
 use crate::facts::CodexCompactionEvent;
 use crate::facts::CodexGoalEvent;
-use crate::facts::ControlToolCallFact;
 use crate::facts::ElicitationType;
 use crate::facts::HookRunFact;
 use crate::facts::ImagePreparationFact;
@@ -23,7 +18,6 @@ use crate::facts::TrackEventsContext;
 use crate::facts::TurnCodexErrorFact;
 use crate::facts::TurnProfileFact;
 use crate::facts::TurnTokenUsageFact;
-use crate::guardian_v2::GuardianV2Event;
 use crate::mcp_runtime_refresh::McpRuntimeRefreshEvent;
 use crate::product_attribution::ThreadProductUpdate;
 use crate::thread_hint::ThreadHintStatusEvent;
@@ -114,30 +108,12 @@ impl AnalyticsEventsClient {
     ) {
     }
 
-    pub fn track_artifact_operation(
-        &self,
-        _tracking: TrackEventsContext,
-        _operation: ArtifactOperation,
-    ) {
-    }
-
     pub fn track_initialize(
         &self,
         _connection_id: u64,
         _params: InitializeParams,
         _product_client_id: String,
         _rpc_transport: AppServerRpcTransport,
-    ) {
-    }
-
-    pub fn track_control_tool_call(&self, _input: ControlToolCallFact) {}
-
-    pub fn track_guardian_review(
-        &self,
-        _tracking: &GuardianReviewTrackContext,
-        _result: GuardianReviewAnalyticsResult,
-        _completed_at_ms: u64,
-        _elapsed: Duration,
     ) {
     }
 
@@ -186,8 +162,6 @@ impl AnalyticsEventsClient {
 
     pub fn track_realtime_session_updated(&self, _thread_id: String, _realtime_session_id: String) {
     }
-
-    pub fn track_guardian_v2_event(&self, _event: GuardianV2Event) {}
 
     pub fn track_goal_event(&self, _event: CodexGoalEvent) {}
 

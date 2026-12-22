@@ -24,48 +24,6 @@ pub struct TrackEventsContext {
     pub turn_metadata: Option<Arc<dyn TurnAnalyticsMetadata>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArtifactOperationLifecycle {
-    Started,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArtifactOperation {
-    pub item_id: String,
-    pub lifecycle: ArtifactOperationLifecycle,
-    pub occurred_at_ms: u64,
-    pub plugin_id: String,
-    pub script_path: String,
-    pub skill: String,
-    pub artifact_type: String,
-    pub operation_kind: String,
-    pub expected_output_count: u32,
-    pub output_format: String,
-    pub execution_backend: String,
-}
-
-#[derive(Clone)]
-pub struct ControlToolCallFact {
-    pub thread_id: String,
-    pub turn_id: String,
-    pub turn_metadata: Arc<dyn TurnAnalyticsMetadata>,
-    pub call_id: String,
-    pub cell_id: Option<String>,
-    pub tool_name: String,
-    pub started_at_ms: u64,
-    pub completed_at_ms: u64,
-    pub status: ControlToolCallStatus,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ControlToolCallStatus {
-    Completed,
-    Failed,
-    Rejected,
-    Interrupted,
-}
-
 pub fn build_track_events_context(
     model_slug: String,
     thread_id: String,
