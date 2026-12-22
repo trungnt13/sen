@@ -1385,7 +1385,9 @@ impl Session {
             Some(config.multi_agent_version_for_model(inherited)),
         );
         let model_config = model_info_overrides.models_manager_config(&model, config.personality);
-        let model_info = models_manager.get_model_info(&model, &model_config).await;
+        let model_info = model_info_overrides
+            .resolve(models_manager.as_ref(), &model, &model_config)
+            .await;
         let history_mode = conversation_history.get_history_mode(
             requested_history_mode.unwrap_or_else(|| thread_store.default_history_mode()),
         );

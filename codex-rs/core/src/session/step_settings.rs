@@ -1,13 +1,17 @@
 //! Configured inputs retained independently of future thread settings.
 
+use crate::agent::model_catalog::DEFAULT_SUBAGENT_WINDOW;
+use crate::agent::model_catalog::default_child_window;
 use crate::config::Config;
 use crate::config::Constrained;
 use crate::config::ConstraintError;
 use crate::config::ConstraintResult;
 use codex_config::ConfigRequirements;
+use codex_features::Feature;
 use codex_features::Features;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_models_manager::ExternalModels;
+use codex_models_manager::ModelOrigin;
 use codex_models_manager::ModelsManagerConfig;
 use codex_models_manager::manager::ModelsManager;
 use codex_otel::SessionTelemetry;
@@ -223,8 +227,9 @@ pub(crate) struct ModelInfoOverrides {
     chat_completions: bool,
     gemini_interactions: bool,
     pub(crate) context_window: Option<i64>,
-    // Keep model-specific child limits separate from the inherited scalar fallback.
-    pub(crate) subagent_context_windows: HashMap<String, i64>,
+    // Only spawned children without a role limit receive the child default.
+    use_child_default: bool,
+    subagent_context_windows: HashMap<String, i64>,
     pub(crate) auto_compact_token_limit: Option<i64>,
     pub(crate) tool_output_token_limit: Option<usize>,
     pub(crate) base_instructions: Option<String>,
@@ -236,6 +241,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
             chat_completions: config.chat_completions,
             gemini_interactions: config.gemini_interactions,
             context_window: config.model_context_window,
+            use_child_default: false,
             subagent_context_windows: HashMap::new(),
             auto_compact_token_limit: config.model_auto_compact_token_limit,
             tool_output_token_limit: config.tool_output_token_limit,
@@ -257,11 +263,51 @@ impl ModelInfoOverrides {
         ) {
             if let Some(window) = config.role_model_context_window {
                 overrides.context_window = Some(window);
-            } else if multi_agent_version.is_some_and(MultiAgentVersion::uses_v2_runtime) {
-                overrides.subagent_context_windows = config.subagent_model_context_windows.clone();
+            } else {
+                overrides.use_child_default = !config
+                    .features
+                    .enabled(Feature::SubagentDefaultContextLimits);
+                if multi_agent_version.is_some_and(MultiAgentVersion::uses_v2_runtime) {
+                    overrides.subagent_context_windows =
+                        config.subagent_model_context_windows.clone();
+                }
             }
         }
         overrides
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn resolve(
+        &self,
+        manager: &dyn ModelsManager,
+        model: &str,
+        config: &ModelsManagerConfig,
+    ) -> CatalogModel {
+        let mut info = manager.get_model_info(model, config).await;
+        if matches!(
+            NativeRuntime::for_model(model),
+            Some((NativeRuntime::ClaudeCode, _))
+        ) {
+            // The CLI validates explicit settings. A synthetic maximum is not a Claude limit.
+            let window = if self.use_child_default {
+                self.subagent_context_windows
+                    .get(model)
+                    .copied()
+                    .unwrap_or(DEFAULT_SUBAGENT_WINDOW)
+            } else {
+                config
+                    .model_context_window
+                    .or(info
+                        .context_window
+                        .filter(|_| info.origin != ModelOrigin::Synthetic))
+                    .unwrap_or(codex_external_runtime::CLAUDE_STANDARD_CONTEXT_WINDOW)
+            };
+            info.context_window = Some(window);
+        } else if self.use_child_default && config.model_context_window.is_none() {
+            // Don't turn the fallback into an explicit capacity for fork admission.
+            info.context_window = default_child_window(&info);
+        }
+        info
     }
 
     pub(crate) fn models_manager_config(
@@ -336,8 +382,8 @@ impl StepSettings {
     ) -> CatalogModel {
         let config =
             overrides.models_manager_config(self.collaboration_mode.model(), self.personality);
-        models_manager
-            .get_model_info(self.collaboration_mode.model(), &config)
+        overrides
+            .resolve(models_manager, self.collaboration_mode.model(), &config)
             .await
     }
 

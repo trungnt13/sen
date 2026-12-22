@@ -395,28 +395,14 @@ async fn run_conversation(
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
     );
     let auto_compact_window = match native_runtime {
-        NativeRuntime::ClaudeCode => {
-            // Claude launch preferences use role/model overrides for children and the scalar for roots.
-            let configured = if thread_spawn_child {
-                turn.config.role_model_context_window.or_else(|| {
-                    turn.multi_agent_version
-                        .uses_v2_runtime()
-                        .then(|| {
-                            turn.config
-                                .subagent_model_context_windows
-                                .get(&settings.model_info.slug)
-                                .copied()
-                        })
-                        .flatten()
-                })
-            } else if !turn.session_source.is_non_root_agent() {
-                turn.config.model_context_window
-            } else {
-                None
-            };
-            Some(configured.unwrap_or(CLAUDE_STANDARD_CONTEXT_WINDOW))
+        NativeRuntime::ClaudeCode
+            if !thread_spawn_child && turn.session_source.is_non_root_agent() =>
+        {
+            // Internal workers do not inherit a root's launch policy.
+            Some(CLAUDE_STANDARD_CONTEXT_WINDOW)
         }
-        NativeRuntime::Agy => settings.model_info.max_context_window,
+        NativeRuntime::ClaudeCode => settings.model_info.context_window,
+        NativeRuntime::Agy => settings.model_info.resolved_context_window(),
         NativeRuntime::CursorAgent => None,
     };
     let page_context = if native_runtime == NativeRuntime::ClaudeCode {

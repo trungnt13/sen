@@ -903,8 +903,9 @@ impl TurnContext {
             &self.session_source,
             Some(self.multi_agent_version),
         );
-        let model_info = models_manager
-            .get_model_info(
+        let model_info = overrides
+            .resolve(
+                models_manager.as_ref(),
                 model.as_str(),
                 &overrides.models_manager_config(&model, config.personality),
             )

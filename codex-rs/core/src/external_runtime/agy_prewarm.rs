@@ -84,7 +84,7 @@ impl PrintSession {
             effort: settings
                 .effective_reasoning_effort()
                 .map(|effort| effort.to_string()),
-            auto_compact_window: settings.model_info.max_context_window,
+            auto_compact_window: settings.model_info.resolved_context_window(),
             conversation_id: conversation_id.clone(),
             system_instructions: system_instructions.clone(),
             mcp_server: bridge.agy_mcp_config(),

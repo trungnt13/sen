@@ -51,7 +51,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 200000,
+      "context_window": 484000,
       "max_context_window": 1000000
     },
     {

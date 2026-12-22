@@ -49,6 +49,15 @@ pub(crate) fn advertised_models<'a>(
         .collect())
 }
 
+pub(crate) const DEFAULT_SUBAGENT_WINDOW: i64 = 272_000;
+
+pub(crate) fn default_child_window(model: &ModelInfo) -> Option<i64> {
+    // A default budget must not expand a small model or invent unknown capacity.
+    model
+        .resolved_context_window()
+        .map(|window| model.clamp_context_window(window.min(DEFAULT_SUBAGENT_WINDOW)))
+}
+
 pub(crate) const CONTEXT_WINDOW_SCOPE: &str = "Context windows in tokens, before role overrides.";
 
 pub(crate) fn subagent_catalog_enabled(config: &Config, version: MultiAgentVersion) -> bool {
@@ -115,8 +124,7 @@ pub(crate) fn turn_model_catalog(
         .iter()
         .chain(base_catalog.iter().flat_map(|(_, models)| models))
         .map(|info| {
-            let window =
-                info.usable_context_window_with_override(configured_window(config, &info.slug));
+            let window = info.usable_context_window_with_override(configured_window(config, info));
             (info.slug.clone(), (info.priority, window))
         })
         .collect::<HashMap<_, _>>();
@@ -165,12 +173,22 @@ pub(crate) fn turn_model_catalog(
     (presets, Arc::new(details))
 }
 
-fn configured_window(config: &Config, model: &str) -> Option<i64> {
+fn configured_window(config: &Config, model: &ModelInfo) -> Option<i64> {
     config
         .subagent_model_context_windows
-        .get(model)
+        .get(&model.slug)
         .copied()
         .or_else(|| config.inherited_subagent_context_window())
+        .or_else(|| {
+            if config
+                .features
+                .enabled(Feature::SubagentDefaultContextLimits)
+            {
+                model.resolved_context_window()
+            } else {
+                default_child_window(model)
+            }
+        })
 }
 
 pub(crate) fn model_catalog_details<'a>(details: &'a HashMap<String, String>, id: &str) -> &'a str {
@@ -186,13 +204,18 @@ fn resolved_context_window_label(
 ) -> String {
     match route {
         Some(SubagentModelRoute::NativeRuntime) => match NativeRuntime::for_model(model) {
-            Some((NativeRuntime::ClaudeCode, _)) => config
-                .subagent_model_context_windows
-                .get(model)
-                .map_or_else(
-                    || "Context: runtime-managed.".to_string(),
-                    |tokens| format!("Claude auto-compaction setting: {tokens}."),
-                ),
+            Some((NativeRuntime::ClaudeCode, _)) => {
+                match config.subagent_model_context_windows.get(model) {
+                    Some(tokens) => format!("Claude auto-compaction setting: {tokens}."),
+                    None if config
+                        .features
+                        .enabled(Feature::SubagentDefaultContextLimits) =>
+                    {
+                        "Context: runtime-managed.".to_string()
+                    }
+                    None => format!("Claude auto-compaction setting: {DEFAULT_SUBAGENT_WINDOW}."),
+                }
+            }
             Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
             Some((NativeRuntime::Agy, _)) | None => "Context: unknown.".to_string(),
         },
@@ -206,7 +229,8 @@ fn resolved_context_window_label(
                 .is_ok_and(|provider| provider.model_catalog_url.is_none())
             {
                 bundled_model(model).and_then(|metadata| {
-                    metadata.usable_context_window_with_override(configured_window(config, model))
+                    metadata
+                        .usable_context_window_with_override(configured_window(config, metadata))
                 })
             } else {
                 None
