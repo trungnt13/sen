@@ -116,6 +116,21 @@ pub(super) fn usage_hint_text(step_context: &StepContext) -> Option<MultiAgentRo
         turn_context.multi_agent_version,
         Some(&step_context.settings.model_info),
     );
+    // Native parents can only delegate fresh tasks. Don't teach the general
+    // history-fork policy or replace explicit role or model guidance.
+    let config = &turn_context.config.multi_agent_v2;
+    if crate::external_runtime::is_native_model(&step_context.settings.model_info.slug)
+        && turn_context.multi_agent_version == MultiAgentVersion::V2
+        && !turn_context.session_source.is_non_root_agent()
+        && !config.disable_native_tools
+        && config.root_agent_usage_hint_text.is_none()
+        && multi_agent_messages.root.catalog_override().is_none()
+        && config.requires_spawn_agent_model()
+    {
+        return Some(MultiAgentRoleInstructions::Configured(
+            "Agents share your workspace. Check list_agents and reuse workers via followup_task before spawn_agent. Specify model, fork_turns=none and a self-contained assignment. Board posts are passive.".into(),
+        ));
+    }
     let snapshot = resolve_usage_hints(
         &turn_context.config.multi_agent_v2,
         multi_agent_messages,

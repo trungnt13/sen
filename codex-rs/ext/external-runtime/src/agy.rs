@@ -317,14 +317,14 @@ view_file wait wait_5_seconds write_to_file
             tracing::warn!(tool = ?name, "Antigravity advertised an unexpected native tool at startup");
         }
     }
-    // Accept the generic dispatcher or exactly the eager SEN pair.
+    // Accept the generic dispatcher or exactly the eager SEN tools.
     let mcp = names
         .iter()
         .copied()
         .filter(|name| name.starts_with("mcp_"));
     ensure!(
         (mcp.clone().next().is_none() && names.contains("call_mcp_tool"))
-            || mcp.eq(["mcp_asm_exec", "mcp_asm_wait"]),
+            || mcp.eq(["mcp_asm_direct_tool", "mcp_asm_exec", "mcp_asm_wait"]),
         "Antigravity reported an unexpected MCP tool inventory; check the SEN bridge"
     );
     Ok(())

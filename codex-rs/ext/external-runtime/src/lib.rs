@@ -12,6 +12,8 @@ mod steering;
 
 pub use agy::AgyOptions;
 pub use agy::AgyRuntime;
+pub use claude::CLAUDE_AUTO_COMPACT_RANGE;
+pub use claude::CLAUDE_STANDARD_CONTEXT_WINDOW;
 pub use claude::ClaudeOptions;
 pub use claude::ClaudeSession;
 pub use claude::ClaudeSessionKind;
