@@ -577,7 +577,7 @@ impl DeferredWorldState {
         })
     }
 
-    fn index(&self) -> Option<(String, AdditionalContextEntry)> {
+    fn index(&self, turn: &TurnContext) -> Option<(String, AdditionalContextEntry)> {
         if self.is_empty() {
             return None;
         }
@@ -588,6 +588,21 @@ impl DeferredWorldState {
             .collect::<BTreeSet<_>>();
         let mut index =
             serde_json::json!({ "getter": get_additional_context::FUNCTION, "keys": keys });
+        // A key can move between eager and deferred delivery when only its size
+        // or the route changed. Preserve the visible identity without changing
+        // lookup keys or repeating ordinary names.
+        if turn.config.features.enabled(Feature::UntrustedAsToolOutput) {
+            let mut aliases = BTreeMap::new();
+            for key in &self.input {
+                let name = additional_context::output_name(key, &self.source.entries[key]);
+                if name != *key {
+                    aliases.insert(key, name);
+                }
+            }
+            if !aliases.is_empty() {
+                index["agent_output_names"] = serde_json::json!(aliases);
+            }
+        }
         // A steer can invalidate an earlier read without changing the list of keys.
         if self.source.revision != 0 {
             index["revision"] = self.source.revision.into();
@@ -606,7 +621,7 @@ impl DeferredWorldState {
     ) -> Option<WorldState> {
         let mut state = WorldState::default();
         // Validate the final escaped bytes before either renderer can truncate them.
-        let index = self.index();
+        let index = self.index(turn);
         let bytes = index.as_ref().map_or(0, |(_, entry)| entry.value.len());
         if !additional_context::index_fits(turn, model, bytes) {
             return None;
@@ -663,6 +678,11 @@ impl From<&Map<String, Value>> for WorldStateSnapshot {
 }
 
 impl WorldStateSnapshot {
+    pub(crate) fn has_input_context(&self) -> bool {
+        INPUT_SECTIONS.iter().any(|id| self.section(id).is_some())
+            || self.section(DEFERRED_VALUES).is_some()
+    }
+
     /// Only delivered client input survives the turn. Old turn-scoped checkpoints
     /// have no client field and cannot be promoted on resume.
     pub(crate) fn record_client_values(
@@ -932,6 +952,16 @@ impl WorldState {
             deferred.step.insert(key.to_owned(), value.into());
         }
         self.deferred = Some(deferred);
+    }
+
+    /// Drop inherited pins and the source checkpoint together. Historical
+    /// messages stay intact, but a fork without a transfer has no active map.
+    pub(crate) fn retire_inherited_input() -> Self {
+        Self {
+            client: Some(SubmittedAdditionalContext::default()),
+            client_transition: Some(additional_context::ClientTransition::Clear),
+            ..Self::default()
+        }
     }
 
     pub(crate) fn input_state(

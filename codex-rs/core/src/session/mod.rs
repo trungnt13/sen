@@ -2535,18 +2535,18 @@ impl Session {
                 }
                 // A full fork can be materialized before its first assignment.
                 // Make its submission recoverable under the child ID in this append.
-                if let Some(client) = self
+                let client = self
                     .services
                     .thread_extension_data
-                    .get::<SubmittedAdditionalContext>()
-                {
+                    .get::<SubmittedAdditionalContext>();
+                if let Some(client) = &client {
                     let mut state = self.state.lock().await;
                     let mut snapshot = state
                         .history
                         .world_state_baseline()
                         .cloned()
                         .unwrap_or_default();
-                    snapshot.record_client_values(self.thread_id(), &client);
+                    snapshot.record_client_values(self.thread_id(), client);
                     if let Some(item) = state.history.world_state_item(&snapshot) {
                         rollout_items.push(RolloutItem::WorldState(item));
                     }
@@ -2557,6 +2557,22 @@ impl Session {
                     *history.lock().await = rollout_items;
                 } else {
                     self.persist_rollout_items(&rollout_items).await;
+                }
+                if client.is_none()
+                    && self
+                        .state
+                        .lock()
+                        .await
+                        .history
+                        .world_state_baseline()
+                        .is_some_and(WorldStateSnapshot::has_input_context)
+                {
+                    self.record_input_world_state(
+                        &turn_context,
+                        turn_context.model_info(),
+                        WorldState::retire_inherited_input(),
+                    )
+                    .await;
                 }
                 if self.preserve_parent_tool_declarations() {
                     let notice = DeveloperInstructions::new(

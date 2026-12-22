@@ -340,7 +340,7 @@ pub(super) fn message(role: &'static str, key: &str, text: String) -> ResponseIt
     RenderedFragment::new(role, content).into()
 }
 
-fn output_name(key: &str, entry: &AdditionalContextEntry) -> String {
+pub(super) fn output_name(key: &str, entry: &AdditionalContextEntry) -> String {
     entry
         .name
         .clone()
