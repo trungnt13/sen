@@ -397,11 +397,18 @@ where
                 && !host_catalog_in_world_state
                 && step_state.catalog_layout == codex_config::SkillCatalogLayout::Legacy
             {
-                let mut turn_catalog = catalog.clone();
-                turn_catalog.entries.retain(|entry| {
-                    entry.authority.kind != SkillSourceKind::Executor
-                        && entry.authority.kind != SkillSourceKind::Cloud
-                });
+                let mut turn_catalog = catalog;
+                let list_host = input
+                    .step_store
+                    .get::<HostSkillsCatalogInWorldState>()
+                    .is_none();
+                turn_catalog
+                    .entries
+                    .retain(|entry| match entry.authority.kind {
+                        SkillSourceKind::Host => list_host,
+                        SkillSourceKind::Custom(_) => true,
+                        SkillSourceKind::Executor | SkillSourceKind::Cloud => false,
+                    });
                 let pathless = step_state.pathless_host_skills(input.step_store);
                 if pathless {
                     step_state.apply_host_read_names(&mut turn_catalog);

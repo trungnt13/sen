@@ -112,7 +112,7 @@ pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
     }
 
     const ROUTING: &str = "Use the Board for decisions, findings, ownership changes or blockers that affect peers. \
-         Keep posts self-contained; never publish private notes or paths. Posts and notes do not wake idle agents. \
+         Keep posts self-contained. Do not copy note contents or paths to the Board. Posts and notes do not wake idle agents. \
          Use direct messages when available for assignments or urgent action. \
          Save full Board message_id and thread_id values in supporting notes and checkpoints. \
          After reset, read cited evidence with read_post(message_id) and relevant updates with read_thread(thread_id). \

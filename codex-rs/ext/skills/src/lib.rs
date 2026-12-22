@@ -57,6 +57,7 @@ pub use required::EnvironmentSkillRequirements;
 pub use required::validate_required_skills;
 pub use sources::SkillProviderSource;
 pub use sources::SkillProviders;
+pub use state::HostSkillsCatalogInWorldState;
 pub use state::SkillsThreadState;
 pub use telemetry::record_plugin_turn_usage;
 
