@@ -329,10 +329,15 @@ impl LocalAgentControl {
             .get_resumed_session_sources()
             .unwrap_or((stored_source, None));
         // A follow-up can come from a sibling or skip an unloaded parent.
-        // Restore the actual owner before applying the child's saved environment limit.
+        // AGY print runs unsandboxed. Reconcile even cached grants with the
+        // actual owner, as for a cold environment-restricted child.
+        let agy = stored_model
+            .as_deref()
+            .is_some_and(|model| model.starts_with("agy/"));
         if parent.is_none()
-            && evicted_environments.is_none()
-            && initial_history.resumed_spawn_environment_ids().is_some()
+            && (agy
+                || (evicted_environments.is_none()
+                    && initial_history.resumed_spawn_environment_ids().is_some()))
         {
             let parent_id = session_source.parent_thread_id().ok_or_else(|| {
                 CodexErr::InvalidRequest(format!("missing parent for restricted child {thread_id}"))
@@ -450,7 +455,6 @@ impl LocalAgentControl {
                     CodexErr::InvalidRequest(format!("permission_profile is invalid: {err}"))
                 })?;
         }
-        config.service_tier = independent_service_tier.unwrap_or_else(|| self.root_service_tier());
         if let Some(model) = stored_model {
             if config
                 .external_models
@@ -475,6 +479,16 @@ impl LocalAgentControl {
                 })?;
             config.model_provider_id = stored_model_provider;
         }
+        // Native workers do not inherit an HTTP service tier on spawn or reload.
+        config.service_tier = if config
+            .model
+            .as_deref()
+            .is_some_and(crate::external_runtime::is_native_model)
+        {
+            None
+        } else {
+            independent_service_tier.unwrap_or_else(|| self.root_service_tier())
+        };
         if !config.subagent_service_tiers.is_empty()
             && initial_history
                 .resumed_thread_settings()
@@ -697,7 +711,13 @@ impl LocalAgentControl {
                     ..Default::default()
                 })
         };
-        // Reserving a slot can evict an idle parent. Capture its instructions first.
+        // Unlike other workers AGY needs a live owner. Do not evict it to make
+        // room for the child; report capacity exhaustion before publication.
+        let _owner_pin = if agy && let Some((owner, _)) = &parent {
+            self.runtime.pin_v2_residency(owner).await?
+        } else {
+            None
+        };
         let residency_slot = self
             .reserve_v2_residency_slot(&state, &config, &membership, thread_id)
             .await?;

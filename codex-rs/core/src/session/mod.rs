@@ -819,18 +819,44 @@ impl Session {
         let environment = environments
             .resolve_env(/*target*/ None)
             .ok()
-            .filter(|environment| {
-                !turn.root_capabilities_restricted
-                    && !environment.environment().is_remote()
-                    && environment.config_origin
-                        == crate::environment_selection::EnvironmentConfigOrigin::Thread
-            })
-            .context("Antigravity requires one ready local environment in an unrestricted chat")?;
+            .filter(|environment| !environment.environment().is_remote())
+            .context("Antigravity requires one ready local environment")?;
         anyhow::ensure!(
             turn.initial_settings.approval_policy() == AskForApproval::Never
                 && environment.permission_profile() == &PermissionProfile::Disabled,
             "Antigravity requires explicit Full Access"
         );
+        let thread_owned = environment.config_origin
+            == crate::environment_selection::EnvironmentConfigOrigin::Thread;
+        if let Some(parent_id) = turn.session_source.parent_thread_id() {
+            // Reload may pin a worker's environment to the owner's configuration.
+            // A saved grant must not outlive the parent's access to this workspace.
+            let parent = self
+                .services
+                .local_agent_runtime
+                .upgrade()?
+                .get_thread(parent_id)
+                .await?;
+            let owner = parent.session.configured_snapshot().await;
+            anyhow::ensure!(
+                parent.is_running()
+                    && parent.session.session_id() == self.session_id()
+                    && owner.full_access
+                    && matches!(owner.environment_selections(), [selection] if selection.has_same_workspace(&environment.selection))
+                    && (thread_owned || self.is_resumed)
+                    && self
+                        .services
+                        .thread_extension_data
+                        .get::<RestrictRootCapabilities>()
+                        .is_none(),
+                "Antigravity requires a live Full Access parent in the same workspace"
+            );
+        } else {
+            anyhow::ensure!(
+                thread_owned && !turn.root_capabilities_restricted,
+                "Antigravity requires an unrestricted chat with a thread-owned environment"
+            );
+        }
         let cwd = environment.selection.cwd.to_abs_path()?;
         Ok(AbsolutePathBuf::try_from(
             tokio::fs::canonicalize(cwd.as_path()).await?,
@@ -1191,6 +1217,9 @@ impl Session {
             .is_some();
         if native_runtime == Some(NativeRuntime::Agy)
             && ((config.ephemeral && !native_side)
+                || (session_source.parent_thread_id().is_some()
+                    && (inherited_environments.is_none()
+                        || isolation != codex_extension_api::SessionIsolation::Inherit))
                 || isolation == codex_extension_api::SessionIsolation::Isolated
                 || thread_extension_init
                     .get::<crate::McpServersDisabled>()
@@ -2382,9 +2411,7 @@ impl Session {
 
                 // Seed usage info from the recorded rollout so UIs can show token counts
                 // immediately on resume/fork.
-                if let Some(info) =
-                    Self::last_token_info_from_rollout(&rollout_items, &turn_context)
-                {
+                if let Some(info) = self.restored_token_info(&rollout_items, &turn_context) {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
@@ -2430,9 +2457,7 @@ impl Session {
 
                 // Seed usage info from the recorded rollout so UIs can show token counts
                 // immediately on resume/fork.
-                if let Some(info) =
-                    Self::last_token_info_from_rollout(&rollout_items, &turn_context)
-                {
+                if let Some(info) = self.restored_token_info(&rollout_items, &turn_context) {
                     let mut state = self.state.lock().await;
                     state.set_token_info(Some(info));
                 }
@@ -2678,7 +2703,8 @@ impl Session {
         state.set_auto_compact_window_estimated_prefill(tokens);
     }
 
-    fn last_token_info_from_rollout(
+    fn restored_token_info(
+        &self,
         rollout_items: &[RolloutItem],
         turn_context: &TurnContext,
     ) -> Option<TokenUsageInfo> {
@@ -2694,11 +2720,12 @@ impl Session {
         if let Some((runtime @ (NativeRuntime::Agy | NativeRuntime::CursorAgent), _)) =
             NativeRuntime::for_model(model)
         {
+            let sample = items.find_map(|item| match item {
+                RolloutItem::TurnContext(context) => Some(context),
+                _ => None,
+            });
             if info.model_context_window.is_none_or(|window| window <= 0)
-                || items.find_map(|item| match item {
-                    RolloutItem::TurnContext(context) => Some(context.model.as_str()),
-                    _ => None,
-                }) != Some(model)
+                || sample.is_none_or(|context| context.model != model)
             {
                 // Windowless native snapshots may contain older spending counters, not a request sample.
                 info.last_token_usage = TokenUsage::default();
@@ -2706,6 +2733,22 @@ impl Session {
                 info.model_context_window = None;
             } else if runtime == NativeRuntime::CursorAgent {
                 info.model_context_window = turn_context.cursor_status_context_window();
+            } else if self.is_resumed
+                && info.model_context_window == turn_context.model_info().resolved_context_window()
+                && info.last_token_usage.input_tokens > 0
+                && let Some(EventMsg::TurnComplete(done)) = rollout_items
+                    .iter()
+                    .rev()
+                    .find(|item| {
+                        !matches!(item.event_msg(), Some(EventMsg::ThreadSettingsApplied(_)))
+                    })
+                    .and_then(RolloutItem::event_msg)
+                && done.error.is_none()
+                && sample.and_then(|context| context.turn_id.as_ref()) == Some(&done.turn_id)
+            {
+                // A failed AGY turn can re-emit the previous model's request sample.
+                // Only resume headroom for a confirmed completion in this window.
+                self.set_native_context_model(turn_context, Some(model));
             }
         }
         Some(info)

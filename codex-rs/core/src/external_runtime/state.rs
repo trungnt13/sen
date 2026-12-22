@@ -451,8 +451,12 @@ impl Session {
         window: Option<i64>,
     ) {
         self.set_reported_context_usage(usage, window).await;
+        self.set_native_context_model(turn, model.filter(|_| window.is_some()));
+    }
+
+    pub(crate) fn set_native_context_model(&self, turn: &TurnContext, reported: Option<&str>) {
         let store = &self.services.thread_extension_data;
-        if let Some((model, _)) = model.zip(window) {
+        if let Some(model) = reported {
             store.insert(ReportedContextModel {
                 configured: turn.model_info().slug.clone(),
                 reported: model.to_owned(),
