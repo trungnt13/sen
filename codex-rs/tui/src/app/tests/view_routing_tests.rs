@@ -8,7 +8,7 @@ use crate::app::thread_views::ThreadView;
 use crate::tui::test_support::make_test_tui;
 use pretty_assertions::assert_eq;
 
-fn widget(app: &App, tui: &mut tui::Tui) -> ChatWidget {
+pub(super) fn widget(app: &App, tui: &mut tui::Tui) -> ChatWidget {
     ChatWidget::new_with_app_event(app.chatwidget_init_for_forked_or_resumed_thread(
         tui,
         app.config.clone(),

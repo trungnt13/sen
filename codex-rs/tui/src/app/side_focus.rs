@@ -5,11 +5,13 @@ use super::agent_switch::Destination;
 use super::agent_switch::Ready;
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
+use super::sidebar_document::FileAction;
 use super::sidebar_visibility::AgentOpening;
 use super::*;
 use crate::activation_key_guard::ActivationKeyGuard;
 use crate::activation_key_guard::ActivationKeySuppression;
 use crate::keymap::KeymapContext;
+use crate::keymap::ListAction;
 use crate::sidebar_chooser::Discovery;
 use crate::sidebar_tab_strip::SidebarTab;
 use crate::transcript_view::TranscriptView;
@@ -230,6 +232,7 @@ impl App {
             self.zoomed_thread = None;
             self.sidebar_mut()
                 .show(SidebarContent::Document(id), PaneFocus::Sidebar);
+            self.refresh_visible_folder(server);
             tui.frame_requester().schedule_frame();
             return Ok(());
         }
@@ -406,9 +409,26 @@ impl App {
             None
         };
         let doc = document.and_then(|id| self.sidebar()?.documents.get(&id));
-        let document_shortcut = doc.is_some_and(|doc| doc.allows_tab_shortcut(key, &self.keymap));
+        let folder = doc.and_then(sidebar_document::Document::directory);
+        let action = folder.and_then(|_| self.keymap.list.action_for(key));
+        let document_shortcut =
+            folder.is_none() && doc.is_some_and(|doc| doc.allows_tab_shortcut(key, &self.keymap));
+        let navigation = if let Some(dir) = folder
+            && action == Some(ListAction::Accept)
+            && dir.visible_entry(dir.choice).is_some()
+        {
+            Some(FileAction::OpenEntry(dir.choice))
+        } else if crate::key_hint::plain(KeyCode::Backspace).is_press(key)
+            && doc.is_some_and(|doc| doc.back_key_available(&self.keymap))
+        {
+            Some(FileAction::Back)
+        } else {
+            None
+        }
+        .filter(|_| self.sidebar_chooser_available());
         let close = if let Some(id) = document {
             (bindings.close_sidebar_tab.is_pressed(key)
+                || action == Some(ListAction::Cancel)
                 || (document_shortcut
                     && (crate::key_hint::plain(KeyCode::Esc).is_press(key)
                         || (doc.is_some_and(sidebar_document::Document::is_diff)
@@ -430,10 +450,12 @@ impl App {
         };
         let left = bindings.focus_pane_left.is_pressed(key);
         let tab_step = if bindings.sidebar_up.is_pressed(key)
+            || action == Some(ListAction::MoveLeft)
             || (document_shortcut && crate::key_hint::plain(KeyCode::Left).is_press(key))
         {
             Some(-1)
         } else if bindings.sidebar_down.is_pressed(key)
+            || action == Some(ListAction::MoveRight)
             || (document_shortcut && crate::key_hint::plain(KeyCode::Right).is_press(key))
         {
             Some(1)
@@ -478,6 +500,7 @@ impl App {
         let resize = bindings.resize_panes.is_pressed(key) && can_resize;
         let resizing = resize || width_change != 0 || focused_percent.is_some();
         if !(close.is_some()
+            || navigation.is_some()
             || tab_step.is_some()
             || tabs
             || left
@@ -522,6 +545,9 @@ impl App {
             Ok(())
         } else if let Some(tab) = close {
             self.close_sidebar_tab(tui, app_server, tab).await
+        } else if let Some(action) = navigation {
+            self.handle_file_action(tui, app_server, action);
+            Ok(())
         } else if let Some(step) = tab_step {
             self.step_sidebar_tab(tui, app_server, step).await
         } else if tabs {
@@ -600,6 +626,7 @@ impl App {
             // A direction with no reachable neighbor leaves the current interaction intact.
             Ok(())
         };
+        let navigated = navigation.is_some() && result.is_ok();
         if let Err(err) = result {
             self.chat_widget.add_error_message(err.to_string());
         } else if hide_all && !self.sidebar_has_focus() {
@@ -628,7 +655,12 @@ impl App {
                 ));
             return true;
         }
-        let suppression = if view_changed && !direct_tab_switch {
+        // A held key must not walk through multiple folders.
+        let doc = self.focused_document();
+        let returned = close.is_some() && doc.is_some_and(|doc| doc.directory().is_some());
+        let suppression = if navigated || returned {
+            ActivationKeySuppression::PressOnlyFallback
+        } else if view_changed && !direct_tab_switch {
             ActivationKeySuppression::ViewTransition
         } else {
             // A direct tab shortcut can be pressed repeatedly to cycle through several tabs.
