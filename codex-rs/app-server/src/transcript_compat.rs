@@ -8,12 +8,21 @@ use codex_app_server_protocol::ThreadListItem;
 use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_app_server_protocol::Turn;
+use codex_protocol::items::ContextCompactionItem;
 
 use crate::transport::OutgoingMessage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TranscriptSupport {
     Standard,
+    AsmV1,
+}
+
+/// Select display rows only. Desktop does not opt in to transcript APIs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presentation {
+    Standard,
+    Desktop,
     AsmV1,
 }
 
@@ -30,28 +39,39 @@ pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry) -> bool {
     }
 }
 
-fn filter_turn(turn: &mut Turn) {
-    turn.items.retain(supported);
-}
-
-fn filter_thread(thread: &mut Thread) {
-    thread.turns.iter_mut().for_each(filter_turn);
-}
-
-fn filter_item_rows(rows: &mut ThreadItemRows) {
-    match rows {
-        ThreadListRows::Original(entries) => entries.retain(|entry| supported(&entry.item)),
-        ThreadListRows::Projected(entries) => entries.retain(|entry| match &entry.entry.item {
-            ThreadListItem::Item(item) => supported(item),
-            ThreadListItem::Deferred { .. } => true,
-        }),
-    }
-}
-
 // Filter only the fork's display projection, never canonical/model-visible history.
 // Paging cursors continue to describe the consumed storage rows, including hidden rows.
 // An empty page with a next cursor is not the end of history.
-pub(crate) fn filter(message: &mut OutgoingMessage) -> bool {
+pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) -> bool {
+    let project = |item: &mut ThreadItem| {
+        if presentation != Presentation::Standard
+            && let ThreadItemPayload::ContextCompaction { id } = &mut item.payload
+            && id.starts_with(ContextCompactionItem::RESET_PREFIX)
+        {
+            // A start or in-flight snapshot is not proof of installation. Legacy
+            // completed boundaries can lack both timestamps.
+            if item.started_at_ms.is_some() && item.completed_at_ms.is_none() {
+                return false;
+            }
+            item.payload = ThreadItemPayload::context_activity(
+                std::mem::take(id),
+                "↻ New context started · Memento",
+            );
+        }
+        presentation == Presentation::AsmV1 || supported(item)
+    };
+    let filter_turn = |turn: &mut Turn| turn.items.retain_mut(project);
+    let filter_thread = |thread: &mut Thread| thread.turns.iter_mut().for_each(filter_turn);
+    let filter_list = |entry: &mut ThreadListItem| match entry {
+        ThreadListItem::Item(item) => project(item),
+        ThreadListItem::Deferred { .. } => true,
+    };
+    let filter_item_rows = |rows: &mut ThreadItemRows| match rows {
+        ThreadListRows::Original(entries) => entries.retain_mut(|entry| project(&mut entry.item)),
+        ThreadListRows::Projected(entries) => {
+            entries.retain_mut(|entry| filter_list(&mut entry.entry.item))
+        }
+    };
     match message {
         OutgoingMessage::Response(response) => match response.result.as_mut() {
             ClientResponsePayload::ThreadStart(r) => filter_thread(&mut r.thread),
@@ -80,16 +100,18 @@ pub(crate) fn filter(message: &mut OutgoingMessage) -> bool {
                 }
                 ThreadListRows::Projected(entries) => {
                     for entry in entries {
-                        entry.turn.items.retain(|item| match item {
-                            ThreadListItem::Item(item) => supported(item),
-                            ThreadListItem::Deferred { .. } => true,
-                        });
+                        entry.turn.items.retain_mut(filter_list);
                     }
                 }
             },
             ClientResponsePayload::ThreadItemsList(r) => filter_item_rows(&mut r.data),
             ClientResponsePayload::ThreadItemsRead(r) => filter_item_rows(&mut r.data),
-            ClientResponsePayload::ThreadTimelineList(r) => r.data.retain(supported_timeline),
+            ClientResponsePayload::ThreadTimelineList(r) => {
+                r.data.retain_mut(|entry| match entry {
+                    ThreadTimelineEntry::Item { item, .. } => project(item),
+                    _ => true,
+                })
+            }
             ClientResponsePayload::TurnStart(r) => filter_turn(&mut r.turn),
             ClientResponsePayload::ThreadQueueStart(r) => filter_turn(&mut r.turn),
             ClientResponsePayload::ReviewStart(r) => filter_turn(&mut r.turn),
@@ -99,8 +121,8 @@ pub(crate) fn filter(message: &mut OutgoingMessage) -> bool {
             ServerNotification::ThreadStarted(n) => filter_thread(&mut n.thread),
             ServerNotification::TurnStarted(n) => filter_turn(&mut n.turn),
             ServerNotification::TurnCompleted(n) => filter_turn(&mut n.turn),
-            ServerNotification::ItemStarted(n) => return supported(&n.item),
-            ServerNotification::ItemCompleted(n) => return supported(&n.item),
+            ServerNotification::ItemStarted(n) => return project(&mut n.item),
+            ServerNotification::ItemCompleted(n) => return project(&mut n.item),
             _ => {}
         },
         _ => {}

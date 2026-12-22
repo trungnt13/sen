@@ -29,6 +29,8 @@ use crate::protocol::v2::WebSearchItem;
 use crate::protocol::v2::web_search_action_from_core;
 use codex_extension_items::image_generation::GeneratedImageRef;
 use codex_extension_items::image_generation::ImageGenerationItem;
+use codex_protocol::items::ContextCompactionItem;
+use codex_protocol::items::ContextTransition;
 use codex_protocol::items::parse_hook_prompt_message;
 use codex_protocol::protocol::AgentMessageEvent;
 use codex_protocol::protocol::AgentReasoningEvent;
@@ -1369,7 +1371,12 @@ impl ThreadHistoryBuilder {
     }
 
     fn handle_context_compacted(&mut self, _payload: &ContextCompactedEvent) {
-        let id = self.next_item_id();
+        let mut id = self.next_item_id();
+        // Legacy completion events have no ID. Only a typed checkpoint in
+        // this turn can identify the boundary; never infer it from a tool call.
+        if std::mem::take(&mut self.ensure_turn().pending_reset) {
+            id.insert_str(0, ContextCompactionItem::RESET_PREFIX);
+        }
         self.push_item_in_current_turn(ThreadItemPayload::ContextCompaction { id });
     }
 
@@ -1548,8 +1555,10 @@ impl ThreadHistoryBuilder {
     /// This keeps compaction-only legacy turns from being dropped by
     /// `finish_current_turn` when they have no renderable items and were not
     /// explicitly opened.
-    fn handle_compacted(&mut self, _payload: &CompactedItem) {
-        self.ensure_turn().saw_compaction = true;
+    fn handle_compacted(&mut self, payload: &CompactedItem) {
+        let turn = self.ensure_turn();
+        turn.saw_compaction = true;
+        turn.pending_reset = payload.context_transition() == Some(ContextTransition::MEMENTO_RESET);
     }
 
     fn handle_thread_rollback(&mut self, payload: &ThreadRolledBackEvent) {
@@ -1611,6 +1620,7 @@ impl ThreadHistoryBuilder {
             duration_ms: None,
             opened_explicitly: false,
             saw_compaction: false,
+            pending_reset: false,
             rollout_start_index: self.current_rollout_index,
             token_usage: None,
         }
@@ -1974,6 +1984,7 @@ struct PendingTurn {
     /// True when this turn includes a persisted `RolloutItem::Compacted`, which
     /// should keep the turn from being dropped even without normal items.
     saw_compaction: bool,
+    pending_reset: bool,
     /// Index of the rollout item that opened this turn during replay.
     rollout_start_index: usize,
     token_usage: Option<crate::protocol::v2::TokenUsageBreakdown>,

@@ -16,7 +16,8 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
             };
             let transition = item.installed?;
             let label = match transition.kind {
-                ContextTransitionKind::Reset => "↻ New context started · Memento",
+                // Resets replace their own boundary in the UI projection.
+                ContextTransitionKind::Reset => return None,
                 ContextTransitionKind::Summary => match transition.actor {
                     ContextTransitionActor::Manual => "↻ Context summarized · Manual",
                     ContextTransitionActor::Auto => "↻ Context summarized · Automatic",
@@ -25,7 +26,10 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
                 },
                 ContextTransitionKind::Audio | ContextTransitionKind::Unknown => return None,
             };
-            Some(ThreadItemPayload::context_activity(&item.id, label))
+            Some(ThreadItemPayload::context_activity(
+                format!("sen:context:{}", item.id),
+                label,
+            ))
         }
         EventMsg::RawResponseItem(raw) => {
             let ResponseItem::FunctionCallOutput {
@@ -40,7 +44,10 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
                 MemoActivity::CheckpointRead => ThreadItemPayload::CHECKPOINT_READ,
                 MemoActivity::NoteRead | MemoActivity::Requested => return None,
             };
-            Some(ThreadItemPayload::context_activity(id, label))
+            Some(ThreadItemPayload::context_activity(
+                format!("sen:context:{id}"),
+                label,
+            ))
         }
         _ => None,
     }

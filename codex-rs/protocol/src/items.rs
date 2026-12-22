@@ -722,6 +722,18 @@ fn new_item_id() -> String {
 }
 
 impl ContextCompactionItem {
+    /// Keep the native boundary and its opaque ID across stock rollout readers and
+    /// cached pages. Only the reset producer reserves this namespace; counts and
+    /// recovery still use the installed checkpoint, never the ID.
+    pub const RESET_PREFIX: &str = "sen:context:reset:";
+
+    pub fn memento_reset() -> Self {
+        Self {
+            id: format!("{}{}", Self::RESET_PREFIX, uuid::Uuid::now_v7()),
+            installed: None,
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             id: new_item_id(),

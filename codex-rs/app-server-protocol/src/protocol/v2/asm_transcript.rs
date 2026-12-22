@@ -26,9 +26,9 @@ impl ThreadItemPayload {
 
     /// Display only, following the native runtime activity convention. Never dispatch
     /// an MCP request, record a tool result, or expose the underlying note.
-    pub fn context_activity(id: &str, label: &'static str) -> Self {
+    pub fn context_activity(id: String, label: &'static str) -> Self {
         Self::McpToolCall {
-            id: format!("sen:context:{id}"),
+            id,
             server: "SEN".into(),
             environment_id: None,
             tool: label.into(),

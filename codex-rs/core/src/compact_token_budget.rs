@@ -23,7 +23,7 @@ pub(crate) async fn run_context_reset(
         return Ok(false);
     }
     let _profile_guard = turn_context.turn_timing_state.begin_compaction();
-    let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+    let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::memento_reset());
     sess.emit_turn_item_started(turn_context, &compaction_item)
         .await;
     // This reset installs history without making a remote compaction request.
