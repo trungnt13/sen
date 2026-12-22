@@ -4,6 +4,8 @@ use super::AdditionalContextState;
 use super::PreviousSectionState;
 use super::SectionTransition;
 use super::WorldStateSection;
+use super::WorldStateUpdate;
+use super::additional_context::message;
 
 /// Step builds register the index before selection. Delivery supplies the combined
 /// input and step keys once the accepted submission is known.
@@ -30,7 +32,22 @@ impl WorldStateSection for DeferredWorldStateKeys {
     ) -> SectionTransition<Self::Snapshot> {
         match self {
             Self::Unchanged => (None, Vec::new()),
-            Self::Update(index) => index.render_diff(previous),
+            Self::Update(index) => {
+                // A client reset already drops the comparison baseline. Otherwise
+                // retire the last advertised index once, including on reselection.
+                let retire = !index.should_persist()
+                    && matches!(previous, PreviousSectionState::Known(keys) if !keys.is_empty());
+                let (snapshot, mut updates) = index.render_diff(previous);
+                if retire {
+                    updates.push(WorldStateUpdate::item(message(
+                        "developer",
+                        "transition",
+                        "The previous deferred context index is inactive. No keys are deferred."
+                            .to_owned(),
+                    )));
+                }
+                (snapshot, updates)
+            }
         }
     }
 }

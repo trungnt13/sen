@@ -56,7 +56,7 @@ impl ClientTransition {
                     .to_owned()
             }
             Self::Keys(keys) => format!(
-                "Client additional context keys no longer active (including deferred): {keys}."
+                "Client additional context keys no longer active (including deferred): {keys}. Other entries remain active."
             ),
         };
         WorldStateUpdate::item(message("developer", "transition", text))
@@ -85,7 +85,16 @@ impl WorldState {
         let mut keys = Vec::new();
         let mut bytes = 2;
         for (key, entry) in previous.entries.iter() {
-            if current.entries.contains_key(key) {
+            if let Some(next) = current.entries.get(key) {
+                // A new name or authority cannot supersede the old rendering
+                // by value alone: the model may never have seen the map key.
+                if entry.kind != next.kind
+                    || (entry.name != next.name
+                        && output_name(key, entry) != output_name(key, next))
+                {
+                    self.client_transition = Some(ClientTransition::Reset);
+                    return;
+                }
                 continue;
             }
             // Only quote short, unambiguous identifiers in a harness message.
@@ -109,13 +118,9 @@ impl WorldState {
         // sanitization or truncation. Redisplay it after the reset in that case.
         for (key, entry) in current.entries.iter() {
             if entry.kind == AdditionalContextKind::Untrusted
-                && entry.name.as_ref().map_or_else(
-                    || {
-                        keys.binary_search(&tool_name_from_key(key).as_str())
-                            .is_ok()
-                    },
-                    |name| keys.binary_search(&name.as_str()).is_ok(),
-                )
+                && keys
+                    .binary_search(&output_name(key, entry).as_str())
+                    .is_ok()
             {
                 self.client_transition = Some(ClientTransition::Reset);
                 return;
@@ -154,12 +159,7 @@ impl AdditionalContextState {
                         ResponseItem::FunctionCallOutput {
                             id: None,
                             call_id: None,
-                            name: Some(
-                                entry
-                                    .name
-                                    .clone()
-                                    .unwrap_or_else(|| tool_name_from_key(key)),
-                            ),
+                            name: Some(output_name(key, entry)),
                             namespace: Some("agent".to_owned()),
                             output: FunctionCallOutputPayload::from_text(value),
                             internal_chat_message_metadata_passthrough: None,
@@ -329,13 +329,20 @@ impl<'a> ActiveInputContext<'a> {
     }
 }
 
-fn message(role: &'static str, key: &str, text: String) -> ResponseItem {
+pub(super) fn message(role: &'static str, key: &str, text: String) -> ResponseItem {
     let content = AnnotatedContent::text(
         text,
         ContentItemKind(format!("additional_content.{key}")),
         ContentItemMetadata::harness(),
     );
     RenderedFragment::new(role, content).into()
+}
+
+fn output_name(key: &str, entry: &AdditionalContextEntry) -> String {
+    entry
+        .name
+        .clone()
+        .unwrap_or_else(|| tool_name_from_key(key))
 }
 
 fn tool_name_from_key(key: &str) -> String {
