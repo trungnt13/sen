@@ -10,7 +10,13 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Activity {
-    pending: HashMap<String, String>,
+    pending: HashMap<String, NoteOperation>,
+}
+
+enum NoteOperation {
+    Write,
+    Append,
+    Read,
 }
 
 pub(super) fn note_file<'a>(path: &'a str, agent: &str) -> Option<&'a str> {
@@ -48,10 +54,14 @@ impl Activity {
                     name,
                     call_id,
                     ..
-                } if ns == "memo"
-                    && matches!(name.as_str(), "write_file" | "append_to_file" | "read_file") =>
-                {
-                    self.pending.insert(call_id.clone(), name.clone());
+                } if ns == "memo" => {
+                    let op = match name.as_str() {
+                        "write_file" => NoteOperation::Write,
+                        "append_to_file" => NoteOperation::Append,
+                        "read_file" => NoteOperation::Read,
+                        _ => return None,
+                    };
+                    self.pending.insert(call_id.clone(), op);
                     None
                 }
                 ResponseItem::FunctionCallOutput {
@@ -71,13 +81,13 @@ impl Activity {
                     }
                     let receipt: Receipt = serde_json::from_str(output.text_content()?).ok()?;
                     let file = note_file(&receipt.path, agent)?;
-                    let label = match op.as_str() {
-                        "write_file" if checkpoint(file) => "✓ Checkpoint saved",
-                        "write_file" | "append_to_file" => "✓ Notes updated",
-                        "read_file" if checkpoint(file) && receipt.text.is_some() => {
-                            "✓ Checkpoint read"
+                    let label = match op {
+                        NoteOperation::Write if checkpoint(file) => "✓ Checkpoint saved",
+                        NoteOperation::Write | NoteOperation::Append => "✓ Notes updated",
+                        NoteOperation::Read if checkpoint(file) && receipt.text.is_some() => {
+                            ThreadItemPayload::CHECKPOINT_READ
                         }
-                        _ => return None,
+                        NoteOperation::Read => return None,
                     };
                     Some(ThreadItemPayload::context_activity(id, label))
                 }

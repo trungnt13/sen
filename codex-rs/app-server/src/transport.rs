@@ -57,7 +57,7 @@ impl ConnectionRouting {
 #[derive(Debug)]
 pub(crate) struct DeliveryPolicy {
     pub(crate) experimental_api: bool,
-    pub(crate) context_activity: bool,
+    pub(crate) desktop: bool,
     opted_out: HashSet<String>,
     broadcasts_open: AtomicBool,
 }
@@ -67,7 +67,7 @@ impl DeliveryPolicy {
         Self {
             experimental_api,
             opted_out,
-            context_activity: false,
+            desktop: false,
             broadcasts_open: AtomicBool::new(/*v*/ false),
         }
     }
@@ -133,12 +133,13 @@ impl OutboundConnectionState {
             return None;
         }
         let experimental_api = policy.is_some_and(|policy| policy.experimental_api);
+        let asm_transcript_enabled = self.routing.asm_transcript_enabled.load(Ordering::Acquire);
         if let OutgoingMessage::AppServerNotification(event) = message {
             let notification = &event.notification;
-            if let ServerNotification::ItemCompleted(item) = notification
+            if !asm_transcript_enabled
+                && !policy.is_some_and(|policy| policy.desktop)
+                && let ServerNotification::ItemCompleted(item) = notification
                 && item.item.payload.as_context_activity().is_some()
-                && !policy.is_some_and(|policy| policy.context_activity)
-                && !self.routing.asm_transcript_enabled.load(Ordering::Acquire)
             {
                 return None;
             }
@@ -156,7 +157,7 @@ impl OutboundConnectionState {
             connection_id,
             writer: self.writer.clone(),
             disconnect_on_full: self.disconnect_sender.is_some(),
-            asm_transcript_enabled: self.routing.asm_transcript_enabled.load(Ordering::Acquire),
+            asm_transcript_enabled,
             experimental_api,
         })
     }

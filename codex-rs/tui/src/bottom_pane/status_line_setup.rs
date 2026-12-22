@@ -175,9 +175,6 @@ pub(crate) enum StatusLineItem {
     /// Model provider ID for the active thread.
     #[strum(to_string = "provider", serialize = "model-provider")]
     Provider,
-
-    /// Checkpoint, reset, and summary counts for the active thread.
-    Memento,
 }
 
 impl serde::Serialize for StatusLineItem {
@@ -198,9 +195,6 @@ impl StatusLineItem {
                 "Config profile selected with --profile (omitted when unset)"
             }
             StatusLineItem::Provider => "Model provider for the active thread",
-            StatusLineItem::Memento => {
-                "Checkpoints (C), resets (R), and summaries (S); ? if unknown"
-            }
             StatusLineItem::CurrentDir => "Current working directory",
             StatusLineItem::ProjectRoot => "Project name (omitted when unavailable)",
             StatusLineItem::Hostname => "Current machine hostname (omitted when unavailable)",
@@ -268,7 +262,6 @@ impl StatusLineItem {
             StatusLineItem::Reasoning => StatusSurfacePreviewItem::Reasoning,
             StatusLineItem::Profile => StatusSurfacePreviewItem::Profile,
             StatusLineItem::Provider => StatusSurfacePreviewItem::Provider,
-            StatusLineItem::Memento => StatusSurfacePreviewItem::Memento,
             StatusLineItem::CurrentDir => StatusSurfacePreviewItem::CurrentDir,
             StatusLineItem::ProjectRoot => StatusSurfacePreviewItem::ProjectRoot,
             StatusLineItem::Hostname => StatusSurfacePreviewItem::Hostname,

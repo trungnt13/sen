@@ -32,12 +32,13 @@ impl ChatWidget {
         &mut self,
         started: &crate::app_server_session::AppServerStartedThread,
     ) {
-        if started.turns.is_empty()
+        // Only a new, empty root has a known zero baseline before the first
+        // rollout write. Never infer freshness from an empty resume page.
+        let fresh = started.turns.is_empty()
             && started.session.forked_from_id.is_none()
-            && !started.blocks_direct_input
-            && self.initial_user_message.is_none()
-            && !self.is_user_turn_pending_or_running()
-        {
+            && !started.blocks_direct_input;
+        self.memento_status.fresh_thread = fresh.then_some(started.session.thread_id);
+        if fresh && self.initial_user_message.is_none() && !self.is_user_turn_pending_or_running() {
             if self.show_welcome_banner && self.local_settings.tui.show_tooltips {
                 self.transcript.getting_started = Some(history_cell::getting_started());
                 self.bump_active_cell_revision();
@@ -175,7 +176,14 @@ impl ChatWidget {
                 self.refresh_account_scoped_models();
             }
             self.output_tps = None;
+            let fresh = self.memento_status.fresh_thread == self.thread_id;
             self.memento_status = memento_status::MementoStatus::default();
+            if fresh
+                && !self.config.ephemeral
+                && !codex_protocol::openai_models::is_native_runtime_model(&session.model)
+            {
+                self.memento_status.text = Some("C0·R0·S0".into());
+            }
             self.backend_banner_notice_model = None;
             self.automatic_model_switch_state =
                 backend_banners::AutomaticModelSwitchState::default();

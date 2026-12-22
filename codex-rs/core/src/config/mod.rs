@@ -897,9 +897,6 @@ pub struct Config {
     /// Exact section headings to remove from Desktop `<app-context>` instructions.
     pub app_context_filter: Vec<String>,
 
-    /// Show live SEN context activity as native activity rows in stock Codex Desktop.
-    pub desktop_context_activity_v1: bool,
-
     /// Whether to inject the `<permissions instructions>` developer block.
     pub include_permissions_instructions: bool,
 
@@ -5218,7 +5215,6 @@ impl Config {
             personality,
             developer_instructions,
             app_context_filter: cfg.app_context_filter,
-            desktop_context_activity_v1: cfg.desktop_context_activity_v1,
             compact_prompt,
             include_permissions_instructions,
             include_apps_instructions,

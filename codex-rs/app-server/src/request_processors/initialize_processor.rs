@@ -129,10 +129,8 @@ impl InitializeRequestProcessor {
         }
         let mut policy =
             DeliveryPolicy::new(experimental_api_enabled, opt_out_notification_methods);
-        // Desktop cannot negotiate SEN transcript support. Only its explicit
-        // host opt-in enables the stock presentation, never the audit API.
-        policy.context_activity =
-            self.config.desktop_context_activity_v1 && name == "Codex Desktop";
+        // Select the stock native-activity presentation, never SEN API access.
+        policy.desktop = name == "Codex Desktop";
         let policy = Arc::new(policy);
         if session
             .initialize(InitializedConnectionSessionState {

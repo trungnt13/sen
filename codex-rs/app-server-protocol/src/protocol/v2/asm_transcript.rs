@@ -22,6 +22,8 @@ pub struct AsmTranscriptEnableResponse {
 }
 
 impl ThreadItemPayload {
+    pub const CHECKPOINT_READ: &str = "✓ Checkpoint read";
+
     /// Display only, following the native runtime activity convention. Never dispatch
     /// an MCP request, record a tool result, or expose the underlying note.
     pub fn context_activity(id: &str, label: &'static str) -> Self {

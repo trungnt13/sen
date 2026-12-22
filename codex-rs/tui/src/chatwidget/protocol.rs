@@ -216,8 +216,14 @@ impl ChatWidget {
                 }
             }
             ServerNotification::TurnCompleted(notification) => {
-                if !from_replay && notification.turn.status != TurnStatus::InProgress {
-                    self.refresh_memento_counts();
+                if !from_replay
+                    && notification.turn.status != TurnStatus::InProgress
+                    && std::mem::take(&mut self.memento_status.activity_in_turn)
+                {
+                    // Coalesce all live receipts in this turn. Never read history on
+                    // ordinary turn completion or before writes have been flushed.
+                    self.memento_status.dirty = true;
+                    self.refresh_status_line();
                 }
                 self.restore_realtime_transcripts_before_turn(&notification.turn.id);
                 self.handle_turn_completed_notification(notification, replay_kind);
@@ -229,14 +235,6 @@ impl ChatWidget {
                 self.handle_mcp_progress_now(progress);
             }
             ServerNotification::ItemCompleted(notification) => {
-                if !from_replay
-                    && matches!(
-                        &notification.item.payload,
-                        ThreadItemPayload::ContextCompaction { .. }
-                    )
-                {
-                    self.refresh_memento_counts();
-                }
                 self.handle_item_completed_notification(notification, replay_kind);
             }
             ServerNotification::AgentMessageDelta(notification) => {

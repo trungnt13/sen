@@ -347,6 +347,12 @@ impl Audit {
                     call_id,
                     ..
                 } if matches!(ns.as_str(), "memo" | "recall") => {
+                    if self.section == Section::Counts
+                        && !(ns == "memo"
+                            && matches!(name.as_str(), "write_file" | "append_to_file"))
+                    {
+                        return;
+                    }
                     let op = format!("{ns}.{name}");
                     if self.section == Section::Memento {
                         self.page.push(&format!("{time} · {op} · {call_id}"));

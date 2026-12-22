@@ -69,8 +69,7 @@ impl StatusLineAccent {
             | StatusLineItem::TotalOutputTokens
             | StatusLineItem::OutputTps
             | StatusLineItem::ThreadCredits
-            | StatusLineItem::EstimatedThreadCost
-            | StatusLineItem::Memento => Self::Usage,
+            | StatusLineItem::EstimatedThreadCost => Self::Usage,
             StatusLineItem::FiveHourLimit | StatusLineItem::WeeklyLimit => Self::Limit,
             StatusLineItem::CodexVersion
             | StatusLineItem::Hostname

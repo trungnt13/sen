@@ -414,10 +414,6 @@ pub struct ConfigToml {
     #[serde(default)]
     pub app_context_filter: Vec<String>,
 
-    /// Show live SEN context activity as native activity rows in stock Codex Desktop.
-    #[serde(default)]
-    pub desktop_context_activity_v1: bool,
-
     /// Whether to inject the `<permissions instructions>` developer block.
     pub include_permissions_instructions: Option<bool>,
 

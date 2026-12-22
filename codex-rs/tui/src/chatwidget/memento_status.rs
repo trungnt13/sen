@@ -1,4 +1,4 @@
-//! Cache for the opt-in Memento status item. Replays never request counts.
+//! Cache for the built-in context footer. Reconcile activity once the turn is durable.
 
 use super::ChatWidget;
 use crate::app::context_audit::Event;
@@ -8,39 +8,31 @@ use uuid::Uuid;
 
 #[derive(Debug, Default)]
 pub(super) struct MementoStatus {
+    pub(super) fresh_thread: Option<ThreadId>,
     pub(super) text: Option<String>,
     pub(super) dirty: bool,
-    enabled: bool,
+    pub(super) activity_in_turn: bool,
     pending: Option<Uuid>,
 }
 
 impl ChatWidget {
-    pub(super) fn sync_memento_status(&mut self, enabled: bool) {
-        if enabled {
-            self.memento_status.enabled = true;
-            self.request_memento_counts();
-        } else {
-            self.memento_status = MementoStatus::default();
-        }
-    }
-
-    pub(super) fn refresh_memento_counts(&mut self) {
-        if self.memento_status.enabled {
-            // If a read is already running, one follow-up can observe this newer boundary.
-            self.memento_status.dirty = true;
-            self.request_memento_counts();
-        }
-    }
-
-    fn request_memento_counts(&mut self) {
+    pub(super) fn request_memento_counts(&mut self) {
         let Some(thread_id) = self.thread_id else {
             return;
         };
-        if self.statusline_disconnected
-            || !self.app_event_tx.view_focused()
+        if (!self.memento_status.dirty && self.memento_status.text.is_some())
             || self.memento_status.pending.is_some()
-            || (!self.memento_status.dirty && self.memento_status.text.is_some())
+            || self.statusline_disconnected
+            || !self.app_event_tx.view_focused()
         {
+            return;
+        }
+        // The audit cannot attribute provider-managed history to SEN.
+        if self.config.ephemeral
+            || codex_protocol::openai_models::is_native_runtime_model(self.current_model())
+        {
+            self.memento_status.text = Some("C?·R?·S?".into());
+            self.memento_status.dirty = false;
             return;
         }
         let request_id = Uuid::new_v4();

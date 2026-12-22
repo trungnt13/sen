@@ -8865,11 +8865,6 @@
       "description": "Opaque desktop settings stored alongside the rest of config.toml.",
       "type": "object"
     },
-    "desktop_context_activity_v1": {
-      "default": false,
-      "description": "Show live SEN context activity as native activity rows in stock Codex Desktop.",
-      "type": "boolean"
-    },
     "developer_instructions": {
       "default": null,
       "description": "Developer instructions inserted as a `developer` role message.",

@@ -201,14 +201,7 @@ impl ChatWidget {
     }
 
     fn refresh_status_line_from_selections(&mut self, selections: &StatusSurfaceSelections) {
-        let provider_active = self.refresh_provider_footer();
-        self.sync_memento_status(
-            !provider_active
-                && selections
-                    .status_line_items
-                    .contains(&StatusLineItem::Memento),
-        );
-        if provider_active {
+        if self.refresh_provider_footer() {
             return;
         }
         let enabled = !selections.status_line_items.is_empty();
@@ -218,11 +211,28 @@ impl ChatWidget {
             return;
         }
 
+        self.request_memento_counts();
         let mut segments = Vec::new();
+        let mut counts = self.memento_status.text.clone();
         for item in &selections.status_line_items {
             if let Some(value) = self.status_line_value_for_item(*item) {
                 segments.push((*item, value));
+                if matches!(
+                    item,
+                    StatusLineItem::ContextUsed | StatusLineItem::ContextRemaining
+                ) && let Some(text) = counts.take()
+                {
+                    segments.push((*item, text));
+                }
             }
+        }
+        // Keep existing context placement; supply the compact group when the
+        // built-in footer has no context segment. Custom providers own their line.
+        if let Some(text) = counts {
+            if let Some(value) = self.status_line_value_for_item(StatusLineItem::ContextUsed) {
+                segments.push((StatusLineItem::ContextUsed, value));
+            }
+            segments.push((StatusLineItem::ContextUsed, text));
         }
 
         let line = status_line_from_segments(
@@ -956,12 +966,6 @@ impl ChatWidget {
                 )
             }),
             StatusLineItem::OutputTps => self.output_tps.clone(),
-            StatusLineItem::Memento => Some(
-                self.memento_status
-                    .text
-                    .clone()
-                    .unwrap_or_else(|| "C?·R?·S?".into()),
-            ),
             StatusLineItem::ActiveAgents => match self.active_agents {
                 (0, _, 0) => None,
                 (0, _, sides) => Some(format!("◫{sides}")),
@@ -1042,7 +1046,6 @@ impl ChatWidget {
             StatusSurfacePreviewItem::CacheHitRate => StatusLineItem::CacheHitRate,
             StatusSurfacePreviewItem::TotalOutputTokens => StatusLineItem::TotalOutputTokens,
             StatusSurfacePreviewItem::OutputTps => StatusLineItem::OutputTps,
-            StatusSurfacePreviewItem::Memento => return self.memento_status.text.clone(),
             StatusSurfacePreviewItem::ThreadCredits => StatusLineItem::ThreadCredits,
             StatusSurfacePreviewItem::EstimatedThreadCost => StatusLineItem::EstimatedThreadCost,
             StatusSurfacePreviewItem::SessionId => StatusLineItem::SessionId,
