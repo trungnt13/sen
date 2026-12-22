@@ -43,6 +43,7 @@ const MAX_DERIVED_TOOL_NAME_CHARS: usize = 128;
 /// notice belongs to history, never to the active entries pinned at compaction.
 pub(super) enum ClientTransition {
     Start,
+    Clear,
     Reset,
     Keys(String),
 }
@@ -51,7 +52,8 @@ impl ClientTransition {
     pub(super) fn update(&self) -> WorldStateUpdate {
         let text = match self {
             Self::Start => "Client context entries stay active across turns until explicitly replaced or removed. No update means unchanged.".to_owned(),
-            Self::Reset => {
+            Self::Reset => "Discard prior client context and its deferred index. The following entries, including developer tags and agent outputs, are the active client context.".to_owned(),
+            Self::Clear => {
                 "All prior client additional context is now inactive, including its deferred keys."
                     .to_owned()
             }
@@ -79,7 +81,7 @@ impl WorldState {
             return;
         }
         if current.entries.is_empty() {
-            self.client_transition = Some(ClientTransition::Reset);
+            self.client_transition = Some(ClientTransition::Clear);
             return;
         }
         let mut keys = Vec::new();

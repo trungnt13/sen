@@ -1078,7 +1078,10 @@ impl WorldState {
         let mut baseline = previous.cloned().unwrap_or_default();
         if matches!(
             self.client_transition,
-            Some(additional_context::ClientTransition::Reset)
+            Some(
+                additional_context::ClientTransition::Clear
+                    | additional_context::ClientTransition::Reset
+            )
         ) {
             for id in INPUT_SECTIONS {
                 baseline.remove_section(id);
