@@ -141,7 +141,7 @@ pub(super) async fn run(
         .await?;
     runtime
         .bridge
-        .set_turn(Arc::clone(session), step, cancellation.clone())
+        .set_turn(Arc::clone(session), Arc::clone(&step), cancellation.clone())
         .await?;
     continuation
         .admitted
@@ -174,7 +174,7 @@ pub(super) async fn run(
                 if pending_activity.is_some() { return; }
                 let _ = activity.changed().await;
             }, if continuation.steering.as_ref().is_some_and(SteeringSender::is_ready)
-                && *capabilities.borrow() && !cancelled => {
+                && *capabilities.borrow() && !cancelled && !turn.reset_pending() => {
                 pending_activity = None;
                 if let Some(steering) = continuation.steering.as_ref() {
                     submit_steering(session, turn, &mut runtime.checkpoint, (&runtime.linkage,
@@ -232,6 +232,8 @@ pub(super) async fn run(
             /*successful*/ true,
         )?;
     }
+    let reset =
+        super::context::reset_if_requested(session, &step, &mut lease, cancellation).await?;
     drop(lease);
     if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());
@@ -241,7 +243,7 @@ pub(super) async fn run(
         .take_for_sampling(turn)
         .await
         .map_err(|_| super::ConfirmedInterrupt)?;
-    if !pending.is_empty() {
+    if reset || !pending.is_empty() {
         let mut pending = super::materialize_native_inputs(session, turn, pending);
         return super::run_conversation(session, turn, &mut pending, cancellation).await;
     }

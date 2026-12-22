@@ -10,6 +10,12 @@ use codex_protocol::openai_models::ModelInfo;
 // Do not carry a request from a cancelled execution into its replacement.
 struct RequestedReset(ContextWindowId);
 
+impl TurnContext {
+    pub(crate) fn reset_pending(&self) -> bool {
+        self.extension_data.get::<RequestedReset>().is_some()
+    }
+}
+
 impl Session {
     pub(crate) async fn request_new_context_window(&self, turn: &TurnContext) {
         let state = self.state.lock().await;
@@ -17,7 +23,16 @@ impl Session {
         turn.extension_data.insert(RequestedReset(window));
     }
 
-    pub(super) async fn take_new_context_window_request(&self, turn: &TurnContext) -> bool {
+    pub(crate) async fn previous_window_id(&self) -> Option<ContextWindowId> {
+        self.state
+            .lock()
+            .await
+            .auto_compact_window_ids()
+            .previous_window_id
+            .clone()
+    }
+
+    pub(crate) async fn take_new_context_window_request(&self, turn: &TurnContext) -> bool {
         let Some(request) = turn.extension_data.remove::<RequestedReset>() else {
             return false;
         };

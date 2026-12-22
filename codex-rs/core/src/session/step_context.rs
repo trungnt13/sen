@@ -117,6 +117,15 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    pub(super) fn has_managed_context_window(&self) -> bool {
+        let model = &self.settings.model_info;
+        if crate::external_runtime::is_native_model(&model.slug) {
+            self.turn.supports_context_action(model)
+        } else {
+            model.resolved_context_window().is_some()
+        }
+    }
+
     pub(super) fn persistent_turn_budget(&self) -> Option<&PersistentTurnBudget> {
         if self.turn.root_capabilities_restricted
             || self.settings.effective_reasoning_effort() != Some(ReasoningEffort::Persistent)

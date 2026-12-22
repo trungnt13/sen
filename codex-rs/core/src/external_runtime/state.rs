@@ -2,6 +2,7 @@ use super::Session;
 use super::TurnContext;
 use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
+use super::events::RequestContext;
 use super::native_runtime_directory;
 use crate::context::world_state::WorldStateSnapshot;
 use anyhow::Context;
@@ -21,6 +22,9 @@ use std::path::PathBuf;
 #[derive(Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     pub(super) format_version: u8,
+    /// Never reopen the retired process if SEN committed a new Memento window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reset_from: Option<codex_protocol::ContextWindowId>,
     pub(super) model: String,
     pub(super) effort: Option<String>,
     #[serde(default)]
@@ -426,6 +430,68 @@ struct SlotState {
     runtime: Option<ExternalSession>,
     leased: bool,
     discard_on_return: bool,
+}
+
+// TokenCount has no model identity; never apply its capacity to a different model.
+struct ReportedContextModel {
+    configured: String,
+    reported: String,
+}
+
+impl Session {
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn record_native_context_usage(
+        &self,
+        turn: &TurnContext,
+        model: Option<&str>,
+        usage: TokenUsage,
+        window: Option<i64>,
+    ) {
+        self.set_reported_context_usage(usage, window).await;
+        self.set_native_context_model(turn, model.filter(|_| window.is_some()));
+    }
+
+    pub(crate) fn set_native_context_model(&self, turn: &TurnContext, reported: Option<&str>) {
+        let store = &self.services.thread_extension_data;
+        if let Some(model) = reported {
+            store.insert(ReportedContextModel {
+                configured: turn.model_info().slug.clone(),
+                reported: model.to_owned(),
+            });
+        } else {
+            store.remove::<ReportedContextModel>();
+        }
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn native_context_tokens_remaining(
+        &self,
+        turn: &TurnContext,
+        runtime: NativeRuntime,
+        model: &str,
+    ) -> Option<i64> {
+        let reported = self
+            .services
+            .thread_extension_data
+            .get::<ReportedContextModel>()?;
+        if reported.configured != model {
+            return None;
+        }
+        let snapshot = self.token_usage_info().await?;
+        let window = snapshot.model_context_window?;
+        let input = if runtime == NativeRuntime::ClaudeCode
+            && let Some(live) = turn.extension_data.get::<RequestContext>()
+        {
+            // Only a completed result verifies the capacity of Claude's active model.
+            if reported.reported != live.model {
+                return None;
+            }
+            live.usage.input_tokens
+        } else {
+            snapshot.last_token_usage.input_tokens
+        };
+        (window > 0 && input > 0).then(|| window.saturating_sub(input).max(0))
+    }
 }
 
 impl RuntimeSlot {

@@ -5,9 +5,11 @@ use crate::config::Constrained;
 use crate::config::ConstraintError;
 use crate::config::ConstraintResult;
 use codex_config::ConfigRequirements;
+use codex_features::Feature;
 use codex_features::Features;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_models_manager::ExternalModels;
+use codex_models_manager::ModelOrigin;
 use codex_models_manager::ModelsManagerConfig;
 use codex_models_manager::manager::ModelsManager;
 use codex_otel::SessionTelemetry;
@@ -20,6 +22,7 @@ use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::CatalogModel;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
@@ -223,8 +226,9 @@ pub(crate) struct ModelInfoOverrides {
     chat_completions: bool,
     gemini_interactions: bool,
     pub(crate) context_window: Option<i64>,
-    // Keep model-specific child limits separate from the inherited scalar fallback.
-    pub(crate) subagent_context_windows: HashMap<String, i64>,
+    // Only spawned children without a role limit receive the child default.
+    use_child_default: bool,
+    subagent_context_windows: HashMap<String, i64>,
     pub(crate) auto_compact_token_limit: Option<i64>,
     pub(crate) tool_output_token_limit: Option<usize>,
     pub(crate) base_instructions: Option<String>,
@@ -236,6 +240,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
             chat_completions: config.chat_completions,
             gemini_interactions: config.gemini_interactions,
             context_window: config.model_context_window,
+            use_child_default: false,
             subagent_context_windows: HashMap::new(),
             auto_compact_token_limit: config.model_auto_compact_token_limit,
             tool_output_token_limit: config.tool_output_token_limit,
@@ -257,11 +262,84 @@ impl ModelInfoOverrides {
         ) {
             if let Some(window) = config.role_model_context_window {
                 overrides.context_window = Some(window);
-            } else if multi_agent_version.is_some_and(MultiAgentVersion::uses_v2_runtime) {
-                overrides.subagent_context_windows = config.subagent_model_context_windows.clone();
+            } else {
+                return overrides.with_child_windows(config, multi_agent_version);
             }
         }
         overrides
+    }
+
+    /// The advertised catalog is a prospective child without a role override.
+    pub(crate) fn with_child_windows(
+        mut self,
+        config: &Config,
+        version: Option<MultiAgentVersion>,
+    ) -> Self {
+        self.context_window = config.inherited_subagent_context_window();
+        self.use_child_default = !config
+            .features
+            .enabled(Feature::SubagentDefaultContextLimits);
+        if version.is_some_and(MultiAgentVersion::uses_v2_runtime) {
+            self.subagent_context_windows
+                .clone_from(&config.subagent_model_context_windows);
+        }
+        self
+    }
+
+    fn configured_window(&self, model: &str) -> Option<i64> {
+        self.subagent_context_windows
+            .get(model)
+            .copied()
+            .or(self.context_window)
+    }
+
+    /// Resolve nominal tokens before provider-specific headroom. A model's normal
+    /// window may be smaller than its capacity; only use the child target if it fits.
+    pub(crate) fn context_window_for(&self, model: &ModelInfo) -> Option<i64> {
+        const CHILD_WINDOW: i64 = 272_000;
+        let claude = matches!(
+            NativeRuntime::for_model(&model.slug),
+            Some((NativeRuntime::ClaudeCode, _))
+        );
+        if let Some(window) = self.configured_window(&model.slug) {
+            // Preserve invalid launch settings for the driver's range error.
+            if claude && !codex_external_runtime::CLAUDE_AUTO_COMPACT_RANGE.contains(&window) {
+                return Some(window);
+            }
+            return Some(model.clamp_context_window(window));
+        }
+        if self.use_child_default
+            && model
+                .max_context_window
+                .or(model.context_window)
+                .is_some_and(|max| max >= CHILD_WINDOW)
+        {
+            return Some(CHILD_WINDOW);
+        }
+        // Claude's maximum alone is not a request to enable extended context.
+        if claude && model.context_window.is_none() {
+            return Some(
+                model.clamp_context_window(codex_external_runtime::CLAUDE_STANDARD_CONTEXT_WINDOW),
+            );
+        }
+        model.resolved_context_window()
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn resolve(
+        &self,
+        manager: &dyn ModelsManager,
+        model: &str,
+        config: &ModelsManagerConfig,
+    ) -> CatalogModel {
+        let mut info = manager.get_model_info(model, config).await;
+        // A synthetic descriptor is not evidence of native capacity.
+        if info.origin == ModelOrigin::Synthetic && NativeRuntime::for_model(model).is_some() {
+            info.context_window = None;
+            info.max_context_window = None;
+        }
+        info.context_window = self.context_window_for(&info);
+        info
     }
 
     pub(crate) fn models_manager_config(
@@ -272,11 +350,7 @@ impl ModelInfoOverrides {
         ModelsManagerConfig {
             chat_completions: self.chat_completions,
             gemini_interactions: self.gemini_interactions,
-            model_context_window: self
-                .subagent_context_windows
-                .get(model)
-                .copied()
-                .or(self.context_window),
+            model_context_window: self.configured_window(model),
             model_auto_compact_token_limit: self.auto_compact_token_limit,
             tool_output_token_limit: self.tool_output_token_limit,
             base_instructions: self.base_instructions.clone(),
@@ -336,8 +410,8 @@ impl StepSettings {
     ) -> CatalogModel {
         let config =
             overrides.models_manager_config(self.collaboration_mode.model(), self.personality);
-        models_manager
-            .get_model_info(self.collaboration_mode.model(), &config)
+        overrides
+            .resolve(models_manager, self.collaboration_mode.model(), &config)
             .await
     }
 
