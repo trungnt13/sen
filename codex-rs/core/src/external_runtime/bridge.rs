@@ -218,7 +218,7 @@ impl ExternalMessageBridge {
         }
         let mut message_tools = bridge_tools(step.tool_router.model_visible_specs().as_ref())?;
         message_tools.retain(MessageTool::is_code_mode);
-        let direct_tool_description = "For direct-only tools such as enabled Memento notes and recall, call {} for current schemas or invoke here, never via exec. Example: {\"name\":\"memo__read_file\",\"arguments\":{\"path\":\"checkpoint\"}}. Use exec for nested tools.";
+        let direct_tool_description = "Call {} for direct-only schemas. When available, invoke memo.*, recall.* and new_context here, never via exec. Replace . with __ in tool names; new_context takes {}. Example: {\"name\":\"memo__write_file\",\"arguments\":{\"path\":\"checkpoint\",\"text\":\"...\"}}. Use exec for nested tools.";
         message_tools.push(MessageTool {
                 name: ToolName::plain("direct_tool"), custom: false,
                 spec: json!({"name":"direct_tool","description":direct_tool_description,"inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"Omit to discover the current catalog; otherwise use an exact listed direct-tool name."},"arguments":{"type":"object","description":"Arguments matching the selected direct tool schema."}},"additionalProperties":false}}),
