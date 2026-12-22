@@ -334,7 +334,9 @@ impl Session {
                     .with_mcp_ema_cancellation(cancellation);
             }
             if matches!(scope, RuntimeConfigRefresh::Manual) {
-                self.invalidate_executor_discovery();
+                self.invalidate_executor_discovery(|cache| {
+                    cache.invalidate_discovery(/*session*/ None)
+                });
                 self.services.mcp_runtime.reconnect_on_next_refresh();
             }
             state.session_configuration.original_config_do_not_use = Arc::clone(&config);

@@ -257,14 +257,10 @@ impl App {
                 .flat_map(|pane| pane.documents.values())
             {
                 if doc.backend == app_server_client.backend_id()
-                    && let Some((token, refresh)) = &doc.watch
-                    && *token == request
-                    && change.changed_paths.iter().any(|path| {
-                        doc.path
-                            .starts_with(&codex_utils_path_uri::PathUri::from_abs_path(path))
-                    })
+                    && let Some(watch) = &doc.watch
+                    && watch.changed(request, &doc.path, &change.changed_paths)
                 {
-                    refresh.send_replace(());
+                    watch.refresh.send_replace(());
                     break;
                 }
             }
@@ -915,7 +911,8 @@ impl App {
                 });
                 return;
             }
-            let app_event_tx = self.backend_completion_sender(backend_id);
+            let app_event_tx =
+                app_server_client.task_tool_sender(self.backend_completion_sender(backend_id));
             let config = source_config.unwrap_or(&self.config);
             let generation = uuid::Uuid::new_v4();
             let request_handle = app_server_client.request_handle();

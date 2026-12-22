@@ -41,6 +41,14 @@ pub(super) struct RolloutLineage {
     mode: LineageResolutionMode,
 }
 
+pub(super) struct CompletedHistoryProjection {
+    revision: String,
+    next_byte_offset: u64,
+    next_ordinal: u64,
+    // None means the replay caught up to the durable end, not just a fork bookmark.
+    validated_end: Option<u64>,
+}
+
 impl LocalThreadStore {
     #[tracing::instrument(level = "trace", skip_all)]
     pub(super) async fn resolve_rollout_lineage_for_history(
@@ -69,19 +77,36 @@ impl LocalThreadStore {
         let mut completed = coordination.history_projection.lock().await;
         let revision = super::history_revision::read(&segment.rollout_path).await;
         let state = super::thread_history::projection_state(self, segment.rollout_id()).await?;
-        if let (Some(revision), Some(state)) = (&revision, &state)
-            && completed.as_ref()
-                == Some(&(revision.clone(), state.next_byte_offset, state.next_ordinal))
+        if let (Some(revision), Some(state), Some(previous)) = (&revision, &state, &*completed)
+            && previous.revision == *revision
+            && previous.next_byte_offset == state.next_byte_offset
+            && previous.next_ordinal == state.next_ordinal
+            && match segment.end {
+                Some(end) => {
+                    state.next_byte_offset >= end.end_byte_offset
+                        && previous
+                            .validated_end
+                            .is_none_or(|offset| offset >= end.end_byte_offset)
+                }
+                None => previous.validated_end.is_none(),
+            }
         {
             return Ok(());
         }
         // A committed batch is not a completed rebuild. Errors and cancellation must leave
         // the segment retryable, while unchanged successful reads avoid decoding it again.
         *completed = None;
-        super::thread_history_materialization::materialize_to_sqlite(
+        let reads = match segment.end {
+            Some(end) => AncestorReads::new(
+                [(segment.rollout_path.clone(), (end, segment.rollout_id()))].into(),
+            ),
+            None => AncestorReads::default(),
+        };
+        super::thread_history_materialization::materialize_to_sqlite_with_reads(
             self,
             segment.rollout_id(),
             &segment.rollout_path,
+            &reads,
         )
         .await?;
         if let Some(revision) = revision
@@ -92,7 +117,12 @@ impl LocalThreadStore {
             && let Some(state) =
                 super::thread_history::projection_state(self, segment.rollout_id()).await?
         {
-            *completed = Some((revision, state.next_byte_offset, state.next_ordinal));
+            *completed = Some(CompletedHistoryProjection {
+                revision,
+                next_byte_offset: state.next_byte_offset,
+                next_ordinal: state.next_ordinal,
+                validated_end: segment.end.map(|end| end.end_byte_offset),
+            });
         }
         Ok(())
     }
@@ -117,9 +147,16 @@ impl LocalThreadStore {
         &self,
         requested_thread_id: ThreadId,
     ) -> ThreadStoreResult<RolloutLineage> {
-        LineageWalk::for_history_page(self, requested_thread_id)
-            .finish()
-            .await
+        // Search and timeline catch up only the segments they actually query.
+        LineageWalk::new(
+            self,
+            requested_thread_id,
+            LineageResolutionMode::HistoryPage,
+            /*initial_path*/ None,
+            /*excluded*/ None,
+        )
+        .finish()
+        .await
     }
 
     pub(super) async fn resolve_rollout_lineage_for_reference(

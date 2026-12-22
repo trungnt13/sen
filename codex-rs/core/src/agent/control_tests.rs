@@ -44,6 +44,7 @@ use crate::tools::registry::ToolExecutor;
 use assert_matches::assert_matches;
 use codex_config::System1Backend;
 use codex_config::System1Profile;
+use codex_core_plugins::CompositePluginProvider;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::Instructions;
 use codex_extension_api::LoadInstructionsFuture;
@@ -4219,6 +4220,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
                 )),
             ),
             crate::CodexAppsToolsCache::default(),
+            Arc::new(CompositePluginProvider::local_and_remote()),
             SessionSource::Exec,
             Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
             empty_extension_registry(),
@@ -5214,6 +5216,7 @@ async fn resume_thread_subagent_restores_stored_metadata() {
             Arc::new(ModelCatalogSettings::disk(config.codex_home.to_path_buf())),
         ),
         crate::CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),

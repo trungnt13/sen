@@ -254,6 +254,8 @@ mod transcript_mode;
 mod transcript_reflow;
 mod transcript_view;
 mod tui;
+#[cfg(test)]
+mod turn_end_questions;
 mod turn_tip;
 mod ui_consts;
 mod ui_tree;
@@ -384,27 +386,6 @@ impl AppServerTarget {
         )
     }
 
-    fn environment_http_client_factory(
-        &self,
-        config: &Config,
-        policy: &codex_app_server_client::EmbeddedNetworkPolicy,
-    ) -> codex_http_client::HttpClientFactory {
-        let factory = config.http_client_factory();
-        match self {
-            Self::Embedded
-            | Self::LocalDaemon {
-                allow_embedded_fallback: true,
-                ..
-            } => policy.bind(factory),
-            Self::LocalDaemon {
-                allow_embedded_fallback: false,
-                ..
-            }
-            | Self::Remote { .. }
-            | Self::Cloud => factory,
-        }
-    }
-
     fn auth_config_for_cloud_loader(&self, mut auth_config: AuthConfig) -> AuthConfig {
         if matches!(self, Self::Remote { .. }) {
             // Remove local auth restrictions before loading credentials for a remote
@@ -505,7 +486,7 @@ async fn maybe_probe_default_daemon_socket(codex_home: &Path) -> Option<Absolute
 async fn start_app_server(
     target: &mut AppServerTarget,
     arg0_paths: Arg0DispatchPaths,
-    config: Config,
+    server_config: impl FnOnce() -> std::io::Result<Config>,
     cli_kv_overrides: Vec<(String, toml::Value)>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
@@ -516,14 +497,14 @@ async fn start_app_server(
     storage: &mut EmbeddedStorage,
 ) -> color_eyre::Result<AppServerClient> {
     if *target == AppServerTarget::Cloud {
-        return cloud_backend::connect(&config).await;
+        return cloud_backend::connect(&server_config()?).await;
     }
     if let Some(client) = connect_or_fallback(target).await? {
         return Ok(client);
     }
     start_embedded_app_server(
         arg0_paths,
-        config,
+        server_config()?,
         cli_kv_overrides,
         loader_overrides,
         strict_config,
@@ -586,7 +567,7 @@ pub(crate) async fn start_app_server_for_picker(
     let app_server = start_app_server(
         &mut target,
         Arg0DispatchPaths::default(),
-        config.clone(),
+        || Ok(config.clone()),
         cli_kv_overrides,
         loader_overrides,
         /*strict_config*/ false,
@@ -611,10 +592,8 @@ pub(crate) async fn start_app_server_for_picker(
 pub(crate) async fn start_embedded_app_server_for_picker(
     config: &Config,
 ) -> color_eyre::Result<AppServerSession> {
-    let mut target = AppServerTarget::Embedded;
     // Keep the shared test fixture's frame independent of embedded startup size.
-    let app_server = Box::pin(start_app_server(
-        &mut target,
+    let app_server = Box::pin(start_embedded_app_server(
         Arg0DispatchPaths::default(),
         config.clone(),
         Vec::new(),
@@ -629,8 +608,8 @@ pub(crate) async fn start_embedded_app_server_for_picker(
     .await?;
     Ok(AppServerSession::new(
         crate::backend_id::BackendId::new(),
-        app_server,
-        target.thread_params_mode(),
+        AppServerClient::InProcess(app_server),
+        ThreadParamsMode::Embedded,
     )
     .with_local_codex_home(&config.codex_home))
 }
@@ -1270,6 +1249,11 @@ async fn run_ratatui_app(
     backend_preference_context.cli_cloud_environment = cli.cloud.environment.clone();
     let backend_id = crate::backend_id::BackendId::new();
     let uses_remote_workspace = app_server_target.uses_remote_workspace();
+    #[cfg(not(debug_assertions))]
+    let launch_policy = environment_manager
+        .http_client_factory()
+        .network_policy()
+        .clone();
     let workload_identity_selected = is_workload_identity_selected();
 
     tooltips::announcement::prewarm(initial_config.http_client_factory());
@@ -1293,7 +1277,13 @@ async fn run_ratatui_app(
         let skip_update_prompt = cli.prompt.as_ref().is_some_and(|prompt| !prompt.is_empty());
         if !skip_update_prompt {
             startup_draft.flush_pending_events(&mut tui).await?;
-            match update_prompt::run_update_prompt_if_needed(&mut tui, &initial_config).await? {
+            match update_prompt::run_update_prompt_if_needed(
+                &mut tui,
+                &local_settings,
+                &launch_policy,
+            )
+            .await?
+            {
                 UpdatePromptOutcome::Continue => {}
                 UpdatePromptOutcome::RunUpdate(action) => {
                     terminal_restore_guard.restore()?;
@@ -1320,28 +1310,30 @@ async fn run_ratatui_app(
     let launch_diagnostic_log_capture = initial_config.diagnostic_log_capture;
     let mut connect =
         async |target: &mut AppServerTarget, config: &Config, bundle: &CloudConfigBundleLoader| {
-            let mut config = config.clone();
-            let requirements = config.config_layer_stack.requirements_toml();
-            if config.cwd != launch_cwd && requirements.sqlite_home == launch_home {
-                config.sqlite = if requirements.log_dir == launch_logs {
-                    launch_storage.clone().enable_delete_mode_on_nfs(
-                        requirements
-                            .unsafe_enforce_sqlite_journal_mode
-                            .unwrap_or_default(),
-                    )
-                } else {
-                    config.sqlite.with_state_home_from(&launch_storage)?
-                };
-            }
-            // Tracing and feedback are installed once for this launch.
-            config.diagnostic_log_capture = launch_diagnostic_log_capture;
-            config.sqlite = config
-                .sqlite
-                .with_diagnostic_log_capture(launch_storage.diagnostic_log_capture());
-            start_app_server(
+            Box::pin(start_app_server(
                 target,
                 arg0_paths.clone(),
-                config,
+                || {
+                    let mut config = config.clone();
+                    let requirements = config.config_layer_stack.requirements_toml();
+                    if config.cwd != launch_cwd && requirements.sqlite_home == launch_home {
+                        config.sqlite = if requirements.log_dir == launch_logs {
+                            launch_storage.clone().enable_delete_mode_on_nfs(
+                                requirements
+                                    .unsafe_enforce_sqlite_journal_mode
+                                    .unwrap_or_default(),
+                            )
+                        } else {
+                            config.sqlite.with_state_home_from(&launch_storage)?
+                        };
+                    }
+                    // Feedback and tracing are configured once for this launch.
+                    config.diagnostic_log_capture = launch_diagnostic_log_capture;
+                    config.sqlite = config
+                        .sqlite
+                        .with_diagnostic_log_capture(launch_storage.diagnostic_log_capture());
+                    Ok(config)
+                },
                 cli_kv_overrides.clone(),
                 loader_overrides.clone(),
                 strict_config,
@@ -1350,7 +1342,7 @@ async fn run_ratatui_app(
                 environment_manager.clone(),
                 embedded_network_policy.clone(),
                 &mut embedded_storage,
-            )
+            ))
             .await
         };
     if cli.resume_picker {

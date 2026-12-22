@@ -247,7 +247,7 @@ async fn scan_lineage<T: Send + 'static>(
                 Some(end) => ReverseJsonlScanner::new_at(file, end.end_byte_offset)?,
                 None => ReverseJsonlScanner::new(file)?,
             };
-            while let Some(outcome) = scanner.scan_next_rollout_line()? {
+            while let Some(outcome) = scanner.scan_next_model_context_line()? {
                 let ScanOutcome::Parsed(line) = outcome else {
                     continue;
                 };

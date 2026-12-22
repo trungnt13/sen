@@ -1,6 +1,7 @@
 //! Tests for local-link parsing and root-preserving separator normalization.
 
 use super::FileLink;
+use super::PreviewTarget;
 use super::SourceLocation;
 use super::sidebar_file_link;
 use super::trim_trailing_local_path_separator;
@@ -13,6 +14,33 @@ fn trailing_separator_trimming_preserves_local_roots() {
         paths.map(trim_trailing_local_path_separator),
         ["/", "//", "C:/", "dir", "//server/share", "C:/dir"]
     );
+    for path in ["./src", "/repo/folder.with-dot", "file:///repo/my%20folder"] {
+        let folder = sidebar_file_link(&format!("{path}/")).unwrap();
+        assert!(folder.path.ends_with('/'));
+        assert!(
+            crate::markdown_render::file_links(&format!("[folder]({path}/)"), /*cwd*/ None)
+                .is_empty()
+        );
+    }
+    assert_eq!(sidebar_file_link("//server/share/"), None);
+    for path in [
+        "./notes.md/#L1",
+        "./notes.md/:1",
+        "./notes.md%2F#L1",
+        "file:///repo/notes.md/#L1",
+    ] {
+        assert_eq!(sidebar_file_link(path), None, "{path}");
+    }
+    for path in [
+        "./report.html/",
+        "./report.html%2F",
+        "file:///repo/report.html/",
+        "./photo.png/",
+    ] {
+        let link = sidebar_file_link(path).unwrap();
+        assert_eq!(link.target(), PreviewTarget::Folder, "{path}");
+        assert!(!link.is_image());
+    }
 }
 
 #[test]

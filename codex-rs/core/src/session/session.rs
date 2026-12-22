@@ -30,6 +30,7 @@ use crate::state::ActiveTurn;
 use crate::turn_metadata::ExecutionMetadata;
 use codex_analytics::ThreadProductUpdate;
 use codex_attachment_store::AttachmentStore;
+use codex_exec_server::ExecutorCapabilityDiscoveryV2Cache;
 use codex_extension_api::ExtensionDataInit;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::RouteAwareClientPool;
@@ -998,8 +999,19 @@ impl Session {
         if let (InitialHistory::Forked(records), Some(ids)) =
             (&mut initial_history, &new_thread_ids)
         {
+            // Copied events are written again. Their write-time policy is absent on disk
+            // and may belong to the parent when the history came from memory.
+            let copies_paginated_history = session_configuration.history_mode
+                == ThreadHistoryMode::Paginated
+                && matches!(
+                    fork_persistence,
+                    ForkPersistence::Copied | ForkPersistence::CopiedDeferred
+                );
             for record in records {
                 match record {
+                    RolloutItem::EventMsg { event, metadata } if copies_paginated_history => {
+                        apply_mcp_argument_policy(&config.features, event, metadata);
+                    }
                     RolloutItem::ResponseItem(item) => {
                         super::assign_missing_shared_item_id(&mut item.item, &ids.context_ids)
                     }
@@ -1737,7 +1749,14 @@ impl Session {
                 inherited_environments,
                 config.features.enabled(Feature::DeferredExecutor),
                 config.features.enabled(Feature::ExecutorCapabilityDiscoveryV2).then(|| {
-                    thread_extension_data.get_or_init(super::ExecutorDiscovery::default)
+                    super::ExecutorDiscoveryPrewarm::new(
+                        &config,
+                        thread_extension_data.get_or_init(|| {
+                            ExecutorCapabilityDiscoveryV2Cache::with_telemetry(
+                                session_telemetry.clone(),
+                            )
+                        }),
+                    )
                 }),
             ));
             let configured_environments = turn_environments.configured_snapshot_now();
