@@ -1260,6 +1260,8 @@ fn register_code_mode_executors(
         return (BTreeMap::new(), None);
     }
 
+    let compact = tool_mode == ToolMode::CodeModeOnly
+        && !crate::external_runtime::is_native_model(&model_info.slug);
     let mut code_mode_tool_names = BTreeMap::new();
     let mut code_mode_nested_tool_specs = Vec::new();
     let mut exec_prompt_tool_specs = Vec::new();
@@ -1280,14 +1282,21 @@ fn register_code_mode_executors(
             }
             _ => spec,
         };
-        code_mode_tool_names.insert(name, tool_name);
-        // Deferred tools need an execution route, but the prompt only describes how
-        // to discover them. Direct tools already carry their JavaScript declarations.
-        if tool.exposure != ToolExposure::Deferred
-            && !is_directly_visible(turn_context, model_info, tool)
-        {
+        // Change only the prompt projection, never registration or the searchable spec.
+        if tool.exposure == ToolExposure::Deferred {
+            if compact
+                && tool.is_trusted
+                && tool.model_spec.is_none()
+                && !tool.runtime.is_third_party_tool()
+                && let Some(prompt) =
+                    deferred_builtins::prompt_spec(turn_context, model_info, &tool_name, &spec)
+            {
+                exec_prompt_tool_specs.push(prompt);
+            }
+        } else if !is_directly_visible(turn_context, model_info, tool) {
             exec_prompt_tool_specs.push(Arc::clone(&spec));
         }
+        code_mode_tool_names.insert(name, tool_name);
         code_mode_nested_tool_specs.push((spec, tool.cached_runtime().cloned()));
     }
 
@@ -1305,11 +1314,14 @@ fn register_code_mode_executors(
         exec_prompt_tool_specs.iter().map(Arc::as_ref),
         schema_options,
     );
-    if !discovery_hints.is_empty()
+    if deferred_tool_discovery == codex_code_mode::DeferredToolDiscovery::RankedSearch
         && let Some(search) = enabled_tools
             .iter_mut()
             .find(|tool| tool.name == TOOL_SEARCH_TOOL_NAME)
     {
+        if compact {
+            search.description = deferred_builtins::SEARCH_GUIDANCE.into();
+        }
         for hint in discovery_hints {
             search.description.push('\n');
             search.description.push_str(hint);

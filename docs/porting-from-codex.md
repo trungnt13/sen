@@ -400,6 +400,8 @@ Keep model catalog overrides. Without a catalog override, `code_mode_only = fals
 
 When `code_mode_tool_search` provides nested ranked search in Code Mode Only, defer the agent board, agent management (`spawn_agent`, `list_agents`, `followup_task`, `interrupt_agent` or `stop_agent`), standalone web search and the three MCP resource helpers. Keep brief routing hints on `tool_search`. Return the effective namespaced declarations, including catalog overrides, through search and `ALL_TOOLS`. Keep execution, approval, storage and tool enablement unchanged.
 
+For SEN-managed Code Mode Only, show short callable declarations for the winning nested context getter and standard deferred agent list, spawn and follow-up tools. Derive them from effective schemas, not a second registry. Leave custom contracts to discovery. Keep full definitions available in search and `ALL_TOOLS`; prefer direct calls and targeted lookups over printing catalogs. Preserve the same declarations for full and incremental delivery.
+
 Respect direct-only and excluded namespaces. Do not displace a client search tool to defer built-ins. Keep direct and mixed modes, hosted web search, messaging, waits and other built-ins unchanged.
 
 Describe `mcp__codex_tui` as managing Codex threads. Mention worktrees only when the TUI serves those tools.
