@@ -16,7 +16,6 @@ use crate::context::ModelInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::MultiAgentUsageHint;
 use crate::context::is_legacy_multi_agent_mode;
-use crate::context::world_state::DeferredWorldState;
 use crate::context::world_state::IncrementalToolsUpdate;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::PersistentModeState;
@@ -26,6 +25,7 @@ use crate::context_manager::strip_unsupported_media;
 use crate::external_runtime::is_native_model;
 use crate::rollout::truncation::unfinished_turn;
 use crate::session::FileAudioDurations;
+use crate::session::SubmittedAdditionalContext;
 use crate::session::file_audio;
 use crate::session::multi_agents::child_role;
 use crate::session::multi_agents::resolve_usage_hints;
@@ -378,7 +378,7 @@ pub(super) struct ForkedHistory {
     pub(super) initial_history: InitialHistory,
     pub(super) history_mode: Option<ThreadHistoryMode>,
     pub(super) limit: Option<ChildForkLimit>,
-    pub(super) deferred: Option<DeferredWorldState>,
+    pub(super) client_context: Option<SubmittedAdditionalContext>,
 }
 
 pub(crate) struct ChildForkLimit {
@@ -697,20 +697,25 @@ pub(super) async fn prepare_forked_history(
             subagent_usage_hint_message.into(),
         ));
     }
-    // Only the invoking live turn can supply values, not an arbitrary ancestor
-    // checkpoint. Both local and host-reserved children reselect on their router.
-    let deferred = if let Some(id) = options.parent_turn_id.as_deref()
-        && let Some(turn) = parent_thread.session.turn_context_for_sub_id(id).await
+    // Only a live full fork inherits the active submission, never an arbitrary
+    // ancestor checkpoint. Replacements in either thread are independent.
+    let client_context = if let Some(id) = options.parent_turn_id.as_deref()
+        && parent_thread
+            .session
+            .turn_context_for_sub_id(id)
+            .await
+            .is_some()
     {
-        turn.extension_data
-            .get::<DeferredWorldState>()
-            .filter(|values| !values.is_empty())
-            .map(|values| (*values).clone())
+        parent_thread
+            .thread_extension_data()
+            .get::<SubmittedAdditionalContext>()
+            .as_deref()
+            .cloned()
     } else {
         None
     };
     Ok(ForkedHistory {
-        deferred,
+        client_context,
         initial_history: InitialHistory::Forked(forked_rollout_items),
         history_mode: destination_history_mode,
         limit,

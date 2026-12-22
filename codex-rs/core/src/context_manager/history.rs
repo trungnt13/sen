@@ -670,7 +670,6 @@ impl ContextManager {
         &self,
         state: &WorldState,
         thread_id: ThreadId,
-        turn: &TurnContext,
     ) -> (
         WorldStateSnapshot,
         Vec<WorldStateUpdate>,
@@ -678,7 +677,9 @@ impl ContextManager {
     ) {
         let (mut snapshot, updates) =
             state.render_input(self.world_state_baseline.as_ref(), self.raw_items());
-        snapshot.record_deferred_values(thread_id, turn);
+        if let Some(client) = &state.client {
+            snapshot.record_client_values(thread_id, client);
+        }
         let rollout_item = self.world_state_item(&snapshot);
         (snapshot, updates, rollout_item)
     }
@@ -701,13 +702,13 @@ impl ContextManager {
         let (mut snapshot, fragments) =
             world_state.render_history_diff(refreshed.as_ref().or(previous), self.raw_items());
         if let Some(previous) = &self.world_state_baseline {
-            snapshot.retain_input_context(previous, world_state.retain_deferred_input);
+            snapshot.retain_input_context(previous);
         }
         let rollout_item = self.world_state_item(&snapshot);
         (snapshot, fragments, rollout_item)
     }
 
-    fn world_state_item(&self, snapshot: &WorldStateSnapshot) -> Option<WorldStateItem> {
+    pub(crate) fn world_state_item(&self, snapshot: &WorldStateSnapshot) -> Option<WorldStateItem> {
         self.world_state_baseline.as_ref().map_or_else(
             || Some(WorldStateItem::full(snapshot.clone().into_object())),
             |previous| {

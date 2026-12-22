@@ -401,7 +401,6 @@ pub(crate) async fn run_turn(
     .await??;
 
     sess.sync_deferred_context(&first_step_context).await;
-    sess.inherit_deferred_context(&first_step_context).await;
     let mut can_drain_pending_input = input.is_empty();
     record_input_entries(
         &sess,

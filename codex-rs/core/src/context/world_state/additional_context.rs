@@ -1,7 +1,6 @@
 //! Renders client input as standalone items. WorldState tracks their fingerprints and history IDs.
 
 use super::DEFERRED_VALUES;
-use super::DeferredWorldState;
 use super::DeferredWorldStateKeys;
 use super::INPUT_SECTIONS;
 use super::PreviousSectionState;
@@ -10,7 +9,6 @@ use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateSnapshot;
 use super::WorldStateUpdate;
-use crate::session::SubmittedAdditionalContext;
 use crate::session::turn_context::TurnContext;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::RenderedFragment;
@@ -183,14 +181,10 @@ impl WorldStateSection for AdditionalContextState {
 
 impl WorldStateSnapshot {
     /// Steps have no new client submission. Carry the delivered sections forward unchanged.
-    pub(crate) fn retain_input_context(&mut self, previous: &Self, retain_deferred: bool) {
+    pub(crate) fn retain_input_context(&mut self, previous: &Self) {
         for id in INPUT_SECTIONS.into_iter().chain([DEFERRED_VALUES]) {
-            // Eager inputs retain their normal lifetime. A new turn cannot
-            // resolve a previous turn's index, even when it omits the client map.
-            if !retain_deferred && id != AdditionalContextState::ID {
-                self.remove_section(id);
-            } else if let Some(context) = previous.section(id) {
-                self.insert_section(id, context.clone());
+            if let Some(context) = previous.sections.get(id) {
+                self.sections.insert(id.to_owned(), context.clone());
             }
         }
     }
@@ -267,26 +261,6 @@ fn tool_name_from_key(key: &str) -> String {
         "untrusted_content".to_owned()
     } else {
         derived
-    }
-}
-
-impl DeferredWorldState {
-    pub(crate) fn as_submission(&self) -> SubmittedAdditionalContext {
-        SubmittedAdditionalContext(
-            self.input
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        key.clone(),
-                        AdditionalContextEntry {
-                            value: value.to_string(),
-                            kind: AdditionalContextKind::Untrusted,
-                            name: self.names.get(key).cloned(),
-                        },
-                    )
-                })
-                .collect(),
-        )
     }
 }
 

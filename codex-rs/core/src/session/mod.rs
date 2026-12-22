@@ -2487,6 +2487,25 @@ impl Session {
                         rollout_items.push(thread_settings_applied);
                     }
                 }
+                // A full fork can be materialized before its first assignment.
+                // Make its submission recoverable under the child ID in this append.
+                if let Some(client) = self
+                    .services
+                    .thread_extension_data
+                    .get::<SubmittedAdditionalContext>()
+                {
+                    let mut state = self.state.lock().await;
+                    let mut snapshot = state
+                        .history
+                        .world_state_baseline()
+                        .cloned()
+                        .unwrap_or_default();
+                    snapshot.record_client_values(self.thread_id(), &client);
+                    if let Some(item) = state.history.world_state_item(&snapshot) {
+                        rollout_items.push(RolloutItem::WorldState(item));
+                    }
+                    state.history.set_world_state_baseline(snapshot);
+                }
                 if let Some(history) = &self.ephemeral_rollout_items {
                     // Transfer the inherited prefix once; later writes append only their new items.
                     *history.lock().await = rollout_items;
@@ -2627,6 +2646,9 @@ impl Session {
             state.turn_attribution = turn_attribution;
             state.restored_turn_routing = restored_turn_routing;
             if let Some(mut world_state) = world_state_baseline {
+                if let Some(client) = world_state.client_values(self.thread_id()) {
+                    self.services.thread_extension_data.insert(client);
+                }
                 // Handles belong to this runtime; a saved checkpoint can also lag its fragment.
                 world_state.invalidate_section("command_sessions");
                 state.history.set_world_state_baseline(world_state);
@@ -5948,8 +5970,7 @@ impl Session {
                 CompactedHistoryInstallation::Complete(metadata, _) => {
                     let mut world_state_baseline = world_state_baseline;
                     if let Some(previous) = state.history.world_state_baseline() {
-                        world_state_baseline
-                            .retain_input_context(previous, /*retain_deferred*/ true);
+                        world_state_baseline.retain_input_context(previous);
                     }
                     CompactedHistoryReplacement {
                         items,

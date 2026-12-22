@@ -52,7 +52,7 @@ async fn prepare_spawn_inputs(
     let version = parent
         .multi_agent_version()
         .ok_or_else(|| CodexErr::InvalidRequest("missing invoking agent version".into()))?;
-    let (initial_history, history_mode, limit, deferred, dynamic_tools) =
+    let (initial_history, history_mode, limit, client_context, dynamic_tools) =
         if options.fork_mode.is_some() {
             let forked = prepare_forked_history(&state, &source, &options, &config, version)
                 .await
@@ -61,7 +61,7 @@ async fn prepare_spawn_inputs(
                 forked.initial_history,
                 forked.history_mode,
                 forked.limit,
-                forked.deferred,
+                forked.client_context,
                 Vec::new(),
             )
         } else {
@@ -89,8 +89,8 @@ async fn prepare_spawn_inputs(
             .prompt_cache_key_policy(),
         ..StartThreadOptions::new(config)
     };
-    if let Some(deferred) = deferred {
-        thread_options.thread_extension_init.insert(deferred);
+    if let Some(client_context) = client_context {
+        thread_options.thread_extension_init.insert(client_context);
     }
     if let Some(limit) = limit {
         thread_options.thread_extension_init.insert(limit);

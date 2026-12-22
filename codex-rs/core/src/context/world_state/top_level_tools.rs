@@ -191,6 +191,7 @@ impl TopLevelToolsState {
         let Some(section) = baseline
             .sections
             .get_mut(Self::ID)
+            .map(std::sync::Arc::make_mut)
             .and_then(Value::as_object_mut)
         else {
             return;

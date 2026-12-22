@@ -541,7 +541,9 @@ impl TurnOffer {
             settings,
             input: request.input,
             metadata,
-            additional_context: request.additional_context.map(SubmittedAdditionalContext),
+            additional_context: request
+                .additional_context
+                .map(SubmittedAdditionalContext::from),
             client: request.responsesapi_client_metadata,
         })
     }
@@ -739,7 +741,6 @@ async fn start_if_idle(
         responsesapi_client_metadata,
         ..
     } = request;
-    let recovering = kind == TurnStartKind::Recovery && expected_previous_turn_id.is_none();
     if expected_previous_turn_id.is_none() && session.input_queue.has_trigger_turn_mailbox_items() {
         return Ok(TurnInputSubmission::NotSubmitted {
             reason: NotSubmittedReason::PendingTriggerTurn,
@@ -846,11 +847,6 @@ async fn start_if_idle(
             return Err(error);
         }
     };
-    // Only recovery reuses a turn ID. ContinueIfIdle starts a fresh chain.
-    if recovering && let Some(snapshot) = session.state.lock().await.history.world_state_baseline()
-    {
-        snapshot.restore_deferred_values(session.thread_id(), &turn_context);
-    }
     turn_context
         .turn_metadata_state
         .apply_start_responsesapi_client_metadata(responsesapi_client_metadata);
@@ -858,7 +854,7 @@ async fn start_if_idle(
         .maybe_emit_model_warnings_for_turn(turn_context.as_ref())
         .await;
 
-    let mut additional_context = additional_context.map(SubmittedAdditionalContext);
+    let mut additional_context = additional_context.map(SubmittedAdditionalContext::from);
     let mut task_input = Vec::new();
     let mut queued = None;
     match kind {
@@ -905,13 +901,13 @@ impl Session {
         else {
             return;
         };
-        let context = SubmittedAdditionalContext(BTreeMap::from([(
+        let context = SubmittedAdditionalContext::from(BTreeMap::from([(
             key.to_owned(),
             AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
         )]));
         if crate::external_runtime::is_native_model(&task.turn_context.model_info().slug) {
             let section = AdditionalContextState::new(
-                &context.0,
+                &context.entries,
                 self.enabled(Feature::UntrustedAsToolOutput),
                 &task.turn_context.session_telemetry,
                 &self.context_ids,
