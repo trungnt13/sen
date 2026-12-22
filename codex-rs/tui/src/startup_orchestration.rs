@@ -462,6 +462,7 @@ pub(super) async fn run_main_inner(
             .run_until(worktree_startup::prepare(
                 &mut cli,
                 config.clone(),
+                &local_settings,
                 &mut overrides,
                 cli_kv_overrides.clone(),
                 loader_overrides.clone(),
@@ -560,7 +561,8 @@ pub(super) async fn run_main_inner(
     let compatibility_warning = daemon_recovery::check(
         &mut startup_draft,
         &app_server_target,
-        &config,
+        config.cwd.as_path(),
+        &local_settings.tui.keymap,
         &cli_kv_overrides,
         managed_daemon,
     )
@@ -588,13 +590,18 @@ pub(super) async fn run_main_inner(
     let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
         codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
     );
+    // MCP can send sensitive headers independently of the server's model provider.
+    let http = local_settings
+        .http_client_factory(&config.application_network_policy)
+        .with_sensitive_header_protection();
+    let http = if app_server_target.uses_embedded_network_policy() {
+        embedded_network_policy.bind(http)
+    } else {
+        http
+    };
     let environment_manager = Arc::new(
         prepared_environment_manager
-            .build(
-                Some(local_runtime_paths),
-                app_server_target
-                    .environment_http_client_factory(&config, &embedded_network_policy),
-            )
+            .build(Some(local_runtime_paths), http)
             .map_err(std::io::Error::other)?,
     );
 

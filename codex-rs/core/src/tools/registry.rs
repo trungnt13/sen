@@ -106,6 +106,11 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         None
     }
 
+    /// Original model declaration size, only for tools from portable plugins.
+    fn agent_plugin_spec_bytes(&self) -> Option<usize> {
+        None
+    }
+
     /// Returns the MCP tool advertised by this runtime.
     fn mcp_tool_info(&self) -> Option<&codex_mcp::ToolInfo> {
         None

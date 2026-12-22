@@ -233,20 +233,20 @@ async fn scan_lineage<T: Send + 'static>(
                 Some(end) => ReverseJsonlScanner::new_at(file, end.end_byte_offset)?,
                 None => ReverseJsonlScanner::new(file)?,
             };
-            while let Some(outcome) = scanner.scan_next_rollout_line()? {
-                let ScanOutcome::Parsed(mut line) = outcome else {
+            while let Some(outcome) = scanner.scan_next_model_context_item()? {
+                let ScanOutcome::Parsed(mut item) = outcome else {
                     continue;
                 };
-                if matches!(line.item, RolloutItem::SessionMeta(_)) {
+                if matches!(item, RolloutItem::SessionMeta(_)) {
                     break;
                 }
                 // Stock checkpoints replace the model window but omit SEN totals.
                 // Continue only the existing reader, never replay the older items.
-                if let RolloutItem::Compacted(item) = &mut line.item
+                if let RolloutItem::Compacted(checkpoint) = &mut item
                     && let Some(owner) = resume_owner.take()
-                    && item.replacement_history.is_some()
-                    && item.window_number.is_some()
-                    && let Some(meta) = &mut item.resume_metadata
+                    && checkpoint.replacement_history.is_some()
+                    && checkpoint.window_number.is_some()
+                    && let Some(meta) = &mut checkpoint.resume_metadata
                     && meta.context_counts.is_none()
                     && meta
                         .dynamic_tools
@@ -256,7 +256,7 @@ async fn scan_lineage<T: Send + 'static>(
                     meta.context_counts = prior_counts(&mut scanner, owner, || stop.is_closed());
                 }
                 *count += 1;
-                if visit(&mut state, line.item) {
+                if visit(&mut state, item) {
                     break 'segments;
                 }
             }
@@ -283,10 +283,10 @@ fn prior_counts(
     scanner.limit_lookback(8 * 1024 * 1024);
     let mut delta = ContextCounts::default();
     while !cancelled() && !delta.incomplete {
-        let ScanOutcome::Parsed(line) = scanner.scan_next_rollout_line().ok()?? else {
+        let ScanOutcome::Parsed(item) = scanner.scan_next_model_context_item().ok()?? else {
             return None;
         };
-        match &line.item {
+        match &item {
             RolloutItem::Compacted(item) => {
                 let Some((id, mut totals)) = item.resume_metadata.as_ref()?.context_counts else {
                     continue;
@@ -307,7 +307,7 @@ fn prior_counts(
                     && delta.checkpoints > 0)
                     .then_some((owner, delta));
             }
-            _ => delta.restore(owner, &line.item),
+            _ => delta.restore(owner, &item),
         }
     }
     None

@@ -79,6 +79,7 @@ pub async fn build_prompt_request(
                 )),
             ),
             codex_core::CodexAppsToolsCache::default(),
+            Arc::new(codex_core_plugins::CompositePluginProvider::local_and_remote()),
             SessionSource::Exec,
             Arc::clone(&environment_manager),
             thread_extensions(

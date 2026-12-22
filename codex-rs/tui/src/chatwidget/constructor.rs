@@ -266,6 +266,7 @@ impl ChatWidget {
             ide_context: IdeContextState::default(),
             plugins_cache: PluginsCacheState::default(),
             plugins_fetch_state: PluginListFetchState::default(),
+            pending_plugin_choices: Vec::new(),
             plugin_remote_sections_loading: false,
             plugin_remote_sections_loaded: false,
             plugin_remote_section_errors: Vec::new(),

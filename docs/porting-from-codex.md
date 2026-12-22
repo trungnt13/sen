@@ -96,7 +96,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `223c75678f8ea16b2d6ddb52bdfb7aa19f4f8e1d`, 2026-12-21. Subject: Preserve the Statsig environment tier across refreshes (#69918).
+Last incorporated commit: `acf9ff28142316165befbe97536e1493bc263056`, 2026-12-22. Subject: Allow tool call IDs up to 16 KiB in code mode over gRPC (#70179).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 

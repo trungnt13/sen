@@ -325,6 +325,8 @@ pub enum Feature {
     McpToolListChanged,
     /// Preserve content blocks alongside structured JSON in direct MCP tool outputs.
     McpDirectCallMixedOutput,
+    /// Save MCP arguments over 256 KiB as null in paginated thread history.
+    TruncateMcpArguments,
     /// Discover and share eligible local stdio connections across chats.
     McpConnectionSharing,
     /// Use the app server's fixed launch directories for shared REPL servers.
@@ -337,6 +339,8 @@ pub enum Feature {
     CodexAppsMcp20260728,
     /// Let host-owned Apps catalog reads overlap the initial tool inventory.
     AppsEarlyResourceDiscovery,
+    /// Route hosted resource links through the app account that returned them.
+    AppsResourceLinks,
     /// Let RMCP coordinate OAuth refresh through the configured credential store.
     McpOAuthRefreshCoordination,
     /// Enable enterprise refresh-token authorization for configured MCP resources.
@@ -381,6 +385,8 @@ pub enum Feature {
     ExecutorCapabilityDiscovery,
     /// Acquire V2 executor inventories without publishing or activating their capabilities.
     ExecutorCapabilityDiscoveryV2,
+    /// Ask supported remote executors to sync cloud plugins before DiscoveryV2.
+    ExecutorPluginReconciliation,
     /// Skip host skill snapshots when no registered contributor requires them.
     SkipHostSkillDiscovery,
     /// Removed compatibility flag for plugin-bundled lifecycle hooks.
@@ -449,6 +455,10 @@ pub enum Feature {
     ImageGeneration,
     /// Load the image generation tool definition on demand in code mode.
     DeferImageGeneration,
+    /// Guide prompt writing in the deferred image generation tool description.
+    ImageGenerationPromptGuidance,
+    /// Select the minimal rewrite variant when deferred prompt guidance is enabled.
+    ImageGenerationMinimalRewrite,
     /// Allow the image-generation tool to request a backend-assembled GIF.
     ImageGenerationAnimation,
     /// Omit inline image and audio content from app-server item notifications.
@@ -588,6 +598,8 @@ pub enum Feature {
     AsyncCompactionRootOnly,
     /// Include retained images in the remote compaction context budget.
     CompactionImageBudget,
+    /// Use prepared dimensions for original-detail file images pending server usage.
+    FileImageTokenAccounting,
     /// Retain client-authored developer messages across compacted context windows.
     RetainClientDeveloperMessages,
     /// Honor client-requested tool-output retention across context windows.
@@ -1991,6 +2003,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        id: Feature::TruncateMcpArguments,
+        key: "truncate_mcp_arguments",
+        stage: Stage::Stable,
+        default_enabled: true,
+    },
+    FeatureSpec {
         id: Feature::McpConnectionSharing,
         key: "mcp_connection_sharing",
         stage: Stage::Stable,
@@ -2023,6 +2041,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CodexAppsMcp20260728,
         key: "codex_apps_mcp_2026_07_28",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::AppsResourceLinks,
+        key: "apps_resource_links",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
@@ -2165,6 +2189,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        id: Feature::ExecutorPluginReconciliation,
+        key: "executor_plugin_reconciliation",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
         id: Feature::SkipHostSkillDiscovery,
         key: "skip_host_skill_discovery",
         stage: Stage::UnderDevelopment,
@@ -2289,6 +2319,18 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "defer_image_generation",
         stage: Stage::UnderDevelopment,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::ImageGenerationPromptGuidance,
+        key: "image_generation_prompt_guidance",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ImageGenerationMinimalRewrite,
+        key: "image_generation_minimal_rewrite",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::ImageGenerationAnimation,
@@ -2769,6 +2811,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "compaction_image_budget",
         stage: Stage::Stable,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::FileImageTokenAccounting,
+        key: "file_image_token_accounting",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::RetainClientDeveloperMessages,

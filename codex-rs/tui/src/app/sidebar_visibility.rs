@@ -259,6 +259,7 @@ impl App {
             // Skip tabs closed in the background. A click from the composer keeps focus there.
             let Some(content) = content else { continue };
             pane.restore_content(content, focus);
+            self.refresh_visible_folder(server);
             if content == SidebarContent::Chooser
                 && let Some(parent) = parent
             {
