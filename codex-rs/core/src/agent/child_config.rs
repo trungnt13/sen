@@ -122,6 +122,14 @@ pub(crate) async fn prepare_agent_spawn_config(
         .model
         .as_deref()
         .ok_or_else(|| "spawn_agent could not resolve the child model".to_string())?;
+    if model.starts_with("agy/") {
+        // Check the caller before allocating a worker. The child checks its own
+        // live environment again before sending any input to print mode.
+        session
+            .validate_agy_turn(turn)
+            .await
+            .map_err(|err| err.to_string())?;
+    }
     let models_manager = if changed_provider {
         session
             .services

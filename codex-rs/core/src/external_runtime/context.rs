@@ -143,3 +143,75 @@ where
     }
     Ok(())
 }
+
+/// Retire the vendor conversation only at a drained and accounted native boundary.
+/// Keep its ownership lock across the durable SEN rollover. A crash must never bind
+/// a replacement history to the old provider session.
+#[tracing::instrument(skip_all)]
+pub(super) async fn reset_if_requested(
+    session: &Arc<Session>,
+    step: &StepContext,
+    lease: &mut super::RuntimeLease<'_>,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<bool> {
+    let turn = &step.turn;
+    if !session.take_new_context_window_request(turn).await {
+        return Ok(false);
+    }
+    let runtime = lease.runtime.as_mut().context("missing native session")?;
+    super::cursor::prepare_prompt(session, turn, runtime, /*replay*/ None, cancellation).await?;
+    anyhow::ensure!(
+        !cancellation.is_cancelled()
+            && !runtime.checkpoint.in_flight
+            && matches!(runtime.linkage, super::Linkage::Saved)
+            && session
+                .services
+                .thread_extension_data
+                .get::<crate::HistoryNotesAvailable>()
+                .is_some(),
+        "Native context reset requires a confirmed, recoverable session"
+    );
+    if let super::RuntimeProcess::Claude(process) = &runtime.runtime {
+        anyhow::ensure!(
+            !process.has_background_work() && !process.has_unprojected_activity(),
+            "Claude still has pending work; keeping the current window"
+        );
+    }
+    let mut runtime = lease.runtime.take().expect("checked above");
+    runtime.runtime.shutdown().await?;
+    runtime.bridge.shutdown().await?;
+    runtime.checkpoint.reset_from = Some(session.current_window().await.2);
+    runtime.checkpoint.save(&runtime.checkpoint_path)?;
+    anyhow::ensure!(
+        crate::compact_token_budget::run_context_reset(session, step).await?,
+        "Could not install fresh context"
+    );
+    *session
+        .external_runtime
+        .additional_context_baseline
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+    Ok(true)
+}
+
+impl Session {
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn native_reminder(&self, step: &StepContext) -> Option<String> {
+        let config = step.token_budget.as_ref()?;
+        let model = &step.settings.model_info;
+        if !step.turn.supports_context_action(model)
+            || !self.allows_auto_compaction()
+            || !step.turn.config.features.enabled(Feature::TokenBudget)
+        {
+            return None;
+        }
+        let (runtime, _) = codex_protocol::openai_models::NativeRuntime::for_model(&model.slug)?;
+        let remaining = self
+            .native_context_tokens_remaining(&step.turn, runtime, &model.slug)
+            .await?;
+        crate::session::token_budget::claim_reminder(self, config, remaining)
+            .await?
+            .body()
+            .into_text()
+    }
+}

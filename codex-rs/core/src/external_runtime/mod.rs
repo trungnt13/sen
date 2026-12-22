@@ -48,6 +48,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
+use codex_external_runtime::CLAUDE_STANDARD_CONTEXT_WINDOW;
 use codex_external_runtime::CursorReplay;
 use codex_external_runtime::EffortRejected;
 use codex_external_runtime::ExternalTurnFailure;
@@ -389,31 +390,21 @@ async fn run_conversation(
     {
         bail!("unsupported Claude effort; use low, medium, high, xhigh, or max");
     }
-    // Only root sessions read the scalar: children inherit it, and metadata is never a native setting.
-    // Cursor exposes no compaction window, so the Claude window never applies to it.
     let thread_spawn_child = matches!(
         turn.session_source,
         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
     );
-    let auto_compact_window = if native_runtime == NativeRuntime::ClaudeCode && thread_spawn_child {
-        turn.config.role_model_context_window.or_else(|| {
-            (turn.multi_agent_version.uses_v2_runtime())
-                .then(|| {
-                    turn.config
-                        .subagent_model_context_windows
-                        .get(&settings.model_info.slug)
-                        .copied()
-                })
-                .flatten()
-        })
-    } else if native_runtime == NativeRuntime::ClaudeCode
-        && !turn.session_source.is_non_root_agent()
-    {
-        turn.config.model_context_window
-    } else if agy {
-        settings.model_info.max_context_window
-    } else {
-        None
+    let auto_compact_window = match native_runtime {
+        NativeRuntime::ClaudeCode
+            if !thread_spawn_child && turn.session_source.is_non_root_agent() =>
+        {
+            // Internal workers do not inherit a root's launch policy.
+            Some(CLAUDE_STANDARD_CONTEXT_WINDOW)
+        }
+        NativeRuntime::ClaudeCode | NativeRuntime::Agy => {
+            settings.model_info.resolved_context_window()
+        }
+        NativeRuntime::CursorAgent => None,
     };
     let page_context = if native_runtime == NativeRuntime::ClaudeCode {
         let lease = RuntimeLease::take(&session.external_runtime)?;
@@ -558,8 +549,26 @@ async fn run_conversation(
             };
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
-            let (mut checkpoint, session_start, linkage) = match Checkpoint::read(&checkpoint_path)?
+            let mut saved = Checkpoint::read(&checkpoint_path)?;
+            let mut fresh_window = false;
+            let mut launch_window = auto_compact_window;
+            if let Some(saved) = &mut saved
+                && let Some(previous) = saved.reset_from.take()
             {
+                saved.validate_completed()?;
+                // Before the durable install, the original conversation is still authoritative.
+                if session.current_window().await.2 != previous {
+                    anyhow::ensure!(
+                        session.previous_window_id().await == Some(previous),
+                        "Could not confirm the native context reset; refusing to replay history."
+                    );
+                    fresh_window = true;
+                    if native_runtime == NativeRuntime::ClaudeCode {
+                        launch_window = saved.auto_compact_window;
+                    }
+                }
+            }
+            let (mut checkpoint, session_start, linkage) = match saved.filter(|_| !fresh_window) {
                 Some(checkpoint) => {
                     let resume = SessionStart::Resume {
                         id: checkpoint.session_id.clone(),
@@ -569,7 +578,7 @@ async fn run_conversation(
                 None => {
                     let inherited = portable::inherited_prefix(original_history.annotated_items())?;
                     let local = original_history.raw_items().skip(inherited.len());
-                    if has_prior_native_input(local)? {
+                    if !fresh_window && has_prior_native_input(local)? {
                         if native_runtime == NativeRuntime::CursorAgent {
                             let config = session.thread_config_snapshot().await;
                             let next_step = if crate::thread_manager::is_side_source(
@@ -589,8 +598,12 @@ async fn run_conversation(
                     }
                     let (input_count, reference) = portable::reference_message(inherited)?;
                     initial_context = reference;
-                    let id = if native_runtime == NativeRuntime::CursorAgent || inherited.is_empty()
-                    {
+                    let id = if fresh_window {
+                        initial_context = Some(Value::String(
+                            "SEN started a fresh context. Read your latest checkpoint with direct_tool (memo__read_file) and continue the unfinished task. Recover missing requests from the previous window with recall.".to_owned(),
+                        ));
+                        uuid::Uuid::new_v4().to_string()
+                    } else if native_runtime == NativeRuntime::CursorAgent || inherited.is_empty() {
                         session.thread_id().to_string()
                     } else {
                         uuid::Uuid::new_v4().to_string()
@@ -603,9 +616,10 @@ async fn run_conversation(
                     (
                         Checkpoint {
                             format_version: Checkpoint::format_version_for(native_runtime),
+                            reset_from: None,
                             model: settings.model_info.slug.clone(),
                             effort: effort.clone(),
-                            auto_compact_window,
+                            auto_compact_window: launch_window,
                             cwd: cwd.clone(),
                             session_id: id.clone(),
                             messaging: !agy,
@@ -659,6 +673,10 @@ async fn run_conversation(
             } else {
                 if native_runtime == NativeRuntime::ClaudeCode {
                     checkpoint.validate_completed()?;
+                    // Older linkages omitted the window when there was no explicit setting.
+                    checkpoint
+                        .auto_compact_window
+                        .get_or_insert(CLAUDE_STANDARD_CONTEXT_WINDOW);
                 } else {
                     checkpoint.validate_version()?;
                 }
@@ -1037,6 +1055,11 @@ async fn run_conversation(
         drop(history);
         let prompt_start = runtime.checkpoint.input_count;
         let mut pending_messages = messages[prompt_start..].to_vec();
+        if !pending_messages.is_empty()
+            && let Some(reminder) = session.native_reminder(&prepared_step).await
+        {
+            pending_messages.push(Value::String(reminder));
+        }
         let mut prompt = prompt_content(&pending_messages)?;
         if matches!(&prompt, codex_external_runtime::Prompt::Text(text) if text.trim().is_empty()) {
             return Ok(last_message);
@@ -1156,7 +1179,8 @@ async fn run_conversation(
                             stream.pending_steer.is_none() && !stream.steer_declined
                         }
                         NativeRuntime::Agy => false,
-                    } && steering.is_ready();
+                    } && steering.is_ready()
+                        && !turn.reset_pending();
                     tokio::select! {
                         biased;
                         result = &mut run => break result,
@@ -1304,6 +1328,10 @@ async fn run_conversation(
             /*generation*/ None,
         )
         .await?;
+        if context::reset_if_requested(session, &prepared_step, &mut lease, cancellation).await? {
+            last_message = None;
+            continue;
+        }
         last_message = final_answer.or(last_message);
         if native_runtime == NativeRuntime::CursorAgent {
             return Ok(last_message);

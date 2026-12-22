@@ -26,9 +26,6 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
         model.shell_type = ConfigShellToolType::UnifiedExec;
         model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
         model.tool_mode = Some(ToolMode::CodeModeOnly);
-        model.include_skills_usage_instructions = true;
-        model.include_plugin_usage_instructions = true;
-        model.include_apps_usage_instructions = true;
         model.supports_search_tool = false;
         model.use_responses_lite = false;
         model.node_repl_disabled = false;
