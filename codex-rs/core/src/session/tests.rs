@@ -5639,6 +5639,13 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     .spawn_environment_ids = Some(Vec::new());
     let expected = CompactionResumeMetadata {
         context_transition: Some(ContextTransition::default()),
+        context_counts: Some((
+            session.thread_id(),
+            codex_history::ContextCounts {
+                legacy: true,
+                ..Default::default()
+            },
+        )),
         spawn_environment_grant: Some(codex_history::SpawnEnvironmentGrant {
             thread_id: session.thread_id(),
             environment_ids: Vec::new(),

@@ -45,6 +45,9 @@ pub struct CompactionResumeMetadata {
     /// Audit classification of the installed transition; not used for reconstruction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_transition: Option<ContextTransition>,
+    /// Cumulative totals including this boundary. Never used for model recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_counts: Option<(ThreadId, crate::ContextCounts)>,
 }
 
 /// A fork can contain checkpoints belonging to another thread.

@@ -163,6 +163,7 @@ impl AnyToolResult {
             result,
             ..
         } = self;
+        let memo = result.memo_record().map(Box::new);
         let history_truncation_token_limit = result.fallback_token_limit_override();
         let item = result.to_response_item(&call_id, &payload).into();
         let producer_bounded_tool_audio = file_backed_tool_audio
@@ -171,12 +172,15 @@ impl AnyToolResult {
                  | ResponseItem::CustomToolCallOutput { output, .. } if output.contains_audio());
         ResponseItemEnvelope {
             item: item.into(),
-            metadata: (producer_bounded_tool_audio || history_truncation_token_limit.is_some())
-                .then_some(CodexHarnessMetadata {
-                    producer_bounded_tool_audio,
-                    history_truncation_token_limit,
-                    ..Default::default()
-                }),
+            metadata: (memo.is_some()
+                || producer_bounded_tool_audio
+                || history_truncation_token_limit.is_some())
+            .then_some(CodexHarnessMetadata {
+                memo,
+                producer_bounded_tool_audio,
+                history_truncation_token_limit,
+                ..Default::default()
+            }),
         }
     }
 

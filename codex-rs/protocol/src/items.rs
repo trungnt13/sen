@@ -651,6 +651,26 @@ pub struct McpToolCallError {
     pub message: String,
 }
 
+/// Host-only evidence. Requests are not receipts; only the local note backend
+/// produces the other variants, after the operation succeeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoActivity {
+    Requested,
+    CheckpointSaved,
+    CheckpointAppended,
+    CheckpointRead,
+    NoteUpdated,
+    NoteRead,
+}
+
+/// Bind the operation to its origin, even across a copied history prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoRecord {
+    pub thread_id: crate::ThreadId,
+    pub activity: MemoActivity,
+}
+
 /// The outcome and initiator of an installed model-context transition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ContextTransition {

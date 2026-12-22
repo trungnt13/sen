@@ -869,6 +869,11 @@ impl Session {
             turn_attribution: state.turn_attribution.clone(),
             previous_turn_settings: state.previous_turn_settings(),
             context_transition: Some(transition),
+            context_counts: Some((self.thread_id(), {
+                let mut counts = state.context_counts;
+                counts.transition(transition.kind);
+                counts
+            })),
         }
     }
 
@@ -2212,6 +2217,17 @@ impl Session {
         state.token_info().map(|info| info.total_token_usage)
     }
 
+    pub(crate) async fn context_counts(&self) -> codex_history::ContextCounts {
+        let state = self.state.lock().await;
+        let config = &state.session_configuration;
+        let mut counts = state.context_counts;
+        counts.incomplete |= config.original_config_do_not_use.ephemeral
+            || crate::external_runtime::is_native_model(
+                config.step_settings.collaboration_mode.model(),
+            );
+        counts
+    }
+
     /// Returns the complete token usage snapshot currently cached for this session.
     ///
     /// Resume and fork reconstruction seed this state from the last persisted rollout
@@ -2563,6 +2579,7 @@ impl Session {
             history.restore_handoffs(rollout_items);
         }
         let rollout_reconstruction::RolloutReconstruction {
+            context_counts,
             mut history,
             rejected_audio_file_ids,
             retained_context,
@@ -2622,6 +2639,10 @@ impl Session {
                 reference_context_item,
                 HistoryReplacement::Reset,
             );
+            if matches!(rollout_items.first(), Some(RolloutItem::SessionMeta(meta)) if meta.meta.id == self.thread_id())
+            {
+                state.context_counts = context_counts;
+            }
             state.history.restored_through_sequence = state.history.input_sequence();
             state
                 .history
@@ -4898,7 +4919,17 @@ impl Session {
         };
         let mut response_items = items
             .iter()
-            .map(|envelope| envelope.item.clone())
+            .map(|envelope| {
+                (
+                    envelope.item.clone(),
+                    envelope
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.memo.as_deref())
+                        .filter(|m| m.thread_id == self.thread_id())
+                        .map(|m| m.activity),
+                )
+            })
             .collect::<Vec<_>>();
         let mut pending_handoff = None;
         {
@@ -4914,6 +4945,17 @@ impl Session {
                 {
                     continue;
                 }
+                if matches!(envelope.item.as_ref(), ResponseItem::FunctionCall {
+                    namespace: Some(ns), name, ..
+                } if ns == "memo" && matches!(name.as_str(), "write_file" | "append_to_file"))
+                {
+                    envelope.metadata.get_or_insert_default().memo =
+                        Some(Box::new(codex_protocol::items::MemoRecord {
+                            thread_id: self.thread_id(),
+                            activity: codex_protocol::items::MemoActivity::Requested,
+                        }));
+                }
+                state.context_counts.record(self.thread_id(), envelope);
                 if matches!(envelope.item.as_ref(), ResponseItem::Message { role, .. } if role == "assistant")
                     || matches!(envelope.item.as_ref(), ResponseItem::FunctionCall { .. })
                     || crate::context::is_user_authorization_message(&envelope.item)
@@ -4958,7 +5000,7 @@ impl Session {
                     )
                     .await?;
                 pending_handoff = Some((prepared, guard));
-                response_items = vec![envelope.item.clone()];
+                response_items = vec![(envelope.item.clone(), None)];
                 items = vec![envelope];
             } else if matches!(&durable, Some(DurableRecord::RealtimeChunk)) {
                 let [envelope] = items.as_slice() else {
@@ -4974,7 +5016,7 @@ impl Session {
                         policy,
                     )
                     .await?;
-                response_items = vec![envelope.item];
+                response_items = vec![(envelope.item, None)];
             } else {
                 if items.iter().any(|envelope| {
                     matches!(envelope.item.as_ref(),
@@ -4998,9 +5040,7 @@ impl Session {
             if initial_settings_pending {
                 state.take_initial_settings_pending();
             }
-            state
-                .current_time_reminder
-                .note_recorded_items(&response_items);
+            state.current_time_reminder.note_recorded_items(&items);
         }
         let recorded_through = items
             .iter()
@@ -5040,12 +5080,18 @@ impl Session {
                 .map(RolloutItem::EventMsg)
                 .chain(items.into_iter().map(RolloutItem::ResponseItem))
                 .collect::<Vec<_>>();
-            self.persist_rollout_items(&rollout_items).await;
+            if !self.persist_rollout_items(&rollout_items).await
+                && response_items
+                    .iter()
+                    .any(|(_, activity)| activity.is_some())
+            {
+                self.state.lock().await.context_counts.incomplete = true;
+            }
             drop(settings_guard);
         }
         drop(early_guard);
         if turn_context.config.memories.disable_on_external_context
-            && let Some(item) = response_items.iter().find(|item| {
+            && let Some((item, _)) = response_items.iter().find(|(item, _)| {
                 matches!(
                     item.as_ref(),
                     ResponseItem::FunctionCallOutput { call_id: None, .. }
@@ -5796,6 +5842,7 @@ impl Session {
         self.send_event(
             turn_context,
             EventMsg::RawResponseItem(RawResponseItemEvent {
+                memo_activity: None,
                 item: item.as_ref().clone(),
                 spawn_arguments: communication.spawn_arguments.clone(),
             }),
@@ -6090,6 +6137,7 @@ impl Session {
                     reviewer_compaction_hash: metadata.reviewer_compaction_hash,
                 },
             );
+            state.context_counts.transition(metadata.transition.kind);
             state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
             state
                 .history
@@ -6121,7 +6169,9 @@ impl Session {
             // The frozen turn context must not override current settings in persisted metadata.
             RolloutItem::EventMsg(thread_settings::applied_event(self).await),
         ];
-        self.persist_rollout_items(&rollout_items).await;
+        if !self.persist_rollout_items(&rollout_items).await {
+            self.state.lock().await.context_counts.incomplete = true;
+        }
         true
     }
 
@@ -6178,8 +6228,15 @@ impl Session {
     }
 
     #[tracing::instrument(level = "trace", skip_all, fields(item_count = items.len()))]
-    async fn send_raw_response_items(&self, sub_id: &str, items: &[Arc<ResponseItem>]) {
-        for item in items {
+    async fn send_raw_response_items(
+        &self,
+        sub_id: &str,
+        items: &[(
+            Arc<ResponseItem>,
+            Option<codex_protocol::items::MemoActivity>,
+        )],
+    ) {
+        for (item, memo_activity) in items {
             self.services
                 .rollout_thread_trace
                 .record_history_item_accepted(sub_id, item, /*source_tool_call_id*/ None);
@@ -6188,6 +6245,7 @@ impl Session {
                 msg: EventMsg::RawResponseItem(RawResponseItemEvent {
                     item: item.as_ref().clone(),
                     spawn_arguments: None,
+                    memo_activity: *memo_activity,
                 }),
             })
             .await;

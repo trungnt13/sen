@@ -38,7 +38,6 @@ pub use in_memory::InMemoryThreadStore;
 pub use in_memory::InMemoryThreadStoreCalls;
 pub use live_thread::LiveThread;
 pub use live_thread::LiveThreadInitGuard;
-pub use local::AuditCheckpoint;
 pub use local::ImageHydration;
 pub use local::LocalThreadStore;
 pub use local::LocalThreadStoreConfig;

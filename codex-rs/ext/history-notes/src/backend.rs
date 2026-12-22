@@ -25,6 +25,7 @@ pub(crate) trait Request: DeserializeOwned + JsonSchema + Send + Sync + 'static 
 /// Executes each tool using the wire representation its backend can read. The local backend accepts typed requests.
 pub(crate) trait Backend: Clone + Send + Sync + 'static {
     const EXPOSURE: ToolExposure;
+    fn owner(&self) -> (ThreadId, &AgentPath);
     type Input<R: Request>: DeserializeOwned + Send;
 }
 
@@ -51,6 +52,10 @@ pub(crate) struct LocalBackend {
 impl Backend for LocalBackend {
     const EXPOSURE: ToolExposure = ToolExposure::DirectModelOnly;
     type Input<R: Request> = R;
+
+    fn owner(&self) -> (ThreadId, &AgentPath) {
+        (self.thread, &self.agent)
+    }
 }
 
 impl LocalBackend {

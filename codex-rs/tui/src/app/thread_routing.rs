@@ -1219,6 +1219,9 @@ impl App {
             return Ok(());
         }
         let focused = self.active_thread_id() == Some(thread_id);
+        if focused && matches!(&notification, ServerNotification::ThreadReverted(_)) {
+            self.chat_widget.invalidate_memento_counts();
+        }
         // A warm resume re-announces outstanding items. Don't append a second
         // start to the parked event history on every visit.
         if focused

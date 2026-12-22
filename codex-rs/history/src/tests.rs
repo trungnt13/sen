@@ -773,6 +773,7 @@ fn compacted_replacement_history_stores_metadata_in_an_aligned_sidecar() -> Resu
 fn compacted_resume_metadata_presence_round_trips_empty_values() -> Result<()> {
     let resume_metadata = CompactionResumeMetadata {
         context_transition: None,
+        context_counts: None,
         next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
         spawn_environment_grant: None,
@@ -890,6 +891,7 @@ fn compacted_metadata_remains_compatible_with_legacy_response_item_readers() -> 
         latest_token_usage_record: None,
         resume_metadata: Some(CompactionResumeMetadata {
             context_transition: None,
+            context_counts: None,
             next_item_ordinal: None,
             rejected_audio_file_ids: Default::default(),
             spawn_environment_grant: None,

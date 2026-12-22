@@ -47,14 +47,6 @@ pub struct MementoCheckpoint {
     plain: Option<(u64, [u8; 32])>,
 }
 
-/// A display-only cursor is valid only for the lifetime of the same exclusive
-/// writer. It must never authorize recovery or be serialized into its cache.
-#[derive(Clone)]
-pub struct AuditCheckpoint {
-    writer: std::sync::Weak<codex_rollout::WriterLockGuard>,
-    position: MementoCheckpoint,
-}
-
 /// One record in the thread's own recoverable context history.
 pub enum MementoHistoryRecord {
     /// The caller can replay its index for the supplied checkpoint before visiting the tail.
@@ -195,17 +187,15 @@ impl LocalThreadStore {
             .await
     }
 
-    /// The caller authorizes this loaded thread. Read its committed suffix without
-    /// rereading earlier bytes while the same append-only writer owns the rollout.
+    /// Explicit inspection only. Reject pages whose writer changed during the scan.
     #[tracing::instrument(level = "trace", skip_all)]
     pub async fn scan_context_audit<T: Send + 'static>(
         &self,
         thread_id: ThreadId,
-        previous: Option<AuditCheckpoint>,
         output: T,
         visit: impl FnMut(&mut T, MementoHistoryRecord) + Send + 'static,
         inspect: impl FnMut(&mut T, &RolloutLine) + Send + 'static,
-    ) -> ThreadStoreResult<(T, Option<AuditCheckpoint>)> {
+    ) -> ThreadStoreResult<T> {
         let writer = self
             .live_recorders
             .lock()
@@ -213,11 +203,10 @@ impl LocalThreadStore {
             .get(&thread_id)
             .map(|entry| Arc::downgrade(&entry.writer_lock))
             .ok_or(ThreadStoreError::ThreadNotFound { thread_id })?;
-        let previous = previous
-            .filter(|old| old.writer.ptr_eq(&writer))
-            .map(|old| old.position);
-        let (output, position) = self
-            .scan_owned_history::<true, _>(thread_id, previous, output, visit, inspect)
+        let (output, _) = self
+            .scan_owned_history::<true, _>(
+                thread_id, /*previous*/ None, output, visit, inspect,
+            )
             .await?;
         if !self
             .live_recorders
@@ -230,10 +219,7 @@ impl LocalThreadStore {
                 "writer changed during inspection",
             )));
         }
-        Ok((
-            output,
-            position.map(|position| AuditCheckpoint { writer, position }),
-        ))
+        Ok(output)
     }
 
     async fn scan_owned_history<const AUDIT: bool, T: Send + 'static>(
@@ -313,15 +299,12 @@ impl LocalThreadStore {
                 RolloutForwardReader::Plain(file) => {
                     let end = complete_end(file)?;
                     file.rewind()?;
-                    if revision.is_some() {
+                    if !AUDIT && revision.is_some() {
                         let fingerprint = prefix.insert(RolloutPrefix::default());
                         if let Some((length, digest)) = prior.and_then(|old| old.plain)
                             && length <= end
-                            && (AUDIT || fingerprint.resume(file, length, &digest)?)
+                            && fingerprint.resume(file, length, &digest)?
                         {
-                            if AUDIT {
-                                file.seek(io::SeekFrom::Start(length))?;
-                            }
                             offset = length;
                         }
                     }
@@ -421,10 +404,17 @@ impl LocalThreadStore {
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("history ordinal overflow"))?;
                     if active_window.is_none() {
+                        // A referenced fork can continue its parent's active window even
+                        // though its own header allocates a fresh ID. Name the owned
+                        // prefix locally for display, not as a recovery window.
+                        let inherited_window = AUDIT
+                            && meta.meta.forked_from_id.is_some()
+                            && meta.meta.history_base.is_some();
                         let id = meta
                             .meta
                             .context_window
                             .as_ref()
+                            .filter(|_| !inherited_window)
                             .and_then(|window| window.window_id.validated())
                             .map_or_else(
                                 || format!("local:{rollout_id}:initial"),

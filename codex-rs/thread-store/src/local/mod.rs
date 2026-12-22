@@ -31,7 +31,6 @@ mod thread_sections;
 mod unarchive_thread;
 mod update_thread_metadata;
 
-pub use memento_history::AuditCheckpoint;
 pub use memento_history::MementoCheckpoint;
 pub use memento_history::MementoHistoryRecord;
 pub use thread_history::ImageHydration;

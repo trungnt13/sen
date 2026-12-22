@@ -16,6 +16,14 @@ pub(super) struct MementoStatus {
 }
 
 impl ChatWidget {
+    /// A revert keeps the thread ID but replaces the rollout. Retire queued
+    /// replies as well as cached totals before requesting the retained prefix.
+    pub(crate) fn invalidate_memento_counts(&mut self) {
+        self.memento_status = MementoStatus::default();
+        self.refresh_status_line();
+        self.request_redraw();
+    }
+
     pub(super) fn request_memento_counts(&mut self) {
         let Some(thread_id) = self.thread_id else {
             return;

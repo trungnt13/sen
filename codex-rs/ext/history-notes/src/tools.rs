@@ -25,6 +25,8 @@ use codex_extension_api::ToolOutput;
 use codex_extension_api::ToolPayload;
 use codex_extension_api::ToolSpec;
 use codex_extension_api::parse_tool_input_schema;
+use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoRecord;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
@@ -40,7 +42,6 @@ use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolExposure;
 use codex_tools::ToolOutputSchema;
 use codex_tools::with_catalog_tool_message;
-use codex_utils_output_truncation::TruncationPolicy;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaSettings;
 use serde::de::DeserializeOwned;
@@ -188,7 +189,7 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
                 .handle(call.truncation_policy, input)
                 .await
                 .map_err(FunctionCallError::RespondToModel)?;
-            response.into_tool_output(call.truncation_policy)
+            response.into_tool_output::<R>(&self.backend)
         })
     }
 }
@@ -215,22 +216,54 @@ pub(crate) trait ToolResponse {
         with_catalog_tool_message(tool, message)
     }
 
-    fn into_tool_output(
+    fn into_tool_output<R: Request>(
         self,
-        budget: TruncationPolicy,
+        backend: &impl crate::backend::Backend,
     ) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
 }
 
 impl ToolResponse for Value {
-    fn into_tool_output(
+    fn into_tool_output<R: Request>(
         self,
-        _budget: TruncationPolicy,
+        backend: &impl crate::backend::Backend,
     ) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        Ok(Box::new(HistoryNotesToolOutput::new(self)?))
+        let mut output = HistoryNotesToolOutput::new(self)?;
+        let (thread_id, agent) = backend.owner();
+        if R::NAMESPACE.name == NOTES.name
+            && let Some(file) = output.result["path"]
+                .as_str()
+                .and_then(|path| path.strip_prefix(agent.as_str()))
+                .and_then(|suffix| suffix.strip_prefix("/notes/"))
+        {
+            let checkpoint = matches!(file, "checkpoint" | "checkpoint.md");
+            let activity = match R::NAME {
+                "write_file" if checkpoint => MemoActivity::CheckpointSaved,
+                "append_to_file" if checkpoint => MemoActivity::CheckpointAppended,
+                "write_file" | "append_to_file" => MemoActivity::NoteUpdated,
+                "read_file"
+                    if output.result["text"]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty()) =>
+                {
+                    if checkpoint {
+                        MemoActivity::CheckpointRead
+                    } else {
+                        MemoActivity::NoteRead
+                    }
+                }
+                _ => return Ok(Box::new(output)),
+            };
+            output.memo = Some(MemoRecord {
+                thread_id,
+                activity,
+            });
+        }
+        Ok(Box::new(output))
     }
 }
 
 struct HistoryNotesToolOutput {
+    memo: Option<MemoRecord>,
     result: Value,
     output: FunctionCallOutputPayload,
 }
@@ -274,14 +307,19 @@ impl HistoryNotesToolOutput {
             }
             output = FunctionCallOutputPayload::from_content_items(content);
         }
-        // This bit is local only: FunctionCallOutputPayload serializes just its body.
-        // Replayed or client-injected text cannot confirm a live operation.
-        output.success = Some(true);
-        Ok(Self { result, output })
+        Ok(Self {
+            result,
+            output,
+            memo: None,
+        })
     }
 }
 
 impl ToolOutput for HistoryNotesToolOutput {
+    fn memo_record(&self) -> Option<MemoRecord> {
+        self.memo
+    }
+
     fn log_output(&self) -> String {
         JsonToolOutput::new(self.result.clone()).log_output()
     }

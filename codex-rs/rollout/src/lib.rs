@@ -30,6 +30,7 @@ mod writer_lock;
 pub use codex_context_fragments::UNAVAILABLE_IMAGE_TEXT;
 pub use codex_history::CompactedItem;
 pub use codex_history::CompactionResumeMetadata;
+pub use codex_history::ContextCounts;
 pub use codex_history::ContextTransition;
 pub use codex_history::ContextTransitionActor;
 pub use codex_history::ContextTransitionKind;

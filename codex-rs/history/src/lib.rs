@@ -5,6 +5,9 @@ pub use heartbeat::HEARTBEAT_CONTENT_KIND;
 pub use heartbeat::Heartbeat;
 pub use heartbeat::UserInputOrigin;
 
+mod context_counts;
+pub use context_counts::ContextCounts;
+
 mod compaction_resume_metadata;
 pub use codex_protocol::items::ContextTransition;
 pub use codex_protocol::items::ContextTransitionActor;
@@ -84,6 +87,9 @@ pub struct GuardianMcpHandoff {
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 pub struct CodexHarnessMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<Box<codex_protocol::items::MemoRecord>>,
+
     /// Original spawn arguments for transcript display, never model input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_arguments: Option<String>,

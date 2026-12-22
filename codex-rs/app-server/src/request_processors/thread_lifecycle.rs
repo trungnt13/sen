@@ -551,11 +551,6 @@ async fn start_listener(
         let mut mcp_turn_id = String::new();
         let mut mcp_result_ids = Vec::new();
         let mut mail_index = 0_u64;
-        let mut activity = super::context_activity::Activity::default();
-        let agent = conversation
-            .session_source()
-            .get_agent_path()
-            .unwrap_or_else(codex_protocol::AgentPath::root);
         let sender_for_current_subscribers = async || {
             let subscribers = thread_state_manager
                 .subscribed_connection_ids(conversation_id)
@@ -636,7 +631,7 @@ async fn start_listener(
                             .then(|| thread_state.turn_summaries.get(&event.id).cloned().unwrap_or_default());
                         (thread_state.experimental_raw_events, terminal)
                     };
-                    if let Some(item) = activity.observe(&event.msg, agent.as_str()) {
+                    if let Some(item) = super::context_activity::observe(&event.msg) {
                         let recipients = thread_state_manager.subscribed_connection_ids(conversation_id).await;
                         // An empty target list means broadcast. Never use it for per-thread activity.
                         if !recipients.is_empty() {
