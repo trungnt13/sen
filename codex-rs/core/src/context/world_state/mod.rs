@@ -26,6 +26,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetContext;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::turn_context::TurnContext;
+use crate::tools::handlers::get_additional_context;
 use codex_extension_api::PreviousWorldStateSection;
 use codex_extension_api::RenderedWorldStateFragment;
 use codex_extension_api::WorldStateSectionContribution;
@@ -584,7 +585,8 @@ impl DeferredWorldState {
             .iter()
             .chain(self.step.keys())
             .collect::<BTreeSet<_>>();
-        let mut index = serde_json::json!({ "keys": keys });
+        let mut index =
+            serde_json::json!({ "getter": get_additional_context::FUNCTION, "keys": keys });
         // A steer can invalidate an earlier read without changing the list of keys.
         if self.source.revision != 0 {
             index["revision"] = self.source.revision.into();

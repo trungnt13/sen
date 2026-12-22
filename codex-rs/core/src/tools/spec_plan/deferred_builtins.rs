@@ -4,6 +4,7 @@
 use super::code_mode_only_strict_3p_tools;
 use super::is_excluded_from_code_mode;
 use crate::session::turn_context::TurnContext;
+use crate::tools::handlers::get_additional_context;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use codex_message_board::MessageBoardTool;
@@ -86,7 +87,7 @@ pub(super) fn prompt_spec(
     name: &ToolName,
     spec: &Arc<ToolSpec>,
 ) -> Option<Arc<ToolSpec>> {
-    if name.namespace.is_none() && name.name == "get_additional_context" {
+    if name.namespace.is_none() && name.name == get_additional_context::FUNCTION {
         // Already short; keep the value framing and untrusted-data guidance.
         return Some(Arc::clone(spec));
     }
