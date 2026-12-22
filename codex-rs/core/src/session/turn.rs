@@ -612,15 +612,15 @@ pub(crate) async fn run_turn(
                 .iter()
                 .any(|entry| entry.additional_context.is_some())
         {
-            Some(capture_step(&pending_input).await)
+            let step = capture_step(&pending_input).await;
+            sess.prepare_deferred_submission(&turn_context, step.as_deref().ok());
+            Some(step)
         } else {
             None
         };
-        let input_model = if let Some(Ok(step)) = &input_step {
-            sess.prepare_deferred_submission(step);
-            Arc::clone(&step.settings.model_info)
-        } else {
-            turn_context.capture_current_model_info()
+        let input_model = match &input_step {
+            Some(Ok(step)) => Arc::clone(&step.settings.model_info),
+            _ => turn_context.capture_current_model_info(),
         };
         record_input_entries(
             &sess,

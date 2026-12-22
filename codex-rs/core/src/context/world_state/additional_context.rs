@@ -1,6 +1,8 @@
 //! Renders client input as standalone items. WorldState tracks their fingerprints and history IDs.
 
 use super::DEFERRED_VALUES;
+use super::DeferredWorldState;
+use super::DeferredWorldStateKeys;
 use super::INPUT_SECTIONS;
 use super::PreviousSectionState;
 use super::SectionTransition;
@@ -8,8 +10,11 @@ use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateSnapshot;
 use super::WorldStateUpdate;
+use crate::session::SubmittedAdditionalContext;
+use crate::session::turn_context::TurnContext;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::RenderedFragment;
+use codex_features::Feature;
 use codex_history::ResponseItemEnvelope;
 use codex_otel::ADDITIONAL_CONTEXT_COUNT_METRIC;
 use codex_otel::ADDITIONAL_CONTEXT_VALUE_BYTES_BUCKETS;
@@ -20,15 +25,18 @@ use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_thread_context_ids::ThreadContextIds;
+use codex_utils_output_truncation::with_serialization_allowance;
+use codex_utils_string::approx_bytes_for_tokens;
 use codex_utils_string::truncate_middle_with_token_budget;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-pub(super) const MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS: usize = 10_000;
+const MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS: usize = 10_000;
 const MAX_DERIVED_TOOL_NAME_CHARS: usize = 128;
 
 /// A delivered client submission replaces the active sources. Extension inputs only update their own keys.
@@ -179,9 +187,9 @@ impl WorldStateSnapshot {
         for id in INPUT_SECTIONS.into_iter().chain([DEFERRED_VALUES]) {
             // Eager inputs retain their normal lifetime. A new turn cannot
             // resolve a previous turn's index, even when it omits the client map.
-            if (retain_deferred || id == AdditionalContextState::ID)
-                && let Some(context) = previous.section(id)
-            {
+            if !retain_deferred && id != AdditionalContextState::ID {
+                self.remove_section(id);
+            } else if let Some(context) = previous.section(id) {
                 self.insert_section(id, context.clone());
             }
         }
@@ -248,7 +256,7 @@ fn message(role: &'static str, key: &str, text: String) -> ResponseItem {
     RenderedFragment::new(role, content).into()
 }
 
-pub(super) fn tool_name_from_key(key: &str) -> String {
+fn tool_name_from_key(key: &str) -> String {
     let derived: String = key
         .chars()
         .map(|ch| if ch == ' ' { '_' } else { ch })
@@ -260,4 +268,42 @@ pub(super) fn tool_name_from_key(key: &str) -> String {
     } else {
         derived
     }
+}
+
+impl DeferredWorldState {
+    pub(crate) fn as_submission(&self) -> SubmittedAdditionalContext {
+        SubmittedAdditionalContext(
+            self.input
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        AdditionalContextEntry {
+                            value: value.to_string(),
+                            kind: AdditionalContextKind::Untrusted,
+                            name: self.names.get(key).cloned(),
+                        },
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+pub(super) fn shadows_index(turn: &TurnContext, key: &str, entry: &AdditionalContextEntry) -> bool {
+    key == DeferredWorldStateKeys::ID
+        || (entry.kind == AdditionalContextKind::Untrusted
+            && turn.config.features.enabled(Feature::UntrustedAsToolOutput)
+            && entry.name.as_deref().map_or_else(
+                || tool_name_from_key(key) == DeferredWorldStateKeys::ID,
+                |name| name == DeferredWorldStateKeys::ID,
+            ))
+}
+
+pub(super) fn index_fits(turn: &TurnContext, model: &ModelInfo, bytes: usize) -> bool {
+    // Check the actual escaped JSON, not the sum of key lengths. Named tool
+    // outputs also pass through the history budget, including on replay.
+    bytes <= approx_bytes_for_tokens(MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS)
+        && (!turn.config.features.enabled(Feature::UntrustedAsToolOutput)
+            || bytes <= with_serialization_allowance(model.truncation_policy.into()).byte_budget())
 }

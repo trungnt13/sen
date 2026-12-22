@@ -233,13 +233,7 @@ impl ToolRouter {
             && self
                 .registered_tool(&ToolName::plain(TOOL_SEARCH_TOOL_NAME))
                 .is_some_and(|tool| tool.is_trusted)
-            && self.model_visible_specs.iter().any(|spec| match spec {
-                ToolSpec::ToolSearch { execution, .. } => execution == "client",
-                ToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
-                ToolSpec::Freeform(_) | ToolSpec::Namespace(_) | ToolSpec::WebSearch { .. } => {
-                    false
-                }
-            })
+            && self.exposes_tool(&native)
     }
 
     pub(crate) fn exposes_agent_model_lookup(&self) -> bool {

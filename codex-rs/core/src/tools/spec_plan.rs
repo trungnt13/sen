@@ -519,19 +519,11 @@ pub(crate) fn finalize_tool_router(
         }
     }
     let tool_search_name = ToolName::plain(TOOL_SEARCH_TOOL_NAME);
-    let getter_enabled = turn_context
-        .config
-        .features
-        .enabled(Feature::AdditionalContextGetter);
-    let is_tool_search = |name: &ToolName| {
-        name == &tool_search_name
-            || (getter_enabled && name.is_default_namespace() && name.name == TOOL_SEARCH_TOOL_NAME)
-    };
-    // Deferred request, resource and context tools alone must not displace a client function or
+    // Deferred request and resource tools alone must not displace a client function or
     // MCP namespace. Code Mode can still discover them through ALL_TOOLS.
     let search_owned = registry.entries().any(|tool| {
         let name = tool.runtime.tool_name();
-        is_tool_search(&name) || name.namespace.as_deref() == Some(TOOL_SEARCH_TOOL_NAME)
+        name == tool_search_name || name.namespace.as_deref() == Some(TOOL_SEARCH_TOOL_NAME)
     });
     let search_enabled = tool_search_enabled(turn_context, model_info, &registry);
     let nested_search = turn_context
@@ -566,17 +558,11 @@ pub(crate) fn finalize_tool_router(
         tool.is_trusted
             && namespace.is_some_and(|namespace| name.namespace.as_deref() == Some(namespace))
     };
-    let search_exposure = if search_enabled
+    let mut search_exposure = if search_enabled
         && registry.entries().any(|tool| {
-            let name = tool.runtime.tool_name();
-            !is_tool_search(&name)
+            tool.runtime.tool_name() != tool_search_name
                 && tool.exposure.is_deferred()
-                && (!search_owned
-                    || !(is_request_or_resource_tool(tool)
-                        || (getter_enabled
-                            && tool.is_trusted
-                            && (name == GetAdditionalContext::CodeMode.tool_name()
-                                || name == GetAdditionalContext::NativeSearch.tool_name()))))
+                && (!search_owned || !is_request_or_resource_tool(tool))
                 && tool.runtime.search_info().is_some()
         }) {
         Some(search_route)
@@ -584,14 +570,6 @@ pub(crate) fn finalize_tool_router(
         None
     };
     if search_owned && search_exposure.is_none() {
-        let native_context_getter = GetAdditionalContext::NativeSearch.tool_name();
-        if getter_enabled
-            && registry
-                .registered_tool(&native_context_getter)
-                .is_some_and(|tool| tool.is_trusted)
-        {
-            let _ = registry.remove(&native_context_getter);
-        }
         for tool in registry.entries_mut() {
             if is_request_or_resource_tool(tool) {
                 tool.exposure = match tool.exposure {
@@ -604,6 +582,46 @@ pub(crate) fn finalize_tool_router(
                     }
                     exposure => exposure,
                 };
+            }
+        }
+    }
+    // Register last so an optional getter never replaces a client tool. Nested
+    // calls can use ALL_TOOLS without enabling ranked search just for this key.
+    if turn_context
+        .config
+        .features
+        .enabled(Feature::AdditionalContextGetter)
+        && !crate::guardian::is_basic_session_source(&turn_context.session_source)
+        && !crate::external_runtime::is_native_model(&model_info.slug)
+    {
+        let can_register = |handler: &GetAdditionalContext, exposure| {
+            let name = handler.tool_name();
+            registry.tool_policy.allows(&name)
+                && registry.registered_tool(&name).is_none()
+                && tool_exposure_with_namespace_override(turn_context, name, exposure).is_deferred()
+        };
+        let code_mode = GetAdditionalContext::CodeMode;
+        if turn_context.code_mode_available
+            && exec_enabled(tool_mode, &registry)
+            && !is_excluded_from_code_mode(turn_context, &code_mode.tool_name())
+            && can_register(&code_mode, ToolExposure::Deferred)
+        {
+            registry.add_with_exposure(code_mode, ToolExposure::Deferred);
+        } else if tool_mode != ToolMode::CodeModeOnly
+            && search_enabled
+            && !search_owned
+            && registry.registered_tool(&tool_search_name).is_none()
+        {
+            let handler = GetAdditionalContext::NativeSearch;
+            let responses = turn_context.provider.info().wire_api == WireApi::Responses;
+            // Harness search reattaches discovered specs to top-level requests,
+            // not Responses Lite declarations already in history.
+            let supported = (responses && model_info.supports_search_tool)
+                || (super::harness_tool_search::enabled(turn_context, model_info)
+                    && !(responses && model_info.use_responses_lite));
+            if supported && can_register(&handler, ToolExposure::DeferredModelOnly) {
+                registry.add_with_exposure(handler, ToolExposure::DeferredModelOnly);
+                search_exposure = Some(search_route);
             }
         }
     }
@@ -1711,42 +1729,6 @@ fn add_core_utility_tools(
             ),
             exposure,
         );
-    }
-
-    if features.enabled(Feature::AdditionalContextGetter)
-        && !crate::guardian::is_basic_session_source(&turn_context.session_source)
-        && !crate::external_runtime::is_native_model(&context.model_info.slug)
-    {
-        let code_mode = GetAdditionalContext::CodeMode;
-        let name = code_mode.tool_name();
-        let exposure = context.exposure_when_discoverable(registry, &name);
-        if turn_context.code_mode_available
-            && context.tool_policy.allows(&name)
-            && tool_exposure_with_namespace_override(turn_context, name, exposure)
-                == ToolExposure::Deferred
-        {
-            registry.add_with_exposure(code_mode, ToolExposure::Deferred);
-        } else if effective_tool_mode(turn_context, context.model_info) != ToolMode::CodeModeOnly
-            && context.can_defer_tools
-        {
-            let wire_api = turn_context.provider.info().wire_api;
-            // Harness search reattaches discovered specs to top-level requests, not
-            // to Responses Lite tool declarations recorded in the context window.
-            let has_harness_search =
-                super::harness_tool_search::enabled(turn_context, context.model_info)
-                    && !(wire_api == WireApi::Responses && context.model_info.use_responses_lite);
-            let has_native_search =
-                wire_api == WireApi::Responses && context.model_info.supports_search_tool;
-            let getter = GetAdditionalContext::NativeSearch;
-            let exposure = tool_exposure_with_namespace_override(
-                turn_context,
-                getter.tool_name(),
-                ToolExposure::DeferredModelOnly,
-            );
-            if (has_native_search || has_harness_search) && exposure.is_deferred() {
-                registry.add_with_exposure(getter, exposure);
-            }
-        }
     }
 
     if features.enabled(Feature::RequestPermissionsTool) {

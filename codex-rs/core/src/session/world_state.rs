@@ -17,6 +17,7 @@ use crate::context::world_state::CompactPermissionsState;
 use crate::context::world_state::ContextWindowGuidanceState;
 use crate::context::world_state::CurrentAgentState;
 use crate::context::world_state::DeferredWorldState;
+use crate::context::world_state::DeferredWorldStateKeys;
 use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
@@ -70,36 +71,39 @@ impl Session {
             && step.tool_router.supports_additional_context()
     }
 
-    /// The incoming map replaces the old one. Never promote superseded values
-    /// just because a steer also removed access to the getter.
-    pub(super) fn prepare_deferred_submission(&self, step: &StepContext) {
-        if self.getter_available(step) {
-            step.turn
-                .extension_data
-                .get_or_init(DeferredWorldState::default);
+    // A replacement may arrive even if step capture failed. Never reuse
+    // the previous route or promote input that the steer replaces.
+    pub(super) fn prepare_deferred_submission(
+        &self,
+        turn: &TurnContext,
+        step: Option<&StepContext>,
+    ) {
+        if step.is_some_and(|step| self.getter_available(step)) {
+            turn.extension_data.get_or_init(DeferredWorldState::default);
         } else {
-            step.turn.extension_data.remove::<DeferredWorldState>();
+            turn.extension_data.remove::<DeferredWorldState>();
         }
     }
 
     /// Recheck the actual sampling route after model switches and effort adaptation.
     pub(super) async fn sync_deferred_context(&self, step: &StepContext) {
         let turn = &step.turn;
-        let model = &step.settings.model_info;
         let available = self.getter_available(step);
-        let current = turn.extension_data.get::<DeferredWorldState>();
-        if let Some(active) = &current
-            && (!available || !active.fits(turn, model))
+        if available
+            && turn
+                .extension_data
+                .get_or_init(DeferredWorldState::default)
+                .index_fits(turn, &step.settings.model_info)
         {
-            // Demotion is one way until another submission. Append the original
-            // values without rewriting the index or older retrievals in history.
-            turn.extension_data.remove::<DeferredWorldState>();
-            if !active.is_empty() {
-                self.extend_with_deferred_input(step, active).await;
-            }
+            return;
+        }
+        if let Some(active) = turn.extension_data.remove::<DeferredWorldState>()
+            && !active.is_empty()
+        {
+            self.extend_with_deferred_input(step, &active).await;
         }
         if available {
-            turn.extension_data.get_or_init(DeferredWorldState::default);
+            turn.extension_data.insert(DeferredWorldState::default());
         }
     }
 
@@ -848,6 +852,10 @@ impl Session {
             {
                 world_state.add_section(PersistentTurnBudgetState::default());
             }
+        }
+        world_state.add_section(DeferredWorldStateKeys::Unchanged);
+        if self.getter_available(step_context) {
+            world_state.defer_unlisted(turn_context, model_info).await;
         }
         Ok(world_state)
     }
