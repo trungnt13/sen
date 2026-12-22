@@ -50,6 +50,14 @@ impl Session {
                 .reasoning_effort_override_enabled(&settings.model_info)
                 && settings.model_info.supported_reasoning_levels.len() >= 2
             {
+                let mut state = self.state.lock().await;
+                if state
+                    .session_configuration
+                    .system1_provider_block_reason()
+                    .is_some()
+                {
+                    return;
+                }
                 let turn = &step_context.turn;
                 let pin =
                     step_context
@@ -62,7 +70,7 @@ impl Session {
                             ),
                             effort: settings.reasoning_effort().cloned(),
                         });
-                self.state.lock().await.reasoning_effort_pin = ReasoningEffortPin::Request(pin);
+                state.reasoning_effort_pin = ReasoningEffortPin::Request(pin);
             }
             return;
         };
@@ -174,6 +182,14 @@ impl Session {
             .reasoning_effort_override_enabled(&settings.model_info)
         {
             let mut state = self.state.lock().await;
+            // Old rollouts may still have an automatic pin, even before the first sample.
+            if state
+                .session_configuration
+                .system1_provider_block_reason()
+                .is_some()
+            {
+                return selected_effort;
+            }
             if let ReasoningEffortPin::Request(pin) = &state.reasoning_effort_pin
                 && pin.model == settings.model_info.slug
             {

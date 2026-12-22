@@ -3,6 +3,7 @@ use super::System1Session;
 use super::System1State;
 use super::ordinary_agent_session;
 use crate::session::session::Session;
+use crate::session::session::SessionConfiguration;
 use codex_features::Feature;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
@@ -11,6 +12,23 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::System1UpdatedEvent;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+
+impl SessionConfiguration {
+    pub(in crate::session) fn system1_provider_block_reason(&self) -> Option<&'static str> {
+        // Native runtimes do not use the thread's configured HTTP provider.
+        if matches!(
+            self.original_config_do_not_use.model_provider_id.as_str(),
+            "fireworks" | "together"
+        ) && !crate::external_runtime::is_native_model(
+            self.step_settings.collaboration_mode.model(),
+        ) {
+            return Some(
+                "System1 is disabled on Fireworks and Together because changing reasoning effort can invalidate the prompt cache. You can still set effort manually.",
+            );
+        }
+        None
+    }
+}
 
 impl Session {
     pub(crate) fn system1_enabled(&self, initial_enabled: bool) -> bool {
@@ -74,6 +92,9 @@ impl Session {
                     return Err(CodexErr::InvalidRequest(
                         "thread is shutting down".to_string(),
                     ));
+                }
+                if let Some(reason) = configuration.system1_provider_block_reason() {
+                    return Err(CodexErr::InvalidRequest(reason.to_string()));
                 }
                 (
                     configuration.original_config_do_not_use.clone(),

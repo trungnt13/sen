@@ -2265,11 +2265,19 @@ impl Session {
                 forked_from_ordinal_exclusive,
                 next_internal_sub_id: AtomicU64::new(0),
             });
-            let initial_system1 = config.system1.enabled
+            let requested_system1 = config.system1.enabled
                 && super::system1::ordinary_agent_session(
                     &session_configuration.session_source,
                     session_configuration.thread_source.as_ref(),
                 );
+            let blocked = session_configuration.system1_provider_block_reason();
+            if requested_system1 && let Some(reason) = blocked {
+                post_session_configured_events.push(Event {
+                    id: String::new(),
+                    msg: EventMsg::Warning(WarningEvent { message: reason.to_string() }),
+                });
+            }
+            let initial_system1 = requested_system1 && blocked.is_none();
             sess.system1_state(initial_system1, config.system1_initial_revision);
             sess.initialize_system1_health(&config, &session_configuration);
             let system1_state =
