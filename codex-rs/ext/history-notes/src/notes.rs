@@ -48,6 +48,25 @@ pub(crate) struct Notes {
     _path: Option<codex_state::PrivateDbPath>,
 }
 
+/// One current file, in name order, scoped to the loaded thread (including ephemeral stores).
+pub async fn audit_note(
+    thread: &codex_extension_api::ExtensionData,
+    after: &str,
+) -> Result<Option<(String, i64, String)>, String> {
+    let backend = thread
+        .get::<LocalBackend>()
+        .ok_or("Session notes unavailable")?;
+    sqlx::query_as(
+        "SELECT path,updated_at,body FROM notes WHERE session=? AND thread=? AND path>? ORDER BY path LIMIT 1",
+    )
+    .bind(backend.session.to_string())
+    .bind(backend.thread.to_string())
+    .bind(after)
+    .fetch_optional(&backend.notes.pool)
+    .await
+    .map_err(storage_error)
+}
+
 impl Notes {
     pub(crate) async fn open(sqlite: &SqliteConfig, ephemeral: bool) -> Result<Self, String> {
         let (pool, guard) = if ephemeral {
