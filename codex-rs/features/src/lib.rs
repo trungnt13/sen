@@ -1454,7 +1454,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::AdditionalContextGetter,
         key: "additional_context_getter",
         stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::UntrustedAsToolOutput,

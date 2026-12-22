@@ -355,13 +355,13 @@ Report latency and fallbacks without sensitive input. Deadlines bound result eli
 
 ## Context and tools
 
-### Opt-in deferred context
+### Experimental deferred context
 
-Keep `features.additional_context_getter` off by default. On SEN-managed turns, defer untrusted additional context unless it supplies the task (including automation and goal objectives) or the model lists the key in `injected_additional_context_keys`. Missing or empty lists add no exceptions. Keep application entries, built-in sections and native runtime input eager.
+Default `features.additional_context_getter` to true in SEN. Keep upstream’s development stage and switch; set it to false for eager delivery. On SEN-managed turns, defer untrusted additional context unless it supplies the task (including automation and goal objectives) or the model lists the key in `injected_additional_context_keys`. Missing or empty lists add no exceptions. Keep application entries, built-in sections and native runtime input eager.
 
 - Publish a complete local [key index](../codex-rs/core/src/context/world_state/deferred_world_state_keys.rs) only with a discoverable [getter](../codex-rs/core/src/tools/handlers/get_additional_context.rs). Check nested Code Mode or namespaced tool search on the actual route. Fall back to ordinary eager rendering for inaccessible routes, index collisions or oversized indexes. Keep the original string for local lookup and recovery so Code Mode can select a slice before emitting output. Eager rendering and model-visible tool results still have their existing limits; large direct results can truncate.
 - A delivered map replaces the turn’s selection. Omission within a turn keeps it; an empty map clears it. Preserve active keys across compaction and matching same-turn recovery. On full-history spawn, apply the child’s capabilities to inherited values. Fresh children do not inherit the store.
-- **P0 review:** the index and individual results can exceed 1,000 tokens. Compare [aggregate eligible volume](../codex-rs/otel/README.md#additional-context-volume-diagnostics), task success, total tokens including cache and retrieval, latency, RSS and binary size before enabling by default or broadening eligibility.
+- **P0 review:** the index and individual results can exceed 1,000 tokens. Compare [aggregate eligible volume](../codex-rs/otel/README.md#additional-context-volume-diagnostics), task success, total tokens including cache and retrieval, latency, RSS and binary size before broadening eligibility.
 
 ### Opt-in per-environment context
 
