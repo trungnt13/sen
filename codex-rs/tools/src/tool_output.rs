@@ -22,6 +22,11 @@ pub trait ToolOutput: Send {
 
     fn success_for_logging(&self) -> bool;
 
+    /// Evidence from a completed local note operation, never from model output.
+    fn memo_record(&self) -> Option<codex_protocol::items::MemoRecord> {
+        None
+    }
+
     fn observed_failure(&self) -> bool {
         self.was_aborted() || !self.success_for_logging()
     }
@@ -87,6 +92,10 @@ where
 
     fn success_for_logging(&self) -> bool {
         (**self).success_for_logging()
+    }
+
+    fn memo_record(&self) -> Option<codex_protocol::items::MemoRecord> {
+        (**self).memo_record()
     }
 
     fn observed_failure(&self) -> bool {

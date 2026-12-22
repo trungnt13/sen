@@ -631,6 +631,14 @@ async fn start_listener(
                             .then(|| thread_state.turn_summaries.get(&event.id).cloned().unwrap_or_default());
                         (thread_state.experimental_raw_events, terminal)
                     };
+                    if let Some(item) = super::context_activity::observe(&event.msg) {
+                        let notice = codex_app_server_protocol::ItemCompletedNotification::new(
+                            conversation_id.to_string(), event.id.clone(), item, /*started_at_ms*/ None,
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                        sender_for_current_subscribers().await
+                            .send_server_notification(ServerNotification::ItemCompleted(notice)).await;
+                    }
                     if let EventMsg::RawResponseItem(raw) = &event.msg
                         && matches!(&raw.item, codex_protocol::models::ResponseItem::AgentMessage { .. })
                         && let Some(item) = ThreadItem::from_inter_agent_message(

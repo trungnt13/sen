@@ -53,6 +53,7 @@ impl ChatWidget {
             self.update_task_running_state();
         }
         self.show_reconnecting();
+        self.memento_status = Default::default();
         self.statusline_disconnected = true;
         self.refresh_status_line();
     }

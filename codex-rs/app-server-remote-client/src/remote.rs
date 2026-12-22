@@ -159,6 +159,7 @@ enum RemoteClientCommand {
 
 #[derive(Default)]
 struct RemoteServerMetadata {
+    context_audit: bool,
     server_version: Option<String>,
     codex_home: Option<String>,
     platform_family: Option<String>,
@@ -174,6 +175,8 @@ pub struct RemoteAppServerClient {
 
 #[derive(Clone)]
 pub struct RemoteAppServerRequestHandle {
+    /// Negotiated on this connection, not inferred from the server version.
+    pub context_audit: bool,
     command_tx: mpsc::Sender<RemoteClientCommand>,
     /// Operating system reported by the app-server that serves these requests.
     pub platform_os: Option<String>,
@@ -538,10 +541,15 @@ impl RemoteAppServerClient {
         })
     }
 
+    pub fn set_context_audit_supported(&mut self, supported: bool) {
+        self.metadata.context_audit = supported;
+    }
+
     pub fn request_handle(&self) -> RemoteAppServerRequestHandle {
         RemoteAppServerRequestHandle {
             command_tx: self.command_tx.clone(),
             platform_os: self.metadata.platform_os.clone(),
+            context_audit: self.metadata.context_audit,
         }
     }
 

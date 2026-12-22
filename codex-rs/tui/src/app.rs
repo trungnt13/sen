@@ -259,6 +259,7 @@ mod turn_tips;
 pub(crate) use new_session::has_launch_setting;
 mod archived_thread;
 mod clipboard;
+pub(crate) mod context_audit;
 mod footer_selection;
 mod native_history;
 mod owned_transcript;

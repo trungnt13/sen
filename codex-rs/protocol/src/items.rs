@@ -651,9 +651,70 @@ pub struct McpToolCallError {
     pub message: String,
 }
 
+/// Host-only evidence. Requests are not receipts; only the local note backend
+/// produces the other variants, after the operation succeeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoActivity {
+    Requested,
+    CheckpointSaved,
+    CheckpointAppended,
+    CheckpointRead,
+    NoteUpdated,
+    NoteRead,
+}
+
+/// Bind the operation to its origin, even across a copied history prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoRecord {
+    pub thread_id: crate::ThreadId,
+    pub activity: MemoActivity,
+}
+
+/// The outcome and initiator of an installed model-context transition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextTransition {
+    pub kind: ContextTransitionKind,
+    pub actor: ContextTransitionActor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTransitionKind {
+    Reset,
+    Summary,
+    Audio,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who caused the installation, regardless of who prepared a reusable summary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTransitionActor {
+    Manual,
+    Auto,
+    Agent,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl ContextTransition {
+    pub const MEMENTO_RESET: Self = Self {
+        kind: ContextTransitionKind::Reset,
+        actor: ContextTransitionActor::Agent,
+    };
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 pub struct ContextCompactionItem {
     pub id: String,
+    /// Only successful installations carry this live hint. Replay uses the durable checkpoint.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub installed: Option<ContextTransition>,
 }
 
 fn new_item_id() -> String {
@@ -661,8 +722,23 @@ fn new_item_id() -> String {
 }
 
 impl ContextCompactionItem {
+    /// Keep the native boundary and its opaque ID across stock rollout readers and
+    /// cached pages. Only the reset producer reserves this namespace; counts and
+    /// recovery still use the installed checkpoint, never the ID.
+    pub const RESET_PREFIX: &str = "sen:context:reset:";
+
+    pub fn memento_reset() -> Self {
+        Self {
+            id: format!("{}{}", Self::RESET_PREFIX, uuid::Uuid::now_v7()),
+            installed: None,
+        }
+    }
+
     pub fn new() -> Self {
-        Self { id: new_item_id() }
+        Self {
+            id: new_item_id(),
+            installed: None,
+        }
     }
 }
 
@@ -942,6 +1018,13 @@ fn serialize_hook_prompt_fragment(text: &str, hook_run_id: &str) -> Option<Strin
 }
 
 impl TurnItem {
+    pub fn with_installed_transition(mut self, transition: ContextTransition) -> Self {
+        if let Self::ContextCompaction(item) = &mut self {
+            item.installed = Some(transition);
+        }
+        self
+    }
+
     pub fn id(&self) -> String {
         match self {
             TurnItem::UserMessage(item) => item.id.clone(),

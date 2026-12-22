@@ -109,7 +109,7 @@ impl Session {
             // This is a user message. Only tool outputs use the truncation policy.
             TruncationPolicy::Bytes(0),
         );
-        self.send_raw_response_items(&sub_id, std::slice::from_ref(&item.item))
+        self.send_raw_response_items(&sub_id, &[(item.item, None)])
             .await;
         Ok(())
     }
