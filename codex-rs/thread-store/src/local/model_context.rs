@@ -200,17 +200,22 @@ pub(super) async fn load_for_fork(
     }
     let mut items = match history_base {
         Some(history_base) => {
-            // An ancestor cutoff cannot use the descendant's provider for history
-            // predating a handoff. Fork the original thread at that point instead.
-            if history_base.thread_id != session_meta.meta.id
-                && reverts_provider_window(lineage.clone(), Some(history_base)).await?
+            let prefix = lineage.clone().truncate_at(history_base).await?;
+            // A revert can create multiple physical rollouts for one logical chat.
+            // Only a cutoff in another chat needs the inherited-route guard.
+            if history_base.thread_id != lineage.fork_source()?.rollout_id
+                && read_required_session_meta_line(&prefix.fork_source()?.rollout_path)
+                    .await?
+                    .meta
+                    .id
+                    != session_meta.meta.id
+                && reverts_provider_window(lineage, Some(history_base)).await?
             {
                 return Err(ThreadStoreError::InvalidRequest {
                     message: "Fork from the original chat before its provider change".to_owned(),
                 });
             }
-            let lineage = lineage.truncate_at(history_base).await?;
-            scan_model_context_from_lineage(codex_home, lineage, /*resume_owner*/ None).await?
+            scan_model_context_from_lineage(codex_home, prefix, /*resume_owner*/ None).await?
         }
         None => Vec::new(),
     };
