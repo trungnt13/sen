@@ -6,11 +6,11 @@ pub use heartbeat::Heartbeat;
 pub use heartbeat::UserInputOrigin;
 
 mod compaction_resume_metadata;
+pub use codex_protocol::items::ContextTransition;
+pub use codex_protocol::items::ContextTransitionActor;
+pub use codex_protocol::items::ContextTransitionKind;
 pub use codex_protocol::turn_input::TurnAttribution;
 pub use compaction_resume_metadata::CompactionResumeMetadata;
-pub use compaction_resume_metadata::ContextTransition;
-pub use compaction_resume_metadata::ContextTransitionActor;
-pub use compaction_resume_metadata::ContextTransitionKind;
 pub use compaction_resume_metadata::DynamicToolsSnapshot;
 pub use compaction_resume_metadata::PreviousTurnSettings;
 pub use compaction_resume_metadata::SpawnEnvironmentGrant;

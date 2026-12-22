@@ -3,6 +3,7 @@
 use crate::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
+use codex_protocol::items::ContextTransition;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::turn_input::TurnAttribution;
@@ -44,36 +45,6 @@ pub struct CompactionResumeMetadata {
     /// Audit classification of the installed transition; not used for reconstruction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_transition: Option<ContextTransition>,
-}
-
-/// The outcome and initiator of an installed model-context transition.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ContextTransition {
-    pub kind: ContextTransitionKind,
-    pub actor: ContextTransitionActor,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextTransitionKind {
-    Reset,
-    Summary,
-    Audio,
-    #[default]
-    #[serde(other)]
-    Unknown,
-}
-
-/// Who caused the installation, regardless of who prepared a reusable summary.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextTransitionActor {
-    Manual,
-    Auto,
-    Agent,
-    #[default]
-    #[serde(other)]
-    Unknown,
 }
 
 /// A fork can contain checkpoints belonging to another thread.

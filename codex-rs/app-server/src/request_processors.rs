@@ -533,6 +533,7 @@ pub(crate) mod config_processor;
 #[cfg(test)]
 #[path = "request_processors/config_reload_tests.rs"]
 mod config_reload_tests;
+mod context_activity;
 mod desktop_side;
 mod diagnostics;
 mod environment_processor;

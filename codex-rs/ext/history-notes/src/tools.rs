@@ -274,6 +274,9 @@ impl HistoryNotesToolOutput {
             }
             output = FunctionCallOutputPayload::from_content_items(content);
         }
+        // This bit is local only: FunctionCallOutputPayload serializes just its body.
+        // Replayed or client-injected text cannot confirm a live operation.
+        output.success = Some(true);
         Ok(Self { result, output })
     }
 }

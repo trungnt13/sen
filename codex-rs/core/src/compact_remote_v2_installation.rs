@@ -358,7 +358,10 @@ async fn build_and_install_compaction(
     }
     sess.recompute_token_usage(&replacement_step_context.turn)
         .await;
-    sess.emit_turn_item_completed(compaction_turn_context, compaction_item)
-        .await;
+    sess.emit_turn_item_completed(
+        compaction_turn_context,
+        compaction_item.with_installed_transition(transition),
+    )
+    .await;
     Ok(true)
 }

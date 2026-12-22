@@ -127,10 +127,13 @@ impl InitializeRequestProcessor {
         if session.origin == ConnectionOrigin::RemoteControl && is_chatgpt_mobile_client(&name) {
             opt_out_notification_methods.insert("mcpServer/startupStatus/updated".to_owned());
         }
-        let policy = Arc::new(DeliveryPolicy::new(
-            experimental_api_enabled,
-            opt_out_notification_methods,
-        ));
+        let mut policy =
+            DeliveryPolicy::new(experimental_api_enabled, opt_out_notification_methods);
+        // Desktop cannot negotiate SEN transcript support. Only its explicit
+        // host opt-in enables the stock presentation, never the audit API.
+        policy.context_activity =
+            self.config.desktop_context_activity_v1 && name == "Codex Desktop";
+        let policy = Arc::new(policy);
         if session
             .initialize(InitializedConnectionSessionState {
                 policy,

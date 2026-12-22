@@ -10,6 +10,7 @@ pub(super) const COMPACTION_DETAILS: &str = "Making room to continue.";
 pub(super) struct ActiveCompaction {
     pub(super) id: String,
     pub(super) started_at: Instant,
+    pub(super) activity: Option<String>,
 }
 
 impl ChatWidget {
@@ -25,7 +26,11 @@ impl ChatWidget {
         self.flush_answer_stream_with_separator();
         let now = Instant::now();
         let started_at = now.checked_sub(elapsed).unwrap_or(now);
-        self.status_state.compaction = Some(ActiveCompaction { id, started_at });
+        self.status_state.compaction = Some(ActiveCompaction {
+            id,
+            started_at,
+            activity: None,
+        });
         self.bottom_pane.set_status_timer_origin(Some(started_at));
         self.bottom_pane.ensure_status_indicator();
         self.set_status_header(COMPACTION_HEADER.to_string());
@@ -44,11 +49,14 @@ impl ChatWidget {
         if let Some(active) = self.status_state.compaction.as_ref()
             && active.id == id
         {
+            if let Some(label) = &active.activity {
+                message.clone_from(label);
+            }
             if !from_replay {
                 let elapsed = crate::status_indicator_widget::fmt_elapsed_compact(
                     active.started_at.elapsed().as_secs(),
                 );
-                message = format!("Context compacted · {elapsed}");
+                message = format!("{message} · {elapsed}");
             }
             self.clear_context_compaction();
         }

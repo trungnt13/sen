@@ -434,6 +434,17 @@ impl ChatWidget {
     ) {
         let from_replay = render_source.is_replay();
         let replay_kind = render_source.replay_kind();
+        if let Some((source, label)) = item.as_context_activity() {
+            if let Some(active) = self.status_state.compaction.as_mut()
+                && active.id == source
+            {
+                active.activity = Some(label.to_owned());
+            } else {
+                self.flush_answer_stream_with_separator();
+                self.add_info_message(label.to_owned(), /*hint*/ None);
+            }
+            return;
+        }
         match item {
             ThreadItemPayload::UserMessage {
                 id,

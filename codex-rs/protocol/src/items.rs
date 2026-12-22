@@ -651,9 +651,50 @@ pub struct McpToolCallError {
     pub message: String,
 }
 
+/// The outcome and initiator of an installed model-context transition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextTransition {
+    pub kind: ContextTransitionKind,
+    pub actor: ContextTransitionActor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTransitionKind {
+    Reset,
+    Summary,
+    Audio,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who caused the installation, regardless of who prepared a reusable summary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTransitionActor {
+    Manual,
+    Auto,
+    Agent,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl ContextTransition {
+    pub const MEMENTO_RESET: Self = Self {
+        kind: ContextTransitionKind::Reset,
+        actor: ContextTransitionActor::Agent,
+    };
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 pub struct ContextCompactionItem {
     pub id: String,
+    /// Only successful installations carry this live hint. Replay uses the durable checkpoint.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub installed: Option<ContextTransition>,
 }
 
 fn new_item_id() -> String {
@@ -662,7 +703,10 @@ fn new_item_id() -> String {
 
 impl ContextCompactionItem {
     pub fn new() -> Self {
-        Self { id: new_item_id() }
+        Self {
+            id: new_item_id(),
+            installed: None,
+        }
     }
 }
 
@@ -942,6 +986,13 @@ fn serialize_hook_prompt_fragment(text: &str, hook_run_id: &str) -> Option<Strin
 }
 
 impl TurnItem {
+    pub fn with_installed_transition(mut self, transition: ContextTransition) -> Self {
+        if let Self::ContextCompaction(item) = &mut self {
+            item.installed = Some(transition);
+        }
+        self
+    }
+
     pub fn id(&self) -> String {
         match self {
             TurnItem::UserMessage(item) => item.id.clone(),

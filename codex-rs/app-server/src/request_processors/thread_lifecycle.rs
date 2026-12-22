@@ -551,6 +551,11 @@ async fn start_listener(
         let mut mcp_turn_id = String::new();
         let mut mcp_result_ids = Vec::new();
         let mut mail_index = 0_u64;
+        let mut activity = super::context_activity::Activity::default();
+        let agent = conversation
+            .session_source()
+            .get_agent_path()
+            .unwrap_or_else(codex_protocol::AgentPath::root);
         let sender_for_current_subscribers = async || {
             let subscribers = thread_state_manager
                 .subscribed_connection_ids(conversation_id)
@@ -631,6 +636,19 @@ async fn start_listener(
                             .then(|| thread_state.turn_summaries.get(&event.id).cloned().unwrap_or_default());
                         (thread_state.experimental_raw_events, terminal)
                     };
+                    if let Some(item) = activity.observe(&event.msg, agent.as_str()) {
+                        let recipients = thread_state_manager.subscribed_connection_ids(conversation_id).await;
+                        // An empty target list means broadcast. Never use it for per-thread activity.
+                        if !recipients.is_empty() {
+                            let notice = codex_app_server_protocol::ItemCompletedNotification::new(
+                                conversation_id.to_string(), event.id.clone(), item, /*started_at_ms*/ None,
+                                chrono::Utc::now().timestamp_millis(),
+                            );
+                            outgoing_for_task.send_server_notification_to_connections(
+                                &recipients, ServerNotification::ItemCompleted(notice),
+                            ).await;
+                        }
+                    }
                     if let EventMsg::RawResponseItem(raw) = &event.msg
                         && matches!(&raw.item, codex_protocol::models::ResponseItem::AgentMessage { .. })
                         && let Some(item) = ThreadItem::from_inter_agent_message(

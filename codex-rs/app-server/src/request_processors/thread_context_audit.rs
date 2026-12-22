@@ -380,9 +380,9 @@ impl Audit {
                     };
                     let path = result["path"].as_str().unwrap_or_default();
                     if matches!(op.as_str(), "memo.write_file" | "memo.append_to_file")
-                        && let Some(file) = path.strip_prefix(&format!("{}/notes/", self.agent))
+                        && let Some(file) = super::context_activity::note_file(path, &self.agent)
                     {
-                        let named = matches!(file, "checkpoint" | "checkpoint.md");
+                        let named = super::context_activity::checkpoint(file);
                         let label = if named && op == "memo.write_file" {
                             state.checkpoints += 1;
                             "Checkpoint saved"

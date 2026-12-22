@@ -6642,10 +6642,7 @@ impl Session {
                         input_goal_ids,
                         message: String::new(),
                         window: CompactionWindow::Planned(window_ids),
-                        transition: ContextTransition {
-                            kind: ContextTransitionKind::Reset,
-                            actor: ContextTransitionActor::Agent,
-                        },
+                        transition: ContextTransition::MEMENTO_RESET,
                         compaction_response_id: None,
                         compaction_model_hash: None,
                         reviewer_compaction_hash: None,
