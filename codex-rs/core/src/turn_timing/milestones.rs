@@ -146,13 +146,6 @@ impl SampledTextScope<'_> {
                 .get_or_insert_with(|| Arc::from(response_id));
         }
     }
-
-    pub(crate) fn reset_for_retry(&self) {
-        if let Some(response) = self.0.sampled_text().as_mut() {
-            response.origin.response_id = None;
-            response.items.clear();
-        }
-    }
 }
 
 impl Drop for SampledTextScope<'_> {

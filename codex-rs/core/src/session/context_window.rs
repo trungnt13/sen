@@ -88,21 +88,6 @@ pub(crate) async fn context_window_token_status(
     .await
 }
 
-pub(crate) async fn context_window_token_status_for_model(
-    sess: &Session,
-    config: &Config,
-    actor_turn: Option<&TurnContext>,
-    model_info: &ModelInfo,
-) -> ContextWindowTokenStatus {
-    let model_token_budget =
-        actor_turn.map(|actor_turn| actor_turn.token_budget_for_model(model_info));
-    let token_budget = match model_token_budget.as_ref() {
-        Some(token_budget) => token_budget.as_ref(),
-        None => config.token_budget.as_ref(),
-    };
-    context_window_token_status_with_config(sess, config, token_budget, model_info).await
-}
-
 async fn context_window_token_status_with_config(
     sess: &Session,
     config: &Config,

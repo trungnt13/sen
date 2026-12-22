@@ -1083,12 +1083,11 @@ impl ContextManager {
         self.world_state_baseline = None;
     }
 
-    /// Returns whether compaction changed Guardian's evidence policy, invalidating older reviews.
     pub(crate) fn replace_compacted(
         &mut self,
         items: Vec<ResponseItemEnvelope>,
         reviewer_compaction_hash: Option<&str>,
-    ) -> bool {
+    ) {
         let promoted = self.guardian_review_mode == GuardianContextMode::Legacy
             && GuardianContextMode::for_checkpoint(&items, reviewer_compaction_hash)
                 == GuardianContextMode::ThreadOwned;
@@ -1110,7 +1109,6 @@ impl ContextManager {
             self.reset_version = self.history_version;
         }
         self.world_state_baseline = None;
-        promoted
     }
 
     /// Drop the last `num_turns` instruction turns from this history.

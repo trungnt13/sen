@@ -190,7 +190,6 @@ mod thread_manager;
 mod thread_spawn;
 mod thread_store_builder;
 pub use agent::host::AgentConcurrencyLimit;
-pub use agent::host::AgentGuardianContext;
 pub use agent::host::AgentMcpMetadataRecipient;
 pub use agent::host::AgentRef;
 pub use agent::host::AgentRuntimeOwnership;

@@ -1119,7 +1119,6 @@ impl Session {
             SessionInstructions {
                 user: instructions.user,
                 thread: instructions.thread,
-                project_snapshot: instructions.project_snapshot,
                 ..Default::default()
             }
         } else {
@@ -3484,27 +3483,6 @@ impl Session {
             id: turn_context.sub_id.clone(),
             msg,
         };
-        // Private reviewers have no app-server listener; publicly resumed Guardian threads do.
-        if matches!(
-            &turn_context.session_source,
-            SessionSource::SubAgent(SubAgentSource::Other(name))
-                if name == crate::guardian::GUARDIAN_REVIEWER_NAME
-        ) && self
-            .services
-            .analytics_events_client
-            .has_event_destination()
-            && turn_context.parent_thread_id.is_some()
-            && self
-                .state
-                .lock()
-                .await
-                .session_configuration
-                .trusted_guardian_reviewer
-        {
-            self.services
-                .analytics_events_client
-                .track_guardian_session_event(self.thread_id, &event);
-        }
         let timing = &turn_context.turn_timing_state;
         if let Some(matched) =
             timing.match_published_assistant_text(&turn_context.sub_id, &legacy_source)
@@ -6572,15 +6550,6 @@ impl Session {
     pub(crate) async fn shared_history_items(&self) -> Arc<Vec<ResponseItemEnvelope>> {
         let state = self.state.lock().await;
         state.history.shared_annotated_items()
-    }
-
-    /// Captures the history lifetime without exposing mutable session state.
-    pub(crate) async fn history_reset(&self) -> (u64, CancellationToken) {
-        let state = self.state.lock().await;
-        (
-            state.history.reset_version,
-            state.history_reset.child_token(),
-        )
     }
 
     pub(crate) async fn conversation_history_snapshot(
