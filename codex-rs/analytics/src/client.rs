@@ -8,7 +8,6 @@ use crate::events::GuardianReviewTrackContext;
 use crate::facts::AnalyticsJsonRpcError;
 use crate::facts::AppInvocation;
 use crate::facts::ArtifactOperation;
-use crate::facts::CodeModeToolCallFact;
 use crate::facts::CodexCompactionEvent;
 use crate::facts::CodexGoalEvent;
 use crate::facts::ControlToolCallFact;
@@ -19,9 +18,7 @@ use crate::facts::McpToolCallElicitation;
 use crate::facts::PluginEventMetadata;
 use crate::facts::PluginInstallRequested;
 use crate::facts::PluginInstallSource;
-use crate::facts::PluginMeasurementsInput;
 use crate::facts::SkillInvocation;
-use crate::facts::SubAgentThreadStartedInput;
 use crate::facts::TrackEventsContext;
 use crate::facts::TurnCodexErrorFact;
 use crate::facts::TurnProfileFact;
@@ -43,8 +40,6 @@ use codex_login::AuthManager;
 use codex_model_provider::ChatgptBaseUrl;
 use codex_plugin::PluginTelemetryMetadata;
 use codex_protocol::ThreadId;
-use codex_protocol::items::CollabAgentToolCallItem;
-use codex_protocol::protocol::Event;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_runtime_agent_instance::RuntimeAuthSlot;
 use http::HeaderMap;
@@ -110,13 +105,7 @@ impl AnalyticsEventsClient {
         self.consent_enabled
     }
 
-    pub fn has_event_destination(&self) -> bool {
-        false
-    }
-
     pub fn update_thread_product_sku(&self, _thread_id: ThreadId, _update: ThreadProductUpdate) {}
-
-    pub fn track_plugin_measurements(&self, _input: PluginMeasurementsInput) {}
 
     pub fn track_skill_invocations(
         &self,
@@ -140,21 +129,6 @@ impl AnalyticsEventsClient {
         _rpc_transport: AppServerRpcTransport,
     ) {
     }
-
-    pub fn track_subagent_thread_started(&self, _input: SubAgentThreadStartedInput) {}
-
-    pub fn track_guardian_session_event(&self, _thread_id: ThreadId, _event: &Event) {}
-
-    pub fn track_collab_tool_call(
-        &self,
-        _turn_id: String,
-        _item: CollabAgentToolCallItem,
-        _started_at_ms: i64,
-        _completed_at_ms: i64,
-    ) {
-    }
-
-    pub fn track_code_mode_tool_call(&self, _input: CodeModeToolCallFact) {}
 
     pub fn track_control_tool_call(&self, _input: ControlToolCallFact) {}
 

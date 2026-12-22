@@ -1,6 +1,5 @@
 //! Shared argument parsing and dispatch for native V2 and V3 agent messages.
 
-use super::analytics::ToolCallAnalytics;
 use super::*;
 use crate::TurnStartOptions;
 use crate::agent::api::AgentInput;
@@ -42,7 +41,6 @@ pub(super) async fn handle_message_string_tool(
     mode: MessageDeliveryMode,
     target: String,
     message: String,
-    analytics: &mut ToolCallAnalytics,
 ) -> Result<FunctionToolOutput, FunctionCallError> {
     let message = message_content(message)?;
     let ToolInvocation {
@@ -53,7 +51,6 @@ pub(super) async fn handle_message_string_tool(
     } = invocation;
     let turn = step_context.turn.clone();
     let receiver_thread_id = resolve_agent_target(&session, &turn, &target).await?;
-    analytics.set_receiver(receiver_thread_id);
     let resume_config =
         build_agent_resume_config(&turn).map_err(FunctionCallError::RespondToModel)?;
     let receipt = session

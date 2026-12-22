@@ -10,12 +10,9 @@ use codex_protocol::protocol::HookHandlerType;
 use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::HookSource;
 use codex_protocol::protocol::SkillScope;
-use codex_protocol::protocol::SubAgentSource;
-use codex_protocol::protocol::ThreadSource;
 use codex_protocol::protocol::TokenUsage;
 use codex_utils_path_uri::PathUri;
 use serde::Serialize;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -46,51 +43,6 @@ pub struct ArtifactOperation {
     pub expected_output_count: u32,
     pub output_format: String,
     pub execution_backend: String,
-}
-
-#[derive(Clone)]
-pub enum CodeModeToolCallFact {
-    CellStarted {
-        thread_id: String,
-        turn_id: String,
-        call_id: String,
-        cell_id: String,
-    },
-    ChildStarted {
-        thread_id: String,
-        turn_id: String,
-        call_id: String,
-        cell_id: String,
-    },
-    CellClosed {
-        thread_id: String,
-        turn_id: String,
-        cell_id: String,
-    },
-    SamplingResponseCompleted {
-        thread_id: String,
-        turn_id: String,
-        response_id: String,
-        tool_call_ids: Vec<String>,
-    },
-    Completed {
-        thread_id: String,
-        turn_id: String,
-        turn_metadata: Arc<dyn TurnAnalyticsMetadata>,
-        call_id: String,
-        cell_id: Option<String>,
-        tool_name: String,
-        started_at_ms: u64,
-        completed_at_ms: u64,
-        status: CodeModeToolCallStatus,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CodeModeToolCallStatus {
-    Completed,
-    Failed,
-    Interrupted,
 }
 
 #[derive(Clone)]
@@ -170,14 +122,6 @@ pub trait TurnAnalyticsMetadata: Send + Sync {
     fn turn_trigger(&self) -> Option<String>;
     /// The effective Responses source at event emission, including accepted steers.
     fn codex_turn_source(&self) -> Option<String>;
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadInitializationMode {
-    New,
-    Forked,
-    Resumed,
 }
 
 #[derive(Clone)]
@@ -378,23 +322,6 @@ pub struct McpToolCallElicitation {
     pub elicitation_type: ElicitationType,
 }
 
-#[derive(Clone)]
-pub struct SubAgentThreadStartedInput {
-    pub session_id: String,
-    pub thread_id: String,
-    pub parent_thread_id: Option<String>,
-    pub forked_from_thread_id: Option<String>,
-    pub product_client_id: String,
-    pub client_name: Option<String>,
-    pub client_version: Option<String>,
-    pub model: String,
-    pub ephemeral: bool,
-    pub thread_source: Option<ThreadSource>,
-    pub subagent_source: SubAgentSource,
-    pub initialization_mode: ThreadInitializationMode,
-    pub created_at: u64,
-}
-
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactionTrigger {
@@ -485,27 +412,6 @@ pub struct CodexGoalEvent {
     pub has_token_budget: bool,
     pub cumulative_tokens_accounted: Option<i64>,
     pub cumulative_time_accounted_seconds: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PluginMeasurementRow {
-    pub measurement_name: String,
-    pub number_value: f64,
-    pub dimensions: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PluginMeasurementsInput {
-    pub thread_id: String,
-    pub turn_id: String,
-    pub item_id: String,
-    pub originator: String,
-    pub model_slug: Option<String>,
-    pub reasoning_effort: Option<String>,
-    pub plugin_id: String,
-    pub execution_id: String,
-    pub operation: String,
-    pub rows: Vec<PluginMeasurementRow>,
 }
 
 pub(crate) struct SkillInvokedInput {
