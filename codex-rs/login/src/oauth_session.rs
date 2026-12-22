@@ -50,6 +50,7 @@ pub use login::OAuthSessionStatus;
 pub use login::OAuthSessionStatusChange;
 pub use login::subscribe_oauth_session_status;
 pub use request::OAuthRequestCredentials;
+pub use request::OAuthSessionBinding;
 pub use request::OAuthSessionRequest;
 
 use callback::CallbackListener;
@@ -79,6 +80,7 @@ If you use `[model_providers.<id>.gateway_oauth]` and sign-in doesn't start, try
 #[derive(Clone)]
 pub struct OAuthSessionManager {
     control: Arc<OAuthLoginControl>,
+    session: Arc<LocalSession>,
     state: Arc<OAuthSessionState>,
     // Whether resolving missing/rejected credentials may start browser sign-in.
     // Existing credentials can still be reused or refreshed when this is false.
@@ -116,9 +118,24 @@ struct OAuthSessionState {
     storage: OAuthSessionStorage,
     http_client: HttpClient,
     http_client_factory: HttpClientFactory,
-    cached_token: Arc<Mutex<OAuthSessionCache>>,
-    status: tokio::sync::watch::Sender<Option<login::OAuthSessionStatusSnapshot>>,
     status_tx: tokio::sync::broadcast::Sender<OAuthSessionStatusChange>,
+}
+
+// Callback settings can differ between managers that use the same saved credentials.
+struct LocalSession {
+    cached_token: Arc<Mutex<OAuthSessionCache>>,
+    owner: tokio::sync::watch::Sender<u64>,
+    status: tokio::sync::watch::Sender<Option<login::OAuthSessionStatusSnapshot>>,
+}
+
+impl Default for LocalSession {
+    fn default() -> Self {
+        Self {
+            cached_token: Default::default(),
+            owner: tokio::sync::watch::channel(0).0,
+            status: tokio::sync::watch::channel(/*init*/ None).0,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -131,7 +148,45 @@ struct OAuthSessionCache {
     login_required: Option<StoredToken>,
 }
 
+struct ResolvedGrant {
+    token: StoredToken,
+    binding: OAuthSessionBinding,
+}
+
+fn login_required(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<OAuthSessionError>())
+        == Some(&OAuthSessionError::LoginRequired)
+}
+
 impl OAuthSessionManager {
+    // The first load and a refresh of the same grant keep queued work valid.
+    // Notify listeners if an existing grant is removed or replaced.
+    fn set_cached_token(&self, cached: &mut OAuthSessionCache, token: Option<StoredToken>) {
+        if let Some(previous) = &cached.token
+            && token
+                .as_ref()
+                .is_none_or(|next| next.authorization_id != previous.authorization_id)
+        {
+            self.invalidate_owner();
+        }
+        cached.token = token;
+    }
+
+    fn invalidate_owner(&self) {
+        self.session
+            .owner
+            .send_modify(|generation| *generation += 1);
+    }
+
+    fn resolved(&self, token: StoredToken) -> ResolvedGrant {
+        ResolvedGrant {
+            token,
+            binding: self.binding(),
+        }
+    }
+
     /// Creates an OAuth session using the configured credential store and the caller's HTTP policy.
     /// Token grants never follow redirects or include primary-provider credentials or request logs.
     pub fn new(
@@ -149,8 +204,13 @@ impl OAuthSessionManager {
                 ClientRouteClass::Auth,
             )
             .map_err(|_| io::Error::other("failed to create provider OAuth HTTP client"))?;
+        let control = OAuthLoginControl::for_host(&codex_home, http_client_factory);
+        let session = control.session(
+            Self::storage_id(&codex_home, &config),
+            config.credentials_store,
+        );
         Ok(Self {
-            control: OAuthLoginControl::for_host(&codex_home, http_client_factory),
+            session,
             allow_interactive_login: true,
             state: Arc::new(OAuthSessionState {
                 storage: OAuthSessionStorage::new(
@@ -159,13 +219,12 @@ impl OAuthSessionManager {
                     keyring,
                 ),
                 config,
-                status_tx: login::status_sender_for_host(&codex_home, http_client_factory),
+                status_tx: control.status_tx.clone(),
                 codex_home,
                 http_client,
                 http_client_factory: http_client_factory.clone(),
-                cached_token: Arc::new(Mutex::new(OAuthSessionCache::default())),
-                status: tokio::sync::watch::channel(/*init*/ None).0,
             }),
+            control,
         })
     }
 
@@ -215,34 +274,40 @@ impl OAuthSessionManager {
     ) -> io::Result<String> {
         self.resolve_credentials_with_browser(policy, open_browser)
             .await
-            .map(|token| token.access_token)
+            .map(|grant| grant.token.access_token)
     }
 
     async fn resolve_credentials_with_browser(
         &self,
         policy: RefreshPolicy,
         open_browser: impl FnOnce(&Url),
-    ) -> io::Result<StoredToken> {
+    ) -> io::Result<ResolvedGrant> {
         validate_config(&self.state.config)?;
         let mut cached = self.lock_cached_token().await?;
-        let terminal_status = self.state.status.borrow().as_ref().is_some_and(|snapshot| {
-            matches!(
-                snapshot.status,
-                OAuthSessionStatus::NotReady | OAuthSessionStatus::Failed { .. }
-            )
-        });
+        let terminal_status = self
+            .session
+            .status
+            .borrow()
+            .as_ref()
+            .is_some_and(|snapshot| {
+                matches!(
+                    snapshot.status,
+                    OAuthSessionStatus::NotReady | OAuthSessionStatus::Failed { .. }
+                )
+            });
         // A cached token may predate the failed login. Only persisted replacements can clear it.
         if cached.pending.is_none()
             && (cached.token.is_none() || terminal_status || cached.login_required.is_some())
         {
-            cached.token = self.load_token_async().await?;
+            self.set_cached_token(&mut cached, self.load_token_async().await?);
         }
         if cached.pending.is_none()
             && cached.login_required.is_some()
             && cached.token == cached.login_required
         {
             if self.interactive_login_allowed() {
-                return self.automatic_login(&mut cached, open_browser).await;
+                let token = self.automatic_login(&mut cached, open_browser).await?;
+                return Ok(self.resolved(token));
             }
             return Err(self.login_required_error(cached.token.as_ref()));
         }
@@ -251,18 +316,23 @@ impl OAuthSessionManager {
             && let Some(token) = cached.token.as_ref()
             && token_is_usable(token)
         {
-            let terminal_matches = self.state.status.borrow().as_ref().is_some_and(|snapshot| {
-                matches!(
-                    snapshot.status,
-                    OAuthSessionStatus::NotReady | OAuthSessionStatus::Failed { .. }
-                ) && snapshot.credential.as_ref() == Some(token)
-            });
+            let terminal_matches = self
+                .session
+                .status
+                .borrow()
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    matches!(
+                        snapshot.status,
+                        OAuthSessionStatus::NotReady | OAuthSessionStatus::Failed { .. }
+                    ) && snapshot.credential.as_ref() == Some(token)
+                });
             if !terminal_matches {
                 self.publish_status(OAuthSessionStatus::Succeeded, Some(token));
             }
             let token = token.clone();
             cached.login_required = None;
-            return Ok(token);
+            return Ok(self.resolved(token));
         }
         // The provider may rotate its token before the HTTP response arrives. Keep the
         // refresh, persistence, and cache update alive if the caller drops this future.
@@ -284,16 +354,13 @@ impl OAuthSessionManager {
         })
         .await
         .map_err(|_| io::Error::other("provider OAuth refresh task failed"))?;
-        if result.as_ref().is_err_and(|error| {
-            error
-                .get_ref()
-                .and_then(|source| source.downcast_ref::<OAuthSessionError>())
-                == Some(&OAuthSessionError::LoginRequired)
-        }) && self.interactive_login_allowed()
-        {
-            return self.automatic_login(&mut cached, open_browser).await;
-        }
-        result
+        let token = match result {
+            Err(error) if login_required(&error) && self.interactive_login_allowed() => {
+                self.automatic_login(&mut cached, open_browser).await?
+            }
+            result => result?,
+        };
+        Ok(self.resolved(token))
     }
 
     async fn persist_pending(
@@ -317,9 +384,28 @@ impl OAuthSessionManager {
         .await
         .map_err(|_| io::Error::other("provider OAuth credential save task failed"))??;
         let token = token.clone();
-        cached.token = cached.pending.take();
+        let saved = cached.pending.take();
+        self.set_cached_token(cached, saved);
         cached.login_required = None;
         Ok(token)
+    }
+
+    async fn reconcile_stored_token(
+        &self,
+        cached: &mut OAuthSessionCache,
+        credential_lock: &Arc<std::fs::File>,
+    ) -> io::Result<()> {
+        let stored = self.load_token_async().await?;
+        // Retry a failed save only while its previous grant still exists. An empty
+        // store could also mean another client logged out after an unsaved login.
+        if stored.is_none() || stored != cached.token {
+            self.set_cached_token(cached, stored);
+            cached.pending = None;
+        }
+        if cached.pending.is_some() {
+            self.persist_pending(cached, credential_lock).await?;
+        }
+        Ok(())
     }
 
     async fn refresh(
@@ -331,14 +417,8 @@ impl OAuthSessionManager {
         // Recovery always rereads under the cross-process lock before choosing a token.
         // Even a replacement from storage must differ from the token rejected by this request.
         for _ in 0..2 {
-            let stored = self.load_token_async().await?;
-            if stored != cached.token {
-                cached.token = stored;
-                cached.pending = None;
-            }
-            if cached.pending.is_some() {
-                self.persist_pending(cached, &credential_lock).await?;
-            }
+            self.reconcile_stored_token(cached, &credential_lock)
+                .await?;
             if let Some(token) = cached.token.as_ref()
                 && policy.can_reuse(token)
             {
@@ -395,7 +475,7 @@ impl OAuthSessionManager {
         }
         let stored = self.load_token_async().await?;
         if stored != cached.token {
-            cached.token = stored;
+            self.set_cached_token(cached, stored);
             cached.pending = None;
             if let Some(token) = cached.token.as_ref()
                 && policy.can_reuse(token)
@@ -406,11 +486,31 @@ impl OAuthSessionManager {
         Ok(RefreshOutcome::LoginRequired)
     }
 
+    /// Remove the stored grant and invalidate the cached credentials for this runtime.
+    pub async fn logout(&self) -> io::Result<bool> {
+        let mut cached = self.lock_cached_token().await?;
+        let credential_lock = storage::lock_credentials(&self.state.codex_home).await?;
+        let manager = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _credential_lock = credential_lock;
+            let removed = manager.state.storage.delete(&manager.credential_id())?;
+            manager.invalidate_owner();
+            *cached = OAuthSessionCache::default();
+            manager.publish_status(OAuthSessionStatus::NotReady, /*credential*/ None);
+            Ok(removed)
+        })
+        .await
+        .map_err(|_| io::Error::other("provider OAuth credential removal task failed"))?
+    }
+
     /// Stable, opaque identity of the issuer, client, audience, and scopes.
     pub fn credential_id(&self) -> String {
-        let config = &self.state.config;
+        Self::storage_id(&self.state.codex_home, &self.state.config)
+    }
+
+    fn storage_id(codex_home: &std::path::Path, config: &OAuthSessionConfig) -> String {
         let mut digest = Sha256::new();
-        digest.update(self.state.codex_home.to_string_lossy().as_bytes());
+        digest.update(codex_home.to_string_lossy().as_bytes());
         digest.update([0]);
         for value in [
             config.authorization_url.as_str(),
@@ -496,7 +596,7 @@ impl OAuthSessionManager {
         let credential_lock = Arc::new(storage::lock_credentials(&self.state.codex_home).await?);
         let stored = self.load_token_async().await?;
         if stored != cached.token {
-            cached.token = stored;
+            self.set_cached_token(cached, stored);
             cached.pending = None;
         }
         let response = self

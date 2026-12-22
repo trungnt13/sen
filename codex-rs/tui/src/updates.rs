@@ -1,6 +1,6 @@
 #![cfg(any(not(debug_assertions), test))]
 
-use crate::legacy_core::config::Config;
+use crate::local_settings::LocalSettings;
 use crate::npm_registry;
 use crate::npm_registry::NpmPackageInfo;
 use crate::update_action;
@@ -25,7 +25,10 @@ use crate::version::CODEX_CLI_VERSION;
 #[cfg(not(debug_assertions))]
 pub(crate) use crate::updates_cache::dismiss_version;
 
-pub fn get_upgrade_version(config: &Config) -> Option<String> {
+pub fn get_upgrade_version(
+    config: &LocalSettings,
+    policy: &codex_http_client::NetworkPolicy,
+) -> Option<String> {
     if !codex_install_context::BUILT_IN_UPDATES_ENABLED
         || !config.check_for_update_on_startup
         || is_source_build_version(CODEX_CLI_VERSION)
@@ -34,17 +37,17 @@ pub fn get_upgrade_version(config: &Config) -> Option<String> {
     }
 
     let action = update_action::get_update_action();
-    let version_file = version_filepath(config);
+    let version_file = version_filepath(&config.codex_home);
     let info = read_version_info(&version_file).ok();
 
     if match &info {
         None => true,
         Some(info) => info.last_checked_at < Utc::now() - Duration::hours(20),
     } {
-        let http_client_factory = config.http_client_factory();
         // Refresh the cached latest version in the background so TUI startup
         // isn’t blocked by a network call. The UI reads the previously cached
         // value (if any) for this run; the next run shows the banner if needed.
+        let http_client_factory = config.http_client_factory(policy);
         tokio::spawn(async move {
             check_for_update(&version_file, action, http_client_factory)
                 .await
@@ -153,16 +156,12 @@ async fn fetch_latest_github_release_version(
 
 /// Returns the latest version to show in a popup, if it should be shown.
 /// This respects the user's dismissal choice for the current latest version.
-pub fn get_upgrade_version_for_popup(config: &Config) -> Option<String> {
-    if !codex_install_context::BUILT_IN_UPDATES_ENABLED
-        || !config.check_for_update_on_startup
-        || is_source_build_version(CODEX_CLI_VERSION)
-    {
-        return None;
-    }
-
-    let version_file = version_filepath(config);
-    let latest = get_upgrade_version(config)?;
+pub fn get_upgrade_version_for_popup(
+    config: &LocalSettings,
+    policy: &codex_http_client::NetworkPolicy,
+) -> Option<String> {
+    let latest = get_upgrade_version(config, policy)?;
+    let version_file = version_filepath(&config.codex_home);
     // If the user dismissed this exact version previously, do not show the popup.
     if let Ok(info) = read_version_info(&version_file)
         && info.dismissed_version.as_deref() == Some(latest.as_str())

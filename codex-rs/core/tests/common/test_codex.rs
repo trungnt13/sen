@@ -1,3 +1,4 @@
+use codex_core::CompositePluginProvider;
 use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use std::future::Future;
@@ -936,6 +937,7 @@ impl TestCodexBuilder {
                 &config,
                 startup,
                 self.apps_tools_cache.clone(),
+                Arc::new(CompositePluginProvider::local_and_remote()),
                 SessionSource::Exec,
                 Arc::clone(&environment_manager),
                 Arc::new(extensions.build()),

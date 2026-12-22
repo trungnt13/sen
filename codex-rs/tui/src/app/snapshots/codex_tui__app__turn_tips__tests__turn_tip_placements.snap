@@ -3,12 +3,23 @@ source: tui/src/app/turn_tips_tests.rs
 expression: "crate::chatwidget::tests::helpers::normalize_snapshot_paths(screens.join(\"\\n\\n\"))"
 ---
 working=true, response rows=1, 80x12
-› Show a response.
 
 
 Response row 0
+
 • Working (0s • esc to interrupt)
   └ Tip: Try /help.
+
+                                                                           Main
+› Ask SEN to do anything
+
+  tes def·/tmp/project
+  ? for shortcuts
+
+working=true, response rows=1, 80x9
+Response row 0
+
+• Working (0s • esc to interrupt)
 
                                                                            Main
 › Ask SEN to do anything
