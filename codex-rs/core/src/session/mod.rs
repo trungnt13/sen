@@ -552,7 +552,7 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
     },
     Complete(
         CompactedHistoryMetadata,
-        Option<(&'a CompactionTraceContext, &'a ContextManager)>,
+        Option<(&'a CompactionTraceContext, &'a ContextManager, &'a EventMsg)>,
     ),
     Prefix(PrefixCompactionInstallation<'a>),
 }
@@ -3411,7 +3411,15 @@ impl Session {
     }
 
     /// Persist durable events to rollout and send events to clients.
-    pub(crate) async fn send_event(&self, turn_context: &TurnContext, mut msg: EventMsg) {
+    pub(crate) fn send_event(
+        &self,
+        turn_context: &TurnContext,
+        msg: EventMsg,
+    ) -> impl Future<Output = ()> {
+        self.publish_event(turn_context, msg, /*persist*/ true)
+    }
+
+    async fn publish_event(&self, turn_context: &TurnContext, mut msg: EventMsg, persist: bool) {
         if let EventMsg::McpToolCallProgress(mut progress) = msg {
             if self.tx_event.len() >= MCP_PROGRESS_BACKLOG_LIMIT {
                 return;
@@ -3501,7 +3509,7 @@ impl Session {
         {
             let observation = Box::pin(self.send_event_raw_with_persistence(
                 event,
-                /*persist*/ true,
+                persist,
                 metadata,
                 || matched.capture(timing, self.thread_id, &turn_context.sub_id),
             ))
@@ -3510,13 +3518,7 @@ impl Session {
                 matched.deliver(observation);
             }
         } else {
-            Box::pin(self.send_event_raw_with_persistence(
-                event,
-                /*persist*/ true,
-                metadata,
-                || (),
-            ))
-            .await;
+            Box::pin(self.send_event_raw_with_persistence(event, persist, metadata, || ())).await;
         }
         self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
             .await;
@@ -3534,7 +3536,13 @@ impl Session {
                 id: turn_context.sub_id.clone(),
                 msg: legacy,
             };
-            self.send_event_raw(legacy_event).await;
+            Box::pin(self.send_event_raw_with_persistence(
+                legacy_event,
+                persist,
+                /*metadata*/ None,
+                || (),
+            ))
+            .await;
         }
     }
 
@@ -3903,17 +3911,37 @@ impl Session {
         content_token_count: Option<u64>,
         user_input_extension_data: Option<&BTreeMap<String, Value>>,
     ) -> ItemCompletedEvent {
-        record_turn_ttfm_metric(turn_context, &item).await;
+        self.observe_item_completion(turn_context, &item, user_input_extension_data)
+            .await;
+        self.item_completion(turn_context, item, content_token_count)
+            .await
+    }
+
+    async fn observe_item_completion(
+        &self,
+        turn_context: &TurnContext,
+        item: &TurnItem,
+        user_input_extension_data: Option<&BTreeMap<String, Value>>,
+    ) {
+        record_turn_ttfm_metric(turn_context, item).await;
         for contributor in self.services.extensions.turn_lifecycle_contributors() {
             contributor
                 .on_item_completed_with_metadata(
                     &self.services.thread_extension_data,
                     turn_context.extension_data.as_ref(),
-                    &item,
+                    item,
                     user_input_extension_data,
                 )
                 .await;
         }
+    }
+
+    async fn item_completion(
+        &self,
+        turn_context: &TurnContext,
+        item: TurnItem,
+        content_token_count: Option<u64>,
+    ) -> ItemCompletedEvent {
         let completed_at_ms = now_unix_timestamp_ms();
         let item_id = item.id();
         let started_at_ms = turn_context
@@ -5964,8 +5992,8 @@ impl Session {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
         };
-        let reset_settings = if local_reset.is_some() {
-            Some(thread_settings::applied_event(self).await)
+        let reset_checkpoint = if let Some((_, _, completion)) = local_reset {
+            Some((thread_settings::applied_event(self).await, completion))
         } else {
             None
         };
@@ -6109,9 +6137,12 @@ impl Session {
             };
             // Serialize publication with other history writers. A failed reset must
             // leave the active window and its identifiers unchanged.
-            if let Some(settings) = reset_settings {
+            if let Some((settings, completion)) = reset_checkpoint {
+                // Commit the display boundary with the window, before any post-reset
+                // work can be interrupted. Publication below must not append it again.
                 let checkpoint = [
                     RolloutItem::Compacted(Box::new(compacted_item.clone())),
+                    RolloutItem::EventMsg(completion.clone()),
                     RolloutItem::WorldState(WorldStateItem::full(
                         world_state_baseline.clone().into_object(),
                     )),
@@ -6147,7 +6178,7 @@ impl Session {
 
         // Use the replacement captured under the state lock, including goal edits retained
         // by the installer. A later edit or token recomputation cannot change this checkpoint.
-        if let Some((trace, input)) = local_reset
+        if let Some((trace, input, _)) = local_reset
             && let Some(replacement) = &compacted_item.replacement_history
         {
             trace.record_local_install(
@@ -6661,11 +6692,19 @@ impl Session {
         &self,
         step_context: &StepContext,
         world_state: Arc<WorldState>,
-        trace: &CompactionTraceContext,
     ) -> std::io::Result<()> {
+        let turn_context = step_context.turn.as_ref();
+        let boundary = codex_protocol::items::ContextCompactionItem::memento_reset();
+        let trace = self.services.rollout_thread_trace.compaction_trace_context(
+            &turn_context.sub_id,
+            &boundary.id,
+            &turn_context.model_info().slug,
+            &turn_context.provider.info().name,
+        );
+        let item = TurnItem::ContextCompaction(boundary);
+        self.emit_turn_item_started(turn_context, &item).await;
         // Never retire the only copy of a window if its rollout cannot be flushed.
         self.flush_rollout().await?;
-        let turn_context = step_context.turn.as_ref();
         let history = self.clone_history().await;
         let input_goal_ids = crate::context::UserGoalUpdate::message_ids(history.raw_items());
         let mut retained_client_items = crate::compact_remote_v2::retained_client_items(
@@ -6689,6 +6728,19 @@ impl Session {
                 .chain(retained_client_items.into_values())
                 .collect();
         let turn_context_item = step_context.to_turn_context_item();
+        let completed = self
+            .item_completion(
+                turn_context,
+                item.with_installed_transition(ContextTransition::MEMENTO_RESET),
+                /*content_token_count*/ None,
+            )
+            .await;
+        let durable = match turn_context.history_mode {
+            ThreadHistoryMode::Paginated => EventMsg::ItemCompleted(completed.clone()),
+            ThreadHistoryMode::Legacy => {
+                EventMsg::ContextCompacted(codex_protocol::protocol::ContextCompactedEvent)
+            }
+        };
         let installed = self
             .replace_compacted_history(
                 context_items,
@@ -6705,7 +6757,7 @@ impl Session {
                         compaction_model_hash: None,
                         reviewer_compaction_hash: None,
                     },
-                    Some((trace, &history)),
+                    Some((&trace, &history, &durable)),
                 ),
             )
             .await;
@@ -6716,6 +6768,18 @@ impl Session {
         }
         drop(history);
         self.recompute_token_usage(turn_context).await;
+        self.observe_item_completion(
+            turn_context,
+            &completed.item,
+            /*user_input_extension_data*/ None,
+        )
+        .await;
+        self.publish_event(
+            turn_context,
+            EventMsg::ItemCompleted(completed),
+            /*persist*/ false,
+        )
+        .await;
         Ok(())
     }
 

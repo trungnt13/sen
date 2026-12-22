@@ -19,6 +19,9 @@ pub struct AsmTranscriptEnableParams {
 #[ts(export_to = "v2/")]
 pub struct AsmTranscriptEnableResponse {
     pub version: u32,
+    /// Earlier v1 servers do not provide audit counts or live receipts.
+    #[serde(default)]
+    pub context_audit: bool,
 }
 
 impl ThreadItemPayload {

@@ -2,6 +2,7 @@
 
 use crate::backend::Handle;
 use crate::backend::Request;
+use crate::notes::NoteResponse;
 use crate::requests::HISTORY;
 use crate::requests::HistoryListItems;
 use crate::requests::HistoryListWindows;
@@ -25,7 +26,6 @@ use codex_extension_api::ToolOutput;
 use codex_extension_api::ToolPayload;
 use codex_extension_api::ToolSpec;
 use codex_extension_api::parse_tool_input_schema;
-use codex_protocol::items::MemoActivity;
 use codex_protocol::items::MemoRecord;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -189,7 +189,7 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
                 .handle(call.truncation_policy, input)
                 .await
                 .map_err(FunctionCallError::RespondToModel)?;
-            response.into_tool_output::<R>(&self.backend)
+            response.into_tool_output()
         })
     }
 }
@@ -216,48 +216,19 @@ pub(crate) trait ToolResponse {
         with_catalog_tool_message(tool, message)
     }
 
-    fn into_tool_output<R: Request>(
-        self,
-        backend: &impl crate::backend::Backend,
-    ) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
+    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
 }
 
 impl ToolResponse for Value {
-    fn into_tool_output<R: Request>(
-        self,
-        backend: &impl crate::backend::Backend,
-    ) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        let mut output = HistoryNotesToolOutput::new(self)?;
-        let (thread_id, agent) = backend.owner();
-        if R::NAMESPACE.name == NOTES.name
-            && let Some(file) = output.result["path"]
-                .as_str()
-                .and_then(|path| path.strip_prefix(agent.as_str()))
-                .and_then(|suffix| suffix.strip_prefix("/notes/"))
-        {
-            let checkpoint = matches!(file, "checkpoint" | "checkpoint.md");
-            let activity = match R::NAME {
-                "write_file" if checkpoint => MemoActivity::CheckpointSaved,
-                "append_to_file" if checkpoint => MemoActivity::CheckpointAppended,
-                "write_file" | "append_to_file" => MemoActivity::NoteUpdated,
-                "read_file"
-                    if output.result["text"]
-                        .as_str()
-                        .is_some_and(|text| !text.is_empty()) =>
-                {
-                    if checkpoint {
-                        MemoActivity::CheckpointRead
-                    } else {
-                        MemoActivity::NoteRead
-                    }
-                }
-                _ => return Ok(Box::new(output)),
-            };
-            output.memo = Some(MemoRecord {
-                thread_id,
-                activity,
-            });
-        }
+    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
+        Ok(Box::new(HistoryNotesToolOutput::new(self)?))
+    }
+}
+
+impl ToolResponse for NoteResponse {
+    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
+        let mut output = HistoryNotesToolOutput::new(self.result)?;
+        output.memo = self.memo;
         Ok(Box::new(output))
     }
 }

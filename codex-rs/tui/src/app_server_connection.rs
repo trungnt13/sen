@@ -21,7 +21,7 @@ use codex_app_server_protocol::RequestId;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
 pub(crate) async fn connect(target: &AppServerTarget) -> color_eyre::Result<AppServerClient> {
-    let client = match target {
+    let mut client = match target {
         AppServerTarget::Cloud => {
             color_eyre::eyre::bail!("Reopen SEN to reconnect the cloud backend.");
         }
@@ -56,7 +56,10 @@ pub(crate) async fn connect(target: &AppServerTarget) -> color_eyre::Result<AppS
             connect_remote_app_server(endpoint.clone()).await
         }
     }?;
-    enable_asm_transcript(client.request_handle()).await?;
+    let context_audit = enable_asm_transcript(client.request_handle()).await?;
+    if let AppServerClient::Remote(remote) = &mut client {
+        remote.set_context_audit_supported(context_audit);
+    }
     Ok(client)
 }
 
@@ -76,7 +79,7 @@ pub(crate) async fn refresh_thread(
 #[tracing::instrument(skip_all)]
 pub(crate) async fn enable_asm_transcript(
     handle: AppServerRequestHandle,
-) -> color_eyre::Result<()> {
+) -> color_eyre::Result<bool> {
     let response = handle
         .request_typed::<AsmTranscriptEnableResponse>(ClientRequest::AsmTranscriptEnable {
             request_id: RequestId::String(uuid::Uuid::new_v4().to_string()),
@@ -84,7 +87,7 @@ pub(crate) async fn enable_asm_transcript(
         })
         .await;
     match response {
-        Ok(response) if response.version == 1 => Ok(()),
+        Ok(response) if response.version == 1 => Ok(response.context_audit),
         Ok(response) => {
             color_eyre::eyre::bail!("unsupported asmTranscript version: {}", response.version);
         }
@@ -95,7 +98,7 @@ pub(crate) async fn enable_asm_transcript(
                         "Invalid request: unknown variant `asmTranscript/enable`, expected ",
                     )) =>
         {
-            Ok(())
+            Ok(false)
         }
         Err(error) => Err(error.into()),
     }

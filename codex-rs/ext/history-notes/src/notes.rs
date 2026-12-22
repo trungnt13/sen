@@ -13,6 +13,8 @@ use crate::requests::NotesWriteFile;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
+use codex_protocol::items::MemoActivity;
+use codex_protocol::items::MemoRecord;
 use codex_state::SqliteConfig;
 use codex_state::SqlitePoolWriteExt;
 use codex_utils_output_truncation::TruncationPolicy;
@@ -176,6 +178,15 @@ impl NotePath<'_> {
     fn display(&self, relative: &str) -> String {
         format!("{}/notes/{relative}", self.agent)
     }
+
+    fn is_checkpoint(&self) -> bool {
+        matches!(self.relative, "checkpoint" | "checkpoint.md")
+    }
+}
+
+pub(crate) struct NoteResponse {
+    pub(crate) result: Value,
+    pub(crate) memo: Option<MemoRecord>,
 }
 
 impl LocalBackend {
@@ -243,7 +254,7 @@ impl LocalBackend {
         text: &str,
         budget: TruncationPolicy,
         append: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<NoteResponse, String> {
         let path = self.note_path(Some(path)).await?;
         if path.relative.is_empty() {
             return Err("A note file path is required.".into());
@@ -299,44 +310,55 @@ impl LocalBackend {
             return Err(format!("Notes cannot exceed {MAX_FILE_BYTES} UTF-8 bytes."));
         }
         tx.commit().await.map_err(storage_error)?;
-        Ok(output)
+        let activity = match (path.is_checkpoint(), append) {
+            (true, false) => MemoActivity::CheckpointSaved,
+            (true, true) => MemoActivity::CheckpointAppended,
+            (false, _) => MemoActivity::NoteUpdated,
+        };
+        Ok(NoteResponse {
+            result: output,
+            memo: Some(MemoRecord {
+                thread_id: self.thread,
+                activity,
+            }),
+        })
     }
 }
 
 impl Handle<NotesWriteFile> for LocalBackend {
-    type Output = Value;
+    type Output = NoteResponse;
 
     async fn handle(
         &self,
         budget: TruncationPolicy,
         input: NotesWriteFile,
-    ) -> Result<Value, String> {
+    ) -> Result<NoteResponse, String> {
         self.write_note(&input.path, &input.text, budget, /*append*/ false)
             .await
     }
 }
 
 impl Handle<NotesAppendToFile> for LocalBackend {
-    type Output = Value;
+    type Output = NoteResponse;
 
     async fn handle(
         &self,
         budget: TruncationPolicy,
         input: NotesAppendToFile,
-    ) -> Result<Value, String> {
+    ) -> Result<NoteResponse, String> {
         self.write_note(&input.path, &input.text, budget, /*append*/ true)
             .await
     }
 }
 
 impl Handle<NotesReadFile> for LocalBackend {
-    type Output = Value;
+    type Output = NoteResponse;
 
     async fn handle(
         &self,
         budget: TruncationPolicy,
         input: NotesReadFile,
-    ) -> Result<Value, String> {
+    ) -> Result<NoteResponse, String> {
         let path = self.note_path(Some(&input.path)).await?;
         if path.relative.is_empty() {
             return Err("A note file path is required.".into());
@@ -404,8 +426,19 @@ impl Handle<NotesReadFile> for LocalBackend {
             offset = 0;
             remaining -= used;
         }
+        let memo = (!text.is_empty()).then(|| MemoRecord {
+            thread_id: self.thread,
+            activity: if path.is_checkpoint() {
+                MemoActivity::CheckpointRead
+            } else {
+                MemoActivity::NoteRead
+            },
+        });
         result["text"] = json!(text);
-        fit(result, budget)
+        Ok(NoteResponse {
+            result: fit(result, budget)?,
+            memo,
+        })
     }
 }
 

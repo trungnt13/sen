@@ -1307,8 +1307,11 @@ impl MessageProcessor {
                         .asm_transcript_enabled
                         .store(/*val*/ true, Ordering::Release);
                     Ok(Some(
-                        codex_app_server_protocol::AsmTranscriptEnableResponse { version: 1 }
-                            .into(),
+                        codex_app_server_protocol::AsmTranscriptEnableResponse {
+                            version: 1,
+                            context_audit: true,
+                        }
+                        .into(),
                     ))
                 }
             }

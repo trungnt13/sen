@@ -123,6 +123,7 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
             });
             let handle = server.request_handle();
             let offline = app.reconnect.offline;
+            let supported = server.supports_context_audit();
             let tx = app.chat_widget.event_sender().clone();
             let params = ThreadContextAuditParams {
                 thread_id: page.thread.thread_id.to_string(),
@@ -132,6 +133,8 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
             tokio::spawn(async move {
                 let result = if offline {
                     Err("Reconnect to the app server to inspect context.".into())
+                } else if !supported {
+                    Err("This server does not support context audit.".into())
                 } else {
                     tokio::select! {
                         _ = dismissed.changed() => return,
@@ -201,7 +204,8 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
                 return;
             }
             let tx = app.chat_widget.event_sender().clone();
-            let connected = !app.reconnect.offline
+            let connected = server.supports_context_audit()
+                && !app.reconnect.offline
                 && app.thread_views.current_key() == Some(server.backend_id().thread(thread_id));
             let handle = server.request_handle();
             tokio::spawn(async move {
