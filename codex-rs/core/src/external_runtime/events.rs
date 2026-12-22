@@ -205,7 +205,12 @@ pub(super) async fn complete_message(
         .take()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let text = std::mem::take(&mut stream.text);
-    let phase = stream.phase.take().unwrap_or(MessagePhase::Commentary);
+    // A vendor acknowledgement before rollover is not the SEN turn's final answer.
+    let phase = stream
+        .phase
+        .take()
+        .filter(|_| !turn.reset_pending())
+        .unwrap_or(MessagePhase::Commentary);
     if text.is_empty() {
         stream.started = false;
         return Ok(None);

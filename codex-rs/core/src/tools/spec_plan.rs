@@ -1762,7 +1762,7 @@ fn add_core_utility_tools(
 
     if features.enabled(Feature::TokenBudget) {
         let messages = model_messages.context_management();
-        if !crate::external_runtime::is_native_model(&context.model_info.slug) {
+        if turn_context.supports_context_action(context.model_info) {
             registry.add_with_exposure(
                 NewContextWindowHandler::new(
                     turn_context.context_window_action(context.model_info),

@@ -480,6 +480,12 @@ impl TurnContext {
         Arc::ptr_eq(&self.extension_data, &other.extension_data)
     }
 
+    // Native drivers can start a fresh conversation, not run Responses summary compaction.
+    pub(crate) fn supports_context_action(&self, model: &ModelInfo) -> bool {
+        !crate::external_runtime::is_native_model(&model.slug)
+            || self.context_window_action(model) == ContextWindowAction::ResetWithNotes
+    }
+
     pub(crate) fn context_window_action(&self, model_info: &ModelInfo) -> ContextWindowAction {
         if self.local_notes_available && model_info.resolved_context_window().is_some() {
             ContextWindowAction::ResetWithNotes

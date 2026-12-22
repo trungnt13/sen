@@ -119,7 +119,7 @@ pub(super) async fn complete_response(
                 |(usage, window)| (usage, Some(window)),
             );
             session
-                .record_native_context_usage(Some(&runtime.checkpoint.model), usage, window)
+                .record_native_context_usage(turn, Some(&runtime.checkpoint.model), usage, window)
                 .await;
         }
     } else if cumulative_usage {
@@ -128,6 +128,13 @@ pub(super) async fn complete_response(
             result["modelUsage"].get(&context.model)?["contextWindow"]
                 .as_i64()
                 .filter(|window| *window > 0 && context.usage.input_tokens <= *window)
+                .map(|capacity| {
+                    // Claude can compact before reaching the model's full capacity.
+                    runtime
+                        .checkpoint
+                        .auto_compact_window
+                        .map_or(capacity, |window| window.min(capacity))
+                })
         });
         if model_context_window.is_none() {
             session.send_event(turn, EventMsg::Warning(WarningEvent {
@@ -136,6 +143,7 @@ pub(super) async fn complete_response(
         }
         session
             .record_native_context_usage(
+                turn,
                 context.as_ref().map(|context| context.model.as_str()),
                 context
                     .as_ref()
@@ -268,6 +276,7 @@ pub(super) async fn record_native_spending_usage(
                 .and_then(|_| turn.cursor_status_context_window());
             session
                 .record_native_context_usage(
+                    turn,
                     Some(&runtime.checkpoint.model),
                     latest.unwrap_or_default(),
                     window,

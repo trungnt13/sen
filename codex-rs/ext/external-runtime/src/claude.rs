@@ -51,6 +51,9 @@ pub enum ClaudeSessionKind {
     Child,
 }
 
+/// The standard Claude window; larger windows require explicit configuration.
+pub const CLAUDE_STANDARD_CONTEXT_WINDOW: i64 = 200_000;
+
 pub struct ClaudeOptions {
     /// Counts host steering submissions not yet acknowledged by native replay echoes.
     /// Increment before enqueueing steering; the driver decrements after consumption.
@@ -286,6 +289,10 @@ impl ClaudeDriver {
             .arg("--system-prompt-file")
             .arg(system_prompt_file.path());
         if let Some(window) = options.auto_compact_window {
+            if window <= CLAUDE_STANDARD_CONTEXT_WINDOW {
+                command.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+                flag_env.insert("CLAUDE_CODE_DISABLE_1M_CONTEXT".to_owned(), json!("1"));
+            }
             let window = window.to_string();
             command.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", &window);
             flag_env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(), json!(window));

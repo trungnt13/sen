@@ -51,7 +51,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 484000,
+      "context_window": 200000,
       "max_context_window": 1000000
     },
     {
@@ -104,7 +104,8 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
-      "node_repl_disabled": true
+      "node_repl_disabled": true,
+      "context_window": 200000
     },
     {
       "slug": "claude-code/opus-5-6",
@@ -156,7 +157,8 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
-      "node_repl_disabled": true
+      "node_repl_disabled": true,
+      "context_window": 200000
     },
     {
       "slug": "claude-code/claude-haiku-5-5",
@@ -208,7 +210,8 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
-      "node_repl_disabled": true
+      "node_repl_disabled": true,
+      "context_window": 200000
     },
     {
       "slug": "cursor-agent/claude-opus-5-5",

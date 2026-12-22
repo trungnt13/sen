@@ -580,6 +580,9 @@ async fn invoke_message_tool(
     if turn.cancel.is_cancelled() || turn.stop.is_cancelled() {
         bail!("ASM turn cancelled");
     }
+    if turn.step.turn.reset_pending() {
+        bail!("Context reset queued; end this response now. No tool was dispatched.");
+    }
     let session = turn.session.upgrade().context("ASM thread stopped")?;
     let step = session
         .capture_step_context(Arc::clone(&turn.step.turn), &turn.cancel)
@@ -818,6 +821,18 @@ async fn deliver_response(
     (mut response, mut remaining): (Response, u64),
 ) -> anyhow::Result<Response> {
     let step = &turn.step;
+    if step.turn.reset_pending() {
+        return Ok(response);
+    }
+    if remaining >= 16 * 1024
+        && let Some(text) = session.native_reminder(step).await
+    {
+        body["content"]
+            .as_array_mut()
+            .context("Missing native tool output")?
+            .push(json!({"type":"text","text":text}));
+        (response, remaining) = bounded_tool_response(&body)?;
+    }
     if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
         && !turn.stop.is_cancelled()
         && !turn.cancel.is_cancelled()

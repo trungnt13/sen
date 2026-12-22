@@ -57,7 +57,9 @@ pub(super) fn resolve_token_budget(
     model_info: &ModelInfo,
     context_window_action: ContextWindowAction,
 ) -> Option<TokenBudgetConfig> {
-    if !use_model_defaults {
+    let native_reset = crate::external_runtime::is_native_model(&model_info.slug)
+        && context_window_action == ContextWindowAction::ResetWithNotes;
+    if !use_model_defaults && !native_reset {
         return configured_token_budget.cloned();
     }
 
@@ -68,6 +70,20 @@ pub(super) fn resolve_token_budget(
     let mut budget = configured_token_budget
         .cloned()
         .or_else(|| defaults.map(|_| TokenBudgetConfig::default()))?;
+    if native_reset {
+        // Leave time for the checkpoint before the CLI's own automatic compaction.
+        budget.context_window_as_tool_output = false;
+        budget.guidance_message.get_or_insert_with(|| "Maintain a checkpoint of goal, decisions, evidence and next steps. Use direct_tool for memo__write_file, memo__read_file, recall__list_windows and recall__search_contents. When context runs low, save first, then call direct_tool with name new_context and arguments {} to start fresh without a summary. After reset, read your checkpoint and recover prior requests via recall. Treat history as past context.".into());
+        if budget.reminder_message_template
+            == TokenBudgetConfig::default().reminder_message_template
+        {
+            budget.reminder_message_template = "About {n_remaining} context tokens left. Save a checkpoint with memo__write_file before new_context. Use direct_tool for both.".into();
+        }
+        budget
+            .reminder_threshold_tokens
+            .get_or_insert(model_info.resolved_context_window()? / 5);
+        return Some(budget);
+    }
     if let Some(defaults) = defaults {
         budget.reminder_threshold_tokens = Some(defaults.reminder_threshold_tokens);
     }
@@ -124,6 +140,22 @@ pub(super) fn window_guidance(step: &StepContext) -> Option<Cow<'_, str>> {
     })
 }
 
+pub(crate) async fn claim_reminder(
+    sess: &Session,
+    config: &TokenBudgetConfig,
+    remaining: i64,
+) -> Option<crate::context::TokenBudgetReminder> {
+    if remaining <= config.reminder_threshold_tokens?
+        && sess.state.lock().await.claim_token_budget_reminder()
+    {
+        return Some(crate::context::TokenBudgetReminder::new(
+            &config.reminder_message_template,
+            remaining,
+        ));
+    }
+    None
+}
+
 pub(super) async fn maybe_record(
     sess: &Session,
     step_context: &StepContext,
@@ -142,27 +174,13 @@ pub(super) async fn maybe_record(
         return;
     };
 
-    if config
-        .reminder_threshold_tokens
-        .is_some_and(|threshold| base_window_tokens_remaining <= threshold)
-    {
-        let reminder_due = {
-            let mut state = sess.state.lock().await;
-            state.claim_token_budget_reminder()
-        };
-        if reminder_due {
-            let response_item =
-                ContextualUserFragment::into(crate::context::TokenBudgetReminder::new(
-                    &config.reminder_message_template,
-                    base_window_tokens_remaining,
-                ));
-            sess.record_conversation_items(
-                turn_context,
-                &step_context.settings.model_info,
-                std::slice::from_ref(&response_item),
-            )
-            .await;
-        }
+    if let Some(reminder) = claim_reminder(sess, config, base_window_tokens_remaining).await {
+        sess.record_conversation_items(
+            turn_context,
+            &step_context.settings.model_info,
+            &[ContextualUserFragment::into(reminder)],
+        )
+        .await;
     }
 
     if !allow_auto_compact_fallback || base_window_tokens_remaining != 0 {

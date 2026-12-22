@@ -22,6 +22,9 @@ use std::path::PathBuf;
 #[derive(Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     pub(super) format_version: u8,
+    /// Never reopen the retired process if SEN committed a new Memento window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reset_from: Option<codex_protocol::ContextWindowId>,
     pub(super) model: String,
     pub(super) effort: Option<String>,
     #[serde(default)]
@@ -430,12 +433,19 @@ struct SlotState {
 }
 
 // TokenCount has no model identity; never apply its capacity to a different model.
-struct ReportedContextModel(String);
+struct ReportedContextModel {
+    configured: String,
+    reported: String,
+}
+
+// The launch window is known before Claude's first result reports capacity.
+pub(super) struct ClaudeWindow(pub(super) i64);
 
 impl Session {
     #[tracing::instrument(skip_all)]
-    pub(super) async fn record_native_context_usage(
+    pub(crate) async fn record_native_context_usage(
         &self,
+        turn: &TurnContext,
         model: Option<&str>,
         usage: TokenUsage,
         window: Option<i64>,
@@ -443,7 +453,10 @@ impl Session {
         self.set_reported_context_usage(usage, window).await;
         let store = &self.services.thread_extension_data;
         if let Some((model, _)) = model.zip(window) {
-            store.insert(ReportedContextModel(model.to_owned()));
+            store.insert(ReportedContextModel {
+                configured: turn.model_info().slug.clone(),
+                reported: model.to_owned(),
+            });
         } else {
             store.remove::<ReportedContextModel>();
         }
@@ -456,22 +469,32 @@ impl Session {
         runtime: NativeRuntime,
         model: &str,
     ) -> Option<i64> {
-        let snapshot = self.token_usage_info().await?;
-        let window = snapshot.model_context_window.filter(|window| *window > 0)?;
-        let live = match runtime {
-            NativeRuntime::ClaudeCode => Some(turn.extension_data.get::<RequestContext>()?),
-            NativeRuntime::CursorAgent | NativeRuntime::Agy => None,
+        let store = &self.services.thread_extension_data;
+        let reported = store.get::<ReportedContextModel>();
+        let snapshot = self.token_usage_info().await;
+        let (window, input) = if runtime == NativeRuntime::ClaudeCode
+            && let Some(live) = turn.extension_data.get::<RequestContext>()
+        {
+            let window = match reported {
+                Some(last) if last.configured == model && last.reported == live.model => {
+                    snapshot?.model_context_window?
+                }
+                Some(_) => return None,
+                None => store.get::<ClaudeWindow>()?.0,
+            };
+            (window, live.usage.input_tokens)
+        } else {
+            // At prompt admission there is no live request yet, including on Claude.
+            let snapshot = snapshot?;
+            if reported?.configured != model {
+                return None;
+            }
+            (
+                snapshot.model_context_window?,
+                snapshot.last_token_usage.input_tokens,
+            )
         };
-        let (model, input) = live
-            .as_ref()
-            .map_or((model, snapshot.last_token_usage.input_tokens), |request| {
-                (request.model.as_str(), request.usage.input_tokens)
-            });
-        let reported_model = self
-            .services
-            .thread_extension_data
-            .get::<ReportedContextModel>()?;
-        (reported_model.0 == model && input > 0).then(|| window.saturating_sub(input).max(0))
+        (window > 0 && input > 0).then(|| window.saturating_sub(input).max(0))
     }
 }
 

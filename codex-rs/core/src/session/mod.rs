@@ -6640,7 +6640,19 @@ impl Session {
             ));
         }
         drop(history);
-        self.recompute_token_usage(turn_context).await;
+        if crate::external_runtime::is_native_model(&step_context.settings.model_info.slug) {
+            self.record_native_context_usage(
+                turn_context,
+                /*model*/ None,
+                TokenUsage::default(),
+                /*window*/ None,
+            )
+            .await;
+            self.send_token_count_event(turn_context, /*output_tokens_per_second*/ None)
+                .await;
+        } else {
+            self.recompute_token_usage(turn_context).await;
+        }
         Ok(())
     }
 
