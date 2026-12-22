@@ -160,7 +160,9 @@ impl ThreadRequestProcessor {
                                 set_counts(&mut response, history.counts);
                                 let counts = history.counts;
                                 if counts.ambiguous {
-                                    history.page.push("Checkpoint total unknown · other filenames or older unverified writes.");
+                                    history.page.push(
+                                        "Checkpoint total unknown · older unverified writes.",
+                                    );
                                 }
                                 if counts.legacy {
                                     history

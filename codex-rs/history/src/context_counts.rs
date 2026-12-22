@@ -60,9 +60,11 @@ impl ContextCounts {
             Some(MemoActivity::CheckpointSaved | MemoActivity::CheckpointAppended) => {
                 self.checkpoints += 1
             }
-            Some(MemoActivity::NoteUpdated) => self.ambiguous = true,
             Some(
-                MemoActivity::Requested | MemoActivity::CheckpointRead | MemoActivity::NoteRead,
+                MemoActivity::Requested
+                | MemoActivity::NoteUpdated
+                | MemoActivity::CheckpointRead
+                | MemoActivity::NoteRead,
             ) => {}
             None if item.is_memo_write_request()
                 && item.metadata.as_ref().is_none_or(|m| m.memo.is_none()) =>
