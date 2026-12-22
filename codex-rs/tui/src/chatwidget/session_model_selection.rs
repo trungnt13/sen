@@ -78,38 +78,61 @@ impl ChatWidget {
         let current_provider = thread_provider
             .or_else(|| external_models.provider_for_model(current_model))
             .or(catalog_provider);
-        let target_provider = external_models
-            .provider_for_model(model)
-            .or(catalog_provider)
-            .or(thread_provider);
+        let target_provider = thread_provider
+            .filter(|_| self.thread_params_mode == crate::ThreadParamsMode::Embedded)
+            .and_then(|_| self.config.model_route_id(current_model, model).ok())
+            .or_else(|| external_models.provider_for_model(model))
+            .or_else(|| {
+                if NativeRuntime::for_model(model).is_some() {
+                    current_provider
+                } else if self.thread_params_mode == crate::ThreadParamsMode::Remote
+                    && current_provider
+                        .is_some_and(|provider| self.has_bound_picker_catalog(provider))
+                {
+                    self.model_catalog.default_provider().or(current_provider)
+                } else {
+                    catalog_provider.or(thread_provider)
+                }
+            });
         current_provider != target_provider
             || NativeRuntime::model_change_requires_new_thread(current_model, model)
     }
 
+    fn has_bound_picker_catalog(&self, provider: &str) -> bool {
+        provider != OPENAI_PROVIDER_ID
+            && (codex_models_manager::provider_has_model_bindings(provider)
+                || self
+                    .picker_external_models()
+                    .provider_has_model_bindings(provider))
+    }
+
+    pub(super) fn model_picker_presets(&self) -> impl Iterator<Item = &ModelPreset> {
+        let active = self.model_catalog.models();
+        // Bound catalogs hide the global picker. Keep known destinations selectable
+        // without applying their metadata to the active provider's status and controls.
+        let base = if !self.active_side_conversation
+            && self.has_bound_picker_catalog(&self.config.model_provider_id)
+            && !self.model_catalog.is_default_provider()
+        {
+            self.model_catalog.default_models()
+        } else {
+            &[]
+        };
+        active.iter().chain(
+            base.iter()
+                .filter(move |model| !active.iter().any(|entry| entry.model == model.model)),
+        )
+    }
+
     pub(crate) fn supports_model_window_switch(&self, model: &str) -> bool {
-        let current = self.current_model();
         !self.active_side_conversation
             && !self.blocks_direct_input
             && !self.read_only_history
             && self.current_rollout_path.is_some()
             && self.thread_params_mode != crate::ThreadParamsMode::Cloud
-            && self.config.model_provider_id == OPENAI_PROVIDER_ID
-            && self
-                .model_catalog
-                .provider()
-                .is_none_or(|provider| provider == OPENAI_PROVIDER_ID)
-            && current != LUNA_RESERVE_MODEL
+            && self.current_model() != LUNA_RESERVE_MODEL
             && model != LUNA_RESERVE_MODEL
-            && NativeRuntime::model_change_requires_new_thread(current, model)
-            && [current, model].into_iter().all(|model| {
-                self.picker_external_models()
-                    .provider_for_model(model)
-                    .is_none()
-                    && matches!(
-                        NativeRuntime::for_model(model),
-                        None | Some((NativeRuntime::ClaudeCode | NativeRuntime::Agy, _))
-                    )
-            })
+            && self.model_selection_needs_new_session(model)
     }
 
     pub(crate) fn confirm_model_window_switch(

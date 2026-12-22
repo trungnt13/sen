@@ -198,7 +198,8 @@ impl Session {
             )
             || !self
                 .services
-                .model_client
+                .inference()
+                .client
                 .reasoning_effort_override_enabled(&settings.model_info)
             || super::allowed_efforts(
                 &configuration.original_config_do_not_use.system1,

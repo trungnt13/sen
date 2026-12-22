@@ -51,6 +51,13 @@ use codex_utils_git_discovery::GitRootDiscovery;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 
+/// Transport and catalog are published together, never reused across provider routes.
+#[derive(Clone)]
+pub(crate) struct Inference {
+    pub(crate) client: ModelClient,
+    pub(crate) catalog: SharedModelsManager,
+}
+
 pub(crate) struct SessionServices {
     /// The single owner of live MCP connections for this thread.
     pub(crate) mcp_runtime: Arc<McpRuntime>,
@@ -68,7 +75,7 @@ pub(crate) struct SessionServices {
     pub(crate) runtime_auth: RuntimeAuthSlot,
     /// Upload-only clients shared across turns without logging signed blob URLs.
     pub(crate) openai_file_upload_client_pool: RouteAwareClientPool,
-    pub(crate) models_manager: SharedModelsManager,
+    pub(crate) inference: tokio::sync::watch::Sender<Arc<Inference>>,
     pub(crate) git_root_discovery: Arc<GitRootDiscovery>,
     pub(crate) session_telemetry: SessionTelemetry,
     pub(crate) tool_approvals: Mutex<ApprovalStore>,
@@ -102,8 +109,6 @@ pub(crate) struct SessionServices {
     pub(crate) thread_store: Arc<dyn ThreadStore>,
     pub(crate) attestation_provider: Option<Arc<dyn AttestationProvider>>,
     pub(crate) time_provider: Arc<dyn TimeProvider>,
-    /// Session-scoped model client shared across turns.
-    pub(crate) model_client: ModelClient,
     pub(crate) executed_tool_calls: ExecutedToolCalls,
     pub(crate) critical_path_blockers: CriticalPathBlockers,
     pub(crate) code_mode_service: CodeModeService,
@@ -113,6 +118,10 @@ pub(crate) struct SessionServices {
 }
 
 impl SessionServices {
+    pub(crate) fn inference(&self) -> Arc<Inference> {
+        Arc::clone(&self.inference.borrow())
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "poisoned grants must not authorize discovery"

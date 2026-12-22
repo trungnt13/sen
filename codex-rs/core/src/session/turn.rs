@@ -255,7 +255,7 @@ pub(crate) async fn run_turn(
     let has_initial_input = !input.is_empty();
 
     let mut client = prewarmed_client_session.unwrap_or_else(|| {
-        FirstTurnClient::Ready(Box::new(sess.services.model_client.new_session()))
+        FirstTurnClient::Ready(Box::new(sess.services.inference().client.new_session()))
     });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
     // Reserve room for user text without preparing attachments or adding the input
@@ -1609,7 +1609,7 @@ async fn maybe_run_previous_model_inline_compact(
         return Ok(false);
     }
     let mut previous_model_turn_context = turn_context
-        .with_model(previous_model.clone(), &sess.services.models_manager)
+        .with_model(previous_model.clone(), &sess.services.inference().catalog)
         .await;
     // `with_model` preserves the current turn's access program. Restore the previous
     // turn's program so compaction uses the same model/cyber_access_program pair as that turn.
@@ -3136,6 +3136,7 @@ async fn try_run_sampling_request(
     let mut between_items = false;
     let mut stopping_tools = false;
     let mut completed_tools = Vec::new();
+    let inference = sess.services.inference();
     let outcome: CodexResult<SamplingRequestResult> = loop {
         if response_completed {
             // A completed final retained during the drain can defer queue-only mail.
@@ -3274,8 +3275,8 @@ async fn try_run_sampling_request(
             .record_responses(&handle_responses, &event);
 
         let refresh_models = |hint| {
-            sess.services
-                .models_manager
+            inference
+                .catalog
                 .refresh_if_new_etag(hint, turn_context.config.http_client_factory())
         };
 

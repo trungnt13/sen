@@ -176,9 +176,27 @@ impl Config {
         self.switch_routed_model_provider(&provider_id)
     }
 
-    /// Applies explicit external routes, and routes unbound subagent models back to
-    /// the configured base HTTP provider when the parent runs on a catalog-bound provider.
-    pub(crate) fn apply_subagent_model_provider(&mut self) -> io::Result<()> {
+    /// Predict the backing HTTP route without changing the active configuration.
+    pub fn model_route_id(&self, current: &str, model: &str) -> io::Result<&str> {
+        // A custom provider may also serve unbound models. Only leave it when
+        // explicitly switching away from a bound model or native runtime.
+        if current == model
+            || [current, model].iter().all(|id| {
+                !crate::external_runtime::is_native_model(id)
+                    && self.external_models.provider_for_model(id).is_none()
+            })
+        {
+            return Ok(&self.model_provider_id);
+        }
+        Ok(match self.resolve_subagent_model_route(model)? {
+            SubagentModelRoute::NativeRuntime => &self.model_provider_id,
+            SubagentModelRoute::Provider(id) | SubagentModelRoute::BaseProvider(id) => id,
+        })
+    }
+
+    /// Resolve an explicit model selection for a new child or a fresh root window.
+    /// Unbound models leave a bound catalog via the configured base HTTP provider.
+    pub(crate) fn apply_model_route(&mut self) -> io::Result<()> {
         if self.model_provider.is_removed_cloud_provider() {
             return Ok(());
         }
@@ -196,40 +214,12 @@ impl Config {
         }
     }
 
-    fn switch_routed_model_provider(&mut self, provider_id: &str) -> io::Result<()> {
+    pub(crate) fn switch_routed_model_provider(&mut self, provider_id: &str) -> io::Result<()> {
         let provider = self.resolve_catalog_model_provider(provider_id)?.clone();
-        let projected = toml::toml! {
-            model = (self.model.as_deref().unwrap_or_default())
-            model_provider = provider_id
-        };
-        let effective = self.config_layer_stack.effective_config();
-        if projected
-            .iter()
-            .any(|(key, value)| effective.get(key) != Some(value))
-        {
-            let mut layers: Vec<_> = self
-                .config_layer_stack
-                .all_layers_low_to_high()
-                .cloned()
-                .collect();
-            let layer = codex_config::ConfigLayerEntry::new(
-                codex_config::ConfigLayerSource::SessionFlags,
-                toml::Value::Table(projected),
-            );
-            let index = layers.partition_point(|existing| existing.name <= layer.name);
-            layers.insert(index, layer);
-            self.config_layer_stack = codex_config::ConfigLayerStack::new(
-                layers,
-                self.config_layer_stack.requirements().clone(),
-                self.config_layer_stack.requirements_toml().clone(),
-            )?
-            .with_cloud_config_binding(self.config_layer_stack.cloud_config_binding().cloned())
-            .with_mcp_ema_cancellation(self.config_layer_stack.mcp_ema_cancellation().clone())
-            .with_user_and_project_exec_policy_rules_ignored(
-                self.config_layer_stack
-                    .ignore_user_and_project_exec_policy_rules(),
-            );
-        }
+        self.config_layer_stack = self
+            .config_layer_stack
+            .clone()
+            .with_session_model_route(self.model.as_deref().unwrap_or_default(), provider_id)?;
         self.model_provider_id = provider_id.to_owned();
         self.model_provider = provider;
         Ok(())

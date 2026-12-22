@@ -2783,7 +2783,10 @@ async fn guardian_mode_skips_auto_when_annotations_do_not_require_approval() {
         Arc::clone(&session.services.auth_manager),
         config.model_provider.clone(),
     );
-    session.services.models_manager = models_manager;
+    session
+        .services
+        .inference
+        .send_modify(|route| Arc::make_mut(route).catalog = models_manager);
     turn_context.config = Arc::clone(&config);
     turn_context.provider = create_model_provider(
         config.model_provider.clone(),
@@ -2881,7 +2884,10 @@ async fn strict_auto_review_forces_guardian_for_mcp_policy_skip(
         Arc::clone(&session.services.auth_manager),
         config.model_provider.clone(),
     );
-    session.services.models_manager = models_manager;
+    session
+        .services
+        .inference
+        .send_modify(|route| Arc::make_mut(route).catalog = models_manager);
     turn_context.config = Arc::clone(&config);
     turn_context.provider = create_model_provider(
         config.model_provider.clone(),
@@ -3274,7 +3280,10 @@ async fn approve_mode_skips_guardian_in_every_permission_mode() {
             Arc::clone(&session.services.auth_manager),
             config.model_provider.clone(),
         );
-        session.services.models_manager = models_manager;
+        session
+            .services
+            .inference
+            .send_modify(|route| Arc::make_mut(route).catalog = models_manager);
         turn_context.config = Arc::clone(&config);
         turn_context.provider = create_model_provider(
             config.model_provider.clone(),

@@ -127,9 +127,7 @@ fn resolve_model_command(chat: &ChatWidget, args: &str) -> Result<ModelCommand, 
         .clone()
         .unwrap_or_else(|| chat.selected_model_and_effort().0);
     let Some(model) = chat
-        .model_catalog
-        .models()
-        .iter()
+        .model_picker_presets()
         .find(|model| model.model == model_name)
     else {
         return Err(format!(

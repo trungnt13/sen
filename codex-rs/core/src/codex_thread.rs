@@ -1624,7 +1624,8 @@ impl CodexThread {
     pub async fn model_info(&self, model: &str, config: &ModelsManagerConfig) -> CatalogModel {
         self.session
             .services
-            .models_manager
+            .inference()
+            .catalog
             .get_model_info(model, config)
             .await
     }
@@ -1732,7 +1733,8 @@ impl CodexThread {
     pub fn managed_inference_allowlist_active(&self) -> bool {
         self.session
             .services
-            .model_client
+            .inference()
+            .client
             .managed_inference_allowlist_active()
     }
 

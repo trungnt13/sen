@@ -11,6 +11,7 @@ use codex_rollout::ModelContextScan;
 use codex_rollout::ModelContextScanProgress;
 use codex_rollout::ReverseJsonlScanner;
 use codex_rollout::RolloutItem;
+use codex_rollout::RolloutLine;
 use codex_rollout::ScanOutcome;
 
 use super::LocalThreadStore;
@@ -138,6 +139,29 @@ pub(super) async fn next_fork_item_ordinal(
     Ok(codex_rollout::next_model_id_ordinals(&items).0)
 }
 
+/// Stop at the retained prefix rather than loading either side of the revert into memory.
+pub(super) async fn reverts_provider_window(
+    lineage: RolloutLineage,
+    history_base: Option<HistoryPosition>,
+) -> ThreadStoreResult<bool> {
+    let (crosses_window, _) =
+        scan_lineage(lineage, /*state*/ false, move |crosses_window, line| {
+            if history_base.is_some_and(|base| {
+                line.ordinal
+                    .is_some_and(|ordinal| ordinal < base.end_ordinal_exclusive)
+            }) {
+                return true;
+            }
+            *crosses_window = line
+                .item
+                .provider_window_settings()
+                .is_some_and(|settings| settings.starts_provider_window);
+            *crosses_window
+        })
+        .await?;
+    Ok(crosses_window)
+}
+
 /// Loads startup context from a fork's frozen inherited prefix.
 /// Each inherited image is read under the ownership of its source rollout.
 pub(super) async fn load_for_fork(
@@ -150,8 +174,8 @@ pub(super) async fn load_for_fork(
     if session_meta.meta.multi_agent_version.is_none() {
         // Recover only the runtime version before applying the fork cutoff. Stop at the
         // newest version-bearing context instead of retaining the source's full replay.
-        let (version, _) = scan_lineage(lineage.clone(), /*state*/ None, |version, item| {
-            *version = codex_rollout::resume_multi_agent_version(&item);
+        let (version, _) = scan_lineage(lineage.clone(), /*state*/ None, |version, line| {
+            *version = codex_rollout::resume_multi_agent_version(&line.item);
             version.is_some()
         })
         .await?;
@@ -159,6 +183,15 @@ pub(super) async fn load_for_fork(
     }
     let mut items = match history_base {
         Some(history_base) => {
+            // An ancestor cutoff cannot use the descendant's provider for history
+            // predating a handoff. Fork the original thread at that point instead.
+            if history_base.thread_id != session_meta.meta.id
+                && reverts_provider_window(lineage.clone(), Some(history_base)).await?
+            {
+                return Err(ThreadStoreError::InvalidRequest {
+                    message: "Fork from the original chat before its provider change".to_owned(),
+                });
+            }
             let lineage = lineage.truncate_at(history_base).await?;
             scan_model_context_from_lineage(codex_home, lineage).await?
         }
@@ -190,8 +223,8 @@ type ScannedSegments = Vec<(std::path::PathBuf, usize)>;
 async fn scan_stored_context(
     lineage: RolloutLineage,
 ) -> ThreadStoreResult<(Vec<RolloutItem>, ScannedSegments)> {
-    let (scan, segments) = scan_lineage(lineage, ModelContextScan::default(), |scan, item| {
-        scan.push(item) == ModelContextScanProgress::Complete
+    let (scan, segments) = scan_lineage(lineage, ModelContextScan::default(), |scan, line| {
+        scan.push(line.item) == ModelContextScanProgress::Complete
     })
     .await?;
     Ok((scan.finish(), segments))
@@ -202,7 +235,7 @@ async fn scan_stored_context(
 async fn scan_lineage<T: Send + 'static>(
     lineage: RolloutLineage,
     mut state: T,
-    mut visit: impl FnMut(&mut T, RolloutItem) -> bool + Send + 'static,
+    mut visit: impl FnMut(&mut T, RolloutLine) -> bool + Send + 'static,
 ) -> ThreadStoreResult<(T, ScannedSegments)> {
     let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
     let scan = tokio::task::spawn_blocking(move || {
@@ -222,7 +255,7 @@ async fn scan_lineage<T: Send + 'static>(
                     break;
                 }
                 *count += 1;
-                if visit(&mut state, line.item) {
+                if visit(&mut state, line) {
                     break 'segments;
                 }
             }

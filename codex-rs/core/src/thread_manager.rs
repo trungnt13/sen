@@ -2172,15 +2172,50 @@ impl ThreadManager {
             InitialHistory::Forked(_) => history.forked_from_id(),
             InitialHistory::New | InitialHistory::Cleared => None,
         };
-        let source_provider = options.fork_source_provider.take();
-        let source_provider = source_provider.as_deref().or_else(|| {
-            history
-                .get_session_meta()
-                .filter(|meta| Some(meta.id) == source_thread_id)
-                .and_then(|meta| meta.model_provider.as_deref())
+        let multi_agent_version = self
+            .state
+            .effective_multi_agent_version_for_spawn(
+                &history,
+                /*session_source*/ None,
+                /*parent_thread_id*/ None,
+                source_thread_id,
+                &options.config,
+            )
+            .await;
+        let source_history_mode = history.get_history_mode(match fork_persistence {
+            ForkPersistence::Referenced { .. } => ThreadHistoryMode::Paginated,
+            ForkPersistence::Copied | ForkPersistence::CopiedDeferred => ThreadHistoryMode::Legacy,
         });
+        let inherits_session = options
+            .thread_extension_init
+            .get::<InheritedSessionId>()
+            .is_some();
+        // Like native agent forks, close the copied turn without telling the child it was interrupted.
+        let interrupted_marker = if inherits_session && multi_agent_version.uses_v2_runtime() {
+            InterruptedTurnHistoryMarker::Disabled
+        } else {
+            InterruptedTurnHistoryMarker::from_config_and_version(
+                &options.config,
+                multi_agent_version,
+            )
+        };
+        let history = fork_history_from_snapshot(snapshot, history, interrupted_marker);
+        let source_provider = options.fork_source_provider.take();
+        // The current metadata can refer to a newer provider than a historical cutoff.
+        let source_route = history.saved_model_route();
+        let source_provider = source_route
+            .map(|(_, provider)| provider)
+            .or(source_provider.as_deref())
+            .or_else(|| {
+                history
+                    .get_session_meta()
+                    .filter(|meta| Some(meta.id) == source_thread_id)
+                    .and_then(|meta| meta.model_provider.as_deref())
+            });
         options.config.apply_external_model_provider()?;
-        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back()
+        if let Some(source_model) = source_route
+            .map(|(model, _)| model)
+            .or_else(|| crate::session::recorded_history_models(&history).next_back())
             && options
                 .config
                 .model
@@ -2249,34 +2284,7 @@ impl ThreadManager {
             .await;
         let fork_model_id_mapping =
             source.map(|thread| Arc::clone(&thread.session.services.model_id_mapping));
-        let multi_agent_version = self
-            .state
-            .effective_multi_agent_version_for_spawn(
-                &history,
-                /*session_source*/ None,
-                /*parent_thread_id*/ None,
-                source_thread_id,
-                &options.config,
-            )
-            .await;
-        let source_history_mode = history.get_history_mode(match fork_persistence {
-            ForkPersistence::Referenced { .. } => ThreadHistoryMode::Paginated,
-            ForkPersistence::Copied | ForkPersistence::CopiedDeferred => ThreadHistoryMode::Legacy,
-        });
-        let inherits_session = options
-            .thread_extension_init
-            .get::<InheritedSessionId>()
-            .is_some();
-        // Like native agent forks, close the copied turn without telling the child it was interrupted.
-        let interrupted_marker = if inherits_session && multi_agent_version.uses_v2_runtime() {
-            InterruptedTurnHistoryMarker::Disabled
-        } else {
-            InterruptedTurnHistoryMarker::from_config_and_version(
-                &options.config,
-                multi_agent_version,
-            )
-        };
-        options.initial_history = fork_history_from_snapshot(snapshot, history, interrupted_marker);
+        options.initial_history = history;
         if portable {
             options.history_mode = Some(source_history_mode);
             let projected = if native_side {
@@ -2940,7 +2948,8 @@ impl ThreadManagerState {
                     parent
                         .session
                         .services
-                        .model_client
+                        .inference()
+                        .client
                         .prompt_cache_key_policy(),
                 )
             })

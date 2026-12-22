@@ -386,7 +386,6 @@ pub(crate) struct StepSettingsConstraints<'a> {
     pub(crate) requirements: &'a ConfigRequirements,
     pub(crate) external_models: &'a ExternalModels,
     pub(crate) model_provider_id: &'a str,
-    pub(crate) session_source: &'a SessionSource,
     pub(crate) guardian_approval_enabled: bool,
     pub(crate) trusted_guardian_reviewer: bool,
     // TODO(anp): Track full disk write access per environment when validating step settings.
@@ -432,6 +431,23 @@ impl StepSettings {
         if NativeRuntime::model_change_requires_new_thread(current, target) {
             return Err(ConstraintError::InvalidValue {
                 field_name: "Native runtime model (switch the idle thread with thread/settings/update)",
+                candidate: target.to_string(),
+                allowed: current.to_string(),
+                requirement_source: codex_config::RequirementSource::Unknown,
+            });
+        }
+        let binding = constraints.external_models.provider_for_model(target);
+        let leaves_bound_route = binding.is_none()
+            && constraints.model_provider_id != OPENAI_PROVIDER_ID
+            && constraints
+                .external_models
+                .provider_for_model(current)
+                .is_some();
+        if current != target
+            && (binding.is_some_and(|id| id != constraints.model_provider_id) || leaves_bound_route)
+        {
+            return Err(ConstraintError::InvalidValue {
+                field_name: "Model provider (switch the idle thread with thread/settings/update)",
                 candidate: target.to_string(),
                 allowed: current.to_string(),
                 requirement_source: codex_config::RequirementSource::Unknown,
@@ -495,30 +511,6 @@ impl StepSettings {
                 .approvals_reviewer
                 .can_set(&ApprovalsReviewer::AutoReview)?;
             next.approvals_reviewer = ApprovalsReviewer::AutoReview;
-        }
-        let current_model = self.collaboration_mode.model();
-        let next_model = next.collaboration_mode.model();
-        let next_binding = constraints.external_models.provider_for_model(next_model);
-        let leaves_bound_child_route = next_binding.is_none()
-            && constraints.model_provider_id != OPENAI_PROVIDER_ID
-            && matches!(
-                constraints.session_source,
-                SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-            )
-            && constraints
-                .external_models
-                .provider_for_model(current_model)
-                .is_some();
-        if current_model != next_model
-            && (next_binding.is_some_and(|provider| provider != constraints.model_provider_id)
-                || leaves_bound_child_route)
-        {
-            return Err(ConstraintError::InvalidValue {
-                field_name: "Model provider (start a fresh thread to change)",
-                candidate: next.collaboration_mode.model().to_string(),
-                allowed: self.collaboration_mode.model().to_string(),
-                requirement_source: codex_config::RequirementSource::Unknown,
-            });
         }
         next.validate(constraints)?;
         Ok(next)

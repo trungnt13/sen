@@ -214,7 +214,8 @@ impl Session {
                     if !target.matches_chat_effort(chat) {
                         return Err("The chat settings changed. Request a new confirmation.".into());
                     }
-                    if let Some(catalog) = self.services.models_manager.refreshed_model_catalog()
+                    if let Some(catalog) =
+                        self.services.inference().catalog.refreshed_model_catalog()
                         && let Some(model) = catalog.iter().find(|model| model.slug == chat.model())
                     {
                         ensure_reasoning_effort_supported(

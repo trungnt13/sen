@@ -3,6 +3,7 @@
 use crate::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::turn_input::TurnAttribution;
@@ -41,6 +42,22 @@ pub struct CompactionResumeMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_attribution: Option<TurnAttribution>,
     pub previous_turn_settings: Option<PreviousTurnSettings>,
+    /// Commits the selected provider and its context checkpoint in one rollout record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_window_settings: Option<ProviderWindowSettings>,
+}
+
+/// Fallback selection when the companion thread settings record was not written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderWindowSettings {
+    pub thread_id: ThreadId,
+    pub model_provider_id: String,
+    pub model: String,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub service_tier: Option<String>,
+    /// Only a handoff can validly have no saved native linkage in an existing chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts_provider_window: bool,
 }
 
 /// A fork can contain checkpoints belonging to another thread.

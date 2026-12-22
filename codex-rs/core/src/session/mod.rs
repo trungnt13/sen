@@ -553,7 +553,12 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
         Option<(&'a CompactionTraceContext, &'a ContextManager)>,
     ),
     /// An idle settings update owns the persistence permit and supplies the next settings.
-    ProviderWindow(CompactedHistoryMetadata, &'a SessionSettingsCommit),
+    ProviderWindow(
+        CompactedHistoryMetadata,
+        &'a SessionSettingsCommit,
+        &'a Arc<Config>,
+        Arc<crate::state::Inference>,
+    ),
     Prefix(PrefixCompactionInstallation<'a>),
 }
 
@@ -710,12 +715,11 @@ pub(crate) fn history_native_runtime(
 pub(crate) fn history_native_model(
     history: &InitialHistory,
 ) -> Option<(&str, codex_protocol::openai_models::NativeRuntime)> {
-    recorded_history_models(history)
-        .next_back()
-        .and_then(|model| {
-            codex_protocol::openai_models::NativeRuntime::for_model(model)
-                .map(|(runtime, _)| (model, runtime))
-        })
+    let model = history
+        .saved_model_route()
+        .map(|(model, _)| model)
+        .or_else(|| recorded_history_models(history).next_back())?;
+    NativeRuntime::for_model(model).map(|(runtime, _)| (model, runtime))
 }
 
 pub(crate) fn recorded_history_models(
@@ -739,10 +743,18 @@ pub(crate) fn prepare_external_model_route(
     history: &InitialHistory,
     session_source: &SessionSource,
 ) -> CodexResult<()> {
+    let saved_selection = history.saved_model_route();
+    if matches!(history, InitialHistory::Resumed(_))
+        && let Some((model, _)) = saved_selection
+    {
+        config.model.get_or_insert_with(|| model.to_owned());
+    }
     config.apply_external_model_provider()?;
     let external_models = &config.external_models;
     let mut saved_models = recorded_history_models(history).rev();
-    let latest_model = saved_models.next();
+    let latest_model = saved_selection
+        .map(|(model, _)| model)
+        .or_else(|| saved_models.next());
     let forks_to_other_model = matches!(history, InitialHistory::Forked(_))
         && latest_model.is_some_and(|saved| {
             config
@@ -756,10 +768,11 @@ pub(crate) fn prepare_external_model_route(
             .requirements_toml()
             .check_native_model(model)?;
     }
-    if let Some(saved_provider) = history
-        .get_session_meta()
-        .and_then(|meta| meta.model_provider.as_deref())
-    {
+    if let Some(saved_provider) = saved_selection.map(|(_, provider)| provider).or_else(|| {
+        history
+            .get_session_meta()
+            .and_then(|meta| meta.model_provider.as_deref())
+    }) {
         let saved_binding =
             latest_model.and_then(|model| external_models.provider_for_model(model));
         let requested_binding = config
@@ -773,7 +786,7 @@ pub(crate) fn prepare_external_model_route(
                 && saved_models.any(|model| external_models.provider_for_model(model).is_some()));
         if (!forks_to_other_model
             && saved_binding.is_some_and(|provider| provider != saved_provider))
-            || changes_provider && uses_binding
+            || changes_provider && (saved_selection.is_some() || uses_binding)
         {
             return Err(CodexErr::InvalidRequest(
                 "Cross-provider history is not supported; start a fresh thread".to_string(),
@@ -868,7 +881,14 @@ impl Session {
         )?)
     }
 
-    fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
+    fn compaction_resume_metadata(
+        &self,
+        state: &SessionState,
+        handoff: Option<&SessionSettingsCommit>,
+    ) -> CompactionResumeMetadata {
+        let configuration =
+            handoff.map_or(&state.session_configuration, |commit| &commit.configuration);
+        let settings = &configuration.step_settings;
         CompactionResumeMetadata {
             next_item_ordinal: None,
             rejected_audio_file_ids: state.history.rejected_audio_file_ids(),
@@ -892,6 +912,17 @@ impl Session {
             last_started_turn_id: state.last_started_turn_id.clone(),
             turn_attribution: state.turn_attribution.clone(),
             previous_turn_settings: state.previous_turn_settings(),
+            provider_window_settings: Some(codex_history::ProviderWindowSettings {
+                thread_id: self.thread_id(),
+                model_provider_id: configuration
+                    .original_config_do_not_use
+                    .model_provider_id
+                    .clone(),
+                model: settings.collaboration_mode.model().to_owned(),
+                reasoning_effort: settings.mode_on_resume().reasoning_effort(),
+                service_tier: settings.service_tier.clone(),
+                starts_provider_window: handoff.is_some(),
+            }),
         }
     }
 
@@ -1261,9 +1292,31 @@ impl Session {
             (&conversation_history, config.model.as_deref())
             && native_runtime == Some(codex_protocol::openai_models::NativeRuntime::CursorAgent)
         {
-            let allow_unstarted_side = native_side
-                && crate::external_runtime::has_prior_native_input(
-                    resumed.history.iter().filter_map(|item| match item {
+            let provider_window =
+                resumed
+                    .history
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, item)| {
+                        let RolloutItem::Compacted(compacted) = item else {
+                            return None;
+                        };
+                        let selection = item.provider_window_settings()?;
+                        (selection.thread_id == resumed.conversation_id).then_some((
+                            index,
+                            compacted.window_id.as_ref()?,
+                            selection.starts_provider_window && selection.model == model,
+                        ))
+                    });
+            let unstarted = match provider_window {
+                Some((index, _, true)) => Some(&resumed.history[index + 1..]),
+                _ if native_side => Some(resumed.history.as_slice()),
+                _ => None,
+            };
+            let allow_unstarted = unstarted.is_some_and(|items| {
+                crate::external_runtime::has_prior_native_input(items.iter().filter_map(|item| {
+                    match item {
                         RolloutItem::ResponseItem(envelope)
                             if !envelope
                                 .metadata
@@ -1273,14 +1326,16 @@ impl Session {
                             Some(envelope.item.as_ref())
                         }
                         _ => None,
-                    }),
-                )
-                .is_ok_and(|prior| !prior);
+                    }
+                }))
+                .is_ok_and(|prior| !prior)
+            });
             crate::external_runtime::admit_cursor_resume(
                 &config.codex_home,
                 resumed.conversation_id,
                 model,
-                allow_unstarted_side,
+                provider_window.map(|(_, window, _)| window),
+                allow_unstarted,
             )?;
         }
         let configured_runtime = crate::runtime_auth::runtime_for_config(
@@ -1483,7 +1538,11 @@ impl Session {
                     .and_then(|saved| {
                         if let Some(BaseInstructionsProvenance::Model { model: source }) =
                             &saved.provenance
-                            && NativeRuntime::model_change_requires_new_thread(source, &model)
+                            && (NativeRuntime::model_change_requires_new_thread(source, &model)
+                                || (source != &model
+                                    && conversation_history.scan_rollout_items(|item| {
+                                        item.provider_window_settings().is_some()
+                                    })))
                         {
                             return None;
                         }
@@ -2726,13 +2785,23 @@ impl Session {
         turn_context: &TurnContext,
     ) -> Option<TokenUsageInfo> {
         let mut items = rollout_items.iter().rev();
-        let mut info = items.find_map(|item| match item {
-            RolloutItem::EventMsg {
-                event: EventMsg::TokenCount(ev),
-                ..
-            } => ev.info.clone(),
-            _ => None,
+        let mut crossed_handoff = false;
+        let mut info = items.find_map(|item| {
+            crossed_handoff |= item.provider_window_settings().is_some_and(|settings| {
+                settings.thread_id == self.thread_id() && settings.starts_provider_window
+            });
+            match item.event_msg() {
+                Some(EventMsg::TokenCount(event)) => event.info.clone(),
+                _ => None,
+            }
         })?;
+        if crossed_handoff {
+            // A torn checkpoint can omit the companion reset of the old headroom sample.
+            info.last_token_usage = TokenUsage::default();
+            info.last_usage_includes_reasoning = None;
+            info.model_context_window = None;
+            return Some(info);
+        }
         let model = turn_context.model_info().slug.as_str();
         if let Some((runtime @ (NativeRuntime::Agy | NativeRuntime::CursorAgent), _)) =
             NativeRuntime::for_model(model)
@@ -2991,7 +3060,7 @@ impl Session {
         updates: &SessionSettingsUpdate,
     ) -> ConstraintResult<SessionConfiguration> {
         let mut candidate = self.apply_session_settings(current, updates)?;
-        if let Some(catalog) = self.services.models_manager.refreshed_model_catalog() {
+        if let Some(catalog) = self.services.inference().catalog.refreshed_model_catalog() {
             model_catalog_settings::normalize(&mut candidate.step_settings, &catalog);
         }
         Ok(candidate)
@@ -3018,7 +3087,7 @@ impl Session {
             )
         };
         settings
-            .resolve_model_info(self.services.models_manager.as_ref(), &overrides)
+            .resolve_model_info(self.services.inference().catalog.as_ref(), &overrides)
             .await
             .model
     }
@@ -3171,7 +3240,7 @@ impl Session {
             let model = configuration
                 .step_settings
                 .resolve_model_info(
-                    self.services.models_manager.as_ref(),
+                    self.services.inference().catalog.as_ref(),
                     &configuration.model_info_overrides,
                 )
                 .await;
@@ -5948,7 +6017,7 @@ impl Session {
             CompactedHistoryInstallation::Complete(metadata, trace) => {
                 (Some(&metadata.compaction_model_hash), *trace)
             }
-            CompactedHistoryInstallation::ProviderWindow(_, _) => (None, None),
+            CompactedHistoryInstallation::ProviderWindow(..) => (None, None),
             CompactedHistoryInstallation::Prefix(prefix) => {
                 (Some(&prefix.model_info.comp_hash), None)
             }
@@ -5970,9 +6039,11 @@ impl Session {
         }
         // Wait for accepted updates to finish persisting, then keep later updates from
         // overtaking the current settings snapshot while its checkpoint is written.
-        let handoff = match &installation {
-            CompactedHistoryInstallation::ProviderWindow(_, commit) => Some(*commit),
-            _ => None,
+        let (handoff, route) = match &installation {
+            CompactedHistoryInstallation::ProviderWindow(_, commit, _, route) => {
+                (Some(*commit), Some(Arc::clone(route)))
+            }
+            _ => (None, None),
         };
         let _settings_guard = if handoff.is_none() {
             Some(thread_settings::acquire_persistence_lock(self).await)
@@ -6026,7 +6097,14 @@ impl Session {
                         started_item: Some((turn_context, started_item)),
                     }
                 }
-                CompactedHistoryInstallation::ProviderWindow(metadata, _) => {
+                CompactedHistoryInstallation::ProviderWindow(metadata, _, source, _) => {
+                    // A concurrent reload must not be overwritten by the preview.
+                    if !Arc::ptr_eq(
+                        source,
+                        &state.session_configuration.original_config_do_not_use,
+                    ) {
+                        return false;
+                    }
                     CompactedHistoryReplacement {
                         items,
                         world_state_baseline,
@@ -6051,7 +6129,7 @@ impl Session {
                         &mut state,
                         items,
                         world_state_baseline,
-                        self.services.model_client.auth_owner(),
+                        self.services.inference().client.auth_owner(),
                     ) else {
                         return false;
                     };
@@ -6121,7 +6199,7 @@ impl Session {
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);
             let mut resume_metadata = CompactionResumeMetadata {
                 observation_clock_floor_ms,
-                ..self.compaction_resume_metadata(&state)
+                ..self.compaction_resume_metadata(&state, handoff)
             };
             if handoff.is_some() {
                 resume_metadata.previous_turn_settings = None;
@@ -6166,8 +6244,8 @@ impl Session {
                     )));
                     usage
                 });
-                // Publish the route last: a torn write must never expose source history
-                // to the destination runtime.
+                // The compacted item already binds the route to the empty window.
+                // Keep the full settings event for ordinary history projections.
                 checkpoint.push(RolloutItem::EventMsg(settings));
                 // A failed flush (or cancellation) can leave a committed checkpoint
                 // behind. Block further turns until resume resolves the saved window.
@@ -6179,7 +6257,16 @@ impl Session {
                     return false;
                 }
                 state.advance_auto_compact_window_to(window_ids.window_id);
-                if let Some(commit) = handoff {
+                if let (Some(commit), Some(route)) = (handoff, route) {
+                    state.session_configuration.provider =
+                        Arc::clone(&commit.configuration.provider);
+                    state.session_configuration.original_config_do_not_use =
+                        Arc::clone(&commit.configuration.original_config_do_not_use);
+                    state
+                        .session_configuration
+                        .model_info_overrides
+                        .clone_from(&commit.configuration.model_info_overrides);
+                    self.services.inference.send_replace(route);
                     state.session_configuration.step_settings =
                         Arc::clone(&commit.configuration.step_settings);
                     state

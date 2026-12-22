@@ -83,7 +83,8 @@ async fn prepare_spawn_inputs(
         prompt_cache_key: parent
             .session
             .services
-            .model_client
+            .inference()
+            .client
             .prompt_cache_key_policy(),
         ..StartThreadOptions::new(config)
     };

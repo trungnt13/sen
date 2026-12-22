@@ -29,21 +29,22 @@ impl Session {
         };
         let mut configuration = self.state.lock().await.session_configuration.clone();
         let current = configuration.step_settings.collaboration_mode.model();
-        if !NativeRuntime::model_change_requires_new_thread(current, model) {
+        if current == model {
             return Ok(None);
         }
-        let config = &configuration.original_config_do_not_use;
+        let source = Arc::clone(&configuration.original_config_do_not_use);
+        let provider = source
+            .model_route_id(current, model)
+            .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
+        let change_provider = provider != source.model_provider_id;
+        let change_runtime = NativeRuntime::model_change_requires_new_thread(current, model);
+        if !change_provider && !change_runtime {
+            return Ok(None);
+        }
         if configuration.session_source.is_non_root_agent()
             || configuration.root_capabilities_restricted
             || crate::thread_manager::is_side_source(configuration.thread_source.as_ref())
-            || config.ephemeral
-            || config.model_provider_id != codex_model_provider_info::OPENAI_PROVIDER_ID
-            || [current, model].iter().any(|id| {
-                matches!(
-                    NativeRuntime::for_model(id),
-                    Some((NativeRuntime::CursorAgent, _))
-                ) || config.external_models.provider_for_model(id).is_some()
-            })
+            || source.ephemeral
         {
             return Err(CodexErr::InvalidRequest(
                 "This runtime change requires a separate saved chat".into(),
@@ -62,10 +63,43 @@ impl Session {
             ));
         }
         self.conversation.check_history_recovery()?;
-        config
-            .config_layer_stack
-            .requirements_toml()
-            .check_native_model(model)?;
+        let mut destination = (*source).clone();
+        destination.model = Some(model.to_owned());
+        let active_route = self.services.inference();
+        let route = if change_provider {
+            destination
+                .switch_routed_model_provider(provider)
+                .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
+            let manager = self.services.local_agent_runtime.upgrade()?;
+            let catalog = manager.models_for_child_config(&destination, self).await;
+            let auth = self
+                .services
+                .thread_extension_data
+                .get::<codex_model_provider::ProviderAuthContext>()
+                .ok_or_else(|| {
+                    CodexErr::InvalidRequest("Missing thread provider credentials".into())
+                })?;
+            configuration.provider = auth.model_provider(destination.model_provider.clone());
+            configuration.model_info_overrides = destination.to_models_manager_config().into();
+            let policy = crate::cyber_access_program::SessionPolicy::for_session(
+                &destination,
+                &configuration.session_source,
+                self.isolation,
+                &catalog,
+            );
+            Arc::new(crate::state::Inference {
+                client: active_route.client.for_provider(
+                    Arc::clone(&configuration.provider),
+                    &destination,
+                    policy,
+                ),
+                catalog,
+            })
+        } else {
+            active_route
+        };
+        configuration.original_config_do_not_use = Arc::new(destination);
+        let config = &configuration.original_config_do_not_use;
         if model.starts_with("agy/")
             && (config.multi_agent_v2.disable_native_tools
                 || self
@@ -84,7 +118,7 @@ impl Session {
                 &StepSettingsUpdate {
                     model: request.model.clone(),
                     effort: Some(request.effort.clone().flatten()),
-                    service_tier: request.service_tier.clone(),
+                    service_tier: Some(request.service_tier.clone().flatten()),
                     ..Default::default()
                 },
                 &configuration.step_settings_constraints(&configuration.environments),
@@ -95,6 +129,7 @@ impl Session {
         let turn = Box::pin(self.new_startup_prewarm_turn_from_configuration(
             super::new_submission_id(),
             configuration.clone(),
+            &route.catalog,
         ))
         .await;
         if turn.realtime_active
@@ -105,6 +140,14 @@ impl Session {
             return Err(CodexErr::InvalidRequest(
                 "Provider handoff requires an idle saved Memento chat and a catalog model".into(),
             ));
+        }
+        if let Some(tier) = configuration.step_settings.service_tier.as_deref() {
+            crate::agent::child_config::validate_requested_service_tier(
+                config,
+                turn.model_info(),
+                tier,
+            )
+            .map_err(CodexErr::InvalidRequest)?;
         }
         if let Some(effort) = turn.initial_settings.effective_reasoning_effort() {
             codex_protocol::openai_models::ensure_reasoning_effort_supported(
@@ -123,10 +166,18 @@ impl Session {
             CodexErr::InvalidRequest("History injection in progress; retry the switch".into())
         })?;
         let active = self.active_turn.lock().await;
-        if active.is_some() || !self.worker_slots().is_released() {
+        if active.is_some()
+            || !self.worker_slots().is_released()
+            || !self.state.lock().await.async_compaction.tasks.is_empty()
+        {
             return Err(CodexErr::InvalidRequest(
                 "Finish the current turn before switching runtimes".into(),
             ));
+        }
+        if change_provider {
+            route
+                .client
+                .inherit_billing_choice(&self.services.inference().client);
         }
         self.flush_rollout().await?;
         let store = self
@@ -152,9 +203,18 @@ impl Session {
             configuration.base_instructions =
                 codex_prompts::render_model_instructions(turn.model_info());
         }
-        let native = crate::external_runtime::prepare_handoff(self, &turn)
-            .await
-            .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
+        if let Some(prewarm) = self.take_session_startup_prewarm().await {
+            prewarm.abort().await;
+        }
+        let native = if change_runtime {
+            Some(
+                crate::external_runtime::prepare_handoff(self, &turn)
+                    .await
+                    .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?,
+            )
+        } else {
+            None
+        };
         let mut commit = SessionSettingsCommit {
             snapshot: configuration.thread_settings_snapshot(&configuration.environments),
             configuration,
@@ -174,7 +234,7 @@ impl Session {
             turn.context_item_with_mode(/*collaboration_mode*/ None),
             Default::default(),
             Default::default(),
-            CompactedHistoryInstallation::ProviderWindow(metadata, &commit),
+            CompactedHistoryInstallation::ProviderWindow(metadata, &commit, &source, route),
         ))
         .await
         {
@@ -184,7 +244,9 @@ impl Session {
         }
         self.set_native_context_model(&turn, /*reported*/ None);
         self.invalidate_system1();
-        native.commit();
+        if let Some(native) = native {
+            native.commit();
+        }
         drop(active);
         commit.host_acceptance = crate::agent::host::propagate_config_update(
             self,
