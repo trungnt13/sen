@@ -53,15 +53,11 @@ async fn cloud_startup_resume_by_id_selects_the_unattached_thread() -> color_eyr
         ThreadParamsMode::Cloud,
     );
     let id = ThreadId::new();
-    let [target]: [resume_picker::SessionTarget; 1] = lookup_startup_resume_targets(
-        &mut server,
-        &config,
-        &id.to_string(),
-        /*include_non_interactive*/ false,
-    )
-    .await?
-    .try_into()
-    .expect("thread/resume resolves one target");
+    let [target]: [resume_picker::SessionTarget; 1] =
+        lookup_startup_resume_targets(&mut server, &config, &id.to_string())
+            .await?
+            .try_into()
+            .expect("thread/resume resolves one target");
     assert_eq!(
         (
             target.backend_id,
@@ -968,7 +964,6 @@ async fn latest_session_lookup_params_keep_local_filters_for_embedded_sessions()
     let params = latest_session_lookup_params(
         Some(Vec::new()),
         Some(cwd.as_path()),
-        /*include_non_interactive*/ false,
         LatestSessionLookupMode::StateDbOnly,
     );
 
@@ -982,7 +977,6 @@ async fn latest_session_lookup_params_keep_local_filters_for_embedded_sessions()
     let scan_params = latest_session_lookup_params(
         Some(Vec::new()),
         Some(cwd.as_path()),
-        /*include_non_interactive*/ false,
         LatestSessionLookupMode::ScanAndRepair,
     );
     assert!(!scan_params.use_state_db_only);
@@ -996,7 +990,6 @@ async fn latest_session_lookup_params_honor_explicit_provider() -> color_eyre::R
     let params = latest_session_lookup_params(
         Some(vec!["selected-provider".to_string()]),
         Some(cwd.as_path()),
-        /*include_non_interactive*/ false,
         LatestSessionLookupMode::StateDbOnly,
     );
 
@@ -1017,33 +1010,12 @@ async fn latest_session_lookup_params_omit_local_filters_for_remote_sessions() -
     let params = latest_session_lookup_params(
         Some(Vec::new()),
         /*cwd_filter*/ None,
-        /*include_non_interactive*/ false,
         LatestSessionLookupMode::StateDbOnly,
     );
 
     assert_eq!(params.model_providers, Some(vec![]));
+    assert_eq!(params.source_kinds, None);
     assert_eq!(params.cwd, None);
-    Ok(())
-}
-
-#[tokio::test]
-async fn latest_session_lookup_params_can_include_non_interactive_sources() -> std::io::Result<()> {
-    let params = latest_session_lookup_params(
-        Some(Vec::new()),
-        /*cwd_filter*/ None,
-        /*include_non_interactive*/ true,
-        LatestSessionLookupMode::StateDbOnly,
-    );
-
-    assert_eq!(
-        params.source_kinds,
-        Some(vec![
-            ThreadSourceKind::Cli,
-            ThreadSourceKind::VsCode,
-            ThreadSourceKind::Exec,
-            ThreadSourceKind::AppServer,
-        ])
-    );
     Ok(())
 }
 
@@ -1055,7 +1027,6 @@ async fn latest_session_lookup_params_keep_explicit_cwd_filter_for_remote_sessio
     let params = latest_session_lookup_params(
         Some(Vec::new()),
         Some(cwd),
-        /*include_non_interactive*/ false,
         LatestSessionLookupMode::StateDbOnly,
     );
 
@@ -1186,7 +1157,6 @@ async fn fork_last_filters_latest_session_by_cwd_unless_show_all() -> color_eyre
         &mut app_server,
         &config,
         filter_cwd,
-        /*include_non_interactive*/ false,
     )
     .await?
     .expect("expected project-scoped fork --last target");
@@ -1199,7 +1169,6 @@ async fn fork_last_filters_latest_session_by_cwd_unless_show_all() -> color_eyre
         &mut app_server,
         &config,
         show_all_filter_cwd,
-        /*include_non_interactive*/ false,
     )
     .await?
     .expect("expected global fork --last target");
@@ -1247,7 +1216,6 @@ async fn latest_session_lookup_falls_back_for_rollout_missing_from_state_db()
         &mut app_server,
         &config,
         Some(project_cwd.as_path()),
-        /*include_non_interactive*/ false,
     )
     .await?
     .expect("expected scan-and-repair fallback to find the rollout");

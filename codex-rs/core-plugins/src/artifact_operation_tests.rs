@@ -19,7 +19,6 @@ fn recognizes_supported_artifact_markers() {
                 ),
                 Some(ArtifactOperation {
                     plugin_name: skill.plugin_name,
-                    script_path: skill.script_path,
                     artifact_type: skill.artifact_type,
                     operation_kind,
                     expected_output_count: 2,

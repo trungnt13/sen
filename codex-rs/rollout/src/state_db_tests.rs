@@ -79,6 +79,7 @@ async fn list_threads_db_rejects_mismatched_sqlite_config_without_cleanup() -> a
         /*cursor*/ None,
         ThreadSortKey::CreatedAt,
         SortDirection::Desc,
+        crate::ThreadListScope::All,
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,

@@ -306,11 +306,6 @@ impl Session {
             .set_root_turn_id(turn_context.sub_id.clone());
         let task_kind = task.kind();
         let span_name = task.span_name();
-        crate::turn_timing::review_execution::observe_pending_review_execution(
-            self,
-            &turn_context.turn_timing_state,
-        )
-        .await;
         let started_at = Instant::now();
         let turn_started_at_unix_ms = turn_context
             .turn_timing_state

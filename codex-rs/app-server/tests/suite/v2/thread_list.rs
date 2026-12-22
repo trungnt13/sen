@@ -1014,14 +1014,15 @@ async fn thread_list_respects_search_term_filter() -> Result<()> {
     let repaired_page = codex_core::RolloutRecorder::list_threads(
         Some(state_db.clone()),
         &rollout_config,
+        codex_rollout::ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         codex_core::ThreadSortKey::CreatedAt,
         codex_core::SortDirection::Desc,
+        codex_rollout::ThreadListScope::All,
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        "mock_provider",
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
@@ -1030,10 +1031,10 @@ async fn thread_list_respects_search_term_filter() -> Result<()> {
 
     let mut mcp = init_mcp(codex_home.path()).await?;
     for (mut params, expected_ids) in [
-        (json!({}), vec![&newer_match, &older_match]),
+        (json!({}), vec![&exec_match, &newer_match, &older_match]),
         (
             json!({"includeAttachedThreads": true}),
-            vec![&newer_match, &older_match],
+            vec![&exec_match, &newer_match, &older_match],
         ),
         (
             json!({"includeAttachedThreads": true, "includedThreadIds": [&older_match, &non_match]}),
@@ -1835,7 +1836,7 @@ async fn thread_list_relation_filters_reject_invalid_requests() -> Result<()> {
 }
 
 #[tokio::test]
-async fn thread_list_empty_source_kinds_defaults_to_interactive_only() -> Result<()> {
+async fn thread_list_empty_source_kinds_defaults_to_user_sessions() -> Result<()> {
     let codex_home = TempDir::new()?;
     create_minimal_config(codex_home.path())?;
 
@@ -1882,9 +1883,12 @@ async fn thread_list_empty_source_kinds_defaults_to_interactive_only() -> Result
 
     assert_eq!(next_cursor, None);
     let ids: Vec<_> = data.iter().map(|thread| thread.id.as_str()).collect();
-    assert_eq!(ids, vec![desktop_id.as_str(), cli_id.as_str()]);
+    assert_eq!(
+        ids,
+        vec![exec_id.as_str(), desktop_id.as_str(), cli_id.as_str()]
+    );
     assert_ne!(cli_id, exec_id);
-    assert_eq!(data[1].source, SessionSource::Cli);
+    assert_eq!(data[2].source, SessionSource::Cli);
 
     Ok(())
 }
@@ -2767,14 +2771,15 @@ async fn thread_list_sort_recency_at_uses_state_db_order_with_provider_filter() 
     codex_core::RolloutRecorder::list_threads(
         Some(state_db.clone()),
         &rollout_config,
+        codex_rollout::ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         codex_core::ThreadSortKey::CreatedAt,
         codex_core::SortDirection::Desc,
+        codex_rollout::ThreadListScope::All,
         codex_core::INTERACTIVE_SESSION_SOURCES.as_slice(),
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        "mock_provider",
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )

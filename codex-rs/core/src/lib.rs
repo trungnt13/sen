@@ -190,7 +190,6 @@ mod thread_manager;
 mod thread_spawn;
 mod thread_store_builder;
 pub use agent::host::AgentConcurrencyLimit;
-pub use agent::host::AgentGuardianContext;
 pub use agent::host::AgentMcpMetadataRecipient;
 pub use agent::host::AgentRef;
 pub use agent::host::AgentRuntimeOwnership;
@@ -287,9 +286,6 @@ pub use rollout::ThreadSortKey;
 pub use rollout::ThreadsPage;
 pub use rollout::append_thread_name;
 pub use rollout::find_archived_thread_path_by_id_str;
-#[deprecated(note = "use find_thread_path_by_id_str")]
-pub use rollout::find_conversation_path_by_id_str;
-pub use rollout::find_thread_meta_by_name_str;
 pub use rollout::find_thread_name_by_id;
 pub use rollout::find_thread_names_by_ids;
 pub use rollout::find_thread_path_by_id_str;

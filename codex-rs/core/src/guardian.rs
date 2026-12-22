@@ -6,7 +6,6 @@
 
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -27,29 +26,22 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ThreadSettingsSnapshot;
 use codex_protocol::protocol::TurnEnvironmentSelection;
-use futures::StreamExt;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::CodexThread;
 use crate::GuardianAuthorizationVersion;
-use crate::client_common::Prompt;
-use crate::client_common::ResponseEvent;
-use crate::client_common::SamplingEvent;
-use crate::client_common::SamplingStream;
 use crate::config::Config;
 use crate::context::GuardianPermissionContext;
 use crate::context_manager::ContextManager;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::guardian_review::GuardianReviewResult;
 use crate::guardian_review::RecordedReviewMode;
-use crate::responses_metadata::CodexResponsesMetadata;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::turn_context::TurnContext;
-use crate::tools::ToolRouter;
 use crate::tools::context::ToolInvocation;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ApprovalRequestReasons;
@@ -78,13 +70,6 @@ pub(crate) struct ParentResponse {
 }
 
 pub(crate) struct PendingReviewRouting(pub(crate) Option<Arc<ParentResponse>>);
-
-pub(crate) struct PendingReviewContext;
-
-pub(crate) enum ExhaustedReviewBudget {
-    Detected,
-    Compacting,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreAuthorization {
@@ -382,72 +367,6 @@ pub(crate) fn tool_permission_context(
     anyhow::bail!("Guardian permission context is disabled in SEN")
 }
 
-pub(crate) fn should_compact_guardian_input(_session: &Session) -> CodexResult<bool> {
-    Ok(false)
-}
-
-pub(crate) async fn check_pending_guardian_input(
-    _session: &Session,
-    _turn: &TurnContext,
-) -> CodexResult<()> {
-    Ok(())
-}
-
-pub(crate) async fn finalize_guardian_input<T>(
-    _session: &Session,
-    _step: &StepContext,
-    _input: &mut Vec<T>,
-    _history_truncation: codex_guardian_context::HistoryTruncation,
-) -> CodexResult<()> {
-    Ok(())
-}
-
-pub(crate) async fn prepare_guardian_prompt(
-    _session: &Session,
-    _prompt: &mut Prompt,
-    _step: &StepContext,
-    _responses_metadata: &CodexResponsesMetadata,
-) -> CodexResult<()> {
-    Ok(())
-}
-
-#[derive(Default)]
-pub(crate) struct ResponseResampling {
-    pub(crate) accepted_output: VecDeque<ResponseItem>,
-    pub(crate) update_usage_boundary: bool,
-}
-
-impl ResponseResampling {
-    pub(crate) fn new(_session: &Session, _prompt: &Arc<Prompt>) -> Self {
-        Self::default()
-    }
-
-    pub(crate) async fn next(&mut self, stream: &mut SamplingStream) -> Option<SamplingEvent> {
-        match self.accepted_output.pop_front() {
-            Some(item) => Some(Ok(ResponseEvent::OutputItemDone(item)).into()),
-            None => stream.next().await,
-        }
-    }
-
-    pub(crate) fn filter(
-        &mut self,
-        event: ResponseEvent,
-        _router: &ToolRouter,
-    ) -> Option<ResponseEvent> {
-        Some(event)
-    }
-
-    pub(crate) fn finish_response(
-        &mut self,
-        _end_turn: Option<bool>,
-        _has_usage: bool,
-        _request_id: Option<&str>,
-        _response_id: &str,
-    ) -> Option<Arc<Prompt>> {
-        None
-    }
-}
-
 pub struct GuardianReviewSession;
 
 impl GuardianReviewSession {
@@ -472,13 +391,6 @@ pub async fn prepare_review_prewarm(
     _thread: &CodexThread,
 ) -> anyhow::Result<Option<PreparedGuardianContext>> {
     Ok(None)
-}
-
-pub(crate) async fn resolve_review_model(
-    _session: &Session,
-    context: &GuardianReviewContext,
-) -> anyhow::Result<((), Arc<CatalogModel>)> {
-    Ok(((), Arc::clone(&context.model_info)))
 }
 
 pub async fn guardian_policy_model(

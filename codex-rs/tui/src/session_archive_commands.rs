@@ -23,7 +23,6 @@ use crate::named_session_lookup::SessionCollection;
 use crate::named_session_lookup::display_label;
 use crate::named_session_lookup::lookup;
 use codex_app_server_protocol::Thread as AppServerThread;
-use codex_app_server_protocol::ThreadSourceKind;
 use codex_arg0::Arg0DispatchPaths;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLoadOptions;
@@ -84,6 +83,15 @@ pub async fn run_session_archive_command(
     target: String,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
+    if matches!(
+        action,
+        SessionArchiveAction::Delete(DeleteConfirmation::Skip)
+    ) && ThreadId::from_string(&target).is_err()
+    {
+        return Err(eyre!(
+            "--force requires a session UUID; names must be confirmed interactively"
+        ));
+    }
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
     let mut app_server = start_app_server_for_session_command(
         options,
@@ -169,20 +177,13 @@ async fn resolve_session_target(
         ),
         SessionArchiveAction::Unarchive => ("archived", &[SessionCollection::Archived]),
     };
-    let mut source_kinds = super::resume_source_kinds(/*include_non_interactive*/ false);
-    // Remote servers don't expose whether an exec name was explicitly assigned.
-    // Keep their interactive lookup and pagination unchanged.
-    if !app_server.uses_remote_workspace() {
-        source_kinds.push(ThreadSourceKind::Exec);
-    }
     if let Some(thread) = lookup(
         app_server,
         codex_home,
         target,
         collections,
-        &[source_kinds],
         /*model_providers*/ None,
-        LabelVerification::ReadThreadWithNamedExec,
+        LabelVerification::ReadThreadWithNameProvenance,
     )
     .await?
     {

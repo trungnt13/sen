@@ -10,7 +10,6 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::strip_user_message_prefix;
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use futures::future::pending;
 use regex::Regex;
 use regex::RegexBuilder;
 use tokio::io::AsyncBufReadExt;
@@ -39,32 +38,6 @@ pub type RolloutSearchMatches = HashSet<PathBuf>;
 #[derive(Debug, PartialEq, Eq)]
 pub struct RolloutSearchCandidate {
     pub path: PathBuf,
-}
-
-pub async fn search_rollout_paths(
-    rg_command: &Path,
-    codex_home: &Path,
-    archived: bool,
-    search_term: &str,
-) -> io::Result<HashSet<PathBuf>> {
-    search_rollout_matches(rg_command, codex_home, archived, search_term).await
-}
-
-pub async fn search_rollout_matches(
-    rg_command: &Path,
-    codex_home: &Path,
-    archived: bool,
-    search_term: &str,
-) -> io::Result<RolloutSearchMatches> {
-    search_rollout_matches_with_progress(
-        rg_command,
-        codex_home,
-        archived,
-        search_term,
-        /*progress*/ None,
-        Box::pin(pending()),
-    )
-    .await
 }
 
 /// Search plain rollouts, then compressed rollouts, reporting candidates without blocking.

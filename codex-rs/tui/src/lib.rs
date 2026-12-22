@@ -49,7 +49,6 @@ use codex_app_server_protocol::Thread as AppServerThread;
 use codex_app_server_protocol::ThreadListCwdFilter;
 use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadSortKey as AppServerThreadSortKey;
-use codex_app_server_protocol::ThreadSourceKind;
 use codex_cloud_config::managed_config_bundle_loader_for_storage;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLoadError;
@@ -736,22 +735,10 @@ fn session_target_from_app_server_thread(
     }
 }
 
-pub(crate) fn resume_source_kinds(include_non_interactive: bool) -> Vec<ThreadSourceKind> {
-    let mut source_kinds = vec![ThreadSourceKind::Cli, ThreadSourceKind::VsCode];
-    if include_non_interactive {
-        // `thread/list` treats omitted and empty `sourceKinds` as interactive-only,
-        // so include-non-interactive has to name the user-resumable non-interactive
-        // sources explicitly until the API grows an unfiltered request.
-        source_kinds.extend([ThreadSourceKind::Exec, ThreadSourceKind::AppServer]);
-    }
-    source_kinds
-}
-
 async fn lookup_startup_resume_targets(
     app_server: &mut AppServerSession,
     config: &Config,
     id_or_name: &str,
-    include_non_interactive: bool,
 ) -> color_eyre::Result<Vec<resume_picker::SessionTarget>> {
     let cloud = app_server.thread_params_mode() == ThreadParamsMode::Cloud;
     if let Ok(thread_id) = ThreadId::from_string(id_or_name) {
@@ -791,7 +778,6 @@ async fn lookup_startup_resume_targets(
         config.codex_home.as_path(),
         id_or_name,
         &[named_session_lookup::SessionCollection::Active],
-        &[resume_source_kinds(include_non_interactive)],
         Some(Vec::new()),
         match_kind,
         verification,
@@ -852,7 +838,6 @@ async fn lookup_session_target_with_app_server(
         config.codex_home.as_path(),
         id_or_name,
         &[named_session_lookup::SessionCollection::Active],
-        &[resume_source_kinds(/*include_non_interactive*/ false)],
         model_providers,
         named_session_lookup::LabelVerification::ReadThread,
     )
@@ -865,7 +850,6 @@ async fn lookup_latest_session_target_with_app_server(
     app_server: &mut AppServerSession,
     config: &Config,
     cwd_filter: Option<&Path>,
-    include_non_interactive: bool,
 ) -> color_eyre::Result<Option<resume_picker::SessionTarget>> {
     let model_providers = match action {
         resume_picker::SessionPickerAction::Resume => Some(Vec::new()),
@@ -883,7 +867,6 @@ async fn lookup_latest_session_target_with_app_server(
             .discover_threads(latest_session_lookup_params(
                 model_providers.clone(),
                 cwd_filter,
-                include_non_interactive,
                 lookup_mode,
             ))
             .await;
@@ -916,7 +899,6 @@ enum LatestSessionLookupMode {
 fn latest_session_lookup_params(
     model_providers: Option<Vec<String>>,
     cwd_filter: Option<&Path>,
-    include_non_interactive: bool,
     lookup_mode: LatestSessionLookupMode,
 ) -> ThreadListParams {
     ThreadListParams {
@@ -931,7 +913,7 @@ fn latest_session_lookup_params(
         sort_key: Some(AppServerThreadSortKey::UpdatedAt),
         sort_direction: None,
         model_providers,
-        source_kinds: Some(resume_source_kinds(include_non_interactive)),
+        source_kinds: None,
         archived: Some(false),
         section_id: None,
         project_id: None,
@@ -1703,7 +1685,6 @@ async fn run_ratatui_app(
                         startup_app_server,
                         &config,
                         filter_cwd,
-                        /*include_non_interactive*/ false,
                     ),
                 )
                 .await;
@@ -1753,12 +1734,7 @@ async fn run_ratatui_app(
         let lookup = startup_draft
             .run_until(
                 &mut tui,
-                lookup_startup_resume_targets(
-                    startup_app_server,
-                    &config,
-                    id_str,
-                    cli.resume_include_non_interactive,
-                ),
+                lookup_startup_resume_targets(startup_app_server, &config, id_str),
             )
             .await;
         let mut targets = match lookup.map_err(color_eyre::Report::from).flatten() {
@@ -1792,7 +1768,6 @@ async fn run_ratatui_app(
                     &config,
                     &picker_local_settings,
                     /*show_all*/ true,
-                    cli.resume_include_non_interactive,
                     app_server.take().expect("startup app server"),
                     Some(matching_ids),
                 )
@@ -1822,7 +1797,6 @@ async fn run_ratatui_app(
                     startup_app_server,
                     &config,
                     filter_cwd,
-                    cli.resume_include_non_interactive,
                 ),
             )
             .await;
@@ -1852,7 +1826,6 @@ async fn run_ratatui_app(
             &config,
             &picker_local_settings,
             cli.resume_show_all,
-            cli.resume_include_non_interactive,
             app_server,
             /*matching_ids*/ None,
         )

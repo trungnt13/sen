@@ -87,6 +87,7 @@ async fn delivered_prompt_is_listed_before_user_followup() {
         ] {
             let listed = reader
                 .list_threads(ListThreadsParams {
+                    scope: codex_rollout::ThreadListScope::All,
                     included_thread_ids: None,
                     page_size: 10,
                     cursor: None,

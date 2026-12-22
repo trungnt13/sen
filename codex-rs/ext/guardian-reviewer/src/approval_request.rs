@@ -1,12 +1,9 @@
-//! Owns Guardian approval-request data, classification, and assessment/reporting mappings.
+//! Owns Guardian approval-request data.
 //! Request debug output excludes action arguments, which may contain credentials.
 
-use codex_protocol::approvals::GuardianAssessmentAction;
-use codex_protocol::approvals::GuardianCommandSource;
 use codex_protocol::approvals::NetworkApprovalProtocol;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::SandboxPermissions;
-use codex_protocol::openai_models::GuardianScope;
 use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
@@ -135,101 +132,4 @@ pub struct GuardianMcpAnnotations {
     pub open_world_hint: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read_only_hint: Option<bool>,
-}
-
-impl GuardianApprovalRequest {
-    pub fn guardian_scope(&self) -> GuardianScope {
-        match self {
-            Self::ExecCommand { .. } | Self::WriteStdin { .. } => GuardianScope::Shell,
-            Self::ApplyPatch { .. } => GuardianScope::FileChanges,
-            Self::McpToolCall {
-                server,
-                connector_id,
-                ..
-            } => GuardianScope::for_mcp_connector(server, connector_id.as_deref()),
-            Self::NetworkAccess { .. } => GuardianScope::Network,
-            Self::RequestPermissions { .. } => GuardianScope::Permissions,
-            Self::NativeToolCall { .. } => GuardianScope::NativeTool,
-        }
-    }
-}
-
-fn command_assessment_action(
-    source: GuardianCommandSource,
-    command: &[String],
-    cwd: &LegacyAppPathString,
-) -> GuardianAssessmentAction {
-    GuardianAssessmentAction::Command {
-        source,
-        command: command.join(" "),
-        cwd: cwd.clone(),
-    }
-}
-
-pub fn guardian_assessment_action(
-    action: &GuardianApprovalRequest,
-) -> Option<GuardianAssessmentAction> {
-    Some(match action {
-        GuardianApprovalRequest::NativeToolCall { .. } => return None,
-        GuardianApprovalRequest::ExecCommand {
-            command,
-            guardian_cwd,
-            ..
-        } => command_assessment_action(GuardianCommandSource::UnifiedExec, command, guardian_cwd),
-        GuardianApprovalRequest::WriteStdin {
-            approval_id,
-            process_id,
-            input,
-            cwd,
-            ..
-        } => GuardianAssessmentAction::WriteStdin {
-            approval_id: approval_id.clone(),
-            process_id: process_id.to_string(),
-            stdin: input.clone(),
-            cwd: cwd.clone(),
-        },
-        GuardianApprovalRequest::ApplyPatch { cwd, files, .. } => {
-            GuardianAssessmentAction::ApplyPatch {
-                cwd: cwd.clone().into(),
-                files: files.iter().cloned().map(Into::into).collect(),
-            }
-        }
-        GuardianApprovalRequest::NetworkAccess {
-            id: _id,
-            turn_id: _turn_id,
-            environment_id: _,
-            target,
-            host,
-            protocol,
-            port,
-            trigger: _trigger,
-        } => GuardianAssessmentAction::NetworkAccess {
-            target: target.clone(),
-            host: host.clone(),
-            protocol: *protocol,
-            port: *port,
-        },
-        GuardianApprovalRequest::McpToolCall {
-            server,
-            tool_name,
-            connector_id,
-            connector_name,
-            tool_title,
-            ..
-        } => GuardianAssessmentAction::McpToolCall {
-            server: server.clone(),
-            tool_name: tool_name.clone(),
-            connector_id: connector_id.clone(),
-            connector_name: connector_name.clone(),
-            tool_title: tool_title.clone(),
-        },
-        GuardianApprovalRequest::RequestPermissions {
-            reason,
-            permissions,
-            ..
-        } => GuardianAssessmentAction::RequestPermissions {
-            reason: reason.clone(),
-            permissions: permissions.clone(),
-        },
-    })
 }

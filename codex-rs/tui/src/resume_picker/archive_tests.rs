@@ -228,7 +228,6 @@ fn archived_status_preserves_directory_filter_and_hides_archive_shortcut() {
         SessionStatus::Archived,
         ProviderFilter::Any,
         ThreadSortKey::UpdatedAt,
-        /*include_non_interactive*/ false,
         /*use_state_db_only*/ false,
     );
     assert_eq!(params.archived, Some(true));

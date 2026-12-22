@@ -16,7 +16,7 @@ use super::ExecContext;
 use super::WAIT_TOOL_NAME;
 use super::handle_runtime_response;
 use super::output::CellWaits;
-use super::telemetry::CodeModeToolCallGuard;
+use super::telemetry::CodeModeToolTelemetry;
 use super::telemetry::trace_id;
 use super::wait_spec::create_wait_tool;
 
@@ -77,7 +77,7 @@ impl CodeModeWaitHandler {
         }
     }
 
-    // Default to interrupted if this future is dropped; telemetry::CodeModeToolCallGuard::finish
+    // Default to interrupted if this future is dropped; telemetry::CodeModeToolTelemetry::finish
     // overwrites this handler's captured span on explicit success or failure, including early errors.
     #[tracing::instrument(
         name = "code_mode.handler.wait",
@@ -106,10 +106,9 @@ impl CodeModeWaitHandler {
         } = invocation;
         let turn = step_context.turn.clone();
 
-        let mut telemetry = CodeModeToolCallGuard::new(
+        let mut telemetry = CodeModeToolTelemetry::new(
             &session,
             turn.sub_id.clone(),
-            turn.turn_metadata_state.clone(),
             call_id.clone(),
             WAIT_TOOL_NAME,
             handler_span,
@@ -208,16 +207,6 @@ impl CodeModeWaitHandler {
                         );
                         cell_trace.record_ended(response);
                         code_mode.finish_cell_dispatch(runtime_cell_id);
-                        exec.session
-                            .services
-                            .analytics_events_client
-                            .track_code_mode_tool_call(
-                                codex_analytics::CodeModeToolCallFact::CellClosed {
-                                    thread_id: exec.session.thread_id.to_string(),
-                                    turn_id: exec.turn.sub_id.clone(),
-                                    cell_id: runtime_cell_id.to_string(),
-                                },
-                            );
                     }
                 } else {
                     telemetry.record_cell_timing(&cell_id, CodeModeCellTiming::CellUnavailable);

@@ -16,7 +16,6 @@ use crate::reverse_jsonl_scanner::ReverseJsonlScanner;
 use crate::reverse_jsonl_scanner::ScanOutcome;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionMetaLine;
-use codex_protocol::protocol::SessionSource;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -215,35 +214,11 @@ pub async fn find_thread_name_entries_by_ids(
     .map_err(std::io::Error::other)?
 }
 
-/// Locate the readable rollout with the newest modification time for a recorded thread name.
-pub async fn find_thread_meta_by_name_str(
-    codex_home: &Path,
-    name: &str,
-    state_db_ctx: Option<&codex_state::StateRuntime>,
-) -> std::io::Result<Option<(PathBuf, SessionMetaLine)>> {
-    Ok(find_thread_meta_candidates_by_name_str(
-        codex_home,
-        name,
-        state_db_ctx,
-        /*allowed_sources*/ &[],
-        /*allowed_model_providers*/ &[],
-    )
-    .await?
-    .into_iter()
-    .next())
-}
-
 /// Locate readable rollouts for a recorded thread name, newest modification time first.
-///
-/// Empty filter slices disable their respective filters. Provider filtering only rejects explicit
-/// mismatches because older rollouts omitted provider metadata. Filtering happens before ranking,
-/// so an ineligible newer duplicate cannot hide an older usable session.
 pub async fn find_thread_meta_candidates_by_name_str(
     codex_home: &Path,
     name: &str,
     state_db_ctx: Option<&codex_state::StateRuntime>,
-    allowed_sources: &[SessionSource],
-    allowed_model_providers: &[String],
 ) -> std::io::Result<Vec<(PathBuf, SessionMetaLine)>> {
     if name.trim().is_empty() {
         return Ok(Vec::new());
@@ -271,14 +246,6 @@ pub async fn find_thread_meta_candidates_by_name_str(
         .await?
             && let Ok(session_meta) = super::list::read_session_meta_line(&path).await
             && !session_meta.meta.attached_thread
-            && (allowed_sources.is_empty() || allowed_sources.contains(&session_meta.meta.source))
-            && session_meta
-                .meta
-                .model_provider
-                .as_ref()
-                .is_none_or(|provider| {
-                    allowed_model_providers.is_empty() || allowed_model_providers.contains(provider)
-                })
         {
             let modified = tokio::fs::metadata(&path)
                 .await

@@ -593,7 +593,7 @@ impl CoreTurnHost {
     ) -> impl std::future::Future<Output = Result<CodeModeToolResult, String>> + Send + 'static
     {
         let invocation = submit_nested_tool(
-            Arc::clone(&self.session),
+            self.session.thread_id,
             step_context,
             self.tool_runtime.clone(),
             invocation,

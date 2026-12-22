@@ -977,7 +977,7 @@ impl App {
             .map(|thread| &thread.session_id);
         let mut roots = threads
             .iter()
-            .filter(|thread| thread.parent_thread_id.is_none())
+            .filter(|thread| is_overview_root(thread))
             .map(|root| (root, agents_overview_group(root, &children)))
             .collect::<Vec<_>>();
         roots.sort_by(|(left, left_group), (right, right_group)| {

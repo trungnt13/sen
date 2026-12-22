@@ -216,7 +216,7 @@ enum Subcommand {
     #[clap(hide = true)]
     Execpolicy(ExecpolicyCommand),
 
-    /// Resume a previous interactive session (picker by default; use --last to continue the most recent).
+    /// Resume a saved session (picker by default; use --last to continue the most recent).
     Resume(ResumeCommand),
 
     /// Queue a message for an existing session.
@@ -244,7 +244,7 @@ enum Subcommand {
     /// Unarchive a saved session by id or session name.
     Unarchive(SessionArchiveCommand),
 
-    /// Fork a previous interactive session (picker by default; use --last to fork the most recent).
+    /// Fork a saved session (picker by default; use --last to fork the most recent).
     Fork(ForkCommand),
 
     /// [EXPERIMENTAL] Run the standalone exec-server service.
@@ -392,9 +392,9 @@ struct ResumeCommand {
     #[arg(long = "all", default_value_t = false)]
     all: bool,
 
-    /// Include non-interactive sessions in the resume picker and --last selection.
-    #[arg(long = "include-non-interactive", default_value_t = false)]
-    include_non_interactive: bool,
+    // Compatibility only: persistent user sessions are now included by default.
+    #[arg(long = "include-non-interactive", hide = true)]
+    _include_non_interactive: bool,
 
     #[clap(flatten)]
     remote: InteractiveRemoteOptions,
@@ -1490,9 +1490,9 @@ async fn dispatch_cli(
             session_id,
             last,
             all,
-            include_non_interactive,
             remote,
             config_overrides,
+            ..
         })) => {
             let SessionTuiCli(config_overrides) = config_overrides;
             interactive = finalize_resume_interactive(
@@ -1501,7 +1501,6 @@ async fn dispatch_cli(
                 session_id,
                 last,
                 all,
-                include_non_interactive,
                 config_overrides,
             );
             return Ok(Some(launch_tui(
@@ -2559,7 +2558,6 @@ fn finalize_resume_interactive(
     session_id: Option<String>,
     last: bool,
     show_all: bool,
-    include_non_interactive: bool,
     mut resume_cli: TuiCli,
 ) -> TuiCli {
     // Start with the parsed interactive CLI so resume shares the same
@@ -2576,7 +2574,6 @@ fn finalize_resume_interactive(
     interactive.resume_last = last;
     interactive.resume_session_id = resume_session_id;
     interactive.resume_show_all = show_all;
-    interactive.resume_include_non_interactive = include_non_interactive;
 
     prepend_config_flags(&mut interactive.config_overrides, root_config_overrides);
     merge_interactive_cli_flags(&mut interactive, resume_cli);
@@ -2866,9 +2863,9 @@ enabled = true
             session_id,
             last,
             all,
-            include_non_interactive,
             remote: _,
             config_overrides: resume_cli,
+            ..
         }) = subcommand.expect("resume present")
         else {
             unreachable!()
@@ -2881,7 +2878,6 @@ enabled = true
             session_id,
             last,
             all,
-            include_non_interactive,
             resume_cli,
         )
     }
@@ -4011,12 +4007,11 @@ enabled = true
     }
 
     #[test]
-    fn resume_include_non_interactive_flag_sets_source_filter_override() {
+    fn resume_accepts_legacy_include_non_interactive_flag() {
         let interactive =
             finalize_resume_from_args(["codex", "resume", "--include-non-interactive"].as_ref());
 
         assert!(interactive.resume_picker);
-        assert!(interactive.resume_include_non_interactive);
     }
 
     #[test]
