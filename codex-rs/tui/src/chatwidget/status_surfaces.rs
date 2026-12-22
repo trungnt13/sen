@@ -211,11 +211,28 @@ impl ChatWidget {
             return;
         }
 
+        self.request_memento_counts();
         let mut segments = Vec::new();
+        let mut counts = self.memento_status.text.clone();
         for item in &selections.status_line_items {
             if let Some(value) = self.status_line_value_for_item(*item) {
                 segments.push((*item, value));
+                if matches!(
+                    item,
+                    StatusLineItem::ContextUsed | StatusLineItem::ContextRemaining
+                ) && let Some(text) = counts.take()
+                {
+                    segments.push((*item, text));
+                }
             }
+        }
+        // Keep existing context placement; supply the compact group when the
+        // built-in footer has no context segment. Custom providers own their line.
+        if let Some(text) = counts {
+            if let Some(value) = self.status_line_value_for_item(StatusLineItem::ContextUsed) {
+                segments.push((StatusLineItem::ContextUsed, value));
+            }
+            segments.push((StatusLineItem::ContextUsed, text));
         }
 
         let line = status_line_from_segments(

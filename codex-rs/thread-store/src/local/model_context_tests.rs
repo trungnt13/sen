@@ -478,6 +478,8 @@ async fn fork_version_stops_before_older_segments_once_resolved() {
         };
         compacted.resume_metadata = Some(codex_rollout::CompactionResumeMetadata {
             provider_window_settings: None,
+            context_transition: None,
+            context_counts: None,
             next_item_ordinal: None,
             rejected_audio_file_ids: Default::default(),
             spawn_environment_grant: None,

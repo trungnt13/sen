@@ -758,7 +758,7 @@ async fn invoke_message_tool(
     );
     let dispatch = runtime.handle_tool_call(call, turn.cancel.child_token());
     tokio::pin!(dispatch);
-    let output = tokio::select! {
+    let mut output = tokio::select! {
         biased;
         _ = turn.stop.cancelled() => {
             turn.cancel.cancel();
@@ -766,15 +766,14 @@ async fn invoke_message_tool(
         }
         result = &mut dispatch => result?,
     };
-    let mut item = Arc::unwrap_or_clone(output.item);
-    let result = convert_output(&item);
+    let result = convert_output(&output.item);
     let (body, response) = match result.and_then(|body| {
         let response = bounded_tool_response(&body)?;
         Ok((body, response))
     }) {
         Ok(pair) => pair,
         Err(error) => {
-            let payload = match &mut item {
+            let payload = match Arc::make_mut(&mut output.item) {
                 ResponseItem::FunctionCallOutput { output, .. }
                 | ResponseItem::CustomToolCallOutput { output, .. } => output,
                 _ => return Err(error),
@@ -797,7 +796,7 @@ async fn invoke_message_tool(
         }
     };
     session
-        .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
+        .record_annotated_conversation_items(&step.turn, &step.settings.model_info, vec![output])
         .await;
     deliver_response(
         &turn,

@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 // the resume/fork hydration metadata derived from the same replay.
 #[derive(Debug, PartialEq)]
 pub(crate) struct RolloutReconstruction {
+    pub(super) context_counts: codex_history::ContextCounts,
     pub(crate) history: Vec<ResponseItemEnvelope>,
     pub(super) rejected_audio_file_ids: BTreeSet<String>,
     pub(crate) retained_context: codex_history::RetainedContext,
@@ -227,7 +228,44 @@ impl ContextManager {
         // so retaining a fact after rollback is conservative and cannot suppress a different
         // future upload.
         let mut rejected_audio_file_ids = BTreeSet::new();
+        let mut context_counts = codex_history::ContextCounts::default();
+        let header = match rollout_items.first() {
+            Some(RolloutItem::SessionMeta(meta)) => Some(&meta.meta),
+            _ => None,
+        };
+        // A fork can replay a foreign prefix under its own header. Ignore
+        // unscoped legacy records there until a local settings record proves
+        // ownership. Scoped receipts and checkpoints identify their own writer.
+        let mut inherited = header.is_some_and(|meta| meta.forked_from_id.is_some());
         for item in rollout_items {
+            if let Some(meta) = header {
+                if inherited {
+                    inherited = !match item {
+                        RolloutItem::EventMsg {
+                            event: EventMsg::ThreadSettingsApplied(event),
+                            ..
+                        } => event.thread_id == Some(meta.id),
+                        // Older boundaries still identify the producer in the
+                        // tool catalog. If neither field exists, don't infer zero.
+                        RolloutItem::Compacted(item) => item
+                            .resume_metadata
+                            .as_ref()
+                            .and_then(|m| {
+                                m.context_counts.map(|(id, _)| id).or_else(|| {
+                                    m.dynamic_tools.as_ref().map(|tools| tools.thread_id)
+                                })
+                            })
+                            .is_none_or(|id| id == meta.id),
+                        RolloutItem::ResponseItem(record) => {
+                            record.memo_activity(meta.id).is_some()
+                        }
+                        _ => false,
+                    };
+                }
+                if !inherited {
+                    context_counts.restore(meta.id, item);
+                }
+            }
             match item {
                 RolloutItem::Compacted(compacted) => {
                     if let Some(metadata) = &compacted.resume_metadata {
@@ -697,6 +735,7 @@ impl ContextManager {
             id: None,
         });
         RolloutReconstruction {
+            context_counts,
             retained_context: history.retained_context().clone(),
             guardian_history: history.guardian_history_checkpoint(),
             last_started_turn_id,

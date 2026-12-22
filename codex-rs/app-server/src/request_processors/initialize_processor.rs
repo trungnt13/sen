@@ -127,10 +127,11 @@ impl InitializeRequestProcessor {
         if session.origin == ConnectionOrigin::RemoteControl && is_chatgpt_mobile_client(&name) {
             opt_out_notification_methods.insert("mcpServer/startupStatus/updated".to_owned());
         }
-        let policy = Arc::new(DeliveryPolicy::new(
-            experimental_api_enabled,
-            opt_out_notification_methods,
-        ));
+        let mut policy =
+            DeliveryPolicy::new(experimental_api_enabled, opt_out_notification_methods);
+        // Select the stock native-activity presentation, never SEN API access.
+        policy.desktop = name == "Codex Desktop";
+        let policy = Arc::new(policy);
         if session
             .initialize(InitializedConnectionSessionState {
                 policy,

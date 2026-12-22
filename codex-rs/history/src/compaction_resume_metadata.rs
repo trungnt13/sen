@@ -1,8 +1,9 @@
-//! Defines resume metadata stored directly on a compaction.
+//! Defines resume and audit metadata stored directly on a compaction.
 
 use crate::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
+use codex_protocol::items::ContextTransition;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::turn_input::CyberAccessProgram;
@@ -42,6 +43,12 @@ pub struct CompactionResumeMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_attribution: Option<TurnAttribution>,
     pub previous_turn_settings: Option<PreviousTurnSettings>,
+    /// Audit classification of the installed transition; not used for reconstruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_transition: Option<ContextTransition>,
+    /// Cumulative totals including this boundary. Never used for model recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_counts: Option<(ThreadId, crate::ContextCounts)>,
     /// Commits the selected provider and its context checkpoint in one rollout record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_window_settings: Option<ProviderWindowSettings>,

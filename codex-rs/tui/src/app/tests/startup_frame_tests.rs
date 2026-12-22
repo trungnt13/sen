@@ -29,7 +29,8 @@ async fn getting_started_disappears_on_first_submission() -> Result<()> {
             blocks_direct_input: false,
             task_tools_available: false,
         };
-        app.chat_widget.mark_fresh_task(&started);
+        app.chat_widget
+            .mark_fresh_task(&started, /*audit_supported*/ true);
         app.chat_widget.handle_thread_session(started.session);
         app.chat_widget
             .restore_user_message_to_composer(input.into());

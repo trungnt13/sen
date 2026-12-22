@@ -225,6 +225,10 @@ impl Session {
             input_goal_ids: Default::default(),
             message: String::new(),
             window: CompactionWindow::Planned(self.plan_compaction_window_ids().await),
+            transition: codex_history::ContextTransition {
+                kind: codex_history::ContextTransitionKind::Reset,
+                actor: codex_history::ContextTransitionActor::Manual,
+            },
             compaction_response_id: None,
             compaction_model_hash: None,
             reviewer_compaction_hash: None,

@@ -42,6 +42,18 @@ struct BoardExtension<C> {
     namespace_description: &'static str,
     events: Arc<dyn ExtensionEventSink>,
 }
+/// Borrow the board already bound to this runtime. Reads still check membership
+/// and use the thread's own permissions. Do not start a remote connection for inspection.
+pub fn local_audit_board(thread: &ExtensionData) -> Option<Arc<dyn AgentMessageBoard>> {
+    if thread
+        .get::<codex_agent_message_board_client::RemoteAgentMessageBoard>()
+        .is_some()
+    {
+        return None;
+    }
+    Some(thread.get::<Binding>()?.board.clone())
+}
+
 struct Binding {
     board: Arc<dyn AgentMessageBoard>,
     caller: ThreadId,

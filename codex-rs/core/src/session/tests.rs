@@ -3627,11 +3627,7 @@ async fn start_new_context_window_persists_checkpoint_state(clear_tools: bool) {
     );
     let expected_snapshot = world_state.render_full().0.into_object();
     session
-        .start_new_context_window(
-            &step_context,
-            world_state,
-            &codex_rollout_trace::CompactionTraceContext::disabled(),
-        )
+        .start_new_context_window(&step_context, world_state)
         .await
         .expect("persist window");
 
@@ -5446,6 +5442,7 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
             WorldStateSnapshot::default(),
             /*rejected_audio_file_ids*/ Default::default(),
             CompactedHistoryMetadata {
+                transition: ContextTransition::default(),
                 input_goal_ids: Default::default(),
                 message: "summary".to_string(),
                 window: crate::compact::CompactionWindow::Advanced {
@@ -5653,6 +5650,14 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
             service_tier: expected_settings.thread_settings.service_tier.clone(),
             starts_provider_window: false,
         }),
+        context_transition: Some(ContextTransition::default()),
+        context_counts: Some((
+            session.thread_id(),
+            codex_history::ContextCounts {
+                legacy: true,
+                ..Default::default()
+            },
+        )),
         spawn_environment_grant: Some(codex_history::SpawnEnvironmentGrant {
             thread_id: session.thread_id(),
             environment_ids: Vec::new(),
@@ -5717,6 +5722,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
             /*rejected_audio_file_ids*/ Default::default(),
             CompactedHistoryInstallation::Complete(
                 CompactedHistoryMetadata {
+                    transition: ContextTransition::default(),
                     input_goal_ids,
                     message: String::new(),
                     window: crate::compact::CompactionWindow::Advanced {

@@ -99,7 +99,10 @@ fn loading_with_notice(notice: Option<String>) -> (SelectionViewParams, Event) {
     (view, Event::Load { dismissed, notice })
 }
 
-fn progress(id: &'static str, title: &str) -> (SelectionViewParams, watch::Receiver<()>) {
+pub(super) fn progress(
+    id: &'static str,
+    title: &str,
+) -> (SelectionViewParams, watch::Receiver<()>) {
     // Destroying a popup invalidates its own request, even if another popup has the same ID.
     let (dismiss, dismissed) = watch::channel(());
     let view = SelectionViewParams {

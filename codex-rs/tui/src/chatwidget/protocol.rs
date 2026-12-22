@@ -216,6 +216,17 @@ impl ChatWidget {
                 }
             }
             ServerNotification::TurnCompleted(notification) => {
+                if !from_replay
+                    && notification.turn.status != TurnStatus::InProgress
+                    && std::mem::take(&mut self.memento_status.activity_in_turn)
+                {
+                    // Coalesce all live receipts in this turn. Never read history on
+                    // ordinary turn completion or before writes have been flushed.
+                    // Keep the last confirmed value while refreshing the same history.
+                    self.memento_status.valid_for = None;
+                    self.memento_status.request = None;
+                    self.refresh_status_line();
+                }
                 self.restore_realtime_transcripts_before_turn(&notification.turn.id);
                 self.handle_turn_completed_notification(notification, replay_kind);
             }

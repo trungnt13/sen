@@ -11,6 +11,8 @@
 
 use chrono::DateTime;
 use codex_protocol::ThreadId;
+use codex_protocol::items::ContextCompactionItem;
+use codex_protocol::items::ContextTransition;
 use codex_protocol::items::ReasoningItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::parse_hook_prompt_message;
@@ -37,6 +39,7 @@ struct ActiveTurn {
     id: String,
     explicit: bool,
     saw_user: bool,
+    pending_reset: bool,
 }
 
 enum ReasoningTextKind {
@@ -155,6 +158,7 @@ impl LegacyRolloutCanonicalizer {
                     id: event.turn_id.clone(),
                     explicit: true,
                     saw_user: false,
+                    pending_reset: false,
                 });
                 self.reasoning = None;
                 self.write_item(
@@ -259,9 +263,17 @@ impl LegacyRolloutCanonicalizer {
                 .await?;
             }
             RolloutItem::EventMsg { event, .. } => {
-                if let Some((item, turn_id)) =
+                if let Some((mut item, turn_id)) =
                     legacy_event::completed_item(&event, &mut || self.next_item_id())?
                 {
+                    if let TurnItem::ContextCompaction(boundary) = &mut item
+                        && let Some(turn) = &mut self.active_turn
+                        && std::mem::take(&mut turn.pending_reset)
+                    {
+                        boundary
+                            .id
+                            .insert_str(0, ContextCompactionItem::RESET_PREFIX);
+                    }
                     match turn_id {
                         Some(turn_id)
                             if self
@@ -305,8 +317,13 @@ impl LegacyRolloutCanonicalizer {
             item @ RolloutItem::InterAgentCommunication(_) => {
                 self.write_item(writer, &timestamp, item).await?;
             }
-            item @ RolloutItem::Compacted(_) => {
-                self.write_item(writer, &timestamp, item).await?;
+            RolloutItem::Compacted(checkpoint) => {
+                if let Some(turn) = &mut self.active_turn {
+                    turn.pending_reset =
+                        checkpoint.context_transition() == Some(ContextTransition::MEMENTO_RESET);
+                }
+                self.write_item(writer, &timestamp, RolloutItem::Compacted(checkpoint))
+                    .await?;
             }
             item @ (RolloutItem::InterAgentCommunicationMetadata { .. }
             | RolloutItem::TurnContext(_)
@@ -356,6 +373,7 @@ impl LegacyRolloutCanonicalizer {
             id: turn_id.clone(),
             explicit: false,
             saw_user: false,
+            pending_reset: false,
         });
         self.known_turn_ids.insert(turn_id.clone());
         self.reasoning = None;

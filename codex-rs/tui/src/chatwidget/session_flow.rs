@@ -31,13 +31,21 @@ impl ChatWidget {
     pub(crate) fn mark_fresh_task(
         &mut self,
         started: &crate::app_server_session::AppServerStartedThread,
+        audit_supported: bool,
     ) {
-        if started.turns.is_empty()
+        // Only a new, empty root has a known zero baseline before the first
+        // rollout write. Never infer freshness from an empty resume page.
+        let fresh = started.turns.is_empty()
             && started.session.forked_from_id.is_none()
-            && !started.blocks_direct_input
-            && self.initial_user_message.is_none()
-            && !self.is_user_turn_pending_or_running()
-        {
+            && !started.blocks_direct_input;
+        if fresh && audit_supported && !self.config.ephemeral {
+            self.memento_status = memento_status::MementoStatus {
+                valid_for: Some(started.session.thread_id),
+                text: Some("C0·R0·S0".into()),
+                ..Default::default()
+            };
+        }
+        if fresh && self.initial_user_message.is_none() && !self.is_user_turn_pending_or_running() {
             if self.show_welcome_banner && self.local_settings.tui.show_tooltips {
                 self.transcript.getting_started = Some(history_cell::getting_started());
                 self.bump_active_cell_revision();
@@ -175,6 +183,9 @@ impl ChatWidget {
                 self.refresh_account_scoped_models();
             }
             self.output_tps = None;
+            if self.memento_status.valid_for != self.thread_id {
+                self.memento_status = Default::default();
+            }
             self.backend_banner_notice_model = None;
             self.automatic_model_switch_state =
                 backend_banners::AutomaticModelSwitchState::default();

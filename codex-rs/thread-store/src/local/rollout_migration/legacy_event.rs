@@ -265,6 +265,7 @@ pub(super) fn completed_item(
         EventMsg::ContextCompacted(_) => Some((
             TurnItem::ContextCompaction(ContextCompactionItem {
                 id: next_item_id()?,
+                installed: None,
             }),
             None,
         )),

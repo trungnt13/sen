@@ -1311,8 +1311,11 @@ impl MessageProcessor {
                         .asm_transcript_enabled
                         .store(/*val*/ true, Ordering::Release);
                     Ok(Some(
-                        codex_app_server_protocol::AsmTranscriptEnableResponse { version: 1 }
-                            .into(),
+                        codex_app_server_protocol::AsmTranscriptEnableResponse {
+                            version: 1,
+                            context_audit: true,
+                        }
+                        .into(),
                     ))
                 }
             }
@@ -1826,6 +1829,15 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadLoadedList { params, .. } => {
                 self.thread_processor.thread_loaded_list(params).await
+            }
+            ClientRequest::ThreadContextAudit { params, .. } => {
+                if transcript_support == crate::transcript_compat::TranscriptSupport::AsmV1 {
+                    self.thread_processor.thread_context_audit(params).await
+                } else {
+                    Err(crate::error_code::method_not_found(
+                        "context audit requires asmTranscript v1",
+                    ))
+                }
             }
             ClientRequest::ThreadSystem1StatsRead { params, .. } => {
                 self.thread_processor

@@ -12,6 +12,7 @@ use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::state::AutoCompactWindowIds;
 use crate::state::SessionState;
+use codex_history::ContextTransition;
 use codex_history::ResponseItemEnvelope;
 use codex_login::AuthOwner;
 use codex_prompts::ResolvedModelMessages;
@@ -29,6 +30,7 @@ pub(crate) struct PrefixCompactionInstallation<'a> {
     pub(crate) model_info: &'a ModelInfo,
     pub(crate) compaction_response_id: String,
     pub(crate) reviewer_compaction_hash: Option<String>,
+    pub(crate) transition: ContextTransition,
     pub(crate) turn_context: &'a TurnContext,
     pub(crate) started_item: Option<&'a TurnItem>,
 }
@@ -144,6 +146,7 @@ impl<'a> PrefixCompactionInstallation<'a> {
                     number: window_number,
                     ids: window_ids,
                 },
+                transition: self.transition,
                 compaction_response_id: Some(self.compaction_response_id),
                 compaction_model_hash: self.model_info.comp_hash.clone(),
                 reviewer_compaction_hash: self.reviewer_compaction_hash,

@@ -247,6 +247,10 @@ impl App {
             }
             return;
         }
+        // Idle resets have no turn completion to refresh the audit footer.
+        if self.chat_widget.current_model() != model {
+            self.chat_widget.invalidate_memento_counts();
+        }
         // The next queued turn echoes these settings, even if the notification is still in flight.
         self.chat_widget.set_model(&model);
         self.chat_widget.set_reasoning_effort(effort);

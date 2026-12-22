@@ -177,7 +177,7 @@ impl LocalBackend {
         let ((output, scan, index), checkpoint) = store
             .scan_memento_history(
                 thread,
-                previous,
+                codex_thread_store::MementoScan::Recovery(previous),
                 (
                     output,
                     Scan::default(),
@@ -185,6 +185,7 @@ impl LocalBackend {
                 ),
                 move |(output, scan, index), record| {
                     match record {
+                        MementoHistoryRecord::Original(_) => unreachable!("recovery only"),
                         MementoHistoryRecord::Uncached => {
                             drop(cached.take());
                             *index = None;
