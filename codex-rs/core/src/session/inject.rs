@@ -148,14 +148,15 @@ impl Session {
     /// only when the thread has no reference context, including after compaction.
     pub(crate) async fn history_injection_context(
         self: &Arc<Self>,
-    ) -> CodexResult<Arc<TurnContext>> {
+    ) -> CodexResult<(Arc<TurnContext>, tokio::sync::MutexGuard<'_, ()>)> {
+        let injection = self.input_queue.history_injection.lock().await;
         self.conversation.check_history_recovery()?;
         if self.reference_context_item().await.is_some() {
             let turn = self.new_inject_items_context().await;
             // Compaction can clear the baseline while we build this context.
             // Rebuilding initial context requires a full skills snapshot.
             if self.reference_context_item().await.is_some() {
-                return Ok(turn);
+                return Ok((turn, injection));
             }
         }
         let turn = self.new_initial_context_turn().await;
@@ -166,7 +167,7 @@ impl Session {
             self.try_publish_initial_context(step.as_ref(), /*with_input*/ false)
                 .await?;
         }
-        Ok(turn)
+        Ok((turn, injection))
     }
 
     pub(crate) async fn record_inherited_items(
@@ -176,7 +177,7 @@ impl Session {
         if items.is_empty() {
             return Ok(());
         }
-        let turn = self.history_injection_context().await?;
+        let (turn, _injection) = self.history_injection_context().await?;
         // The parent already prepared the images and their dimension notices.
         self.record_prepared_conversation_items(&turn, turn.model_info(), items, Vec::new())
             .await;
@@ -211,11 +212,6 @@ impl Session {
         turn_context: &TurnContext,
     ) -> CodexResult<u64> {
         let hosted = turn_context.config.multi_agent_v2.disable_native_tools;
-        let _injection = if hosted {
-            Some(self.input_queue.hosted_injection.lock().await)
-        } else {
-            None
-        };
         let mut items = items
             .into_iter()
             .map(Into::into)

@@ -816,6 +816,14 @@ pub(crate) enum AppEvent {
         service_tier: Option<String>,
         confirmed: bool,
     },
+    SwitchModelWindow {
+        thread_id: ThreadId,
+        from_model: String,
+        model: String,
+        effort: Option<ReasoningEffort>,
+        service_tier: Option<String>,
+        input_hold: Arc<()>,
+    },
     /// Resolve the /new host before offering choices about the displayed checkout.
     ChooseNewSessionCheckout {
         name: Option<String>,

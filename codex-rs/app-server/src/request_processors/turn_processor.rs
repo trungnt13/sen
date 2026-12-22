@@ -1155,7 +1155,9 @@ impl TurnRequestProcessor {
             };
         let effort = effort.map(Some);
 
-        if has_any_overrides {
+        // Standalone model edits are validated by the ordered Core operation. Its
+        // idle window transition is deliberately unavailable to turn/start previews.
+        if has_any_overrides && !(method == "thread/settings/update" && model.is_some()) {
             thread
                 .preview_thread_settings_overrides(CodexThreadSettingsOverrides {
                     request_country: None,

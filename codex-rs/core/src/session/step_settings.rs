@@ -422,6 +422,29 @@ impl StepSettings {
         update: &StepSettingsUpdate,
         constraints: &StepSettingsConstraints<'_>,
     ) -> ConstraintResult<Self> {
+        let current = self.collaboration_mode.model();
+        let target = update
+            .collaboration_mode
+            .as_ref()
+            .map(CollaborationMode::model)
+            .or(update.model.as_deref())
+            .unwrap_or(current);
+        if NativeRuntime::model_change_requires_new_thread(current, target) {
+            return Err(ConstraintError::InvalidValue {
+                field_name: "Native runtime model (switch the idle thread with thread/settings/update)",
+                candidate: target.to_string(),
+                allowed: current.to_string(),
+                requirement_source: codex_config::RequirementSource::Unknown,
+            });
+        }
+        self.apply_in_new_window(update, constraints)
+    }
+
+    pub(super) fn apply_in_new_window(
+        &self,
+        update: &StepSettingsUpdate,
+        constraints: &StepSettingsConstraints<'_>,
+    ) -> ConstraintResult<Self> {
         let mut next = self.clone();
         if let Some(request_country) = &update.request_country {
             next.request_country.clone_from(request_country);
@@ -492,14 +515,6 @@ impl StepSettings {
         {
             return Err(ConstraintError::InvalidValue {
                 field_name: "Model provider (start a fresh thread to change)",
-                candidate: next.collaboration_mode.model().to_string(),
-                allowed: self.collaboration_mode.model().to_string(),
-                requirement_source: codex_config::RequirementSource::Unknown,
-            });
-        }
-        if NativeRuntime::model_change_requires_new_thread(current_model, next_model) {
-            return Err(ConstraintError::InvalidValue {
-                field_name: "Native runtime model (start a fresh thread to change)",
                 candidate: next.collaboration_mode.model().to_string(),
                 allowed: self.collaboration_mode.model().to_string(),
                 requirement_source: codex_config::RequirementSource::Unknown,

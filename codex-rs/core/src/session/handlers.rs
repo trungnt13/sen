@@ -1017,7 +1017,11 @@ pub(super) async fn submission_loop(
                         if system1_enabled.is_some() && persistent {
                             return Err(CodexErr::InvalidRequest("System1 mode must be updated separately from persistent thread settings".to_string()));
                         }
-                        let commit = if system1_enabled.is_none() {
+                        let commit = if system1_enabled.is_none() && thread_settings.request.model.is_some()
+                            && let Some(commit) = futures::FutureExt::boxed(sess.provider_window(&thread_settings.request)).await?
+                        {
+                            Some(commit)
+                        } else if system1_enabled.is_none() {
                             Some(thread_settings::update(&sess, thread_settings, reply.is_some()).await
                                 .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?)
                         } else {

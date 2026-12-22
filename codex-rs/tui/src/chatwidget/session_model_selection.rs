@@ -5,6 +5,7 @@ use super::*;
 use crate::bottom_pane::SelectionSecondaryAction;
 use crate::keymap::ListAction;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
+use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_protocol::openai_models::NativeRuntime;
 
 /// A final Astra selection whose model transition must be checked while the app applies it.
@@ -83,6 +84,73 @@ impl ChatWidget {
             .or(thread_provider);
         current_provider != target_provider
             || NativeRuntime::model_change_requires_new_thread(current_model, model)
+    }
+
+    pub(crate) fn supports_model_window_switch(&self, model: &str) -> bool {
+        let current = self.current_model();
+        !self.active_side_conversation
+            && !self.blocks_direct_input
+            && !self.read_only_history
+            && self.current_rollout_path.is_some()
+            && self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && self.config.model_provider_id == OPENAI_PROVIDER_ID
+            && self
+                .model_catalog
+                .provider()
+                .is_none_or(|provider| provider == OPENAI_PROVIDER_ID)
+            && current != LUNA_RESERVE_MODEL
+            && model != LUNA_RESERVE_MODEL
+            && NativeRuntime::model_change_requires_new_thread(current, model)
+            && [current, model].into_iter().all(|model| {
+                self.picker_external_models()
+                    .provider_for_model(model)
+                    .is_none()
+                    && matches!(
+                        NativeRuntime::for_model(model),
+                        None | Some((NativeRuntime::ClaudeCode | NativeRuntime::Agy, _))
+                    )
+            })
+    }
+
+    pub(crate) fn confirm_model_window_switch(
+        &mut self,
+        thread_id: ThreadId,
+        model: String,
+        effort: Option<ReasoningEffortConfig>,
+        service_tier: Option<String>,
+    ) {
+        let mut subtitle = format!(
+            "Switch to {model} in this chat. The transcript stays here, but the model starts with a fresh context window."
+        );
+        if matches!(
+            NativeRuntime::for_model(&model),
+            Some((NativeRuntime::Agy, _))
+        ) {
+            subtitle.push_str(" Antigravity requires Full Access. Its built-in tools run outside SEN approvals, Guardian, strict Code Mode Only, project trust, and shell or network policies.");
+        }
+        let from_model = self.current_model().to_owned();
+        let scoped = self.scope_model_picker_event();
+        let input_hold = self.pause_input_for_resume_handoff();
+        self.bottom_pane.show_selection_view(SelectionViewParams {
+            title: Some("Switch model in this chat?".into()),
+            subtitle: Some(subtitle),
+            items: vec![SelectionItem {
+                name: "Switch and start a fresh context window".into(),
+                dismiss_on_select: true,
+                actions: vec![Box::new(move |tx| {
+                    tx.send(scoped(AppEvent::SwitchModelWindow {
+                        thread_id,
+                        from_model: from_model.clone(),
+                        model: model.clone(),
+                        effort: effort.clone(),
+                        service_tier: service_tier.clone(),
+                        input_hold: Arc::clone(&input_hold),
+                    }))
+                })],
+                ..Default::default()
+            }],
+            ..SelectionViewParams::picker()
+        });
     }
 
     pub(crate) fn confirm_model_session(

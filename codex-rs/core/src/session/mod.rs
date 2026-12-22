@@ -307,6 +307,7 @@ mod sampling_interrupt;
 mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
+mod provider_window;
 #[allow(clippy::module_inception)]
 pub(crate) mod session;
 pub(crate) mod startup_prewarm;
@@ -551,6 +552,8 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
         CompactedHistoryMetadata,
         Option<(&'a CompactionTraceContext, &'a ContextManager)>,
     ),
+    /// An idle settings update owns the persistence permit and supplies the next settings.
+    ProviderWindow(CompactedHistoryMetadata, &'a SessionSettingsCommit),
     Prefix(PrefixCompactionInstallation<'a>),
 }
 
@@ -707,10 +710,12 @@ pub(crate) fn history_native_runtime(
 pub(crate) fn history_native_model(
     history: &InitialHistory,
 ) -> Option<(&str, codex_protocol::openai_models::NativeRuntime)> {
-    recorded_history_models(history).find_map(|model| {
-        codex_protocol::openai_models::NativeRuntime::for_model(model)
-            .map(|(runtime, _)| (model, runtime))
-    })
+    recorded_history_models(history)
+        .next_back()
+        .and_then(|model| {
+            codex_protocol::openai_models::NativeRuntime::for_model(model)
+                .map(|(runtime, _)| (model, runtime))
+        })
 }
 
 pub(crate) fn recorded_history_models(
@@ -1472,7 +1477,19 @@ impl Session {
         let base_instructions = config
             .base_instructions
             .clone()
-            .or_else(|| conversation_history.get_base_instructions().map(|s| s.text))
+            .or_else(|| {
+                conversation_history
+                    .get_base_instructions()
+                    .and_then(|saved| {
+                        if let Some(BaseInstructionsProvenance::Model { model: source }) =
+                            &saved.provenance
+                            && NativeRuntime::model_change_requires_new_thread(source, &model)
+                        {
+                            return None;
+                        }
+                        Some(saved.text)
+                    })
+            })
             .unwrap_or_else(|| render_model_instructions(&model_info));
 
         // A fork records its initial catalog in the new thread's creation metadata.
@@ -5931,6 +5948,7 @@ impl Session {
             CompactedHistoryInstallation::Complete(metadata, trace) => {
                 (Some(&metadata.compaction_model_hash), *trace)
             }
+            CompactedHistoryInstallation::ProviderWindow(_, _) => (None, None),
             CompactedHistoryInstallation::Prefix(prefix) => {
                 (Some(&prefix.model_info.comp_hash), None)
             }
@@ -5952,12 +5970,27 @@ impl Session {
         }
         // Wait for accepted updates to finish persisting, then keep later updates from
         // overtaking the current settings snapshot while its checkpoint is written.
-        let _settings_guard = thread_settings::acquire_persistence_lock(self).await;
+        let handoff = match &installation {
+            CompactedHistoryInstallation::ProviderWindow(_, commit) => Some(*commit),
+            _ => None,
+        };
+        let _settings_guard = if handoff.is_none() {
+            Some(thread_settings::acquire_persistence_lock(self).await)
+        } else {
+            None
+        };
         let observation_clock_floor_ms = match &self.realtime_history {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
         };
-        let reset_settings = if local_reset.is_some() {
+        let reset_settings = if let Some(commit) = handoff {
+            Some(EventMsg::ThreadSettingsApplied(
+                ThreadSettingsAppliedEvent {
+                    thread_id: Some(self.thread_id()),
+                    thread_settings: commit.snapshot.clone(),
+                },
+            ))
+        } else if local_reset.is_some() {
             Some(thread_settings::applied_event(self).await)
         } else {
             None
@@ -5991,6 +6024,14 @@ impl Session {
                             reviewer_compaction_hash: None,
                         },
                         started_item: Some((turn_context, started_item)),
+                    }
+                }
+                CompactedHistoryInstallation::ProviderWindow(metadata, _) => {
+                    CompactedHistoryReplacement {
+                        items,
+                        world_state_baseline,
+                        metadata,
+                        started_item: None,
                     }
                 }
                 CompactedHistoryInstallation::Complete(metadata, _) => {
@@ -6031,7 +6072,7 @@ impl Session {
                     {
                         return false;
                     }
-                    if local_reset.is_some() {
+                    if reset_settings.is_some() {
                         (state.auto_compact_window_number().saturating_add(1), ids)
                     } else {
                         state.advance_auto_compact_window_to(ids.window_id)
@@ -6078,10 +6119,14 @@ impl Session {
             state
                 .history
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);
-            let resume_metadata = CompactionResumeMetadata {
+            let mut resume_metadata = CompactionResumeMetadata {
                 observation_clock_floor_ms,
                 ..self.compaction_resume_metadata(&state)
             };
+            if handoff.is_some() {
+                resume_metadata.previous_turn_settings = None;
+                resume_metadata.last_started_turn_id = None;
+            }
             let compacted_item = CompactedItem {
                 message: metadata.message,
                 replacement_history: Some(replacement_history),
@@ -6099,14 +6144,31 @@ impl Session {
             // Serialize publication with other history writers. A failed reset must
             // leave the active window and its identifiers unchanged.
             if let Some(settings) = reset_settings {
-                let checkpoint = [
-                    RolloutItem::Compacted(Box::new(compacted_item.clone())),
-                    RolloutItem::WorldState(WorldStateItem::full(
+                let mut checkpoint = vec![RolloutItem::Compacted(Box::new(compacted_item.clone()))];
+                // An idle handoff has no turn yet. Leave its baseline absent on disk and
+                // in memory so first admission assembles the full destination prefix.
+                if handoff.is_none() {
+                    checkpoint.push(RolloutItem::WorldState(WorldStateItem::full(
                         world_state_baseline.clone().into_object(),
-                    )),
-                    RolloutItem::TurnContext(reference_context_item.clone()),
-                    RolloutItem::EventMsg(settings),
-                ];
+                    )));
+                    checkpoint.push(RolloutItem::TurnContext(reference_context_item.clone()));
+                }
+                let usage = handoff.and_then(|_| state.token_info()).map(|mut usage| {
+                    usage.last_token_usage = TokenUsage::default();
+                    usage.last_usage_includes_reasoning = None;
+                    usage.model_context_window = None;
+                    checkpoint.push(RolloutItem::EventMsg(EventMsg::TokenCount(
+                        TokenCountEvent {
+                            info: Some(usage.clone()),
+                            rate_limits: None,
+                            output_tokens_per_second: None,
+                        },
+                    )));
+                    usage
+                });
+                // Publish the route last: a torn write must never expose source history
+                // to the destination runtime.
+                checkpoint.push(RolloutItem::EventMsg(settings));
                 // A failed flush (or cancellation) can leave a committed checkpoint
                 // behind. Block further turns until resume resolves the saved window.
                 let mut seal =
@@ -6117,24 +6179,45 @@ impl Session {
                     return false;
                 }
                 state.advance_auto_compact_window_to(window_ids.window_id);
+                if let Some(commit) = handoff {
+                    state.session_configuration.step_settings =
+                        Arc::clone(&commit.configuration.step_settings);
+                    state
+                        .session_configuration
+                        .base_instructions
+                        .clone_from(&commit.configuration.base_instructions);
+                    if let Some(BaseInstructionsProvenance::Model { model }) =
+                        &mut state.base_instructions_provenance
+                    {
+                        model.clone_from(&commit.snapshot.model);
+                    }
+                    state.last_started_turn_id = None;
+                    state.set_previous_turn_settings(None);
+                    state.set_token_info(usage);
+                }
                 seal.disarm();
             }
             state.replace_annotated_history(
                 items,
-                Some(reference_context_item.clone()),
+                handoff.is_none().then(|| reference_context_item.clone()),
                 HistoryReplacement::Compaction {
                     reviewer_compaction_hash: metadata.reviewer_compaction_hash,
                 },
             );
             state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
-            state
-                .history
-                .set_world_state_baseline(world_state_baseline.clone());
+            if handoff.is_none() {
+                state
+                    .history
+                    .set_world_state_baseline(world_state_baseline.clone());
+            }
             (compacted_item, world_state_baseline, started_item)
         };
 
         // Use the replacement captured under the state lock, including goal edits retained
         // by the installer. A later edit or token recomputation cannot change this checkpoint.
+        if handoff.is_some() {
+            return true;
+        }
         if let Some((trace, input)) = local_reset
             && let Some(replacement) = &compacted_item.replacement_history
         {

@@ -542,6 +542,9 @@ The TUI suppresses optional Daybreak setup reminders even on refresh or reconnec
 
 ### Saved forks and upstream sides
 
+- For an idle saved local root with readable Memento, use a fresh window in the same thread when switching between OpenAI, Claude Code and Antigravity on the OpenAI route, or changing Claude models. Confirm in the picker. Use standalone `thread/settings/update` with the catalog model and optional effort and service tier. Never switch runtimes through steering, turn overrides or resume. Require existing permissions, including explicit local Full Access for AGY.
+- Keep the session, agent tree, Board, notes, recall and cumulative spending. Close the old native process before committing the window. Start with destination instructions, not a summary, transcript replay or old provider conversation. No implicit model call writes a checkpoint: save important work before switching, or recover it with recall. Preserve separate portable forks for Cursor and changes of HTTP route.
+
 - Ordinary same-provider root forks retain the effective parent prompt-cache routing key; shared routing does not guarantee a cache hit. Portable handoffs use new keys and destination instructions and permissions. Never execute inherited tools.
 - For portable manual forks and model handoffs, use retained, attributable user and assistant messages after compaction and rollback. Preserve role, order and supported inline images. Reject unsupported authored attachments. Exclude private runtime state, encryption, reasoning, tool calls/results and source instructions.
 - `[handoff].max_history_bytes` defaults to 64,000 serialized bytes. Try latest user, latest assistant, earliest user, then newest remaining messages. Skip whole messages that do not fit. Send chronologically or start empty. Leave originals intact. This is not a native fork, subagent or new-request budget. No per-transfer prompts or provider lists.

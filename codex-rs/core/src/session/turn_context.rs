@@ -1433,7 +1433,7 @@ impl Session {
         .await
     }
 
-    async fn new_startup_prewarm_turn_from_configuration(
+    pub(super) async fn new_startup_prewarm_turn_from_configuration(
         &self,
         sub_id: String,
         session_configuration: SessionConfiguration,

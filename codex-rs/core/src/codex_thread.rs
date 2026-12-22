@@ -1432,7 +1432,7 @@ impl CodexThread {
             self.session.validate_injected_response_item(&item.item)?;
         }
         Self::validate_item_retention(&items)?;
-        let turn_context = self.session.history_injection_context().await?;
+        let (turn_context, _injection) = self.session.history_injection_context().await?;
         self.session
             .inject_client_response_items(items, &turn_context)
             .await

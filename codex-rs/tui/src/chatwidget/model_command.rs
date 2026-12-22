@@ -245,7 +245,13 @@ impl ChatWidget {
             service_tier,
         } = command;
         if self.model_selection_needs_new_session(&model) {
-            self.confirm_model_session(model, Some(effort), service_tier);
+            self.app_event_tx.send(AppEvent::StartModelSession {
+                thread_id: self.thread_id(),
+                model,
+                effort: Some(effort),
+                service_tier,
+                confirmed: false,
+            });
             return;
         }
         let warning = self.ultra_reasoning_concurrency_warning(&effort);
