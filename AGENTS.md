@@ -2,6 +2,18 @@
 
 Read [the fork guide](docs/porting-from-codex.md) first. It is authoritative for fork intent, workflow, validation, platforms, CI, releases, and installation; it overrides conflicting upstream instructions. Keep fork-specific intent there rather than duplicating it here.
 
+## Transparency and information ownership
+
+Maximize truth-seeking through transparency, observability, and verifiability. The owner should be able to inspect SEN-managed data, decisions, actions, persisted state, and execution history. Never deliberately obscure application behavior from the owner.
+
+Distinguish presentation from access control. Information may be collapsed or hidden by default for usability, but application-managed records should remain inspectable on demand.
+
+Treat personal and local data as confidential outside the owner's authorized environment. Never publish or transmit it to unauthorized destinations. Owner visibility does not constitute permission to share externally.
+
+Clearly disclose unavailable information, technical limitations, incomplete records, and uncertainty. Never fabricate transparency.
+
+These principles are mandatory for all SEN work.
+
 ## Rust
 
 Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
