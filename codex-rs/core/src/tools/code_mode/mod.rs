@@ -402,7 +402,7 @@ fn truncate_code_mode_result(
 
 // Submit synchronously so the recorder sees the call before the cell's dispatch gate closes.
 fn submit_nested_tool(
-    session: Arc<Session>,
+    thread_id: ThreadId,
     step_context: Arc<StepContext>,
     tool_runtime: ToolCallRuntime,
     invocation: CodeModeNestedToolCall,
@@ -420,7 +420,6 @@ fn submit_nested_tool(
         tool_kind,
         input,
     } = invocation;
-    let thread_id = session.thread_id;
     let turn_id = step_context.turn.sub_id.clone();
     let tool_name = tool_name.with_default_namespace();
     // A cell can outlive a turn; the broker records arrival before a dispatching turn is known.
@@ -466,15 +465,6 @@ fn submit_nested_tool(
         encrypted_function_args: None,
         native_call: None,
     };
-    session
-        .services
-        .analytics_events_client
-        .track_code_mode_tool_call(codex_analytics::CodeModeToolCallFact::ChildStarted {
-            thread_id: session.thread_id.to_string(),
-            turn_id: step_context.turn.sub_id.clone(),
-            call_id: call.call_id.to_string(),
-            cell_id: cell_id.to_string(),
-        });
     let dedup_mcp_result = step_context
         .turn
         .config

@@ -22,7 +22,6 @@ use crate::session::turn_context::TurnContext;
 use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
-use crate::tools::is_goal_tool;
 use crate::tools::lifecycle::extension_tool_call_source;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
@@ -113,24 +112,6 @@ impl CoreToolRuntime for ExtensionToolAdapter {
             })
             .collect::<Result<_, _>>()
             .map(ToolEnvironments::Arguments)
-    }
-
-    fn is_builtin_control_tool(&self) -> bool {
-        let tool_name = self.0.tool_name();
-        matches!(
-            (tool_name.namespace.as_deref(), tool_name.name.as_str()),
-            (
-                Some("notes"),
-                "list_files_by_prefix"
-                    | "read_file"
-                    | "search_contents"
-                    | "append_to_file"
-                    | "write_file"
-            ) | (
-                Some("history"),
-                "list_windows" | "list_items" | "read_item" | "search_contents"
-            )
-        ) || is_goal_tool(&tool_name)
     }
 
     fn matches_kind(&self, payload: &ToolPayload) -> bool {

@@ -61,7 +61,6 @@ use codex_app_server_protocol::ThreadResumeParams;
 use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSortKey;
 use codex_app_server_protocol::ThreadSource;
-use codex_app_server_protocol::ThreadSourceKind;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadUnsubscribeParams;
@@ -92,7 +91,6 @@ use codex_core::config::edit::ConfigEditsBuilder;
 use codex_core::config::find_codex_home;
 use codex_core::config::load_config_toml_with_layer_stack;
 use codex_core::config::resolve_profile_v2_config_path;
-use codex_core::find_thread_meta_by_name_str;
 use codex_core::format_exec_policy_error_with_source;
 use codex_core::path_utils;
 use codex_core::read_session_meta_line;
@@ -899,6 +897,9 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
     } = args;
 
     let mut event_processor: Box<dyn EventProcessor> = match json_mode {
+        true if matches!(command, Some(ExecCommand::Resume(_))) => Box::new(
+            EventProcessorWithJsonOutput::for_resume(last_message_file.clone()),
+        ),
         true => Box::new(EventProcessorWithJsonOutput::new(last_message_file.clone())),
         false => Box::new(EventProcessorWithHumanOutput::create_with_ansi(
             stderr_with_ansi,
@@ -2356,21 +2357,6 @@ fn turn_items_for_thread(
         .map(|turn| turn.items.clone())
 }
 
-fn all_thread_source_kinds() -> Vec<ThreadSourceKind> {
-    vec![
-        ThreadSourceKind::Cli,
-        ThreadSourceKind::VsCode,
-        ThreadSourceKind::Exec,
-        ThreadSourceKind::AppServer,
-        ThreadSourceKind::SubAgent,
-        ThreadSourceKind::SubAgentReview,
-        ThreadSourceKind::SubAgentCompact,
-        ThreadSourceKind::SubAgentThreadSpawn,
-        ThreadSourceKind::SubAgentOther,
-        ThreadSourceKind::Unknown,
-    ]
-}
-
 async fn latest_thread_cwd(thread: &AppServerThread) -> PathBuf {
     if let Some(path) = thread.path.as_deref()
         && let Some(cwd) = parse_latest_turn_context_cwd(path).await
@@ -2437,7 +2423,7 @@ async fn resolve_resume_thread_id(
                         sort_key: Some(ThreadSortKey::UpdatedAt),
                         sort_direction: None,
                         model_providers: model_providers.clone(),
-                        source_kinds: Some(all_thread_source_kinds()),
+                        source_kinds: None,
                         archived: Some(false),
                         section_id: None,
                         project_id: None,
@@ -2498,14 +2484,25 @@ async fn resolve_resume_thread_id(
                 cwd,
             )
             .await?;
-        if let Some(thread) = resolved {
+        if let Some(thread) = resolved
+            && thread
+                .session_source()
+                .is_user_session(thread.thread_source.as_ref())
+        {
             return Ok(Some(thread.id.to_string()));
         }
-        if let Some((_, session_meta)) =
-            find_thread_meta_by_name_str(&config.codex_home, session_id, Some(state_db.as_ref()))
-                .await?
-            && (args.all || cwds_match(config.cwd.as_path(), &session_meta.meta.cwd))
-        {
+        let candidates = codex_rollout::find_thread_meta_candidates_by_name_str(
+            &config.codex_home,
+            session_id,
+            Some(state_db.as_ref()),
+        )
+        .await?;
+        if let Some((_, session_meta)) = candidates.into_iter().find(|(_, line)| {
+            line.meta
+                .source
+                .is_user_session(line.meta.thread_source.as_ref())
+                && (args.all || cwds_match(config.cwd.as_path(), &line.meta.cwd))
+        }) {
             return Ok(Some(session_meta.meta.id.to_string()));
         }
     }
@@ -2528,7 +2525,7 @@ async fn resolve_resume_thread_id(
                     sort_key: Some(ThreadSortKey::UpdatedAt),
                     sort_direction: None,
                     model_providers: model_providers.clone(),
-                    source_kinds: Some(all_thread_source_kinds()),
+                    source_kinds: None,
                     archived: Some(false),
                     section_id: None,
                     project_id: None,

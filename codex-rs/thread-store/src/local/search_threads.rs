@@ -205,6 +205,7 @@ async fn finish_search(
     let mut page_cursor = cursor;
     let scan_page_size = params.page_size.saturating_mul(8).clamp(256, 2048);
     let scan_params = ListThreadsParams {
+        scope: codex_rollout::ThreadListScope::All,
         included_thread_ids: None,
         page_size: scan_page_size,
         cursor: None,
@@ -231,7 +232,6 @@ async fn finish_search(
         let page = list_rollout_threads(
             state_db.clone(),
             rollout_config,
-            store.config.default_model_provider_id.as_str(),
             &scan_params,
             page_cursor.as_ref(),
             sort_key,
@@ -343,6 +343,7 @@ fn matches_source(params: &SearchThreadsParams, item: &codex_rollout::ThreadItem
                 item.source
                     .as_ref()
                     .unwrap_or(&codex_protocol::protocol::SessionSource::Unknown),
+                item.thread_source.as_ref(),
             )
         })
     })

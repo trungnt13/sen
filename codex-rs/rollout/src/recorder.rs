@@ -45,11 +45,10 @@ use super::list::SortDirection;
 use super::list::ThreadItem;
 use super::list::ThreadListConfig;
 use super::list::ThreadListLayout;
+use super::list::ThreadListScope;
 use super::list::ThreadSortKey;
 use super::list::ThreadsPage;
-use super::list::get_threads;
 use super::list::get_threads_in_root;
-use super::metadata;
 use super::ordinal::RolloutOrdinalState;
 use super::ordinal::ordinal_state_for_rollout;
 use super::rollout_file_name::RolloutFileName;
@@ -72,7 +71,6 @@ use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSource;
 use codex_state::StateRuntime;
-use codex_utils_path as path_utils;
 
 /// Writes canonical session rollout items to JSONL.
 ///
@@ -451,174 +449,46 @@ impl RolloutRecorderParams {
     }
 }
 
+/// Collection of persisted rollouts to list.
 #[derive(Clone, Copy)]
-enum ThreadListArchiveFilter {
+pub enum ThreadListArchiveFilter {
     Active,
     Archived,
 }
 
-#[derive(Clone, Copy)]
-enum ThreadListRepairMode {
-    ScanAndRepair,
-    StateDbOnly,
-}
-
 impl RolloutRecorder {
-    /// List threads (rollout files) under the provided Codex home directory.
+    /// List threads in one collection, repairing SQLite metadata from rollout files as needed.
     #[allow(clippy::too_many_arguments)]
     pub async fn list_threads(
         state_db_ctx: Option<StateDbHandle>,
         config: &impl RolloutConfigView,
-        page_size: usize,
-        cursor: Option<&Cursor>,
-        sort_key: ThreadSortKey,
-        sort_direction: SortDirection,
-        allowed_sources: &[SessionSource],
-        model_providers: Option<&[String]>,
-        cwd_filters: Option<&[PathBuf]>,
-        default_provider: &str,
-        search_term: Option<&str>,
-        include_attached_threads: bool,
-    ) -> std::io::Result<ThreadsPage> {
-        Self::list_threads_with_db_fallback(
-            state_db_ctx,
-            config,
-            page_size,
-            cursor,
-            sort_key,
-            sort_direction,
-            allowed_sources,
-            model_providers,
-            cwd_filters,
-            default_provider,
-            ThreadListArchiveFilter::Active,
-            ThreadListRepairMode::ScanAndRepair,
-            search_term,
-            include_attached_threads,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn list_threads_from_state_db(
-        state_db_ctx: Option<StateDbHandle>,
-        config: &impl RolloutConfigView,
-        page_size: usize,
-        cursor: Option<&Cursor>,
-        sort_key: ThreadSortKey,
-        sort_direction: SortDirection,
-        allowed_sources: &[SessionSource],
-        model_providers: Option<&[String]>,
-        cwd_filters: Option<&[PathBuf]>,
-        default_provider: &str,
-        search_term: Option<&str>,
-    ) -> std::io::Result<ThreadsPage> {
-        Self::list_threads_with_db_fallback(
-            state_db_ctx,
-            config,
-            page_size,
-            cursor,
-            sort_key,
-            sort_direction,
-            allowed_sources,
-            model_providers,
-            cwd_filters,
-            default_provider,
-            ThreadListArchiveFilter::Active,
-            ThreadListRepairMode::StateDbOnly,
-            search_term,
-            /*include_attached_threads*/ false,
-        )
-        .await
-    }
-
-    /// List archived threads (rollout files) under the archived sessions directory.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn list_archived_threads(
-        state_db_ctx: Option<StateDbHandle>,
-        config: &impl RolloutConfigView,
-        page_size: usize,
-        cursor: Option<&Cursor>,
-        sort_key: ThreadSortKey,
-        sort_direction: SortDirection,
-        allowed_sources: &[SessionSource],
-        model_providers: Option<&[String]>,
-        cwd_filters: Option<&[PathBuf]>,
-        default_provider: &str,
-        search_term: Option<&str>,
-        include_attached_threads: bool,
-    ) -> std::io::Result<ThreadsPage> {
-        Self::list_threads_with_db_fallback(
-            state_db_ctx,
-            config,
-            page_size,
-            cursor,
-            sort_key,
-            sort_direction,
-            allowed_sources,
-            model_providers,
-            cwd_filters,
-            default_provider,
-            ThreadListArchiveFilter::Archived,
-            ThreadListRepairMode::ScanAndRepair,
-            search_term,
-            include_attached_threads,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn list_threads_with_db_fallback(
-        state_db_ctx: Option<StateDbHandle>,
-        config: &impl RolloutConfigView,
-        page_size: usize,
-        cursor: Option<&Cursor>,
-        sort_key: ThreadSortKey,
-        sort_direction: SortDirection,
-        allowed_sources: &[SessionSource],
-        model_providers: Option<&[String]>,
-        cwd_filters: Option<&[PathBuf]>,
-        default_provider: &str,
         archive_filter: ThreadListArchiveFilter,
-        repair_mode: ThreadListRepairMode,
+        page_size: usize,
+        cursor: Option<&Cursor>,
+        sort_key: ThreadSortKey,
+        sort_direction: SortDirection,
+        scope: ThreadListScope,
+        allowed_sources: &[SessionSource],
+        model_providers: Option<&[String]>,
+        cwd_filters: Option<&[PathBuf]>,
         search_term: Option<&str>,
         include_attached_threads: bool,
     ) -> std::io::Result<ThreadsPage> {
         let codex_home = config.codex_home();
         let sqlite = config.sqlite_config();
+        let default_provider = config.model_provider_id();
         let archived = match archive_filter {
             ThreadListArchiveFilter::Active => false,
             ThreadListArchiveFilter::Archived => true,
         };
         let relation_filter =
             include_attached_threads.then_some(codex_state::ThreadRelationFilter::IncludeAttached);
-        if matches!(repair_mode, ThreadListRepairMode::StateDbOnly) {
-            return state_db::list_threads_db(
-                state_db_ctx.as_deref(),
-                sqlite,
-                page_size,
-                cursor,
-                sort_key,
-                sort_direction,
-                allowed_sources,
-                model_providers,
-                cwd_filters,
-                /*included_thread_ids*/ None,
-                relation_filter,
-                archived,
-                /*section*/ None,
-                /*project_id*/ None,
-                search_term,
-            )
-            .await
-            .map(Into::into)
-            .ok_or_else(|| std::io::Error::other("failed to list threads from state database"));
-        }
         if cwd_filters.is_some_and(<[std::path::PathBuf]>::is_empty) {
             return Ok(ThreadsPage::default());
         }
 
-        let listing_has_metadata_filters = !allowed_sources.is_empty()
+        let listing_has_metadata_filters = scope == ThreadListScope::UserSessions
+            || !allowed_sources.is_empty()
             || model_providers.is_some()
             || cwd_filters.is_some()
             || search_term.is_some();
@@ -626,6 +496,7 @@ impl RolloutRecorder {
         // SQLite rows before returning the scan page for filtered listings or the DB page for
         // unfiltered listings.
         let file_config = ThreadListConfig {
+            scope,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -656,9 +527,19 @@ impl RolloutRecorder {
                 .await?
             }
             SortDirection::Desc => {
+                // A full filesystem page already carries a continuation cursor. Don't
+                // read through a run of workers to fill an unused second page.
+                let scan_size = if scope == ThreadListScope::UserSessions
+                    && search_term.is_none()
+                    && sort_key != ThreadSortKey::RecencyAt
+                {
+                    page_size
+                } else {
+                    page_size.saturating_mul(2)
+                };
                 list_threads_from_files_desc(
                     codex_home,
-                    page_size.saturating_mul(2),
+                    scan_size,
                     cursor,
                     sort_key,
                     file_config,
@@ -723,6 +604,7 @@ impl RolloutRecorder {
             cursor,
             sort_key,
             sort_direction,
+            scope,
             allowed_sources,
             model_providers,
             cwd_filters,
@@ -755,6 +637,7 @@ impl RolloutRecorder {
                     cursor,
                     sort_key,
                     sort_direction,
+                    scope,
                     allowed_sources,
                     model_providers,
                     cwd_filters,
@@ -798,6 +681,7 @@ impl RolloutRecorder {
                         cursor,
                         sort_key,
                         sort_direction,
+                        scope,
                         allowed_sources,
                         model_providers,
                         cwd_filters,
@@ -843,7 +727,7 @@ impl RolloutRecorder {
         }
         // If SQLite listing still fails, return the filesystem page rather than failing the list.
         tracing::error!("Falling back on rollout system");
-        tracing::warn!("state db discrepancy during list_threads_with_db_fallback: falling_back");
+        tracing::warn!("state db discrepancy during list_threads: falling_back");
         codex_state::record_fallback("list_threads", "db_error", /*telemetry_override*/ None);
         Ok(page_from_filesystem_scan(
             fs_page,
@@ -851,91 +735,6 @@ impl RolloutRecorder {
             page_size,
             sort_key,
         ))
-    }
-
-    /// Find the newest recorded thread path, optionally filtering to a matching cwd.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn find_latest_thread_path(
-        state_db_ctx: Option<StateDbHandle>,
-        config: &impl RolloutConfigView,
-        page_size: usize,
-        cursor: Option<&Cursor>,
-        sort_key: ThreadSortKey,
-        allowed_sources: &[SessionSource],
-        model_providers: Option<&[String]>,
-        default_provider: &str,
-        filter_cwd: Option<&Path>,
-    ) -> std::io::Result<Option<PathBuf>> {
-        let codex_home = config.codex_home();
-        let sqlite = config.sqlite_config();
-        let cwd_filter = filter_cwd.map(Path::to_path_buf);
-        let mut fallback_reason = state_db_ctx.is_none().then_some("db_unavailable");
-        if state_db_ctx.is_some() {
-            let mut db_cursor = cursor.cloned();
-            loop {
-                let Some(db_page) = state_db::list_threads_db(
-                    state_db_ctx.as_deref(),
-                    sqlite,
-                    page_size,
-                    db_cursor.as_ref(),
-                    sort_key,
-                    SortDirection::Desc,
-                    allowed_sources,
-                    model_providers,
-                    cwd_filter.as_ref().map(std::slice::from_ref),
-                    /*included_thread_ids*/ None,
-                    /*relation_filter*/ None,
-                    /*archived*/ false,
-                    /*section*/ None,
-                    /*project_id*/ None,
-                    /*search_term*/ None,
-                )
-                .await
-                else {
-                    fallback_reason = Some("db_error");
-                    break;
-                };
-                if let Some(path) =
-                    select_resume_path_from_db_page(&db_page, filter_cwd, default_provider).await
-                {
-                    return Ok(Some(path));
-                }
-                db_cursor = db_page.next_anchor.map(Into::into);
-                if db_cursor.is_none() {
-                    fallback_reason = Some("missing_row");
-                    break;
-                }
-            }
-        }
-        if let Some(reason) = fallback_reason {
-            codex_state::record_fallback(
-                "find_latest_thread_path",
-                reason,
-                /*telemetry_override*/ None,
-            );
-        }
-
-        let mut cursor = cursor.cloned();
-        loop {
-            let page = get_threads(
-                codex_home,
-                page_size,
-                cursor.as_ref(),
-                sort_key,
-                allowed_sources,
-                model_providers,
-                cwd_filter.as_ref().map(std::slice::from_ref),
-                default_provider,
-            )
-            .await?;
-            if let Some(path) = select_resume_path(&page, filter_cwd, default_provider).await {
-                return Ok(Some(path));
-            }
-            cursor = page.next_cursor;
-            if cursor.is_none() {
-                return Ok(None);
-            }
-        }
     }
 
     /// Attempt to create a new [`RolloutRecorder`].
@@ -1629,6 +1428,7 @@ fn fill_missing_thread_item_metadata(item: &mut ThreadItem, state_item: ThreadIt
         git_sha,
         git_origin_url,
         source,
+        thread_source,
         history_mode: _,
         attached_to_thread_id,
         parent_thread_id,
@@ -1680,6 +1480,9 @@ fn fill_missing_thread_item_metadata(item: &mut ThreadItem, state_item: ThreadIt
     }
     if item.source.is_none() {
         item.source = source;
+    }
+    if item.thread_source.is_none() {
+        item.thread_source = thread_source;
     }
     item.attached_to_thread_id = item.attached_to_thread_id.or(attached_to_thread_id);
     if item.parent_thread_id.is_none() {
@@ -2409,6 +2212,7 @@ pub fn thread_item_from_state_metadata(
     parent_thread_id: Option<ThreadId>,
 ) -> ThreadItem {
     ThreadItem {
+        source: Some(item.session_source()),
         originator: item.originator,
         path: item.rollout_path,
         thread_id: Some(item.id),
@@ -2421,11 +2225,7 @@ pub fn thread_item_from_state_metadata(
         git_branch: item.git_branch,
         git_sha: item.git_sha,
         git_origin_url: item.git_origin_url,
-        source: Some(
-            serde_json::from_str(item.source.as_str())
-                .or_else(|_| serde_json::from_value(Value::String(item.source)))
-                .unwrap_or(SessionSource::Unknown),
-        ),
+        thread_source: item.thread_source,
         history_mode: item.history_mode,
         attached_to_thread_id: item.attached_thread_parent_id,
         parent_thread_id,
@@ -2439,95 +2239,6 @@ pub fn thread_item_from_state_metadata(
         updated_at: Some(item.updated_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
         recency_at: Some(item.recency_at.to_rfc3339_opts(SecondsFormat::Millis, true)),
     }
-}
-
-async fn select_resume_path(
-    page: &ThreadsPage,
-    filter_cwd: Option<&Path>,
-    default_provider: &str,
-) -> Option<PathBuf> {
-    match filter_cwd {
-        Some(cwd) => {
-            for item in &page.items {
-                if resume_candidate_matches_cwd(
-                    item.path.as_path(),
-                    item.cwd.as_deref(),
-                    cwd,
-                    default_provider,
-                )
-                .await
-                {
-                    return Some(item.path.clone());
-                }
-            }
-            None
-        }
-        None => page.items.first().map(|item| item.path.clone()),
-    }
-}
-
-async fn resume_candidate_matches_cwd(
-    rollout_path: &Path,
-    cached_cwd: Option<&Path>,
-    cwd: &Path,
-    default_provider: &str,
-) -> bool {
-    if cached_cwd.is_some_and(|session_cwd| cwd_matches(session_cwd, cwd)) {
-        return true;
-    }
-
-    if let Ok((items, _, _)) = RolloutRecorder::load_stored_items(rollout_path).await
-        && let Some(latest_turn_context_cwd) = items.iter().rev().find_map(|item| match item {
-            RolloutItem::TurnContext(turn_context) => Some(&turn_context.cwd),
-            RolloutItem::DynamicToolsUpdated { .. }
-            | RolloutItem::SessionMeta(_)
-            | RolloutItem::ResponseItem(_)
-            | RolloutItem::InterAgentCommunication(_)
-            | RolloutItem::InterAgentCommunicationMetadata { .. }
-            | RolloutItem::Compacted(_)
-            | RolloutItem::WorldState(_)
-            | RolloutItem::RealtimeItem(_)
-            | RolloutItem::TokenUsageRecord(_)
-            | RolloutItem::RetainedContext(_)
-            | RolloutItem::SecurityRiskScore(_)
-            | RolloutItem::EventMsg { .. } => None,
-        })
-    {
-        return cwd_matches(latest_turn_context_cwd.as_path(), cwd);
-    }
-
-    metadata::extract_metadata_from_rollout(rollout_path, default_provider)
-        .await
-        .is_ok_and(|outcome| cwd_matches(outcome.metadata.cwd.as_path(), cwd))
-}
-
-async fn select_resume_path_from_db_page(
-    page: &codex_state::ThreadsPage,
-    filter_cwd: Option<&Path>,
-    default_provider: &str,
-) -> Option<PathBuf> {
-    match filter_cwd {
-        Some(cwd) => {
-            for item in &page.items {
-                if resume_candidate_matches_cwd(
-                    item.rollout_path.as_path(),
-                    Some(item.cwd.as_path()),
-                    cwd,
-                    default_provider,
-                )
-                .await
-                {
-                    return Some(item.rollout_path.clone());
-                }
-            }
-            None
-        }
-        None => page.items.first().map(|item| item.rollout_path.clone()),
-    }
-}
-
-fn cwd_matches(session_cwd: &Path, cwd: &Path) -> bool {
-    path_utils::paths_match_after_normalization(session_cwd, cwd)
 }
 
 #[cfg(test)]

@@ -32,7 +32,6 @@ use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TokenUsageInfo;
 use codex_protocol::protocol::TokenUsageRecord;
 use codex_protocol::protocol::TurnContextItem;
-use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
 /// Runtime request effort, inherited from a parent or established by prewarm or sampling.
@@ -93,8 +92,6 @@ pub(crate) struct SessionState {
     pub(crate) pending_recorded_mail_sequence: u64,
     /// Newly recorded files awaiting best-effort lookup after the input batch is durable.
     pub(crate) pending_audio_duration_ids: BTreeSet<String>,
-    /// Cancels work bound to discarded history or a superseded Guardian evidence policy.
-    pub(crate) history_reset: CancellationToken,
     pub(crate) latest_rate_limits: Option<RateLimitSnapshot>,
     pub(crate) latest_token_usage_record: Option<TokenUsageRecord>,
     pub(crate) mcp_dependency_prompted: HashSet<String>,
@@ -153,7 +150,6 @@ impl SessionState {
             history,
             pending_audio_duration_ids: BTreeSet::new(),
             pending_recorded_mail_sequence: 0,
-            history_reset: CancellationToken::new(),
             latest_rate_limits: None,
             latest_token_usage_record: None,
             last_sampling_cot_removed: None,
@@ -221,7 +217,7 @@ impl SessionState {
         replacement: HistoryReplacement,
     ) {
         self.last_sampling_cot_removed = None;
-        let invalidate_reviews = match replacement {
+        match replacement {
             HistoryReplacement::Compaction {
                 reviewer_compaction_hash,
             } => self
@@ -232,11 +228,7 @@ impl SessionState {
                 self.restored_turn_routing = None;
                 self.pending_recorded_mail_sequence = 0;
                 self.history.replace_annotated(items);
-                true
             }
-        };
-        if invalidate_reviews {
-            std::mem::take(&mut self.history_reset).cancel();
         }
         self.history
             .set_reference_context_item(reference_context_item);

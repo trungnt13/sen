@@ -53,7 +53,7 @@ for line in sys.stdin:
             &prompt,
             events,
             cancel.clone(),
-            mpsc::channel(/*buffer*/ 1).1
+            crate::SteeringSender::channel().1
         ),
         async {
             if received.recv().await.is_some() {

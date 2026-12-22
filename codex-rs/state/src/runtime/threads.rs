@@ -449,21 +449,6 @@ ON CONFLICT(child_thread_id) DO NOTHING
             .await
     }
 
-    /// List direct children of `parent_thread_id` using persisted spawn edges.
-    pub async fn list_threads_by_parent(
-        &self,
-        page_size: usize,
-        parent_thread_id: ThreadId,
-        filters: ThreadFilterOptions<'_>,
-    ) -> anyhow::Result<crate::ThreadsPage> {
-        self.list_threads_by_relation(
-            page_size,
-            crate::ThreadRelationFilter::DirectChildrenOf(parent_thread_id),
-            filters,
-        )
-        .await
-    }
-
     /// List threads matching a persisted spawn-graph relationship.
     pub async fn list_threads_by_relation(
         &self,
@@ -516,63 +501,6 @@ ON CONFLICT(child_thread_id) DO NOTHING
             next_anchor,
             num_scanned_rows,
         })
-    }
-
-    /// List thread ids using the underlying database (no rollout scanning).
-    pub async fn list_thread_ids(
-        &self,
-        limit: usize,
-        anchor: Option<&crate::Anchor>,
-        sort_key: crate::SortKey,
-        allowed_sources: &[String],
-        model_providers: Option<&[String]>,
-        archived_only: bool,
-    ) -> anyhow::Result<Vec<ThreadId>> {
-        let mut builder = QueryBuilder::<Sqlite>::new("SELECT threads.id FROM threads");
-        push_thread_filters(
-            &mut builder,
-            ThreadFilterOptions {
-                included_thread_ids: None,
-                archived_only,
-                allowed_sources,
-                model_providers,
-                cwd_filters: None,
-                section: None,
-                project_id: None,
-                anchor,
-                sort_key,
-                sort_direction: SortDirection::Desc,
-                search_term: None,
-            },
-            matches!(
-                sort_key,
-                crate::SortKey::CreatedAt
-                    | crate::SortKey::RecencyAt
-                    | crate::SortKey::SectionPosition
-            ),
-        );
-        builder.push(EXCLUDE_ATTACHED_THREADS);
-        push_thread_order_and_limit(
-            &mut builder,
-            sort_key,
-            SortDirection::Desc,
-            OrderByIndex::Enabled,
-            matches!(
-                sort_key,
-                crate::SortKey::CreatedAt
-                    | crate::SortKey::RecencyAt
-                    | crate::SortKey::SectionPosition
-            ),
-            limit,
-        );
-
-        let rows = builder.build().fetch_all(self.pool.as_ref()).await?;
-        rows.into_iter()
-            .map(|row| {
-                let id: String = row.try_get("id")?;
-                Ok(ThreadId::try_from(id)?)
-            })
-            .collect()
     }
 
     /// Insert or replace thread metadata directly.
@@ -1934,18 +1862,17 @@ mod tests {
             )
             .await?;
         assert_eq!(named.map(|thread| thread.id), Some(parent));
-        let ids = runtime
-            .list_thread_ids(
-                /*limit*/ 1,
-                /*anchor*/ None,
-                SortKey::UpdatedAt,
-                &[],
-                /*model_providers*/ None,
-                /*archived_only*/ false,
+        let page = runtime
+            .list_threads(
+                /*page_size*/ 1,
+                ThreadFilterOptions {
+                    sort_key: SortKey::UpdatedAt,
+                    ..filters
+                },
             )
             .await?;
-        assert_eq!(ids.len(), 1);
-        assert_ne!(ids[0], child);
+        assert_eq!(page.items.len(), 1);
+        assert_ne!(page.items[0].id, child);
         parent_metadata.cwd = home.join("moved");
         runtime.upsert_thread(&parent_metadata).await?;
         runtime
@@ -3098,13 +3025,17 @@ mod tests {
         let mut global_ids = global_page.items.iter().map(|item| item.id);
         assert!(!global_ids.any(|id| id == first_child_id));
         let first_page = runtime
-            .list_threads_by_parent(/*page_size*/ 1, parent_id, filters(None))
+            .list_threads_by_relation(
+                /*page_size*/ 1,
+                crate::ThreadRelationFilter::DirectChildrenOf(parent_id),
+                filters(None),
+            )
             .await
             .expect("first page should succeed");
         let second_page = runtime
-            .list_threads_by_parent(
+            .list_threads_by_relation(
                 /*page_size*/ 1,
-                parent_id,
+                crate::ThreadRelationFilter::DirectChildrenOf(parent_id),
                 filters(first_page.next_anchor.as_ref()),
             )
             .await

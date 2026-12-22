@@ -9,6 +9,7 @@ use crate::tasks::SessionTask;
 use crate::tasks::SessionTaskResult;
 use anyhow::Context;
 use codex_external_runtime::ClaudeContinuation;
+use codex_external_runtime::SteeringSender;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::turn_input::TurnInputSubmission;
 use std::sync::Arc;
@@ -49,18 +50,31 @@ async fn start(session: &Arc<Session>, continuation: ClaudeContinuation) {
         let finished = session.external_runtime.turn_finished.notified();
         tokio::pin!(finished);
         finished.as_mut().enable();
-        {
+        let detached = {
             let mut active = session.active_turn.lock().await;
             if continuation.superseded.is_cancelled() || session.turn_starts_closed() {
                 return;
             }
             if active.is_none() {
-                let turn = active.get_or_insert_with(crate::state::ActiveTurn::default);
-                break Arc::clone(&turn.turn_state);
+                // A hard abort empties the active turn before it releases the runtime
+                // lease and decides whether to preserve the process.
+                let slots = session.worker_slots();
+                if slots.is_released() {
+                    let turn = active.get_or_insert_with(crate::state::ActiveTurn::default);
+                    break Arc::clone(&turn.turn_state);
+                }
+                Some(slots)
+            } else {
+                None
             }
-        }
+        };
         tokio::select! {
-            _ = &mut finished => {},
+            _ = async {
+                match detached {
+                    Some(slots) => slots.wait_for_release().await,
+                    None => finished.await,
+                }
+            } => {},
             _ = continuation.superseded.cancelled() => return,
         }
     };
@@ -138,7 +152,6 @@ pub(super) async fn run(
     stream.activity.messaging = runtime.checkpoint.messaging;
     let mut last_message = None;
     let mut cancelled = false;
-    let mut submitted = 0;
     let mut capabilities = match &runtime.runtime {
         RuntimeProcess::Claude(process) => process.subscribe_mid_turn_delivery(),
         RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
@@ -160,13 +173,12 @@ pub(super) async fn run(
             _ = async {
                 if pending_activity.is_some() { return; }
                 let _ = activity.changed().await;
-            }, if continuation.steering.as_ref().is_some_and(codex_external_runtime::ClaudeSteering::is_ready)
+            }, if continuation.steering.as_ref().is_some_and(SteeringSender::is_ready)
                 && *capabilities.borrow() && !cancelled => {
                 pending_activity = None;
-                if let Some(steering) = continuation.steering.as_ref()
-                    && submit_steering(session, turn, &mut runtime.checkpoint, &runtime.linkage,
-                    &runtime.checkpoint_path, runtime.page_context, SteeringSubmission::Continuation(steering)).await? {
-                    submitted += 1;
+                if let Some(steering) = continuation.steering.as_ref() {
+                    submit_steering(session, turn, &mut runtime.checkpoint, (&runtime.linkage,
+                        &runtime.checkpoint_path), runtime.page_context, steering, &mut stream).await?;
                 }
             },
             changed = capabilities.changed(), if continuation.steering.is_some() => {
@@ -196,11 +208,11 @@ pub(super) async fn run(
     stream.activity.close(session, turn).await?;
     runtime.bridge.clear_turn().await?;
     let outcome = result?;
-    anyhow::ensure!(
-        outcome.submitted_steering_count == submitted,
-        "Claude did not submit all recorded continuation steering messages; explicit recovery is required"
-    );
-    if outcome.result.is_some() || outcome.interrupted || outcome.failure.is_some() {
+    if outcome.result.is_some()
+        || outcome.interrupted
+        || outcome.failure.is_some()
+        || !stream.claude_steering_starts.is_empty()
+    {
         let final_answer = super::complete_response(
             session,
             turn,
@@ -236,94 +248,74 @@ pub(super) async fn run(
     Ok(last_message)
 }
 
-pub(super) enum SteeringSubmission<'a> {
-    Foreground(&'a mpsc::Sender<codex_external_runtime::Prompt>),
-    Continuation(&'a codex_external_runtime::ClaudeSteering),
-}
-
 #[tracing::instrument(skip_all)]
 pub(super) async fn submit_steering(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
     checkpoint: &mut super::Checkpoint,
-    linkage: &super::Linkage,
-    path: &std::path::Path,
+    (linkage, path): (&super::Linkage, &std::path::Path),
     page_context: codex_config::PageContextPolicy,
-    steering: SteeringSubmission<'_>,
-) -> anyhow::Result<bool> {
+    steering: &SteeringSender,
+    stream: &mut events::MessageStream,
+) -> anyhow::Result<()> {
     let settings = &turn.initial_settings;
-    let reserved = match &steering {
-        SteeringSubmission::Continuation(steering) => {
-            let Some(reserved) = steering.reserve() else {
-                return Ok(false);
-            };
-            Some(reserved)
-        }
-        SteeringSubmission::Foreground(_) => None,
+    let Some(reservation) = steering.reserve() else {
+        return Ok(());
     };
     let pending = session.take_for_native_steering(turn).await;
     if pending.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
     let mut pending = super::materialize_native_inputs(session, turn, pending);
     if page_context != codex_config::PageContextPolicy::Inherit {
         let history = session.clone_history().await;
         super::input::filter_page_context(&mut pending, page_context, history.raw_items());
     }
-    match super::input::prepare_input(&mut pending) {
-        Ok(0) => {}
-        Ok(_) => {
-            session
-                .send_event(
-                    turn,
-                    codex_protocol::protocol::EventMsg::Warning(
-                        codex_protocol::protocol::WarningEvent {
-                            message:
-                                "Encrypted SEN input was ignored; the user prompt is preserved."
-                                    .to_owned(),
-                        },
-                    ),
-                )
-                .await
-        }
-        Err(error) => {
-            session
-                .send_event(
-                    turn,
-                    codex_protocol::protocol::EventMsg::Warning(
-                        codex_protocol::protocol::WarningEvent {
-                            message: format!("Claude queued input was rejected: {error}"),
-                        },
-                    ),
-                )
-                .await;
-            return Ok(false);
-        }
-    }
-    if pending.is_empty() {
-        return Ok(false);
-    }
-    let history = session.clone_history().await;
-    let messages = super::input_messages(history.raw_items())?;
-    drop(history);
-    if let Err(error) = super::validate_pending_prompt(
-        session,
-        &messages[checkpoint.input_count..],
-        &pending,
-        /*boundary*/ None,
-        codex_external_runtime::validate_claude_prompt,
-    ) {
+    let warn = async |message| {
         session
             .send_event(
                 turn,
                 codex_protocol::protocol::EventMsg::Warning(
-                    codex_protocol::protocol::WarningEvent {
-                        message: format!("Claude queued input was rejected: {error}"),
-                    },
+                    codex_protocol::protocol::WarningEvent { message },
                 ),
             )
             .await;
-        return Ok(false);
+    };
+    match super::input::prepare_input(&mut pending) {
+        Ok(0) => {}
+        Ok(_) => {
+            warn("Encrypted SEN input was ignored; the user prompt is preserved.".to_owned()).await
+        }
+        Err(error) => {
+            warn(format!("Claude queued input was rejected: {error}")).await;
+            return Ok(());
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let history = session.clone_history().await;
+    let messages = super::input_messages(history.raw_items())?;
+    drop(history);
+    // Stop can leave several unread steers for the next prompt. Validate both
+    // this frame and the combined suffix before either enters durable history.
+    let starts = &mut stream.claude_steering_starts;
+    let unread = session
+        .external_runtime
+        .queued_input_count
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let suffix = starts.get(starts.len().saturating_sub(unread));
+    for start in std::iter::once(checkpoint.input_count).chain(suffix.map(|(start, _)| *start)) {
+        if let Err(error) = super::validate_pending_prompt(
+            session,
+            &messages[start..],
+            &pending,
+            /*boundary*/ None,
+            codex_external_runtime::validate_claude_prompt,
+        ) {
+            warn(format!("Claude queued input was rejected: {error}")).await;
+            return Ok(());
+        }
     }
     drop(messages);
     for item in pending {
@@ -338,8 +330,14 @@ pub(super) async fn submit_steering(
     }
     let messages = super::input_messages(session.clone_history().await.raw_items())?;
     let prompt = super::prompt_content(&messages[checkpoint.input_count..])?;
+    starts.push((
+        checkpoint.input_count,
+        std::mem::replace(
+            &mut checkpoint.input_prefix,
+            super::input_prefix(&messages)?,
+        ),
+    ));
     checkpoint.input_count = messages.len();
-    checkpoint.input_prefix = super::input_prefix(&messages)?;
     drop(messages);
     session.flush_rollout().await?;
     linkage.save(checkpoint, path)?;
@@ -347,22 +345,10 @@ pub(super) async fn submit_steering(
         .external_runtime
         .queued_input_count
         .fetch_add(/*val*/ 1, std::sync::atomic::Ordering::SeqCst);
-    match reserved {
-        Some(reserved) => {
-            reserved.send(prompt).map_err(|_| {
-                anyhow::anyhow!("Claude continuation stopped before reserved steering delivery")
-            })?;
-        }
-        None => match steering {
-            SteeringSubmission::Foreground(steering) => steering
-                .try_send(prompt)
-                .context("Claude steering channel was not ready; explicit recovery is required")?,
-            SteeringSubmission::Continuation(_) => {
-                unreachable!("continuation delivery is reserved")
-            }
-        },
-    }
+    // Stop can close the receiver during persistence. Reconcile this reservation
+    // against the owner's final submitted count before marking the checkpoint clean.
+    let _ = reservation.send(prompt);
     // A later ASM wait must not block Claude from absorbing input already queued natively.
     session.input_queue.notify_mailbox();
-    Ok(true)
+    Ok(())
 }

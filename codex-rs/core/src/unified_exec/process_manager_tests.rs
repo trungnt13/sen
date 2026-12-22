@@ -642,7 +642,6 @@ async fn remote_terminal(
         /*network_approval*/ None,
         /*network_denial_monitor*/ None,
         /*publication*/ None,
-        /*metrics_sidecar*/ None,
         Arc::clone(&process.output_handles().output_buffer),
         Arc::new(AtomicBool::new(false)),
     );
@@ -937,7 +936,6 @@ async fn pruning_does_not_evict_live_process_while_exited_process_is_finalizing(
                 } else {
                     Arc::clone(&live_process)
                 },
-                plugin_metrics_sidecar: None,
                 call_id: format!("call-{process_id}"),
                 process_id,
                 cwd: cwd.clone(),

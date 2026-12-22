@@ -38,6 +38,8 @@ pub(super) struct Checkpoint {
     pub(super) cursor_checkpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) agy_usage: Option<[i64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) claude_usage: Option<BTreeMap<String, ModelUsage>>,
 }
 
 impl Checkpoint {
@@ -181,10 +183,10 @@ pub(crate) struct ExternalSession {
     pub(super) linkage: Linkage,
     pub(super) _lock: File,
     pub(super) diagnostic_capture: bool,
-    pub(super) usage_baseline: Option<BTreeMap<String, ModelUsage>>,
+    pub(super) verify_resumed_usage: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) struct ModelUsage {
     billing: [i64; 4],
     thinking: Option<i64>,
@@ -326,61 +328,60 @@ impl ExternalSession {
 
     pub(super) fn measure_usage_delta(&mut self, result: &serde_json::Value) -> Option<TokenUsage> {
         let current = decode_model_usage(result);
-        // Native resume restores cost-state only when present; its first baseline is unknown.
-        let previous = std::mem::replace(&mut self.usage_baseline, current);
-        let (Some(previous), Some(current)) = (previous, &self.usage_baseline) else {
+        let previous = std::mem::replace(&mut self.checkpoint.claude_usage, current);
+        // An empty pre-login session has no per-model counters. A zero baseline is
+        // safe only if the independent turn report below confirms every field.
+        let previous = previous.or_else(|| self.verify_resumed_usage.then(Default::default));
+        let (Some(previous), Some(current)) = (previous, &self.checkpoint.claude_usage) else {
             return None;
         };
-        let mut reasoning_available = true;
-        let delta = (|| {
-            if previous.keys().any(|model| !current.contains_key(model)) {
-                return None;
-            }
-            let mut totals = [0i64; 5];
-            for (model, counters) in current {
-                let baseline = previous.get(model).copied().unwrap_or(ModelUsage {
-                    billing: [0; 4],
-                    thinking: Some(0),
-                });
-                let mut billing = [0i64; 4];
-                for index in 0..4 {
-                    billing[index] = counters.billing[index]
-                        .checked_sub(baseline.billing[index])
-                        .filter(|delta| *delta >= 0)?;
-                    totals[index] = totals[index].checked_add(billing[index])?;
-                }
-                let thinking = match (counters.thinking, baseline.thinking) {
-                    (Some(current), Some(previous)) => current
-                        .checked_sub(previous)
-                        .filter(|thinking| *thinking >= 0 && *thinking <= billing[3])?,
-                    // An inactive legacy model cannot add thinking without adding output.
-                    _ if billing[3] == 0 => 0,
-                    _ => {
-                        reasoning_available = false;
-                        0
-                    }
-                };
-                totals[4] = totals[4].checked_add(thinking)?;
-            }
-            let [uncached, cached, written, output, thinking] = totals;
-            let input = uncached.checked_add(cached)?.checked_add(written)?;
-            Some(TokenUsage {
-                input_tokens: input,
-                cached_input_tokens: cached,
-                cache_write_input_tokens: written,
-                output_tokens: output,
-                // Thinking is a subset of output, not additional billable tokens.
-                reasoning_output_tokens: thinking,
-                total_tokens: input.checked_add(output)?,
-                codex_rollout_budget_units: None,
-            })
-        })();
-        if delta.is_none() {
-            self.usage_baseline = None;
+        if previous.keys().any(|model| !current.contains_key(model)) {
+            return None;
         }
-        // Keep a valid snapshot even when legacy reasoning data needs a new baseline.
-        delta.filter(|_| reasoning_available)
+        let mut totals = [0i64; 5];
+        for (model, counters) in current {
+            let baseline = previous.get(model).copied().unwrap_or(ModelUsage {
+                billing: [0; 4],
+                thinking: Some(0),
+            });
+            let billing = counter_delta(counters.billing, baseline.billing)?;
+            let thinking = match (counters.thinking, baseline.thinking) {
+                (Some(current), Some(previous)) => current
+                    .checked_sub(previous)
+                    .filter(|n| (0..=billing[3]).contains(n))?,
+                // An inactive legacy model cannot add thinking without adding output.
+                _ if billing[3] == 0 => 0,
+                _ => return None,
+            };
+            for (total, count) in totals.iter_mut().zip(billing.into_iter().chain([thinking])) {
+                *total = total.checked_add(count)?;
+            }
+        }
+        usage_from_counts(totals)
     }
+}
+
+/// Native cumulative counters are usable only when every component is monotonic.
+pub(super) fn counter_delta(mut current: [i64; 4], previous: [i64; 4]) -> Option<[i64; 4]> {
+    for (count, old) in current.iter_mut().zip(previous) {
+        *count = count.checked_sub(old).filter(|delta| *delta >= 0)?;
+    }
+    Some(current)
+}
+
+pub(super) fn usage_from_counts(
+    [uncached, cached, written, output, thinking]: [i64; 5],
+) -> Option<TokenUsage> {
+    let input = uncached.checked_add(cached)?.checked_add(written)?;
+    (0..=output).contains(&thinking).then_some(TokenUsage {
+        input_tokens: input,
+        cached_input_tokens: cached,
+        cache_write_input_tokens: written,
+        output_tokens: output,
+        reasoning_output_tokens: thinking,
+        total_tokens: input.checked_add(output)?,
+        codex_rollout_budget_units: None,
+    })
 }
 
 pub(crate) struct RuntimeSlot {

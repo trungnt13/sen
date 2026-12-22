@@ -1,14 +1,16 @@
-//! Acknowledges an external V3 interrupt once the interrupted worker releases its slot.
+//! Tracks worker release for V3 interrupts and Claude continuation admission.
 
 use super::Session;
 use super::SessionIo;
 use super::Submission;
 use super::SubmissionOp;
 use super::new_submission_id;
+use super::turn_context::TurnContext;
 use crate::agent::host::AgentRuntimeServices;
 use codex_protocol::SessionId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -21,6 +23,19 @@ use tokio_util::sync::DropGuard;
 /// A task taken out of the active turn for abort can still hold its slot.
 #[derive(Default)]
 pub(crate) struct WorkerSlots(Vec<CancellationToken>);
+
+impl WorkerSlots {
+    pub(crate) fn is_released(&self) -> bool {
+        self.0.iter().all(CancellationToken::is_cancelled)
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn wait_for_release(&self) {
+        for slot in &self.0 {
+            slot.cancelled().await;
+        }
+    }
+}
 
 impl SessionIo {
     pub(crate) async fn stop_worker(&self) -> CodexResult<()> {
@@ -42,9 +57,7 @@ impl SessionIo {
             slots = rx => slots.map_err(|_| CodexErr::InternalAgentDied)?,
             () = self.session_loop_termination.clone() => return Err(CodexErr::InternalAgentDied),
         };
-        for slot in &slots.0 {
-            slot.cancelled().await;
-        }
+        slots.wait_for_release().await;
         Ok(())
     }
 }
@@ -70,8 +83,13 @@ impl Session {
         }
     }
 
-    pub(crate) fn track_worker_slot(&self) -> Option<DropGuard> {
-        if self.multi_agent_version() != Some(MultiAgentVersion::V3) {
+    pub(crate) fn track_worker_slot(&self, turn: &TurnContext) -> Option<DropGuard> {
+        if self.multi_agent_version() != Some(MultiAgentVersion::V3)
+            && !matches!(
+                NativeRuntime::for_model(&turn.model_info().slug),
+                Some((NativeRuntime::ClaudeCode, _))
+            )
+        {
             return None;
         }
         let mut slots = self.worker_slots().0.clone();
@@ -84,7 +102,7 @@ impl Session {
         Some(released.drop_guard())
     }
 
-    pub(super) fn worker_slots(&self) -> Arc<WorkerSlots> {
+    pub(crate) fn worker_slots(&self) -> Arc<WorkerSlots> {
         self.services
             .thread_extension_data
             .get_or_init(WorkerSlots::default)

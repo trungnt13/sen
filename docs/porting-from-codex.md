@@ -456,6 +456,8 @@ Require `reason` for `clock.sleep`, V2 `agents.wait_agent`, Code Mode `wait`, De
 
 ## Agents and history
 
+Discover persistent user sessions across clients. Keep the creation client as metadata, not a visibility gate. Use the same default for listing, search and resume. Preserve explicit source filters, account and provider scope, archives, attached chats and agent hierarchy. Never relabel saved threads or change the Desktop wire format for discovery.
+
 ### Retired multi-agent V1 execution
 
 - Retain V1 config and version decoding, collaboration events, canonical rollouts, projections and transcript readers. Do not restore V1 registrations, schemas, handlers or close/resume adapters. A V1 session exposes no V1 tools.
@@ -535,7 +537,7 @@ In V2 and V3, `disable_direct_message` hides `send_message`, including in Code M
 
 ### CLI resume matching
 
-`sen resume <text>` searches eligible active sessions across working directories under existing provider/source rules. Match trimmed, lowercase-normalized substrings of displayed names or unnamed-session previews, or match UUID prefixes. Resume a unique match or filter the existing picker to matching IDs. Keep direct full-UUID lookup. Do not prefer exact names. Keep exact matching and duplicate rejection for fork, archive/delete, and queue commands.
+`sen resume <text>` searches eligible active sessions across working directories under existing provider rules. Match trimmed, lowercase-normalized substrings of displayed names or unnamed-session previews, or match UUID prefixes. Resume a unique match or filter the existing picker to matching IDs. Keep direct full-UUID lookup. Do not prefer exact names. Keep exact matching and duplicate rejection for fork, archive/delete, and queue commands. Count matching previews for ambiguity. Require a UUID for every forced deletion; names always require confirmation.
 
 ### TUI automatic session names
 

@@ -23,6 +23,7 @@ async fn pin_action_updates_shared_section_state() -> Result<()> {
     let started = app_server.start_thread(&app.config).await?;
     let thread_id = started.session.thread_id;
     app_server.thread_set_name(thread_id, "Pin".into()).await?;
+    app.bind_thread_view(Some(thread_id));
     attach_thread(&mut app, thread_id);
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.backend_registry.connect(&app_server);

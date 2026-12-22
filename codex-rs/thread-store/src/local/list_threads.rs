@@ -6,6 +6,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::RolloutConfig;
 use codex_rollout::RolloutRecorder;
+use codex_rollout::ThreadListArchiveFilter;
 use codex_rollout::parse_cursor;
 use codex_state::ThreadFilterOptions;
 
@@ -80,7 +81,6 @@ pub(super) async fn list_threads(
     let page = list_rollout_threads(
         state_db.clone(),
         &rollout_config,
-        store.config.default_model_provider_id.as_str(),
         &params,
         cursor.as_ref(),
         sort_key,
@@ -310,7 +310,6 @@ async fn list_section_threads(
 pub(super) async fn list_rollout_threads(
     state_db: Option<codex_rollout::StateDbHandle>,
     config: &RolloutConfig,
-    default_model_provider_id: &str,
     params: &ListThreadsParams,
     cursor: Option<&codex_rollout::Cursor>,
     sort_key: codex_rollout::ThreadSortKey,
@@ -331,6 +330,7 @@ pub(super) async fn list_rollout_threads(
             cursor,
             sort_key,
             sort_direction,
+            params.scope,
             params.allowed_sources.as_slice(),
             params.model_providers.as_deref(),
             params.cwd_filters.as_deref(),
@@ -350,43 +350,31 @@ pub(super) async fn list_rollout_threads(
 
     let include_attached_threads =
         params.relation_filter == Some(ThreadRelationFilter::IncludeAttached);
-    let page = if params.archived {
-        RolloutRecorder::list_archived_threads(
-            state_db,
-            config,
-            params.page_size,
-            cursor,
-            sort_key,
-            sort_direction,
-            params.allowed_sources.as_slice(),
-            params.model_providers.as_deref(),
-            params.cwd_filters.as_deref(),
-            default_model_provider_id,
-            params.search_term.as_deref(),
-            include_attached_threads,
-        )
-        .await
+    let archive_filter = if params.archived {
+        ThreadListArchiveFilter::Archived
     } else {
-        RolloutRecorder::list_threads(
-            state_db,
-            config,
-            params.page_size,
-            cursor,
-            sort_key,
-            sort_direction,
-            params.allowed_sources.as_slice(),
-            params.model_providers.as_deref(),
-            params.cwd_filters.as_deref(),
-            default_model_provider_id,
-            params.search_term.as_deref(),
-            include_attached_threads,
-        )
-        .await
+        ThreadListArchiveFilter::Active
     };
-    page.map(LocalThreadsPage::Rollouts)
-        .map_err(|err| ThreadStoreError::Internal {
-            message: format!("failed to list threads: {err}"),
-        })
+    RolloutRecorder::list_threads(
+        state_db,
+        config,
+        archive_filter,
+        params.page_size,
+        cursor,
+        sort_key,
+        sort_direction,
+        params.scope,
+        params.allowed_sources.as_slice(),
+        params.model_providers.as_deref(),
+        params.cwd_filters.as_deref(),
+        params.search_term.as_deref(),
+        include_attached_threads,
+    )
+    .await
+    .map(LocalThreadsPage::Rollouts)
+    .map_err(|err| ThreadStoreError::Internal {
+        message: format!("failed to list threads: {err}"),
+    })
 }
 
 fn state_relation_filter(filter: ThreadRelationFilter) -> codex_state::ThreadRelationFilter {
@@ -447,6 +435,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -510,6 +499,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -586,6 +576,7 @@ mod tests {
 
         let page = store
             .list_threads(ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -625,6 +616,7 @@ mod tests {
 
         let active = store
             .list_threads(ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -644,6 +636,7 @@ mod tests {
             .expect("active listing");
         let archived = store
             .list_threads(ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: None,
@@ -704,6 +697,7 @@ mod tests {
             write_session_file(home.path(), "2025-01-03T12-00-00", uuid).expect("session file");
 
         let params = ListThreadsParams {
+            scope: codex_rollout::ThreadListScope::All,
             included_thread_ids: None,
             page_size: 10,
             cursor: None,
@@ -798,6 +792,7 @@ mod tests {
             .expect("remove rollout without invalidating SQLite metadata");
 
         let params = ListThreadsParams {
+            scope: codex_rollout::ThreadListScope::All,
             included_thread_ids: None,
             page_size: 2,
             cursor: None,
@@ -874,6 +869,7 @@ mod tests {
 
         let err = store
             .list_threads(ListThreadsParams {
+                scope: codex_rollout::ThreadListScope::All,
                 included_thread_ids: None,
                 page_size: 10,
                 cursor: Some("not-a-cursor".to_string()),

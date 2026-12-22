@@ -2989,6 +2989,26 @@ pub struct SpendControlLimitSnapshot {
 const BASELINE_TOKENS: i64 = 12000;
 
 impl TokenUsage {
+    /// Count observed spending since a session snapshot, ignoring counter resets.
+    pub fn delta_since(&self, earlier: &Self) -> Self {
+        let delta = |now: i64, old| now.saturating_sub(old).max(0);
+        Self {
+            input_tokens: delta(self.input_tokens, earlier.input_tokens),
+            cached_input_tokens: delta(self.cached_input_tokens, earlier.cached_input_tokens),
+            cache_write_input_tokens: delta(
+                self.cache_write_input_tokens,
+                earlier.cache_write_input_tokens,
+            ),
+            output_tokens: delta(self.output_tokens, earlier.output_tokens),
+            reasoning_output_tokens: delta(
+                self.reasoning_output_tokens,
+                earlier.reasoning_output_tokens,
+            ),
+            total_tokens: delta(self.total_tokens, earlier.total_tokens),
+            codex_rollout_budget_units: None,
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         self.total_tokens == 0
     }
@@ -3623,6 +3643,16 @@ impl SessionSource {
             self,
             SessionSource::Internal(_) | SessionSource::SubAgent(_)
         )
+    }
+
+    /// Discover conversations by role, including older rollouts without a thread label.
+    /// A host can run workers under the same client origin as its user threads.
+    pub fn is_user_session(&self, thread_source: Option<&ThreadSource>) -> bool {
+        !self.is_non_root_agent()
+            && matches!(
+                thread_source,
+                None | Some(ThreadSource::User | ThreadSource::Feature(_))
+            )
     }
 
     pub fn get_nickname(&self) -> Option<String> {

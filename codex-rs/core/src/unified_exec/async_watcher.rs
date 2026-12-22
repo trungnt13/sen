@@ -8,13 +8,10 @@ use tokio::time::Instant;
 use tokio::time::Sleep;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
-use super::SharedPluginMetricsSidecar;
 use super::UnifiedExecContext;
 use super::process::OutputBuffers;
 use super::process::UnifiedExecProcess;
-use super::take_plugin_metrics_sidecar;
 use crate::exec::MAX_EXEC_OUTPUT_DELTAS_PER_CALL;
-use crate::plugins::metrics::finish_and_track_measurements;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::tools::events::ToolEmitter;
@@ -140,12 +137,10 @@ pub(crate) fn exit_watcher(
     started_at: Instant,
     network_denial_monitor: Option<tokio::task::JoinHandle<()>>,
     publication: Option<TaskTrackerToken>,
-    plugin_metrics_sidecar: Option<SharedPluginMetricsSidecar>,
 ) -> impl Future<Output = ()> + Send + 'static + use<> {
     let session_ref = Arc::clone(&context.session);
     let turn_ref = Arc::clone(&context.step_context.turn);
     let model_info = Arc::clone(&context.step_context.settings.model_info);
-    let model_context = context.step_context.model_context();
     let call_id = context.call_id.clone();
     let exit_token = process.cancellation_token();
     let output_drained = process.output_drained_notify();
@@ -165,12 +160,8 @@ pub(crate) fn exit_watcher(
         let _interaction_guard = interaction_lock.lock_owned().await;
 
         let duration = Instant::now().saturating_duration_since(started_at);
-        let plugin_metrics_sidecar = plugin_metrics_sidecar
-            .as_ref()
-            .and_then(take_plugin_metrics_sidecar);
         if let Some(message) = process.failure_message() {
             turn_ref.reset_system1_stability();
-            drop(plugin_metrics_sidecar);
             emit_failed_exec_end_for_unified_exec(
                 &process,
                 session_ref,
@@ -193,15 +184,6 @@ pub(crate) fn exit_watcher(
             if timed_out || process.exit_code().is_some_and(|code| code != 0) {
                 turn_ref.reset_system1_stability();
             }
-            finish_and_track_measurements(
-                plugin_metrics_sidecar,
-                exit_code,
-                &session_ref,
-                &turn_ref,
-                &model_context,
-                &call_id,
-            )
-            .await;
             emit_exec_end_for_unified_exec(
                 &process,
                 session_ref,

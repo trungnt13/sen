@@ -55,11 +55,11 @@
       "max_context_window": 1000000
     },
     {
-      "slug": "claude-code/sonnet-5-5",
+      "slug": "claude-code/sonnet-5-6",
       "tool_mode": "direct",
-      "display_name": "Sonnet 5.5",
+      "display_name": "Sonnet 5.6",
       "description": "Efficient for routine tasks",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -76,6 +76,10 @@
         {
           "effort": "xhigh",
           "description": "Extra-high native reasoning effort"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum native reasoning effort"
         }
       ],
       "shell_type": "disabled",
@@ -103,11 +107,11 @@
       "node_repl_disabled": true
     },
     {
-      "slug": "claude-code/opus-5-5",
+      "slug": "claude-code/opus-5-6",
       "tool_mode": "direct",
-      "display_name": "Opus 5.5",
+      "display_name": "Opus 5.6",
       "description": "Best for everyday, complex tasks",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -124,12 +128,68 @@
         {
           "effort": "xhigh",
           "description": "Extra-high native reasoning effort"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum native reasoning effort"
         }
       ],
       "shell_type": "disabled",
       "visibility": "list",
       "supported_in_api": false,
       "priority": 101,
+      "availability_nux": null,
+      "upgrade": null,
+      "model_messages": {
+        "instructions_template": "",
+        "persistent_instructions": ""
+      },
+      "include_skills_usage_instructions": false,
+      "include_apps_usage_instructions": false,
+      "include_plugin_usage_instructions": false,
+      "support_verbosity": false,
+      "default_verbosity": null,
+      "apply_patch_tool_type": null,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "experimental_supported_tools": ["clock_on_demand"],
+      "supports_reasoning_summary_parameter": false,
+      "node_repl_disabled": true
+    },
+    {
+      "slug": "claude-code/claude-haiku-5-5",
+      "tool_mode": "direct",
+      "display_name": "Haiku 5.5",
+      "description": "Low-cost delegation for small, focused tasks",
+      "default_reasoning_level": "low",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Low native reasoning effort"
+        },
+        {
+          "effort": "medium",
+          "description": "Medium native reasoning effort"
+        },
+        {
+          "effort": "high",
+          "description": "High native reasoning effort"
+        },
+        {
+          "effort": "xhigh",
+          "description": "Extra-high native reasoning effort"
+        },
+        {
+          "effort": "max",
+          "description": "Maximum native reasoning effort"
+        }
+      ],
+      "shell_type": "disabled",
+      "visibility": "list",
+      "supported_in_api": false,
+      "priority": 104,
       "availability_nux": null,
       "upgrade": null,
       "model_messages": {

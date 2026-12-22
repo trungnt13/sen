@@ -48,10 +48,11 @@ use std::sync::Arc;
 use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
-use codex_external_runtime::CursorEffortRejected;
 use codex_external_runtime::CursorReplay;
+use codex_external_runtime::EffortRejected;
 use codex_external_runtime::ExternalTurnFailure;
 use codex_external_runtime::NativeRunFailed;
+use codex_external_runtime::SteeringSender;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
@@ -260,11 +261,10 @@ async fn run_turn_start(
     if let Err(error) = &result {
         // A confirmed Claude interrupt or usage limit leaves a reusable idle process. A
         // temporary side fork needs that process because it cannot be started again.
-        let preserve = if cursor {
-            error.is::<CursorEffortRejected>()
-        } else {
-            error.is::<ConfirmedInterrupt>() || failure == Some(ExternalTurnFailure::UsageLimit)
-        };
+        let preserve = error.is::<EffortRejected>()
+            || (!cursor
+                && (error.is::<ConfirmedInterrupt>()
+                    || failure == Some(ExternalTurnFailure::UsageLimit)));
         if cursor || native_runtime == Some(NativeRuntime::Agy) {
             let mut baseline = session
                 .external_runtime
@@ -439,6 +439,15 @@ async fn run_conversation(
                 .await
                 .map_err(NativePromptRejected)?;
         }
+        // Refuse a busy settings change before taking mail. The owner checks again
+        // at dispatch because native activity can start while preparing context.
+        if let Some(runtime) = &lease.runtime
+            && let RuntimeProcess::Claude(process) = &runtime.runtime
+            && runtime.checkpoint.effort != effort
+            && (process.has_background_work() || process.has_unprojected_activity())
+        {
+            return Err(EffortRejected::ClaudeBusy.into());
+        }
         let needs_pending_input = input.is_empty();
         if let Some(context) = turn.extension_data.remove::<SubmittedAdditionalContext>() {
             if needs_pending_input {
@@ -610,6 +619,8 @@ async fn run_conversation(
                             fork_point: None,
                             cursor_checkpoint: None,
                             agy_usage: agy.then(Default::default),
+                            claude_usage: (native_runtime == NativeRuntime::ClaudeCode)
+                                .then(Default::default),
                         },
                         SessionStart::New { id },
                         linkage,
@@ -708,9 +719,8 @@ async fn run_conversation(
                     )
                     .await;
             }
-            let usage_baseline = (native_runtime == NativeRuntime::ClaudeCode
-                && matches!(&session_start, SessionStart::New { .. }))
-            .then(Default::default);
+            let verify_resumed_usage = native_runtime == NativeRuntime::ClaudeCode
+                && matches!(&session_start, SessionStart::Resume { .. });
             let mut system_instructions = session.get_prompt_base_instructions().await.text;
             if let Some(parent) = session
                 .services
@@ -804,12 +814,19 @@ async fn run_conversation(
                 if matches!(linkage, Linkage::Saved) {
                     let path = checkpoint_path.clone();
                     process.set_checkpoint_invalidator(move || {
-                        let mut checkpoint: Checkpoint =
-                            serde_json::from_slice(&std::fs::read(&path)?)?;
+                        let Some(mut checkpoint) = Checkpoint::read(&path)? else {
+                            return Ok(());
+                        };
                         if !checkpoint.in_flight {
                             checkpoint.in_flight = true;
                             checkpoint.fork_point = None;
-                            checkpoint.save(&path)?;
+                            if let Err(error) = checkpoint.save(&path) {
+                                // A full disk can prevent both transcript writes and atomic
+                                // replacement. Never leave clean linkage to an uncertain turn.
+                                std::fs::remove_file(&path)
+                                    .context("could not invalidate the Claude checkpoint")?;
+                                return Err(error);
+                            }
                         }
                         Ok(())
                     });
@@ -830,7 +847,7 @@ async fn run_conversation(
                 linkage,
                 _lock: lock,
                 diagnostic_capture: turn.config.diagnostic_log_capture,
-                usage_baseline,
+                verify_resumed_usage,
             });
             prepared
         };
@@ -954,16 +971,15 @@ async fn run_conversation(
                         && (runtime.checkpoint.effort != requested
                             || (first_prompt && decision_effort.is_some()))
                     {
-                        // An unsent handoff has no checkpoint to resume yet.
-                        let linkage = runtime
-                            .initial_context
-                            .as_ref()
-                            .map_or(&runtime.linkage, |_| &Linkage::Temporary);
                         let changed = match &mut runtime.runtime {
                             RuntimeProcess::Claude(process) => {
+                                if let Err(error) = process.set_effort(requested.as_deref()).await {
+                                    if !needs_binding && error.is::<EffortRejected>() {
+                                        runtime.bridge.clear_turn().await?;
+                                    }
+                                    return Err(error);
+                                }
                                 runtime.checkpoint.in_flight = true;
-                                linkage.save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-                                process.set_effort(requested.as_deref()).await?;
                                 runtime
                                     .checkpoint
                                     .effort
@@ -984,7 +1000,15 @@ async fn run_conversation(
                         }
                         tracing::debug!(runtime_name, effort = ?requested, "Native effort confirmed");
                         runtime.checkpoint.effort = requested;
-                        linkage.save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+                        // Claude's owner already invalidated linkage; the pre-prompt save
+                        // below records its new effort. An unsent handoff has no saved state.
+                        if native_runtime == NativeRuntime::CursorAgent
+                            && runtime.initial_context.is_none()
+                        {
+                            runtime
+                                .linkage
+                                .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
+                        }
                     }
                     Ok::<(), anyhow::Error>(())
                 }
@@ -1098,61 +1122,65 @@ async fn run_conversation(
             let mut stream = events::MessageStream::default();
             stream.activity.messaging = true;
             stream.activity.server = native_runtime.id();
-            let (steering, mut mid_turn_delivery) = match &runtime.runtime {
-                RuntimeProcess::Claude(process) => (true, process.subscribe_mid_turn_delivery()),
+            let mut mid_turn_delivery = match &runtime.runtime {
+                RuntimeProcess::Claude(process) => process.subscribe_mid_turn_delivery(),
                 RuntimeProcess::Cursor(_) | RuntimeProcess::Agy(_) => {
-                    (false, tokio::sync::watch::channel(false).1)
+                    tokio::sync::watch::channel(/*init*/ false).1
                 }
             };
             let (mut activity, mut pending_activity) = session
                 .subscribe_input_activity(|ctx| ctx.same_execution(turn))
                 .await;
-            let (steering_tx, steering_rx) = tokio::sync::mpsc::channel(1);
             let result = {
-                let mut run = match &mut runtime.runtime {
-                    RuntimeProcess::Claude(process) => Box::pin(process.run_turn(
-                        &prompt,
-                        events_tx,
-                        cancellation.clone(),
-                        steering.then_some(steering_rx),
-                    ))
-                        as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>>,
-                    RuntimeProcess::Cursor(process) => Box::pin(process.run_turn(
-                        &prompt,
-                        events_tx,
-                        cancellation.clone(),
-                        steering_rx,
-                    )),
-                    RuntimeProcess::Agy(process) => {
-                        Box::pin(process.run_turn(&prompt, events_tx, cancellation.clone()))
+                let (steering, receiver) = SteeringSender::channel();
+                let cancel = cancellation.clone();
+                let mut run = Box::pin(async {
+                    match &mut runtime.runtime {
+                        RuntimeProcess::Claude(process) => {
+                            process
+                                .run_turn(&prompt, events_tx, cancel, Some(receiver))
+                                .await
+                        }
+                        RuntimeProcess::Cursor(process) => {
+                            process.run_turn(&prompt, events_tx, cancel, receiver).await
+                        }
+                        RuntimeProcess::Agy(process) => {
+                            process.run_turn(&prompt, events_tx, cancel).await
+                        }
                     }
-                };
+                });
                 loop {
-                    let cursor_ready = native_runtime == NativeRuntime::CursorAgent
-                        && stream.pending_steer.is_none()
-                        && !stream.steer_declined;
+                    let steering_ready = match native_runtime {
+                        NativeRuntime::ClaudeCode => *mid_turn_delivery.borrow(),
+                        NativeRuntime::CursorAgent => {
+                            stream.pending_steer.is_none() && !stream.steer_declined
+                        }
+                        NativeRuntime::Agy => false,
+                    } && steering.is_ready();
                     tokio::select! {
                         biased;
                         result = &mut run => break result,
                         _ = async {
                             if pending_activity.is_some() { return; }
                             let _ = activity.changed().await;
-                        }, if (cursor_ready || steering && *mid_turn_delivery.borrow()) && steering_tx.capacity() > 0 && !cancellation.is_cancelled() => {
+                        }, if steering_ready && !cancellation.is_cancelled() => {
                             pending_activity = None;
-                            if cursor_ready {
+                            if native_runtime == NativeRuntime::CursorAgent {
                                 let active = session.active_turn.lock().await;
                                 if let Some(task) = active.as_ref().and_then(|slot| slot.task_for(turn))
                                     && let Some((order, text)) = task.pending_input.front_text_steer() {
-                                    steering_tx.try_send(codex_external_runtime::Prompt::Text(text.to_owned())).context("Cursor steering channel stopped")?;
+                                    steering.reserve().context("Cursor steering channel stopped")?
+                                        .send(codex_external_runtime::Prompt::Text(text.to_owned()))
+                                        .map_err(|_| anyhow::anyhow!("Cursor steering channel stopped"))?;
                                     stream.pending_steer = Some(order);
                                     stream.submitted_steering_count += 1;
                                 }
-                            } else if continuation::submit_steering(session, turn, &mut runtime.checkpoint,
-                                &runtime.linkage, &runtime.checkpoint_path, page_context, continuation::SteeringSubmission::Foreground(&steering_tx)).await? {
-                                stream.submitted_steering_count += 1;
+                            } else {
+                                continuation::submit_steering(session, turn, &mut runtime.checkpoint,
+                                    (&runtime.linkage, &runtime.checkpoint_path), page_context, &steering, &mut stream).await?;
                             }
                         }
-                        changed = mid_turn_delivery.changed(), if steering => {
+                        changed = mid_turn_delivery.changed(), if native_runtime == NativeRuntime::ClaudeCode => {
                             if changed.is_err() { bail!("Claude steering capability channel closed"); }
                         }
                         Some(frame) = events_rx.recv() => {
@@ -1266,13 +1294,6 @@ async fn run_conversation(
                 }
             }
         };
-        if native_runtime == NativeRuntime::ClaudeCode
-            && outcome.submitted_steering_count != stream.submitted_steering_count
-        {
-            bail!(
-                "Claude did not submit all recorded steering messages; explicit recovery is required"
-            );
-        }
         let final_answer = complete_response(
             session,
             turn,

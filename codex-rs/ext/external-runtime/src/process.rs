@@ -37,7 +37,7 @@ pub(super) struct ExternalProcess {
     stdin: Option<ChildStdin>,
     pub(super) frames: mpsc::Receiver<Result<Value>>,
     stdout_reader: JoinHandle<()>,
-    stderr_reader: Option<JoinHandle<()>>,
+    stderr_reader: Option<JoinHandle<std::io::Result<()>>>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
     exit_status: Option<String>,
     pre_cleanup_process: Option<Value>,
@@ -229,13 +229,23 @@ impl ExternalProcess {
 
     /// Lets stderr finish before callers capture diagnostics. Keeps the task owned
     /// while awaiting, so cancellation still lets Drop stop it.
-    pub(super) async fn wait_for_stderr(&mut self) {
-        if let Some(reader) = self.stderr_reader.as_mut() {
-            if timeout(STOP_TIMEOUT, &mut *reader).await.is_err() {
-                reader.abort();
-            }
-            self.stderr_reader.take();
+    pub(super) async fn wait_for_stderr(&mut self) -> bool {
+        let Some(reader) = self.stderr_reader.as_mut() else {
+            return false;
+        };
+        let result = timeout(STOP_TIMEOUT, &mut *reader).await;
+        if result.is_err() {
+            reader.abort();
         }
+        self.stderr_reader.take();
+        matches!(result, Ok(Ok(Ok(()))))
+    }
+
+    pub(super) fn stderr_is_empty(&self) -> bool {
+        self.stderr
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
     }
 }
 

@@ -1,4 +1,4 @@
-//! Demand-driven history discovery. Each source retains its cursor and unshown rows.
+//! Demand-driven history discovery retains the backend cursor and unshown rows.
 //! Cloud refresh walks the displayed history independently of Show more.
 //! Each new query scans the active backend from the start with its own paging cursor.
 
@@ -16,9 +16,8 @@ use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
 use codex_app_server_protocol::ThreadSortKey;
-use codex_app_server_protocol::ThreadSourceKind;
+use codex_app_server_protocol::ThreadSource;
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::SubAgentSource;
 use codex_state::PINNED_THREAD_SECTION_ID;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -29,7 +28,7 @@ use uuid::Uuid;
 const PAGE_SIZE: u32 = 10;
 const NO_STATE_DB: &str = "state DB unavailable for section-ordered thread listing";
 
-// Pair each row with its batched receipt before buffering or merging source pages.
+// Pair each row with its batched receipt before buffering it.
 fn listed_threads(page: ThreadListResponse) -> impl Iterator<Item = (Thread, bool)> {
     page.data.into_iter().map(move |thread| {
         let unread = page
@@ -46,64 +45,57 @@ pub(crate) async fn list_pinned_threads(
     archived: bool,
 ) -> Result<Option<Vec<(Thread, bool)>>, String> {
     let mut threads = Vec::new();
-    for source_kinds in [
-        Vec::new(),
-        vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer],
-    ] {
-        let mut cursor = None;
-        let mut seen_cursors = HashSet::new();
-        loop {
-            let result = handle
-                .request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
-                    request_id: RequestId::String(Uuid::new_v4().to_string()),
-                    params: ThreadListParams {
-                        include_attached_threads: false,
-                        current_account_only: true,
-                        included_thread_ids: None,
-                        excluded_thread_ids: None,
-                        originators: discovery_originators(handle),
-                        cursor: cursor.clone(),
-                        limit: Some(100),
-                        attached_to_thread_id: None,
-                        sort_key: Some(ThreadSortKey::SectionPosition),
-                        sort_direction: None,
-                        model_providers: Some(Vec::new()),
-                        source_kinds: Some(source_kinds.clone()),
-                        archived: Some(archived),
-                        section_id: Some(Some(PINNED_THREAD_SECTION_ID.to_string())),
-                        project_id: None,
-                        parent_thread_id: None,
-                        ancestor_thread_id: None,
-                        cwd: None,
-                        use_state_db_only: true,
-                        search_term: None,
-                    },
-                })
-                .await;
-            match result {
-                Ok(page) => {
-                    let next_cursor = page.next_cursor.clone();
-                    threads.extend(listed_threads(page).filter(|(thread, _)| {
-                        is_overview_root(thread) && supports_shared_pinning(&thread.source)
-                    }));
-                    let Some(next_cursor) = next_cursor else {
-                        break;
-                    };
-                    if !seen_cursors.insert(next_cursor.clone()) {
-                        return Err("Pinned history returned a repeated cursor".to_string());
-                    }
-                    cursor = Some(next_cursor);
+    let mut cursor = None;
+    let mut seen_cursors = HashSet::new();
+    loop {
+        let result = handle
+            .request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
+                request_id: RequestId::String(Uuid::new_v4().to_string()),
+                params: ThreadListParams {
+                    include_attached_threads: false,
+                    current_account_only: true,
+                    included_thread_ids: None,
+                    excluded_thread_ids: None,
+                    originators: discovery_originators(handle),
+                    cursor: cursor.clone(),
+                    limit: Some(100),
+                    attached_to_thread_id: None,
+                    sort_key: Some(ThreadSortKey::SectionPosition),
+                    sort_direction: None,
+                    model_providers: Some(Vec::new()),
+                    source_kinds: Some(Vec::new()),
+                    archived: Some(archived),
+                    section_id: Some(Some(PINNED_THREAD_SECTION_ID.to_string())),
+                    project_id: None,
+                    parent_thread_id: None,
+                    ancestor_thread_id: None,
+                    cwd: None,
+                    use_state_db_only: true,
+                    search_term: None,
+                },
+            })
+            .await;
+        match result {
+            Ok(page) => {
+                let next_cursor = page.next_cursor.clone();
+                threads.extend(listed_threads(page).filter(|(thread, _)| is_overview_root(thread)));
+                let Some(next_cursor) = next_cursor else {
+                    break;
+                };
+                if !seen_cursors.insert(next_cursor.clone()) {
+                    return Err("Pinned history returned a repeated cursor".to_string());
                 }
-                Err(TypedRequestError::Server { source, .. })
-                    if matches!(source.code, -32602..=-32600)
-                        || (archived
-                            && source.code == -32603
-                            && source.message.ends_with(NO_STATE_DB)) =>
-                {
-                    return Ok(None);
-                }
-                Err(error) => return Err(error.to_string()),
+                cursor = Some(next_cursor);
             }
+            Err(TypedRequestError::Server { source, .. })
+                if matches!(source.code, -32602..=-32600)
+                    || (archived
+                        && source.code == -32603
+                        && source.message.ends_with(NO_STATE_DB)) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.to_string()),
         }
     }
     Ok(Some(threads))
@@ -116,17 +108,11 @@ pub(super) fn is_visible_in_agents_overview(thread: &Thread) -> bool {
 pub(super) fn is_overview_root(thread: &Thread) -> bool {
     is_visible_in_agents_overview(thread)
         && thread.parent_thread_id.is_none()
-        && !matches!(
-            thread.source,
-            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+        && !matches!(thread.source, SessionSource::SubAgent(_))
+        && matches!(
+            thread.thread_source,
+            None | Some(ThreadSource::User | ThreadSource::Feature(_))
         )
-}
-
-pub(super) fn supports_shared_pinning(source: &SessionSource) -> bool {
-    matches!(
-        source,
-        SessionSource::Cli | SessionSource::VsCode | SessionSource::Exec | SessionSource::AppServer
-    ) || matches!(source, SessionSource::Custom(source) if matches!(source.as_str(), "atlas" | "chatgpt"))
 }
 
 #[derive(Clone, Debug)]
@@ -137,7 +123,7 @@ struct FirstPage {
 }
 
 #[derive(Clone, Debug)]
-struct SourcePage {
+struct HistoryPage {
     cursor: Option<String>,
     rows: VecDeque<(Thread, bool)>,
     first_page: Option<FirstPage>,
@@ -147,7 +133,7 @@ struct SourcePage {
     archived: bool,
 }
 
-impl Default for SourcePage {
+impl Default for HistoryPage {
     fn default() -> Self {
         Self {
             cursor: None,
@@ -163,10 +149,10 @@ impl Default for SourcePage {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AgentsOverviewDiscovery {
-    sources: [SourcePage; 2],
+    history: HistoryPage,
     // Oldest row delivered by Cloud history discovery.
     cloud_frontier: Option<(i64, String)>,
-    cloud_refresh: Option<SourcePage>,
+    cloud_refresh: Option<HistoryPage>,
     pub(super) listed_startup: Option<ThreadId>,
     pub(super) listed_local_tasks: Vec<ThreadId>,
     pub(super) fresh_cloud_page_ids: Vec<ThreadId>,
@@ -174,54 +160,7 @@ pub(crate) struct AgentsOverviewDiscovery {
 
 impl AgentsOverviewDiscovery {
     pub(super) fn has_more(&self) -> bool {
-        self.sources
-            .iter()
-            .any(|source| !source.exhausted || !source.rows.is_empty())
-    }
-
-    async fn next_batch(
-        &mut self,
-        handle: &AppServerRequestHandle,
-        limit: usize,
-        search_sort: Option<HistorySort>,
-    ) -> (Vec<(Thread, bool)>, bool) {
-        let timestamp = |thread: &Thread| match search_sort {
-            Some(sort) => sort.timestamp(thread),
-            None => thread.recency_at.unwrap_or(thread.updated_at),
-        };
-        let [interactive, other] = &mut self.sources;
-        // Cloud does not support filtering its task list to Exec and AppServer threads.
-        if matches!(handle, AppServerRequestHandle::Cloud(_)) {
-            other.exhausted = true;
-        }
-        let (left, right) = tokio::join!(
-            interactive.fill(handle, Vec::new()),
-            other.fill(
-                handle,
-                vec![ThreadSourceKind::Exec, ThreadSourceKind::AppServer]
-            ),
-        );
-        let mut rows = Vec::new();
-        for _ in 0..limit {
-            let next = self
-                .sources
-                .iter()
-                .enumerate()
-                .filter_map(|(index, source)| {
-                    source.rows.front().map(|(thread, _)| (index, thread))
-                })
-                .max_by(|(_, left), (_, right)| {
-                    timestamp(left)
-                        .cmp(&timestamp(right))
-                        .then_with(|| left.id.cmp(&right.id))
-                })
-                .map(|(index, _)| index);
-            let Some(index) = next else { break };
-            if let Some(row) = self.sources[index].rows.pop_front() {
-                rows.push(row);
-            }
-        }
-        (rows, left && right)
+        !self.history.exhausted || !self.history.rows.is_empty()
     }
 
     pub(super) fn has_cloud_refresh_pending(&self) -> bool {
@@ -240,22 +179,17 @@ impl AgentsOverviewDiscovery {
     ) -> (Vec<(Thread, bool)>, bool) {
         if !matches!(handle, AppServerRequestHandle::Cloud(_)) {
             if !refresh_recent {
-                let (mut rows, complete) =
-                    self.next_batch(handle, limit, /*search_sort*/ None).await;
+                let (mut rows, complete) = self.history.next_batch(handle, limit).await;
                 let mut seen = HashSet::new();
                 rows.retain(|(thread, _)| {
                     ThreadId::from_string(&thread.id).is_ok_and(|id| seen.insert(id))
                 });
                 return (rows, complete);
             }
-            let mut recent = Self::default();
-            // Deliver both first pages, including new rows from the less active source.
-            let count = recent.sources.len() * PAGE_SIZE as usize;
-            let (rows, complete) = recent.next_batch(handle, count, /*search_sort*/ None).await;
-            for (saved, fresh) in self.sources.iter_mut().zip(recent.sources) {
-                if fresh.cursor.is_none() && !fresh.exhausted {
-                    continue; // This source failed. Keep its saved position.
-                }
+            let mut fresh = HistoryPage::default();
+            let (rows, complete) = fresh.next_batch(handle, PAGE_SIZE as usize).await;
+            if complete {
+                let saved = &mut self.history;
                 // An unchanged continuation also handles ties in second-resolution timestamps.
                 let overlaps = saved.sort_key == fresh.sort_key
                     && saved
@@ -280,18 +214,17 @@ impl AgentsOverviewDiscovery {
             }
             return (rows, complete);
         }
-        // Cloud has one source. Fetch only what we can show, even for a partial refill.
-        self.sources[1].exhausted = true;
+        // Fetch only what we can show from Cloud, even for a partial refill.
         let mut page = if refresh_recent {
             self.cloud_refresh.take().unwrap_or_default()
         } else {
-            self.sources[0].clone()
+            self.history.clone()
         };
         page.page_size = limit as u32;
         page.sort_key = ThreadSortKey::UpdatedAt;
-        if !page.fill(handle, Vec::new()).await {
+        if !page.fill(handle).await {
             if refresh_recent {
-                self.cloud_refresh = Some(SourcePage::default());
+                self.cloud_refresh = Some(HistoryPage::default());
             }
             return (Vec::new(), false);
         }
@@ -300,7 +233,7 @@ impl AgentsOverviewDiscovery {
         if refresh_recent && let Some((oldest, id)) = &self.cloud_frontier {
             // Stop at the last row reached by Show more. Its timestamp also
             // bounds the pass if that row has moved up or been archived.
-            if !self.sources[0].exhausted {
+            if !self.history.exhausted {
                 let boundary = rows.iter().enumerate().find_map(|(index, (thread, _))| {
                     if thread.updated_at < *oldest {
                         Some(index)
@@ -325,7 +258,7 @@ impl AgentsOverviewDiscovery {
             if let Some((thread, _)) = rows.last() {
                 self.cloud_frontier = Some((thread.updated_at, thread.id.clone()));
             }
-            self.sources[0] = page;
+            self.history = page;
         }
         self.fresh_cloud_page_ids = rows
             .iter()
@@ -335,12 +268,18 @@ impl AgentsOverviewDiscovery {
     }
 }
 
-impl SourcePage {
-    async fn fill(
+impl HistoryPage {
+    async fn next_batch(
         &mut self,
         handle: &AppServerRequestHandle,
-        source_kinds: Vec<ThreadSourceKind>,
-    ) -> bool {
+        limit: usize,
+    ) -> (Vec<(Thread, bool)>, bool) {
+        let complete = self.fill(handle).await;
+        let count = limit.min(self.rows.len());
+        (self.rows.drain(..count).collect(), complete)
+    }
+
+    async fn fill(&mut self, handle: &AppServerRequestHandle) -> bool {
         if self.exhausted || self.rows.len() >= PAGE_SIZE as usize {
             return true;
         }
@@ -360,7 +299,7 @@ impl SourcePage {
                         sort_key: Some(self.sort_key),
                         sort_direction: None,
                         model_providers: Some(Vec::new()),
-                        source_kinds: Some(source_kinds.clone()),
+                        source_kinds: Some(Vec::new()),
                         archived: Some(self.archived),
                         section_id: None,
                         project_id: None,
@@ -484,7 +423,7 @@ impl HistorySort {
     }
 }
 
-/// Search drains active sources before starting a separate archived pass.
+/// Search drains active history before starting a separate archived pass.
 /// The dashboard and Cloud history never request archived pages.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HistoryCursor {
@@ -532,12 +471,11 @@ impl HistoryCursor {
             self.discovery = AgentsOverviewDiscovery::default();
             self.archived = true;
         }
-        for source in &mut self.discovery.sources {
-            source.archived = self.archived;
-            source.page_size = 100;
-            source.sort_key = sort.sort_key();
-        }
-        self.discovery.next_batch(handle, limit, Some(sort)).await
+        let history = &mut self.discovery.history;
+        history.archived = self.archived;
+        history.page_size = 100;
+        history.sort_key = sort.sort_key();
+        history.next_batch(handle, limit).await
     }
 }
 
@@ -724,18 +662,17 @@ impl App {
             self.threads.overview.archived_pins = pins;
         }
         let dashboard = &self.threads.overview;
-        // Consume dashboard rows at the front of each buffer with this page.
+        // Consume dashboard rows at the front of the buffer with this page.
         // They already occupy a visible slot, so they need no Show more action.
-        for source in &mut cursor.discovery.sources {
-            while let Some(row) = source.rows.pop_front_if(|(thread, _)| {
-                ThreadId::from_string(&thread.id).is_ok_and(|id| {
-                    dashboard.threads.get(&id).is_some_and(Option::is_some)
-                        && cursor.archived == dashboard.archived_threads.contains(&id)
-                })
-            }) {
-                if matches_query(&row.0, &query) {
-                    rows.push(row);
-                }
+        let archived = cursor.archived;
+        while let Some(row) = cursor.discovery.history.rows.pop_front_if(|(thread, _)| {
+            ThreadId::from_string(&thread.id).is_ok_and(|id| {
+                dashboard.threads.get(&id).is_some_and(Option::is_some)
+                    && archived == dashboard.archived_threads.contains(&id)
+            })
+        }) {
+            if matches_query(&row.0, &query) {
+                rows.push(row);
             }
         }
         for (thread, unread) in rows {

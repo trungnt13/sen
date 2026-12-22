@@ -1,4 +1,3 @@
-use crate::agent::AgentStatus;
 use crate::agent::types::SpawnAgentForkMode;
 use crate::config::DEFAULT_MULTI_AGENT_V2_MIN_WAIT_TIMEOUT_MS;
 use crate::config::HARD_MAX_MULTI_AGENT_V2_TIMEOUT_MS;
@@ -11,7 +10,6 @@ use codex_otel::SessionTelemetry;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
-use codex_protocol::items::CollabAgentToolCallStatus;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::protocol::MultiAgentVersion;
 use serde::Serialize;
@@ -166,16 +164,5 @@ pub(crate) fn collab_v2_agent_error(agent_id: ThreadId, err: CodexErr) -> Functi
             FunctionCallError::RespondToModel(message.clone())
         }
         _ => collab_agent_error(agent_id, err),
-    }
-}
-
-pub(crate) fn collab_tool_call_status(
-    status: &AgentStatus,
-    receiver_thread_id: Option<ThreadId>,
-) -> CollabAgentToolCallStatus {
-    match status {
-        AgentStatus::Errored(_) | AgentStatus::NotFound => CollabAgentToolCallStatus::Failed,
-        _ if receiver_thread_id.is_some() => CollabAgentToolCallStatus::Completed,
-        _ => CollabAgentToolCallStatus::Failed,
     }
 }
