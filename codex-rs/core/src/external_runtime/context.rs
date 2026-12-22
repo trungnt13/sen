@@ -86,6 +86,10 @@ pub(super) async fn capture(
             &required_plugins,
         )
         .await?;
+    // Native admission prepares injections before record() renders World State.
+    // Reserve only the listing; explicit skill mentions still need the full catalog.
+    step.extension_data
+        .insert(codex_skills_extension::HostSkillsCatalogInWorldState);
     let (mut injections, connectors) = turn::build_skills_and_plugins(
         session,
         &step,

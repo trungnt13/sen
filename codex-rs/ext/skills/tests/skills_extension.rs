@@ -2218,9 +2218,7 @@ async fn skills_list_only_returns_model_visible_bounded_metadata() -> TestResult
         })
         .await?;
     assert!(warnings_only.contains_external_context());
-    let warnings_only = warnings_only
-        .post_tool_use_response("call-1", &missing)
-        .unwrap();
+    let warnings_only = warnings_only.code_mode_result(&missing).into_json();
     assert_eq!(
         warnings_only,
         serde_json::json!({

@@ -533,5 +533,7 @@ impl EmittedCatalogBudgetWarnings {
     }
 }
 
+/// On a step, reserve the host listing for World State. On a turn, World State
+/// has already claimed the catalog and core handles explicit host mentions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HostSkillsCatalogInWorldState;
+pub struct HostSkillsCatalogInWorldState;
