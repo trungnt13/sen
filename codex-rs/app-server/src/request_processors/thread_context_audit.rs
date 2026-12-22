@@ -96,7 +96,11 @@ impl ThreadRequestProcessor {
         match params.section {
             Section::Counts => {
                 if thread.rollout_path().is_some() {
-                    set_counts(&mut response, thread.context_counts().await);
+                    let counts = thread.context_counts().await;
+                    set_counts(&mut response, counts);
+                    if counts.legacy && response.resets.is_some() {
+                        page.push("Confirmed activity only; excludes unclassified boundaries.");
+                    }
                 }
             }
             Section::Board => {
@@ -140,7 +144,7 @@ impl ThreadRequestProcessor {
                     next = Some(String::new());
                 }
                 if section == Section::Context {
-                    page.push("SEN transitions · C counts confirmed writes to checkpoint or checkpoint.md. Other filenames leave intent unknown. Provider-internal changes may not be visible.");
+                    page.push("SEN transitions · C counts writes and appends to checkpoint or checkpoint.md. * excludes unclassified boundaries. Other filenames leave intent unknown. Provider-internal changes may not be visible.");
                 }
                 let audit = Audit {
                     section,
@@ -213,7 +217,7 @@ impl ThreadRequestProcessor {
 fn set_counts(response: &mut Response, counts: ContextCounts) {
     if !counts.incomplete {
         response.checkpoints = (!counts.ambiguous).then_some(counts.checkpoints);
-        if !counts.legacy {
+        if !counts.legacy || counts.has_activity() {
             response.resets = Some(counts.resets);
             response.summaries = Some(counts.summaries);
         }
@@ -419,7 +423,7 @@ impl Audit {
                 .push("Incomplete coverage · provider-managed or unclassified records.");
         }
         self.page.push(&format!(
-            "\nConfirmed · named saves {} · resets {} · summaries {}",
+            "\nConfirmed · named writes {} · resets {} · summaries {}",
             counts.checkpoints, counts.resets, counts.summaries
         ));
     }

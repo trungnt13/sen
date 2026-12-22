@@ -224,16 +224,18 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
                 } else {
                     None
                 };
+                let counts = counts.unwrap_or_default();
+                let partial = if counts.data.is_empty() { "" } else { "*" };
                 let format_count = |count: Option<u64>| {
                     count.map_or_else(|| "?".into(), |count| count.to_string())
                 };
-                let c = format_count(counts.as_ref().and_then(|counts| counts.checkpoints));
-                let r = format_count(counts.as_ref().and_then(|counts| counts.resets));
-                let s = format_count(counts.as_ref().and_then(|counts| counts.summaries));
+                let c = format_count(counts.checkpoints);
+                let r = format_count(counts.resets);
+                let s = format_count(counts.summaries);
                 tx.send(AppEvent::ContextAudit(Event::CountsLoaded {
                     thread_id,
                     request_id,
-                    text: format!("C{c}·R{r}·S{s}"),
+                    text: format!("C{c}·R{r}·S{s}{partial}"),
                 }));
             });
         }

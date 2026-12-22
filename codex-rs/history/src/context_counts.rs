@@ -26,6 +26,10 @@ pub struct ContextCounts {
 }
 
 impl ContextCounts {
+    pub fn has_activity(&self) -> bool {
+        self.checkpoints != 0 || self.resets != 0 || self.summaries != 0
+    }
+
     pub fn transition(&mut self, kind: ContextTransitionKind) {
         match kind {
             ContextTransitionKind::Reset => self.resets += 1,
@@ -39,10 +43,11 @@ impl ContextCounts {
         if let Some(record) = item.metadata.as_ref().and_then(|m| m.memo.as_deref()) {
             if record.thread_id == owner {
                 match record.activity {
-                    MemoActivity::CheckpointSaved => self.checkpoints += 1,
+                    MemoActivity::CheckpointSaved | MemoActivity::CheckpointAppended => {
+                        self.checkpoints += 1;
+                    }
                     MemoActivity::NoteUpdated => self.ambiguous = true,
                     MemoActivity::Requested
-                    | MemoActivity::CheckpointAppended
                     | MemoActivity::CheckpointRead
                     | MemoActivity::NoteRead => {}
                 }
@@ -63,7 +68,8 @@ impl ContextCounts {
                 match item.resume_metadata.as_ref().and_then(|m| m.context_counts) {
                     Some((id, totals)) if id == owner => *self = totals,
                     Some(_) => *self = Self::default(),
-                    // No proof of the prefix before a legacy bounded checkpoint.
+                    // A full replay may already have confirmed activity before a stock boundary.
+                    None if self.has_activity() => self.legacy = true,
                     None => self.incomplete = true,
                 }
             }
