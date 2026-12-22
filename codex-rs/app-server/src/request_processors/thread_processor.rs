@@ -77,7 +77,6 @@ use codex_thread_store::PersistContext;
 use codex_thread_store::StoredThreadSearchResult;
 use codex_thread_store::ThreadHistoryHead;
 use codex_thread_store::ThreadSearchObserver;
-use codex_thread_store::ThreadSearchSourceKind;
 use codex_utils_path_uri::LegacyAppPathString;
 use std::ops::ControlFlow;
 use tokio::sync::mpsc;
@@ -3307,26 +3306,7 @@ impl ThreadRequestProcessor {
             ThreadSearchSortKey::RecencyAt => StoreThreadSortKey::RecencyAt,
         };
         let store_sort_direction = sort_direction.unwrap_or(SortDirection::Desc);
-        let (allowed_sources, source_kind_filter) = compute_source_filters(source_kinds);
-        let source_kinds = source_kind_filter.map(|kinds| {
-            kinds
-                .into_iter()
-                .map(|kind| match kind {
-                    ThreadSourceKind::Cli => ThreadSearchSourceKind::Cli,
-                    ThreadSourceKind::VsCode => ThreadSearchSourceKind::VsCode,
-                    ThreadSourceKind::Exec => ThreadSearchSourceKind::Exec,
-                    ThreadSourceKind::AppServer => ThreadSearchSourceKind::AppServer,
-                    ThreadSourceKind::SubAgent => ThreadSearchSourceKind::SubAgent,
-                    ThreadSourceKind::SubAgentReview => ThreadSearchSourceKind::SubAgentReview,
-                    ThreadSourceKind::SubAgentCompact => ThreadSearchSourceKind::SubAgentCompact,
-                    ThreadSourceKind::SubAgentThreadSpawn => {
-                        ThreadSearchSourceKind::SubAgentThreadSpawn
-                    }
-                    ThreadSourceKind::SubAgentOther => ThreadSearchSourceKind::SubAgentOther,
-                    ThreadSourceKind::Unknown => ThreadSearchSourceKind::Unknown,
-                })
-                .collect()
-        });
+        let (allowed_sources, source_kinds) = compute_source_filters(source_kinds);
         let account = self.local_history_account(current_account_only);
         let (progress, mut batches) = if matches!(delivery, ThreadSearchDelivery::Streaming) {
             let (sender, receiver) = mpsc::channel(2);
@@ -6763,13 +6743,8 @@ impl ThreadRequestProcessor {
         let parent_scoped =
             relation_filter.is_some_and(StoreThreadRelationFilter::is_parent_scoped);
         let model_provider_filter = match model_providers {
-            Some(providers) => {
-                if providers.is_empty() {
-                    None
-                } else {
-                    Some(providers)
-                }
-            }
+            Some(providers) if providers.is_empty() => None,
+            Some(providers) => Some(providers),
             None if parent_scoped => None,
             None => Some(vec![self.config.model_provider_id.clone()]),
         };
@@ -6777,6 +6752,12 @@ impl ThreadRequestProcessor {
             (Vec::new(), None)
         } else {
             compute_source_filters(source_kinds)
+        };
+        let scope = match source_kind_filter.as_deref() {
+            Some([codex_thread_store::ThreadSearchSourceKind::UserSession]) => {
+                codex_rollout::ThreadListScope::UserSessions
+            }
+            _ => codex_rollout::ThreadListScope::All,
         };
         let allowed_sources = allowed_sources_vec.as_slice();
         let store_sort_direction = match sort_direction {
@@ -6789,6 +6770,7 @@ impl ThreadRequestProcessor {
             let page = self
                 .thread_store
                 .list_threads(StoreListThreadsParams {
+                    scope,
                     page_size,
                     included_thread_ids: included_thread_ids.clone(),
                     cursor: cursor_obj.clone(),
@@ -6809,8 +6791,19 @@ impl ThreadRequestProcessor {
 
             let page_thread_ids: Vec<_> = page.items.iter().map(|item| item.thread_id).collect();
             let mut original_paths = None;
-            let mut filtered = Vec::with_capacity(page.items.len());
             for it in page.items {
+                if excluded_thread_ids.contains(&it.thread_id)
+                    || source_kind_filter.as_ref().is_some_and(|filter| {
+                        !filter
+                            .iter()
+                            .any(|kind| kind.matches(&it.source, it.thread_source.as_ref()))
+                    })
+                    || cwd_filters.as_ref().is_some_and(|expected_cwds| {
+                        !codex_rollout::matches_cwd_filters(&it.cwd, expected_cwds)
+                    })
+                {
+                    continue;
+                }
                 if let Some(account) = &account
                     && !account
                         .includes(
@@ -6824,26 +6817,11 @@ impl ThreadRequestProcessor {
                 {
                     continue;
                 }
-                let source = with_thread_spawn_agent_metadata(
-                    it.source.clone(),
-                    it.agent_nickname.clone(),
-                    it.agent_role.clone(),
-                );
-                if !excluded_thread_ids.contains(&it.thread_id)
-                    && source_kind_filter
-                        .as_ref()
-                        .is_none_or(|filter| source_kind_matches(&source, filter))
-                    && cwd_filters.as_ref().is_none_or(|expected_cwds| {
-                        codex_rollout::matches_cwd_filters(&it.cwd, expected_cwds)
-                    })
-                {
-                    filtered.push(it);
-                    if filtered.len() >= remaining {
-                        break;
-                    }
+                items.push(it);
+                if items.len() >= requested_page_size {
+                    break;
                 }
             }
-            items.extend(filtered);
             remaining = requested_page_size.saturating_sub(items.len());
 
             next_cursor = page.next_cursor;

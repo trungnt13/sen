@@ -121,11 +121,6 @@ pub(super) async fn run_session_queue_action_with_app_server(
             codex_home,
             target,
             &[SessionCollection::Active],
-            &[
-                super::resume_source_kinds(/*include_non_interactive*/ true),
-                // An empty filter includes Atlas/ChatGPT sessions.
-                Vec::new(),
-            ],
             /*model_providers*/ None,
             LabelVerification::ReadThread,
         )

@@ -428,7 +428,6 @@ struct AppServerPickerBackend {
     uses_remote_filesystem: bool,
     session: AppServerSession,
     archive_request_handle: AppServerRequestHandle,
-    include_non_interactive: bool,
     raw_reasoning_visibility: RawReasoningVisibility,
     config: Option<Config>,
     matching_ids: Option<HashSet<ThreadId>>,
@@ -437,7 +436,6 @@ struct AppServerPickerBackend {
 fn resume_picker_backends(
     uses_remote_filesystem: bool,
     config: &Config,
-    include_non_interactive: bool,
     app_servers: ResumePickerAppServers,
 ) -> (Vec<AppServerPickerBackend>, crate::backend_id::BackendId) {
     let displayed_owner = app_servers.displayed_owner;
@@ -455,7 +453,6 @@ fn resume_picker_backends(
                 archive_request_handle: session.request_handle(),
                 config: (!session.uses_remote_workspace()).then(|| config.clone()),
                 session,
-                include_non_interactive,
                 raw_reasoning_visibility: raw_reasoning_visibility(config),
                 matching_ids: None,
             }
@@ -511,50 +508,21 @@ struct SessionPickerRunOptions {
 /// sessions appear during pagination.
 ///
 /// Filtering happens in two layers:
-/// 1. Provider, source, and eligible working-directory filtering at the backend.
+/// 1. Session eligibility, provider, and working-directory filtering at the backend.
 /// 2. Typed search filtering over loaded rows in the picker.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "startup disambiguation retains a fixed matching-session restriction"
-)]
 pub async fn run_resume_picker_with_app_server(
     uses_remote_filesystem: bool,
     tui: &mut Tui,
     config: &Config,
     local_settings: &crate::local_settings::LocalSettings,
     show_all: bool,
-    include_non_interactive: bool,
     app_server: AppServerSession,
-    matching_ids: Option<HashSet<ThreadId>>,
-) -> Result<SessionSelection> {
-    run_resume_picker_with_app_servers(
-        uses_remote_filesystem,
-        tui,
-        config,
-        local_settings,
-        show_all,
-        include_non_interactive,
-        ResumePickerAppServers::singleton(app_server),
-        matching_ids,
-    )
-    .await
-}
-
-pub(crate) async fn run_resume_picker_with_app_servers(
-    uses_remote_filesystem: bool,
-    tui: &mut Tui,
-    config: &Config,
-    local_settings: &crate::local_settings::LocalSettings,
-    show_all: bool,
-    include_non_interactive: bool,
-    app_servers: ResumePickerAppServers,
     matching_ids: Option<HashSet<ThreadId>>,
 ) -> Result<SessionSelection> {
     let (backends, displayed_owner) = resume_picker_backends(
         uses_remote_filesystem,
         config,
-        include_non_interactive,
-        app_servers,
+        ResumePickerAppServers::singleton(app_server),
     );
     run_resume_picker_with_launch_context(
         tui,
@@ -578,12 +546,8 @@ pub(crate) async fn run_resume_picker_from_existing_session_with_app_servers(
     app_servers: ResumePickerAppServers,
     current_thread_id: Option<ThreadId>,
 ) -> Result<SessionSelection> {
-    let (backends, displayed_owner) = resume_picker_backends(
-        uses_remote_environment,
-        config,
-        /*include_non_interactive*/ false,
-        app_servers,
-    );
+    let (backends, displayed_owner) =
+        resume_picker_backends(uses_remote_environment, config, app_servers);
     // Directory filters use the host project even when the displayed thread
     // belongs to Cloud. Keep the actual thread owner for the archive guard.
     let (filter_owner, cwd) = if let Some(cwd) = host_cwd
@@ -737,7 +701,6 @@ pub async fn run_fork_picker_with_app_server(
             uses_remote_filesystem,
             app_server,
             archive_request_handle,
-            /*include_non_interactive*/ false,
             raw_reasoning_visibility(config),
             (!uses_remote_workspace).then(|| config.clone()),
             bg_tx,
@@ -927,15 +890,10 @@ fn picker_cwd_filter(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the loader owns the fixed startup matching-session restriction"
-)]
 fn spawn_app_server_page_loader(
     uses_remote_filesystem: bool,
     app_server: AppServerSession,
     archive_request_handle: AppServerRequestHandle,
-    include_non_interactive: bool,
     raw_reasoning_visibility: RawReasoningVisibility,
     config: Option<Config>,
     output: mpsc::UnboundedSender<BackgroundEvent>,
@@ -946,7 +904,6 @@ fn spawn_app_server_page_loader(
             uses_remote_filesystem,
             session: app_server,
             archive_request_handle,
-            include_non_interactive,
             raw_reasoning_visibility,
             config,
             matching_ids,
@@ -971,7 +928,6 @@ fn spawn_app_server_source(backend: AppServerPickerBackend) -> sources::Source {
         uses_remote_filesystem,
         session: app_server,
         archive_request_handle,
-        include_non_interactive,
         raw_reasoning_visibility,
         config,
         matching_ids,
@@ -1011,7 +967,6 @@ fn spawn_app_server_source(backend: AppServerPickerBackend) -> sources::Source {
                         request.status,
                         provider_filter,
                         request.sort_key,
-                        include_non_interactive,
                         matches!(request.mode, PageLoadMode::StateDbOnly),
                     );
                     // Skip nonmatching pages before the picker considers a legacy-store fallback.
@@ -2694,7 +2649,6 @@ fn thread_list_params(
     status: SessionStatus,
     provider_filter: ProviderFilter,
     sort_key: ThreadSortKey,
-    include_non_interactive: bool,
     use_state_db_only: bool,
 ) -> ThreadListParams {
     ThreadListParams {
@@ -2713,7 +2667,7 @@ fn thread_list_params(
             ProviderFilter::All => Some(Vec::new()),
             ProviderFilter::MatchDefault(default_provider) => Some(vec![default_provider]),
         },
-        source_kinds: Some(crate::resume_source_kinds(include_non_interactive)),
+        source_kinds: None,
         archived: Some(status == SessionStatus::Archived),
         section_id: None,
         project_id: None,
@@ -4308,7 +4262,6 @@ mod tests {
     use chrono::Duration;
     use codex_app_server_protocol::ThreadItem;
     use codex_app_server_protocol::ThreadItemPayload;
-    use codex_app_server_protocol::ThreadSourceKind;
     use codex_config::CONFIG_TOML_FILE;
     use codex_protocol::ThreadId;
     use codex_utils_absolute_path::test_support::PathBufExt;
@@ -4349,7 +4302,6 @@ mod tests {
                 status,
                 ProviderFilter::All,
                 ThreadSortKey::UpdatedAt,
-                /*include_non_interactive*/ false,
                 /*use_state_db_only*/ false,
             );
             let expected = ThreadListParams {
@@ -4631,7 +4583,6 @@ mod tests {
             /*uses_remote_filesystem*/ false,
             app_server,
             request_handle,
-            /*include_non_interactive*/ false,
             RawReasoningVisibility::Hidden,
             Some(config.clone()),
             bg_tx,
@@ -4701,7 +4652,6 @@ mod tests {
         let local = crate::latest_session_lookup_params(
             /*model_providers*/ None,
             Some(&primary),
-            /*include_non_interactive*/ false,
             crate::LatestSessionLookupMode::StateDbOnly,
         );
         assert_eq!(local.cwd, Some(single.clone()));
@@ -4709,7 +4659,6 @@ mod tests {
             crate::latest_session_lookup_params(
                 /*model_providers*/ None,
                 Some(&primary),
-                /*include_non_interactive*/ false,
                 crate::LatestSessionLookupMode::StateDbOnly,
             ),
             local
@@ -4750,7 +4699,6 @@ mod tests {
             SessionStatus::Active,
             ProviderFilter::MatchDefault(String::from("openai")),
             ThreadSortKey::UpdatedAt,
-            /*include_non_interactive*/ false,
             /*use_state_db_only*/ true,
         );
 
@@ -5166,38 +5114,16 @@ mod tests {
             SessionStatus::Active,
             ProviderFilter::Any,
             ThreadSortKey::UpdatedAt,
-            /*include_non_interactive*/ false,
             /*use_state_db_only*/ false,
         );
 
         assert_eq!(params.cursor, Some(String::from("cursor-1")));
         assert_eq!(params.model_providers, None);
-        assert_eq!(
-            params.source_kinds,
-            Some(vec![ThreadSourceKind::Cli, ThreadSourceKind::VsCode])
-        );
+        assert_eq!(params.source_kinds, None);
         assert_eq!(
             params.cwd,
             Some(ThreadListCwdFilter::One(String::from("repo/on/server")))
         );
-    }
-
-    #[test]
-    fn remote_thread_list_params_can_include_non_interactive_sources() {
-        let params = thread_list_params(
-            Some(String::from("cursor-1")),
-            /*cwd_filter*/ None,
-            SessionStatus::Active,
-            ProviderFilter::Any,
-            ThreadSortKey::UpdatedAt,
-            /*include_non_interactive*/ true,
-            /*use_state_db_only*/ false,
-        );
-
-        assert_eq!(params.cursor, Some(String::from("cursor-1")));
-        assert_eq!(params.model_providers, None);
-        let source_kinds = crate::resume_source_kinds(/*include_non_interactive*/ true);
-        assert_eq!(params.source_kinds, Some(source_kinds));
     }
 
     #[test]

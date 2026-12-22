@@ -49,10 +49,6 @@ pub struct Cli {
     #[clap(skip)]
     pub resume_show_all: bool,
 
-    /// Internal: include non-interactive sessions in resume listings.
-    #[clap(skip)]
-    pub resume_include_non_interactive: bool,
-
     /// Internal: open the agents overview instead of starting a thread.
     #[clap(skip)]
     pub agents_overview: bool,

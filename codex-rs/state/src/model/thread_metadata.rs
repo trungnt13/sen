@@ -4,6 +4,7 @@ use chrono::Utc;
 use codex_protocol::SanitizedGitUrl;
 use codex_protocol::ThreadId;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSource;
 use serde::Deserialize;
@@ -199,6 +200,13 @@ pub struct ThreadMetadata {
 }
 
 impl ThreadMetadata {
+    /// SQLite stores unit variants as plain strings and structured sources as JSON.
+    pub fn session_source(&self) -> SessionSource {
+        serde_json::from_str(&self.source)
+            .or_else(|_| serde_json::from_value(serde_json::Value::String(self.source.clone())))
+            .unwrap_or(SessionSource::Unknown)
+    }
+
     /// Preserve SQLite-owned Git fields when rollout-derived metadata is reconciled.
     pub fn prefer_existing_git_info(&mut self, existing: &Self) {
         if matches!(self.history_mode, ThreadHistoryMode::Paginated)

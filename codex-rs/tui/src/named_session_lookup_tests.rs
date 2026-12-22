@@ -26,7 +26,6 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::ThreadParamsMode;
 use crate::legacy_core::config::Config;
 use crate::legacy_core::config::ConfigBuilder;
-use crate::resume_source_kinds;
 use crate::tests::start_test_embedded_app_server;
 
 async fn build_config(temp_dir: &TempDir) -> std::io::Result<Config> {
@@ -69,7 +68,6 @@ async fn lookup_name(
         config.codex_home.as_path(),
         name,
         collections,
-        &[resume_source_kinds(/*include_non_interactive*/ false)],
         model_provider,
         LabelVerification::ReadThread,
     )
@@ -308,14 +306,13 @@ async fn paginated_exec_names_require_agreement_with_the_index() -> color_eyre::
             config.codex_home.as_path(),
             name,
             &[SessionCollection::Active],
-            &[resume_source_kinds(/*include_non_interactive*/ true)],
             /*model_providers*/ None,
-            LabelVerification::ReadThreadWithNamedExec,
+            LabelVerification::ReadThreadWithNameProvenance,
         )
         .await
     };
     // A missing entry can mean a migrated prompt or an incomplete rename.
-    let expected = format!("Cannot verify the name of exec session {id}. Use a session UUID.");
+    let expected = format!("Cannot verify the name of session {id}. Use a session UUID.");
     assert_eq!(
         resolve("later-prompt").await.unwrap_err().to_string(),
         expected
@@ -375,7 +372,6 @@ async fn rejects_duplicate_labels_across_server_pages() -> color_eyre::Result<()
         config.codex_home.as_path(),
         "same-label",
         &[SessionCollection::Active],
-        &[resume_source_kinds(/*include_non_interactive*/ false)],
         Some(vec![config.model_provider_id.clone()]),
         LabelVerification::ReadThread,
     )
@@ -386,7 +382,6 @@ async fn rejects_duplicate_labels_across_server_pages() -> color_eyre::Result<()
         config.codex_home.as_path(),
         "other-1",
         &[SessionCollection::Active],
-        &[resume_source_kinds(/*include_non_interactive*/ false)],
         Some(vec![config.model_provider_id.clone()]),
         LabelVerification::ReadThread,
     )
@@ -616,13 +611,8 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
             mode,
         );
         if mode == ThreadParamsMode::Cloud {
-            let target = crate::lookup_startup_resume_targets(
-                &mut remote,
-                &config,
-                "saved-session",
-                /*include_non_interactive*/ false,
-            )
-            .await;
+            let target =
+                crate::lookup_startup_resume_targets(&mut remote, &config, "saved-session").await;
             if duplicate {
                 assert!(matches!(
                     target
@@ -643,7 +633,6 @@ async fn verifies_name_uniqueness_across_server_pages() -> color_eyre::Result<()
             config.codex_home.as_path(),
             "saved-session",
             &[SessionCollection::Active],
-            &[resume_source_kinds(/*include_non_interactive*/ false)],
             /*model_providers*/ None,
             LabelVerification::ReadThread,
         )

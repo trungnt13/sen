@@ -3645,6 +3645,16 @@ impl SessionSource {
         )
     }
 
+    /// Discover conversations by role, including older rollouts without a thread label.
+    /// A host can run workers under the same client origin as its user threads.
+    pub fn is_user_session(&self, thread_source: Option<&ThreadSource>) -> bool {
+        !self.is_non_root_agent()
+            && matches!(
+                thread_source,
+                None | Some(ThreadSource::User | ThreadSource::Feature(_))
+            )
+    }
+
     pub fn get_nickname(&self) -> Option<String> {
         match self {
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { agent_nickname, .. }) => {

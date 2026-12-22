@@ -16,7 +16,7 @@ use super::agents_overview::AGENTS_OVERVIEW_VIEW_ID;
 use super::agents_overview_details::AgentsOverviewDetails;
 use super::agents_overview_discovery::HistorySearch;
 use super::agents_overview_discovery::HistorySort;
-use super::agents_overview_discovery::supports_shared_pinning;
+use super::agents_overview_discovery::is_overview_root;
 use crate::app_event::AgentsOverviewAction;
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
@@ -536,7 +536,7 @@ impl AgentsOverviewView {
             && self.pinned_thread_ranks.is_some()
             && self
                 .selected_active_row()
-                .is_some_and(|row| supports_shared_pinning(&row.thread.source))
+                .is_some_and(|row| is_overview_root(&row.thread))
     }
 
     fn move_selection(&mut self, forward: bool) {

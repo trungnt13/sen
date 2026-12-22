@@ -9,12 +9,12 @@ use codex_core::RolloutRecorder;
 use codex_core::RolloutRecorderParams;
 use codex_core::config::ConfigBuilder;
 use codex_core::find_archived_thread_path_by_id_str;
-use codex_core::find_thread_meta_by_name_str;
 use codex_core::find_thread_path_by_id_str;
 use codex_protocol::ThreadId;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::protocol::SessionSource;
 use codex_rollout::StateDbHandle;
+use codex_rollout::find_thread_meta_candidates_by_name_str;
 use codex_state::StateRuntime;
 use codex_state::ThreadMetadataBuilder;
 use pretty_assertions::assert_eq;
@@ -214,8 +214,14 @@ async fn find_locates_rollout_file_written_by_recorder() -> std::io::Result<()> 
         ),
     )?;
 
-    let found =
-        find_thread_meta_by_name_str(home.path(), thread_name, /*state_db_ctx*/ None).await?;
+    let found = find_thread_meta_candidates_by_name_str(
+        home.path(),
+        thread_name,
+        /*state_db_ctx*/ None,
+    )
+    .await?
+    .into_iter()
+    .next();
 
     let (path, session_meta) = found.expect("expected rollout path to be found");
     assert_eq!(session_meta.meta.id, thread_id);
