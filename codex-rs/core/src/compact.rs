@@ -46,6 +46,7 @@ use codex_context_fragments::RenderedFragment;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::truncate_annotated_text;
 use codex_history::CodexHarnessMetadata;
+use codex_history::ContextTransition;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::ResponseItemId;
 use codex_protocol::error::CodexErr;
@@ -82,6 +83,7 @@ pub(crate) struct CompactedHistoryMetadata {
     pub(crate) input_goal_ids: HashSet<ResponseItemId>,
     pub(crate) message: String,
     pub(crate) window: CompactionWindow,
+    pub(crate) transition: ContextTransition,
     pub(crate) compaction_response_id: Option<String>,
     pub(crate) compaction_model_hash: Option<String>,
     pub(crate) reviewer_compaction_hash: Option<String>,
@@ -472,6 +474,7 @@ async fn run_compact_task_inner_impl(
                 number: window_number,
                 ids: window_ids,
             },
+            transition: compaction_metadata.summary_transition(),
             compaction_response_id: Some(compaction_response.response_id),
             compaction_model_hash: turn_context.model_info().comp_hash.clone(),
             reviewer_compaction_hash: None,

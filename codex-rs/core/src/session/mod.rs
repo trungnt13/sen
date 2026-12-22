@@ -404,6 +404,9 @@ use codex_git_utils::get_git_repo_root;
 use codex_history::CodexHarnessMetadata;
 use codex_history::CompactedItem;
 use codex_history::CompactionResumeMetadata;
+use codex_history::ContextTransition;
+use codex_history::ContextTransitionActor;
+use codex_history::ContextTransitionKind;
 use codex_history::DynamicToolsSnapshot;
 use codex_history::InitialHistory;
 pub(crate) use codex_history::PreviousTurnSettings;
@@ -837,7 +840,11 @@ impl Session {
         )?)
     }
 
-    fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
+    fn compaction_resume_metadata(
+        &self,
+        state: &SessionState,
+        transition: ContextTransition,
+    ) -> CompactionResumeMetadata {
         CompactionResumeMetadata {
             next_item_ordinal: None,
             rejected_audio_file_ids: state.history.rejected_audio_file_ids(),
@@ -861,6 +868,7 @@ impl Session {
             last_started_turn_id: state.last_started_turn_id.clone(),
             turn_attribution: state.turn_attribution.clone(),
             previous_turn_settings: state.previous_turn_settings(),
+            context_transition: Some(transition),
         }
     }
 
@@ -5938,6 +5946,10 @@ impl Session {
                                 number: window_number,
                                 ids: window_ids,
                             },
+                            transition: ContextTransition {
+                                kind: ContextTransitionKind::Audio,
+                                actor: ContextTransitionActor::Auto,
+                            },
                             compaction_response_id: None,
                             compaction_model_hash: None,
                             reviewer_compaction_hash: None,
@@ -6032,7 +6044,7 @@ impl Session {
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);
             let resume_metadata = CompactionResumeMetadata {
                 observation_clock_floor_ms,
-                ..self.compaction_resume_metadata(&state)
+                ..self.compaction_resume_metadata(&state, metadata.transition)
             };
             let compacted_item = CompactedItem {
                 message: metadata.message,
@@ -6630,6 +6642,10 @@ impl Session {
                         input_goal_ids,
                         message: String::new(),
                         window: CompactionWindow::Planned(window_ids),
+                        transition: ContextTransition {
+                            kind: ContextTransitionKind::Reset,
+                            actor: ContextTransitionActor::Agent,
+                        },
                         compaction_response_id: None,
                         compaction_model_hash: None,
                         reviewer_compaction_hash: None,

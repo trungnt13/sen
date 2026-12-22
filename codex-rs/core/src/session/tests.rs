@@ -5442,6 +5442,7 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
             WorldStateSnapshot::default(),
             /*rejected_audio_file_ids*/ Default::default(),
             CompactedHistoryMetadata {
+                transition: ContextTransition::default(),
                 input_goal_ids: Default::default(),
                 message: "summary".to_string(),
                 window: crate::compact::CompactionWindow::Advanced {
@@ -5637,6 +5638,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
     )
     .spawn_environment_ids = Some(Vec::new());
     let expected = CompactionResumeMetadata {
+        context_transition: Some(ContextTransition::default()),
         spawn_environment_grant: Some(codex_history::SpawnEnvironmentGrant {
             thread_id: session.thread_id(),
             environment_ids: Vec::new(),
@@ -5705,6 +5707,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
             /*rejected_audio_file_ids*/ Default::default(),
             CompactedHistoryInstallation::Complete(
                 CompactedHistoryMetadata {
+                    transition: ContextTransition::default(),
                     input_goal_ids,
                     message: String::new(),
                     window: crate::compact::CompactionWindow::Advanced {

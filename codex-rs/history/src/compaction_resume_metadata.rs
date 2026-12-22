@@ -1,4 +1,4 @@
-//! Defines resume metadata stored directly on a compaction.
+//! Defines resume and audit metadata stored directly on a compaction.
 
 use crate::RolloutItem;
 use codex_protocol::ThreadId;
@@ -41,6 +41,39 @@ pub struct CompactionResumeMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_attribution: Option<TurnAttribution>,
     pub previous_turn_settings: Option<PreviousTurnSettings>,
+    /// Audit classification of the installed transition; not used for reconstruction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_transition: Option<ContextTransition>,
+}
+
+/// The outcome and initiator of an installed model-context transition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextTransition {
+    pub kind: ContextTransitionKind,
+    pub actor: ContextTransitionActor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTransitionKind {
+    Reset,
+    Summary,
+    Audio,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who caused the installation, regardless of who prepared a reusable summary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTransitionActor {
+    Manual,
+    Auto,
+    Agent,
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 /// A fork can contain checkpoints belonging to another thread.
