@@ -2731,9 +2731,9 @@ impl Session {
                 info.last_token_usage = TokenUsage::default();
                 info.last_usage_includes_reasoning = None;
                 info.model_context_window = None;
-            } else if runtime == NativeRuntime::CursorAgent {
-                info.model_context_window = turn_context.cursor_status_context_window();
-            } else if self.is_resumed
+                return Some(info);
+            }
+            if self.is_resumed
                 && info.model_context_window == turn_context.model_info().resolved_context_window()
                 && info.last_token_usage.input_tokens > 0
                 && let Some(EventMsg::TurnComplete(done)) = rollout_items
@@ -2746,9 +2746,12 @@ impl Session {
                 && done.error.is_none()
                 && sample.and_then(|context| context.turn_id.as_ref()) == Some(&done.turn_id)
             {
-                // A failed AGY turn can re-emit the previous model's request sample.
-                // Only resume headroom for a confirmed completion in this window.
+                // A failed turn can re-emit a previous request sample.
                 self.set_native_context_model(turn_context, Some(model));
+            }
+            // Refresh the UI reference only after checking the original sample.
+            if runtime == NativeRuntime::CursorAgent {
+                info.model_context_window = turn_context.cursor_status_context_window();
             }
         }
         Some(info)

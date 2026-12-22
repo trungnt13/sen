@@ -829,12 +829,6 @@ async fn run_conversation(
                 checkpoint.session_id = process.session_id().to_owned();
             }
             if let RuntimeProcess::Claude(process) = &mut runtime {
-                if let Some(window) = checkpoint.auto_compact_window {
-                    session
-                        .services
-                        .thread_extension_data
-                        .insert(state::ClaudeWindow(window));
-                }
                 if matches!(linkage, Linkage::Saved) {
                     let path = checkpoint_path.clone();
                     process.set_checkpoint_invalidator(move || {

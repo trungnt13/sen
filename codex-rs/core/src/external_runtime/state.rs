@@ -438,9 +438,6 @@ struct ReportedContextModel {
     reported: String,
 }
 
-// The launch window is known before Claude's first result reports capacity.
-pub(super) struct ClaudeWindow(pub(super) i64);
-
 impl Session {
     #[tracing::instrument(skip_all)]
     pub(crate) async fn record_native_context_usage(
@@ -473,30 +470,25 @@ impl Session {
         runtime: NativeRuntime,
         model: &str,
     ) -> Option<i64> {
-        let store = &self.services.thread_extension_data;
-        let reported = store.get::<ReportedContextModel>();
-        let snapshot = self.token_usage_info().await;
-        let (window, input) = if runtime == NativeRuntime::ClaudeCode
+        let reported = self
+            .services
+            .thread_extension_data
+            .get::<ReportedContextModel>()?;
+        if reported.configured != model {
+            return None;
+        }
+        let snapshot = self.token_usage_info().await?;
+        let window = snapshot.model_context_window?;
+        let input = if runtime == NativeRuntime::ClaudeCode
             && let Some(live) = turn.extension_data.get::<RequestContext>()
         {
-            let window = match reported {
-                Some(last) if last.configured == model && last.reported == live.model => {
-                    snapshot?.model_context_window?
-                }
-                Some(_) => return None,
-                None => store.get::<ClaudeWindow>()?.0,
-            };
-            (window, live.usage.input_tokens)
-        } else {
-            // At prompt admission there is no live request yet, including on Claude.
-            let snapshot = snapshot?;
-            if reported?.configured != model {
+            // Only a completed result verifies the capacity of Claude's active model.
+            if reported.reported != live.model {
                 return None;
             }
-            (
-                snapshot.model_context_window?,
-                snapshot.last_token_usage.input_tokens,
-            )
+            live.usage.input_tokens
+        } else {
+            snapshot.last_token_usage.input_tokens
         };
         (window > 0 && input > 0).then(|| window.saturating_sub(input).max(0))
     }

@@ -90,7 +90,9 @@ pub(super) fn resolve_token_budget(
             // Leave time for the checkpoint before the CLI's own automatic compaction.
             budget.context_window_as_tool_output = false;
             if let Some(window) = model_info.resolved_context_window() {
-                budget.reminder_threshold_tokens.get_or_insert(window / 5);
+                budget.reminder_threshold_tokens.get_or_insert_with(|| {
+                    defaults.map_or(window / 5, |settings| settings.reminder_threshold_tokens)
+                });
             }
             return Some(budget);
         }
