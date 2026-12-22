@@ -1,7 +1,5 @@
 //! Configured inputs retained independently of future thread settings.
 
-use crate::agent::model_catalog::DEFAULT_SUBAGENT_WINDOW;
-use crate::agent::model_catalog::default_child_window;
 use crate::config::Config;
 use crate::config::Constrained;
 use crate::config::ConstraintError;
@@ -24,6 +22,7 @@ use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::CatalogModel;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
@@ -264,16 +263,66 @@ impl ModelInfoOverrides {
             if let Some(window) = config.role_model_context_window {
                 overrides.context_window = Some(window);
             } else {
-                overrides.use_child_default = !config
-                    .features
-                    .enabled(Feature::SubagentDefaultContextLimits);
-                if multi_agent_version.is_some_and(MultiAgentVersion::uses_v2_runtime) {
-                    overrides.subagent_context_windows =
-                        config.subagent_model_context_windows.clone();
-                }
+                return overrides.with_child_windows(config, multi_agent_version);
             }
         }
         overrides
+    }
+
+    /// The advertised catalog is a prospective child without a role override.
+    pub(crate) fn with_child_windows(
+        mut self,
+        config: &Config,
+        version: Option<MultiAgentVersion>,
+    ) -> Self {
+        self.context_window = config.inherited_subagent_context_window();
+        self.use_child_default = !config
+            .features
+            .enabled(Feature::SubagentDefaultContextLimits);
+        if version.is_some_and(MultiAgentVersion::uses_v2_runtime) {
+            self.subagent_context_windows
+                .clone_from(&config.subagent_model_context_windows);
+        }
+        self
+    }
+
+    fn configured_window(&self, model: &str) -> Option<i64> {
+        self.subagent_context_windows
+            .get(model)
+            .copied()
+            .or(self.context_window)
+    }
+
+    /// Resolve nominal tokens before provider-specific headroom. A model's normal
+    /// window may be smaller than its capacity; only use the child target if it fits.
+    pub(crate) fn context_window_for(&self, model: &ModelInfo) -> Option<i64> {
+        const CHILD_WINDOW: i64 = 272_000;
+        let claude = matches!(
+            NativeRuntime::for_model(&model.slug),
+            Some((NativeRuntime::ClaudeCode, _))
+        );
+        if let Some(window) = self.configured_window(&model.slug) {
+            // Preserve invalid launch settings for the driver's range error.
+            if claude && !codex_external_runtime::CLAUDE_AUTO_COMPACT_RANGE.contains(&window) {
+                return Some(window);
+            }
+            return Some(model.clamp_context_window(window));
+        }
+        if self.use_child_default
+            && model
+                .max_context_window
+                .or(model.context_window)
+                .is_some_and(|max| max >= CHILD_WINDOW)
+        {
+            return Some(CHILD_WINDOW);
+        }
+        // Claude's maximum alone is not a request to enable extended context.
+        if claude && model.context_window.is_none() {
+            return Some(
+                model.clamp_context_window(codex_external_runtime::CLAUDE_STANDARD_CONTEXT_WINDOW),
+            );
+        }
+        model.resolved_context_window()
     }
 
     #[tracing::instrument(skip_all)]
@@ -284,29 +333,12 @@ impl ModelInfoOverrides {
         config: &ModelsManagerConfig,
     ) -> CatalogModel {
         let mut info = manager.get_model_info(model, config).await;
-        if matches!(
-            NativeRuntime::for_model(model),
-            Some((NativeRuntime::ClaudeCode, _))
-        ) {
-            // The CLI validates explicit settings. A synthetic maximum is not a Claude limit.
-            let window = if self.use_child_default {
-                self.subagent_context_windows
-                    .get(model)
-                    .copied()
-                    .unwrap_or(DEFAULT_SUBAGENT_WINDOW)
-            } else {
-                config
-                    .model_context_window
-                    .or(info
-                        .context_window
-                        .filter(|_| info.origin != ModelOrigin::Synthetic))
-                    .unwrap_or(codex_external_runtime::CLAUDE_STANDARD_CONTEXT_WINDOW)
-            };
-            info.context_window = Some(window);
-        } else if self.use_child_default && config.model_context_window.is_none() {
-            // Don't turn the fallback into an explicit capacity for fork admission.
-            info.context_window = default_child_window(&info);
+        // A synthetic descriptor is not evidence of native capacity.
+        if info.origin == ModelOrigin::Synthetic && NativeRuntime::for_model(model).is_some() {
+            info.context_window = None;
+            info.max_context_window = None;
         }
+        info.context_window = self.context_window_for(&info);
         info
     }
 
@@ -318,11 +350,7 @@ impl ModelInfoOverrides {
         ModelsManagerConfig {
             chat_completions: self.chat_completions,
             gemini_interactions: self.gemini_interactions,
-            model_context_window: self
-                .subagent_context_windows
-                .get(model)
-                .copied()
-                .or(self.context_window),
+            model_context_window: self.configured_window(model),
             model_auto_compact_token_limit: self.auto_compact_token_limit,
             tool_output_token_limit: self.tool_output_token_limit,
             base_instructions: self.base_instructions.clone(),

@@ -401,8 +401,9 @@ async fn run_conversation(
             // Internal workers do not inherit a root's launch policy.
             Some(CLAUDE_STANDARD_CONTEXT_WINDOW)
         }
-        NativeRuntime::ClaudeCode => settings.model_info.context_window,
-        NativeRuntime::Agy => settings.model_info.resolved_context_window(),
+        NativeRuntime::ClaudeCode | NativeRuntime::Agy => {
+            settings.model_info.resolved_context_window()
+        }
         NativeRuntime::CursorAgent => None,
     };
     let page_context = if native_runtime == NativeRuntime::ClaudeCode {

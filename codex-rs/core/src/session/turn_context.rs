@@ -487,11 +487,7 @@ impl TurnContext {
     }
 
     pub(crate) fn context_window_action(&self, model_info: &ModelInfo) -> ContextWindowAction {
-        if self.local_notes_available && model_info.resolved_context_window().is_some() {
-            ContextWindowAction::ResetWithNotes
-        } else {
-            ContextWindowAction::Summarize
-        }
+        ContextWindowAction::for_model(model_info, self.local_notes_available)
     }
 
     pub(super) fn token_budget_for_model(
@@ -871,13 +867,9 @@ impl TurnContext {
 
     /// Cursor owns its native context limit; the SEN window is only a display reference.
     pub(crate) fn cursor_status_context_window(&self) -> Option<i64> {
-        let model = self.model_info();
-        let window = if model.origin == ModelOrigin::Synthetic {
-            self.config.model_context_window
-        } else {
-            model.resolved_context_window()
-        };
-        window.filter(|window| *window > 0)
+        self.model_info()
+            .resolved_context_window()
+            .filter(|window| *window > 0)
     }
 
     pub(crate) fn apps_enabled(&self) -> bool {
@@ -1237,11 +1229,7 @@ impl Session {
             configured_token_budget.as_ref(),
             use_model_token_budget_defaults,
             model_info,
-            if local_notes_available && model_info.resolved_context_window().is_some() {
-                ContextWindowAction::ResetWithNotes
-            } else {
-                ContextWindowAction::Summarize
-            },
+            ContextWindowAction::for_model(model_info, local_notes_available),
         );
         let persistent = per_turn_config
             .features

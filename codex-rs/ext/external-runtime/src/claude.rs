@@ -51,7 +51,8 @@ pub enum ClaudeSessionKind {
     Child,
 }
 
-/// The standard Claude window; larger windows require explicit configuration.
+pub const CLAUDE_AUTO_COMPACT_RANGE: std::ops::RangeInclusive<i64> = 100_000..=1_000_000;
+/// Larger windows require extended context mode.
 pub const CLAUDE_STANDARD_CONTEXT_WINDOW: i64 = 200_000;
 
 pub struct ClaudeOptions {
@@ -137,7 +138,7 @@ impl ClaudeDriver {
         }
         if let Some(window) = options.auto_compact_window {
             anyhow::ensure!(
-                (100_000..=1_000_000).contains(&window),
+                CLAUDE_AUTO_COMPACT_RANGE.contains(&window),
                 "Claude auto-compaction window must be between 100000 and 1000000 tokens"
             );
         }

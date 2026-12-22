@@ -18,6 +18,18 @@ pub(crate) enum ContextWindowAction {
 }
 
 impl ContextWindowAction {
+    pub(super) fn for_model(model: &ModelInfo, local_notes_available: bool) -> Self {
+        // A native conversation can be replaced even when its SDK reports no limit.
+        if local_notes_available
+            && (model.resolved_context_window().is_some()
+                || crate::external_runtime::is_native_model(&model.slug))
+        {
+            Self::ResetWithNotes
+        } else {
+            Self::Summarize
+        }
+    }
+
     pub(crate) fn tool_name(self) -> &'static str {
         match self {
             Self::ResetWithNotes => "new_context",
@@ -79,9 +91,9 @@ pub(super) fn resolve_token_budget(
         {
             budget.reminder_message_template = "About {n_remaining} context tokens left. Save a checkpoint with memo__write_file before new_context. Use direct_tool for both.".into();
         }
-        budget
-            .reminder_threshold_tokens
-            .get_or_insert(model_info.resolved_context_window()? / 5);
+        if let Some(window) = model_info.resolved_context_window() {
+            budget.reminder_threshold_tokens.get_or_insert(window / 5);
+        }
         return Some(budget);
     }
     if let Some(defaults) = defaults {
