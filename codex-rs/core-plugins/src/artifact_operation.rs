@@ -7,7 +7,6 @@ const MAX_EXPECTED_OUTPUT_COUNT: u32 = 100;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArtifactOperation {
     pub plugin_name: &'static str,
-    pub script_path: &'static str,
     pub artifact_type: &'static str,
     pub operation_kind: &'static str,
     pub expected_output_count: u32,
@@ -95,7 +94,6 @@ pub fn recognize_artifact_operation(
 
     Some(ArtifactOperation {
         plugin_name: skill.plugin_name,
-        script_path: skill.script_path,
         artifact_type: skill.artifact_type,
         operation_kind,
         expected_output_count,

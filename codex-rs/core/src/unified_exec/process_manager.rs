@@ -29,7 +29,6 @@ use crate::exec_env::inject_permission_profile_env;
 use crate::exec_env::inject_session_env;
 use crate::exec_env::set_tool_call_id_env_var;
 use crate::guardian::GuardianReviewContext;
-use crate::plugins::metrics::finish_and_track_measurements;
 use crate::sandboxing::ExecRequest;
 use crate::sandboxing::ExecServerEnvConfig;
 use crate::tools::ApprovalContext;
@@ -40,6 +39,7 @@ use crate::tools::handlers::unified_exec::preparation::PreparedExecCommand;
 use crate::tools::network_approval::DeferredNetworkApproval;
 use crate::tools::network_approval::finish_deferred_network_approval;
 use crate::tools::orchestrator::ToolOrchestrator;
+use crate::tools::runtimes::PLUGIN_METRICS_OUTPUT_ENV_VAR;
 use crate::tools::runtimes::is_managed_proxy_env_var;
 use crate::tools::runtimes::unified_exec::UnifiedExecAttempt;
 use crate::tools::runtimes::unified_exec::UnifiedExecRequest as UnifiedExecToolRequest;
@@ -70,12 +70,8 @@ use crate::unified_exec::process::OutputBuffers;
 use crate::unified_exec::process::OutputHandles;
 use crate::unified_exec::process::UnifiedExecProcess;
 use crate::unified_exec::shell_snapshot::shell_snapshot_request;
-use crate::unified_exec::take_plugin_metrics_sidecar;
 use crate::unified_exec::trace_id;
-use codex_core_plugins::PLUGIN_METRICS_OUTPUT_ENV_VAR;
 use codex_core_plugins::PluginCommandAttribution;
-use codex_core_plugins::PluginMetricsSidecar;
-use codex_core_plugins::strip_output_env;
 use codex_exec_server::ExecStartOptions;
 use codex_network_proxy::NetworkProxy;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
@@ -129,6 +125,14 @@ pub(super) fn apply_unified_exec_env(mut env: HashMap<String, String>) -> HashMa
         env.insert(key.to_string(), value.to_string());
     }
     env
+}
+
+fn strip_plugin_metrics_output_env(env: &mut HashMap<String, String>) {
+    if cfg!(windows) {
+        env.retain(|key, _| !key.eq_ignore_ascii_case(PLUGIN_METRICS_OUTPUT_ENV_VAR));
+    } else {
+        env.remove(PLUGIN_METRICS_OUTPUT_ENV_VAR);
+    }
 }
 
 pub(crate) fn exec_env_policy_from_shell_policy(
@@ -279,23 +283,7 @@ pub(super) enum ExecMode<'a, 'b> {
 
 struct InitialExecCommandGuard {
     active: Option<Arc<AtomicBool>>,
-    metrics_sidecar: Option<PluginMetricsSidecar>,
     collection_finished: CancellationToken,
-}
-
-impl InitialExecCommandGuard {
-    async fn finish_plugin_metrics(&mut self, context: &UnifiedExecContext, exit_code: i32) {
-        let model_context = context.step_context.model_context();
-        finish_and_track_measurements(
-            self.metrics_sidecar.take(),
-            exit_code,
-            &context.session,
-            &context.step_context.turn,
-            &model_context,
-            &context.call_id,
-        )
-        .await;
-    }
 }
 
 impl Drop for InitialExecCommandGuard {
@@ -553,7 +541,6 @@ impl UnifiedExecProcessManager {
             launch_started_at_ms,
             mut command_approval,
             process,
-            mut metrics_sidecar,
             permissions,
         } = attempt;
         let process = Arc::new(process);
@@ -600,8 +587,6 @@ impl UnifiedExecProcessManager {
                 biased;
                 _ = context.cancellation_token.cancelled(), if completion.is_some() || publication.is_some() => {
                     attribution_interrupted = true;
-                    // Reading the optional metrics file would wait on the same filesystem.
-                    metrics_sidecar = None;
                     None
                 }
                 attribution = lookup => attribution,
@@ -681,7 +666,6 @@ impl UnifiedExecProcessManager {
                 && !process.output_handles().output_closed.is_cancelled());
         let mut initial_exec_command_guard = InitialExecCommandGuard {
             active: None,
-            metrics_sidecar,
             collection_finished: process.output_handles().collection_finished.clone(),
         };
         let mut store = if process_stored {
@@ -716,10 +700,6 @@ impl UnifiedExecProcessManager {
                 deferred_network_approval.clone(),
                 network_denial_monitor,
                 publication.take(),
-                initial_exec_command_guard
-                    .metrics_sidecar
-                    .take()
-                    .filter(|_| !stopped),
                 Arc::clone(&output_buffer),
                 Arc::clone(&initial_exec_command_active),
             );
@@ -870,19 +850,6 @@ impl UnifiedExecProcessManager {
                                 )
                             })?;
                     }
-                    let metrics_sidecar = entry
-                        .plugin_metrics_sidecar
-                        .as_ref()
-                        .and_then(take_plugin_metrics_sidecar);
-                    finish_and_track_measurements(
-                        metrics_sidecar,
-                        exit_code.unwrap_or(-1),
-                        &context.session,
-                        &context.step_context.turn,
-                        &context.step_context.model_context(),
-                        &context.call_id,
-                    )
-                    .await;
                     (None, exit_code)
                 }
                 ProcessStatus::Unknown => {
@@ -914,11 +881,6 @@ impl UnifiedExecProcessManager {
             }
             let exit_code = process.exit_code();
             let exit = exit_code.unwrap_or(-1);
-            tokio::select! {
-                biased;
-                _ = context.cancellation_token.cancelled(), if resumable => {}
-                () = initial_exec_command_guard.finish_plugin_metrics(context, exit) => {}
-            }
             emit_exec_end_for_unified_exec(
                 &process,
                 Arc::clone(&context.session),
@@ -1347,16 +1309,12 @@ impl UnifiedExecProcessManager {
         network_approval: Option<DeferredNetworkApproval>,
         network_denial_monitor: Option<tokio::task::JoinHandle<()>>,
         publication: Option<TaskTrackerToken>,
-        metrics_sidecar: Option<PluginMetricsSidecar>,
         output_buffer: Arc<tokio::sync::Mutex<OutputBuffers>>,
         initial_exec_command_active: Arc<AtomicBool>,
     ) {
         let process_id = reservation.id;
-        let plugin_metrics_sidecar =
-            metrics_sidecar.map(|sidecar| Arc::new(std::sync::Mutex::new(Some(sidecar))));
         let entry = ProcessEntry {
             process: Arc::clone(&process),
-            plugin_metrics_sidecar: plugin_metrics_sidecar.clone(),
             call_id: context.call_id.clone(),
             process_id,
             cwd: cwd.clone(),
@@ -1387,7 +1345,6 @@ impl UnifiedExecProcessManager {
             started_at,
             network_denial_monitor,
             publication,
-            plugin_metrics_sidecar,
         );
         if stopped {
             let reservation = Arc::clone(reservation);
@@ -1598,9 +1555,9 @@ impl UnifiedExecProcessManager {
         let active_permission_profile = prepared.turn_environment.active_permission_profile();
         inject_permission_profile_env(&mut env, active_permission_profile.as_ref());
         let mut env = apply_unified_exec_env(env);
-        strip_output_env(&mut env);
+        strip_plugin_metrics_output_env(&mut env);
         let mut explicit_env_overrides = shell_environment_policy.r#set.clone();
-        strip_output_env(&mut explicit_env_overrides);
+        strip_plugin_metrics_output_env(&mut explicit_env_overrides);
         let exec_server_env_config = ExecServerEnvConfig {
             policy: exec_env_policy_from_shell_policy(shell_environment_policy),
             local_policy_env,

@@ -1,4 +1,3 @@
-use super::analytics::ToolCallAnalytics;
 use super::*;
 use crate::agent::api::AgentTarget;
 use crate::tools::context::FunctionToolOutput;
@@ -35,23 +34,13 @@ impl ToolExecutor<ToolInvocation> for Handler {
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
-        Box::pin(async move {
-            let tool = match self {
-                Self::Interrupt => CollabAgentTool::InterruptAgent,
-                Self::Stop => CollabAgentTool::CloseAgent,
-            };
-            let mut analytics = ToolCallAnalytics::new(&invocation, tool);
-            let result = handle_interrupt_agent(*self, invocation, &mut analytics).await;
-            analytics.finish(&result);
-            result
-        })
+        Box::pin(handle_interrupt_agent(*self, invocation))
     }
 }
 
 async fn handle_interrupt_agent(
     action: Handler,
     invocation: ToolInvocation,
-    analytics: &mut ToolCallAnalytics,
 ) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
     let ToolInvocation {
         session,
@@ -64,7 +53,6 @@ async fn handle_interrupt_agent(
     let arguments = function_arguments(payload)?;
     let args: InterruptAgentArgs = parse_arguments(&arguments)?;
     let agent_id = resolve_agent_target(&session, &turn, &args.target).await?;
-    analytics.set_receiver(agent_id);
     let accepted = |status: Option<&AgentStatus>| {
         turn.session_telemetry.record_multi_agent_stop_accepted(
             session.session_id(),

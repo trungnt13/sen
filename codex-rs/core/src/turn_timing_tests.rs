@@ -642,35 +642,6 @@ fn critical_path_report_retains_fractional_millisecond_rounding_and_compaction()
     );
 }
 
-#[test_case::test_case(false; "child_capture_disabled")]
-#[test_case::test_case(true; "child_capture_enabled")]
-#[tokio::test]
-async fn review_execution_uses_frozen_profile_window(capture_enabled: bool) {
-    let timing = super::TurnTimingState::default();
-    let execution = codex_direct_tool_timing::ReviewExecution::default();
-    execution.observe();
-    timing.observe_review_execution(execution.clone()).await;
-    if capture_enabled {
-        timing.enable_critical_path();
-    }
-    let start = Instant::now() - Duration::from_millis(25);
-    timing.mark_turn_started(start).await;
-    let first = timing.complete_profile_and_duration_ms().await;
-    let end = timing.state.lock().await.completed_at.unwrap().0;
-    assert_eq!(timing.complete_profile_and_duration_ms().await, first);
-    execution.seal();
-    let review_start = start - Duration::from_millis(100);
-    let review_end = end + Duration::from_millis(200);
-    let path = CriticalPath::default().auto_review(review_start, review_end, vec![execution]);
-    let totals = path.durations(review_start, review_end);
-    assert_eq!(
-        totals.auto_review_overhead,
-        Some(Duration::from_millis(300))
-    );
-    assert_eq!(totals.auto_review, review_end.duration_since(review_start));
-    assert_eq!(first.1, Some(end.duration_since(start).as_millis() as i64));
-}
-
 #[tokio::test]
 async fn sampling_guard_maps_optional_engine_timing_and_freezes_profile() {
     let durations = |(ttft, generation)| codex_api::ResponseEngineDurations {

@@ -1,17 +1,11 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::event_transport::AnalyticsEventTransport;
 use crate::events::AppServerRpcTransport;
-use crate::events::GuardianReviewAnalyticsResult;
-use crate::events::GuardianReviewTrackContext;
 use crate::facts::AnalyticsJsonRpcError;
 use crate::facts::AppInvocation;
-use crate::facts::ArtifactOperation;
-use crate::facts::CodeModeToolCallFact;
 use crate::facts::CodexCompactionEvent;
 use crate::facts::CodexGoalEvent;
-use crate::facts::ControlToolCallFact;
 use crate::facts::ElicitationType;
 use crate::facts::HookRunFact;
 use crate::facts::ImagePreparationFact;
@@ -19,14 +13,11 @@ use crate::facts::McpToolCallElicitation;
 use crate::facts::PluginEventMetadata;
 use crate::facts::PluginInstallRequested;
 use crate::facts::PluginInstallSource;
-use crate::facts::PluginMeasurementsInput;
 use crate::facts::SkillInvocation;
-use crate::facts::SubAgentThreadStartedInput;
 use crate::facts::TrackEventsContext;
 use crate::facts::TurnCodexErrorFact;
 use crate::facts::TurnProfileFact;
 use crate::facts::TurnTokenUsageFact;
-use crate::guardian_v2::GuardianV2Event;
 use crate::mcp_runtime_refresh::McpRuntimeRefreshEvent;
 use crate::product_attribution::ThreadProductUpdate;
 use crate::thread_hint::ThreadHintStatusEvent;
@@ -43,8 +34,6 @@ use codex_login::AuthManager;
 use codex_model_provider::ChatgptBaseUrl;
 use codex_plugin::PluginTelemetryMetadata;
 use codex_protocol::ThreadId;
-use codex_protocol::items::CollabAgentToolCallItem;
-use codex_protocol::protocol::Event;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_runtime_agent_instance::RuntimeAuthSlot;
 use http::HeaderMap;
@@ -110,25 +99,12 @@ impl AnalyticsEventsClient {
         self.consent_enabled
     }
 
-    pub fn has_event_destination(&self) -> bool {
-        false
-    }
-
     pub fn update_thread_product_sku(&self, _thread_id: ThreadId, _update: ThreadProductUpdate) {}
-
-    pub fn track_plugin_measurements(&self, _input: PluginMeasurementsInput) {}
 
     pub fn track_skill_invocations(
         &self,
         _tracking: TrackEventsContext,
         _invocations: Vec<SkillInvocation>,
-    ) {
-    }
-
-    pub fn track_artifact_operation(
-        &self,
-        _tracking: TrackEventsContext,
-        _operation: ArtifactOperation,
     ) {
     }
 
@@ -138,32 +114,6 @@ impl AnalyticsEventsClient {
         _params: InitializeParams,
         _product_client_id: String,
         _rpc_transport: AppServerRpcTransport,
-    ) {
-    }
-
-    pub fn track_subagent_thread_started(&self, _input: SubAgentThreadStartedInput) {}
-
-    pub fn track_guardian_session_event(&self, _thread_id: ThreadId, _event: &Event) {}
-
-    pub fn track_collab_tool_call(
-        &self,
-        _turn_id: String,
-        _item: CollabAgentToolCallItem,
-        _started_at_ms: i64,
-        _completed_at_ms: i64,
-    ) {
-    }
-
-    pub fn track_code_mode_tool_call(&self, _input: CodeModeToolCallFact) {}
-
-    pub fn track_control_tool_call(&self, _input: ControlToolCallFact) {}
-
-    pub fn track_guardian_review(
-        &self,
-        _tracking: &GuardianReviewTrackContext,
-        _result: GuardianReviewAnalyticsResult,
-        _completed_at_ms: u64,
-        _elapsed: Duration,
     ) {
     }
 
@@ -212,8 +162,6 @@ impl AnalyticsEventsClient {
 
     pub fn track_realtime_session_updated(&self, _thread_id: String, _realtime_session_id: String) {
     }
-
-    pub fn track_guardian_v2_event(&self, _event: GuardianV2Event) {}
 
     pub fn track_goal_event(&self, _event: CodexGoalEvent) {}
 
