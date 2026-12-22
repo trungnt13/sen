@@ -222,7 +222,9 @@ impl ChatWidget {
                 {
                     // Coalesce all live receipts in this turn. Never read history on
                     // ordinary turn completion or before writes have been flushed.
-                    self.memento_status.dirty = true;
+                    // Keep the last confirmed value while refreshing the same history.
+                    self.memento_status.valid_for = None;
+                    self.memento_status.request = None;
                     self.refresh_status_line();
                 }
                 self.restore_realtime_transcripts_before_turn(&notification.turn.id);

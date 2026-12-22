@@ -25,11 +25,9 @@ pub struct AsmTranscriptEnableResponse {
 }
 
 impl ThreadItemPayload {
-    pub const CHECKPOINT_READ: &str = "✓ Checkpoint read";
-
     /// Display only, following the native runtime activity convention. Never dispatch
     /// an MCP request, record a tool result, or expose the underlying note.
-    pub fn context_activity(id: String, label: &'static str) -> Self {
+    pub fn context_activity(id: String, label: &'static str, read_only_hint: Option<bool>) -> Self {
         Self::McpToolCall {
             id,
             server: "SEN".into(),
@@ -41,7 +39,7 @@ impl ThreadItemPayload {
             mcp_app_resource_uri: None,
             mcp_app_ui: None,
             plugin_id: None,
-            read_only_hint: None,
+            read_only_hint,
             result: Some(Box::new(McpToolCallResult {
                 content: vec![serde_json::json!({"type":"text","text":label})],
                 structured_content: None,
@@ -52,18 +50,19 @@ impl ThreadItemPayload {
         }
     }
 
-    pub fn as_context_activity(&self) -> Option<(&str, &str)> {
+    pub fn as_context_activity(&self) -> Option<(&str, &str, Option<bool>)> {
         if let Self::McpToolCall {
             id,
             server,
             tool,
+            read_only_hint,
             status: McpToolCallStatus::Completed,
             ..
         } = self
             && server == "SEN"
             && let Some(source) = id.strip_prefix("sen:context:")
         {
-            return Some((source, tool));
+            return Some((source, tool, *read_only_hint));
         }
         None
     }

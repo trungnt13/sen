@@ -25,6 +25,23 @@ pub struct ContextCounts {
     pub incomplete: bool,
 }
 
+impl ResponseItemEnvelope {
+    pub fn memo_activity(&self, owner: ThreadId) -> Option<MemoActivity> {
+        self.metadata
+            .as_ref()?
+            .memo
+            .as_ref()
+            .filter(|record| record.thread_id == owner)
+            .map(|record| record.activity)
+    }
+
+    pub fn is_memo_write_request(&self) -> bool {
+        matches!(self.item.as_ref(), ResponseItem::FunctionCall {
+            namespace: Some(ns), name, ..
+        } if ns == "memo" && matches!(name.as_str(), "write_file" | "append_to_file"))
+    }
+}
+
 impl ContextCounts {
     pub fn has_activity(&self) -> bool {
         self.checkpoints != 0 || self.resets != 0 || self.summaries != 0
@@ -40,24 +57,21 @@ impl ContextCounts {
     }
 
     pub fn record(&mut self, owner: ThreadId, item: &ResponseItemEnvelope) {
-        if let Some(record) = item.metadata.as_ref().and_then(|m| m.memo.as_deref()) {
-            if record.thread_id == owner {
-                match record.activity {
-                    MemoActivity::CheckpointSaved | MemoActivity::CheckpointAppended => {
-                        self.checkpoints += 1;
-                    }
-                    MemoActivity::NoteUpdated => self.ambiguous = true,
-                    MemoActivity::Requested
-                    | MemoActivity::CheckpointRead
-                    | MemoActivity::NoteRead => {}
-                }
+        match item.memo_activity(owner) {
+            Some(MemoActivity::CheckpointSaved | MemoActivity::CheckpointAppended) => {
+                self.checkpoints += 1
             }
-        } else if matches!(item.item.as_ref(), ResponseItem::FunctionCall {
-            namespace: Some(ns), name, ..
-        } if ns == "memo" && matches!(name.as_str(), "write_file" | "append_to_file"))
-        {
-            // Older logs have no distinction between injected and executed writes.
-            self.ambiguous = true;
+            Some(MemoActivity::NoteUpdated) => self.ambiguous = true,
+            Some(
+                MemoActivity::Requested | MemoActivity::CheckpointRead | MemoActivity::NoteRead,
+            ) => {}
+            None if item.is_memo_write_request()
+                && item.metadata.as_ref().is_none_or(|m| m.memo.is_none()) =>
+            {
+                // Older logs have no distinction between injected and executed writes.
+                self.ambiguous = true;
+            }
+            None => {}
         }
     }
 

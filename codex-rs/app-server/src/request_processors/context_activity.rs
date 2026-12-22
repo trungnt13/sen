@@ -8,8 +8,18 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 
+pub(super) fn note_label(activity: MemoActivity) -> &'static str {
+    match activity {
+        MemoActivity::CheckpointSaved => "✓ Checkpoint saved",
+        MemoActivity::NoteUpdated | MemoActivity::CheckpointAppended => "✓ Notes updated",
+        MemoActivity::CheckpointRead => "✓ Checkpoint read",
+        MemoActivity::NoteRead => "Note read",
+        MemoActivity::Requested => "Request",
+    }
+}
+
 pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
-    match event {
+    let (id, label, read_only) = match event {
         EventMsg::ItemCompleted(event) => {
             let TurnItem::ContextCompaction(item) = &event.item else {
                 return None;
@@ -26,10 +36,7 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
                 },
                 ContextTransitionKind::Audio | ContextTransitionKind::Unknown => return None,
             };
-            Some(ThreadItemPayload::context_activity(
-                format!("sen:context:{}", item.id),
-                label,
-            ))
+            (&item.id, label, None)
         }
         EventMsg::RawResponseItem(raw) => {
             let ResponseItem::FunctionCallOutput {
@@ -38,17 +45,21 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
             else {
                 return None;
             };
-            let label = match raw.memo_activity? {
-                MemoActivity::CheckpointSaved => "✓ Checkpoint saved",
-                MemoActivity::NoteUpdated | MemoActivity::CheckpointAppended => "✓ Notes updated",
-                MemoActivity::CheckpointRead => ThreadItemPayload::CHECKPOINT_READ,
-                MemoActivity::NoteRead | MemoActivity::Requested => return None,
-            };
-            Some(ThreadItemPayload::context_activity(
-                format!("sen:context:{id}"),
-                label,
-            ))
+            let activity = raw.memo_activity?;
+            if matches!(activity, MemoActivity::NoteRead | MemoActivity::Requested) {
+                return None;
+            }
+            (
+                id,
+                note_label(activity),
+                Some(activity == MemoActivity::CheckpointRead),
+            )
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(ThreadItemPayload::context_activity(
+        format!("sen:context:{id}"),
+        label,
+        read_only,
+    ))
 }

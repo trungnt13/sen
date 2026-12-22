@@ -4950,12 +4950,7 @@ impl Session {
             .map(|envelope| {
                 (
                     envelope.item.clone(),
-                    envelope
-                        .metadata
-                        .as_ref()
-                        .and_then(|m| m.memo.as_deref())
-                        .filter(|m| m.thread_id == self.thread_id())
-                        .map(|m| m.activity),
+                    envelope.memo_activity(self.thread_id()),
                 )
             })
             .collect::<Vec<_>>();
@@ -4973,10 +4968,7 @@ impl Session {
                 {
                     continue;
                 }
-                if matches!(envelope.item.as_ref(), ResponseItem::FunctionCall {
-                    namespace: Some(ns), name, ..
-                } if ns == "memo" && matches!(name.as_str(), "write_file" | "append_to_file"))
-                {
+                if envelope.is_memo_write_request() {
                     envelope.metadata.get_or_insert_default().memo =
                         Some(Box::new(codex_protocol::items::MemoRecord {
                             thread_id: self.thread_id(),

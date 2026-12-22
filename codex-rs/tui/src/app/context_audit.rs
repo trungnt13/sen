@@ -11,7 +11,6 @@ use crate::pager_overlay::Overlay;
 use crate::pager_overlay::PagerAction;
 use crate::pager_overlay::StaticOverlay;
 use crate::tui::Tui;
-use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ContextAuditSection;
 use codex_app_server_protocol::RequestId;
@@ -53,15 +52,7 @@ pub(crate) enum Event {
         dismissed: watch::Receiver<()>,
         result: Result<ThreadContextAuditResponse, String>,
     },
-    RefreshCounts {
-        thread_id: ThreadId,
-        request_id: Uuid,
-    },
-    CountsLoaded {
-        thread_id: ThreadId,
-        request_id: Uuid,
-        text: String,
-    },
+    Counts(ThreadId, watch::Receiver<()>),
 }
 
 pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, event: Event) {
@@ -111,7 +102,7 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
                 return;
             }
             // A request belongs to this loading view, even if a new load uses the same ID.
-            let (dismiss, mut dismissed) = watch::channel(());
+            let (dismiss, dismissed) = watch::channel(());
             app.chat_widget.show_selection_view(SelectionViewParams {
                 view_id: Some(LOADING),
                 allow_input_when_disconnected: true,
@@ -121,32 +112,19 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
                 })),
                 ..Default::default()
             });
-            let handle = server.request_handle();
-            let offline = app.reconnect.offline;
-            let supported = server.supports_context_audit();
-            let tx = app.chat_widget.event_sender().clone();
-            let params = ThreadContextAuditParams {
-                thread_id: page.thread.thread_id.to_string(),
-                section: page.section,
-                cursor: page.cursor.clone(),
-            };
-            tokio::spawn(async move {
-                let result = if offline {
-                    Err("Reconnect to the app server to inspect context.".into())
-                } else if !supported {
-                    Err("This server does not support context audit.".into())
-                } else {
-                    tokio::select! {
-                        _ = dismissed.changed() => return,
-                        result = read(&handle, params, Uuid::new_v4()) => result,
-                    }
-                };
-                tx.send(AppEvent::ContextAudit(Event::Loaded {
-                    page,
-                    dismissed,
-                    result,
-                }));
-            });
+            load(app, server, page, dismissed);
+        }
+        Event::Counts(thread, dismissed) => {
+            load(
+                app,
+                server,
+                Page {
+                    thread: server.backend_id().thread(thread),
+                    section: ContextAuditSection::Counts,
+                    cursor: None,
+                },
+                dismissed,
+            );
         }
         Event::Loaded {
             page,
@@ -154,6 +132,11 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
             result,
         } => {
             if !matches!(dismissed.has_changed(), Ok(false)) {
+                return;
+            }
+            if page.section == ContextAuditSection::Counts {
+                app.chat_widget
+                    .show_memento_counts(result.unwrap_or_default());
                 return;
             }
             let show = app.thread_views.current_key() == Some(page.thread)
@@ -193,74 +176,40 @@ pub(super) fn handle(app: &mut App, tui: &mut Tui, server: &AppServerSession, ev
             app.overlay = Some(Overlay::Static(pager));
             tui.frame_requester().schedule_frame();
         }
-        Event::RefreshCounts {
-            thread_id,
-            request_id,
-        } => {
-            if !app
-                .chat_widget
-                .is_memento_count_request(thread_id, request_id)
-            {
-                return;
-            }
-            let tx = app.chat_widget.event_sender().clone();
-            let connected = server.supports_context_audit()
-                && !app.reconnect.offline
-                && app.thread_views.current_key() == Some(server.backend_id().thread(thread_id));
-            let handle = server.request_handle();
-            tokio::spawn(async move {
-                let counts = if connected {
-                    read(
-                        &handle,
-                        ThreadContextAuditParams {
-                            thread_id: thread_id.to_string(),
-                            section: ContextAuditSection::Counts,
-                            cursor: None,
-                        },
-                        request_id,
-                    )
-                    .await
-                    .ok()
-                } else {
-                    None
-                };
-                let counts = counts.unwrap_or_default();
-                let partial = if counts.data.is_empty() { "" } else { "*" };
-                let format_count = |count: Option<u64>| {
-                    count.map_or_else(|| "?".into(), |count| count.to_string())
-                };
-                let c = format_count(counts.checkpoints);
-                let r = format_count(counts.resets);
-                let s = format_count(counts.summaries);
-                tx.send(AppEvent::ContextAudit(Event::CountsLoaded {
-                    thread_id,
-                    request_id,
-                    text: format!("C{c}·R{r}·S{s}{partial}"),
-                }));
-            });
-        }
-        Event::CountsLoaded {
-            thread_id,
-            request_id,
-            text,
-        } => {
-            app.chat_widget
-                .finish_memento_count_request(thread_id, request_id, text);
-        }
     }
 }
 
-#[tracing::instrument(level = "debug", skip_all)]
-async fn read(
-    handle: &AppServerRequestHandle,
-    params: ThreadContextAuditParams,
-    request_id: Uuid,
-) -> Result<ThreadContextAuditResponse, String> {
-    handle
-        .request_typed(ClientRequest::ThreadContextAudit {
-            request_id: RequestId::String(request_id.to_string()),
-            params,
-        })
-        .await
-        .map_err(|error| error.to_string())
+fn load(app: &App, server: &AppServerSession, mut page: Page, mut dismissed: watch::Receiver<()>) {
+    if !matches!(dismissed.has_changed(), Ok(false)) {
+        return;
+    }
+    let handle = server.request_handle();
+    let offline = app.reconnect.offline;
+    let supported = server.supports_context_audit();
+    let tx = app.chat_widget.event_sender().clone();
+    tokio::spawn(async move {
+        let result = if offline {
+            Err("Reconnect to the app server to inspect context.".into())
+        } else if !supported {
+            Err("This server does not support context audit.".into())
+        } else {
+            let request = ClientRequest::ThreadContextAudit {
+                request_id: RequestId::String(Uuid::new_v4().to_string()),
+                params: ThreadContextAuditParams {
+                    thread_id: page.thread.thread_id.to_string(),
+                    section: page.section,
+                    cursor: page.cursor.take(),
+                },
+            };
+            tokio::select! {
+                _ = dismissed.changed() => return,
+                result = handle.request_typed(request) => result.map_err(|err| err.to_string()),
+            }
+        };
+        tx.send(AppEvent::ContextAudit(Event::Loaded {
+            page,
+            dismissed,
+            result,
+        }));
+    });
 }

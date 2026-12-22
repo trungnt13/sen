@@ -151,7 +151,7 @@ pub(crate) fn thread_items_to_transcript_cells(
     let mut cells: TranscriptCells = Vec::new();
     let mut pending = None;
     for item in items {
-        if let Some((_, label)) = item.as_context_activity() {
+        if let Some((_, label, _)) = item.as_context_activity() {
             PendingActivity::flush(&mut pending, &mut cells);
             cells.push(Arc::new(crate::history_cell::new_info_event(
                 label.to_owned(),

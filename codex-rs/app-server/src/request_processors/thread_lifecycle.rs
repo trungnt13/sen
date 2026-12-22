@@ -632,17 +632,12 @@ async fn start_listener(
                         (thread_state.experimental_raw_events, terminal)
                     };
                     if let Some(item) = super::context_activity::observe(&event.msg) {
-                        let recipients = thread_state_manager.subscribed_connection_ids(conversation_id).await;
-                        // An empty target list means broadcast. Never use it for per-thread activity.
-                        if !recipients.is_empty() {
-                            let notice = codex_app_server_protocol::ItemCompletedNotification::new(
-                                conversation_id.to_string(), event.id.clone(), item, /*started_at_ms*/ None,
-                                chrono::Utc::now().timestamp_millis(),
-                            );
-                            outgoing_for_task.send_server_notification_to_connections(
-                                &recipients, ServerNotification::ItemCompleted(notice),
-                            ).await;
-                        }
+                        let notice = codex_app_server_protocol::ItemCompletedNotification::new(
+                            conversation_id.to_string(), event.id.clone(), item, /*started_at_ms*/ None,
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                        sender_for_current_subscribers().await
+                            .send_server_notification(ServerNotification::ItemCompleted(notice)).await;
                     }
                     if let EventMsg::RawResponseItem(raw) = &event.msg
                         && matches!(&raw.item, codex_protocol::models::ResponseItem::AgentMessage { .. })

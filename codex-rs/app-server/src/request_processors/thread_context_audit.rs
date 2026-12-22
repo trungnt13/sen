@@ -11,6 +11,7 @@ use codex_rollout::ContextCounts;
 use codex_rollout::ContextTransitionKind;
 use codex_rollout::RolloutLine;
 use codex_thread_store::MementoHistoryRecord;
+use std::collections::BTreeMap;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -20,55 +21,46 @@ mod instructions;
 
 const PAGE_BYTES: usize = 24 * 1024;
 
-// Bound the response even for a single long note. A cursor names a rendered
-// prefix, not merely an offset: never splice together different revisions.
+// Keep each store's cursor. Only a split page needs a position within
+// the rendered records: hash through the anchor, then resume inside it.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    source: Option<String>,
+    split: Option<(u64, usize)>,
+}
+
 #[derive(Clone, Default)]
 struct Page {
-    skip: usize,
     text: String,
-    full: bool,
     prefix: DefaultHasher,
-    expected: Option<u64>,
+    resume: Option<(u64, usize)>,
+    next: Option<(u64, usize)>,
 }
 
 impl Page {
     fn push(&mut self, text: &str) {
-        if self.full {
-            return;
-        }
-        if self.skip == 0 && PAGE_BYTES - self.text.len() < 4 {
-            self.full = true;
+        if self.next.is_some() {
             return;
         }
         text.hash(&mut self.prefix);
-        let len = text.len() + 1;
-        if self.skip >= len {
-            self.skip -= len;
-            if self.skip == 0 && self.expected == Some(self.prefix.finish()) {
-                self.expected = None;
+        let mut start = 0;
+        if let Some((anchor, offset)) = self.resume {
+            if self.prefix.finish() != anchor || !text.is_char_boundary(offset) {
+                return;
             }
-            return;
+            self.resume = None;
+            start = offset;
         }
-        if self.skip > 0 && self.expected == Some(self.prefix.finish()) {
-            self.expected = None;
-        }
-        let part = &text[text.ceil_char_boundary(self.skip)..];
-        self.skip = 0;
-        let n = part.floor_char_boundary((PAGE_BYTES - self.text.len()).min(part.len()));
-        self.text.push_str(&part[..n]);
-        if n < part.len() || self.text.len() == PAGE_BYTES {
-            self.full = true;
+        let room = PAGE_BYTES - self.text.len();
+        let end = text.floor_char_boundary(start + room.saturating_sub(1));
+        self.text.push_str(&text[start..end]);
+        if room == 0 || end < text.len() {
+            self.next = Some((self.prefix.finish(), end));
         } else {
             self.text.push('\n');
         }
     }
-}
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Cursor {
-    offset: usize,
-    source: Option<String>,
-    prefix: Option<u64>,
 }
 
 impl ThreadRequestProcessor {
@@ -86,8 +78,7 @@ impl ThreadRequestProcessor {
             .map_err(|_| invalid_params("invalid audit cursor"))?
             .unwrap_or_default();
         let mut page = Page {
-            skip: cursor.offset,
-            expected: cursor.prefix,
+            resume: cursor.split,
             ..Page::default()
         };
         (id, params.section as u8, &cursor.source).hash(&mut page.prefix);
@@ -185,22 +176,20 @@ impl ThreadRequestProcessor {
                 }
             }
         }
-        if page.expected.is_some() {
+        if page.resume.is_some() {
             return Err(invalid_params(
                 "Records changed. Reopen this audit section.",
             ));
         }
-        let continuation = if page.full {
+        let continuation = if page.next.is_some() {
             Some(Cursor {
-                offset: cursor.offset.saturating_add(page.text.len()),
-                source: cursor.source,
-                prefix: Some(page.prefix.finish()),
+                split: page.next,
+                ..cursor
             })
         } else {
             next.map(|source| Cursor {
-                offset: 0,
                 source: Some(source),
-                prefix: None,
+                split: None,
             })
         };
         response.next_cursor = continuation
@@ -228,8 +217,8 @@ fn set_counts(response: &mut Response, counts: ContextCounts) {
 struct State {
     counts: ContextCounts,
     pending: HashMap<String, String>,
-    saved: std::collections::BTreeMap<String, MemoActivity>,
-    awaiting_read: std::collections::BTreeMap<String, MemoActivity>,
+    saved: BTreeMap<String, MemoActivity>,
+    awaiting_read: BTreeMap<String, MemoActivity>,
 }
 
 struct Audit {
@@ -239,7 +228,7 @@ struct Audit {
     state: State,
 }
 
-fn pending_reads(page: &mut Page, paths: &std::collections::BTreeMap<String, MemoActivity>) {
+fn pending_reads(page: &mut Page, paths: &BTreeMap<String, MemoActivity>) {
     for (path, activity) in paths {
         let kind = if matches!(
             activity,
@@ -312,13 +301,10 @@ impl Audit {
                 state.pending.clear();
             }
             RolloutItem::ResponseItem(record) => {
-                state.counts.record(self.owner, record);
-                let activity = record
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.memo.as_deref())
-                    .filter(|m| m.thread_id == self.owner)
-                    .map(|m| m.activity);
+                if context {
+                    state.counts.record(self.owner, record);
+                }
+                let activity = record.memo_activity(self.owner);
                 match record.item.as_ref() {
                     ResponseItem::FunctionCall {
                         namespace: Some(ns),
@@ -386,11 +372,7 @@ impl Audit {
                                         .push(&format!("Updated before a matching read · {path}"));
                                 }
                                 state.saved.insert(path.clone(), activity);
-                                if activity == MemoActivity::CheckpointSaved {
-                                    "Checkpoint saved"
-                                } else {
-                                    "Note updated"
-                                }
+                                super::context_activity::note_label(activity)
                             }
                             MemoActivity::CheckpointRead | MemoActivity::NoteRead => {
                                 if state.awaiting_read.remove(&path).is_some() {

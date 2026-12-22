@@ -14,7 +14,7 @@ impl ChatWidget {
         }
         self.statusline_read = None;
         // Nonvisible threads can complete turns without delivering them to this widget.
-        self.memento_status.dirty = true;
+        self.memento_status = Default::default();
         self.dismiss_view_by_id(crate::app::context_audit::LOADING);
         self.dismiss_view_by_id(crate::app::context_audit::MENU);
     }

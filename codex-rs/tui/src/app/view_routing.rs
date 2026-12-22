@@ -163,23 +163,6 @@ impl ThreadView {
                 self.chat_widget
                     .restore_background_terminals(request_id, terminals);
             }
-            AppEvent::ContextAudit(context_audit::Event::RefreshCounts {
-                thread_id,
-                request_id,
-            }) => {
-                self.chat_widget
-                    .cancel_parked_memento_count_request(thread_id, request_id);
-                return;
-            }
-            AppEvent::ContextAudit(context_audit::Event::CountsLoaded {
-                thread_id,
-                request_id,
-                text,
-            }) => {
-                self.chat_widget
-                    .finish_memento_count_request(thread_id, request_id, text);
-                return;
-            }
             AppEvent::ThreadUsageLoaded {
                 thread_id,
                 request_id,

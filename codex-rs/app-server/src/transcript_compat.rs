@@ -56,6 +56,7 @@ pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) 
             item.payload = ThreadItemPayload::context_activity(
                 std::mem::take(id),
                 "↻ New context started · Memento",
+                /*read_only_hint*/ None,
             );
         }
         presentation == Presentation::AsmV1 || supported(item)
