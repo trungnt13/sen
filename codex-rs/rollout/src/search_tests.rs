@@ -4,6 +4,7 @@
 
 use super::*;
 use pretty_assertions::assert_eq;
+use std::future::pending;
 use tempfile::TempDir;
 
 thread_local! {

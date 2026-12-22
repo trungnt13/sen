@@ -519,29 +519,11 @@ pub async fn run_resume_picker_with_app_server(
     app_server: AppServerSession,
     matching_ids: Option<HashSet<ThreadId>>,
 ) -> Result<SessionSelection> {
-    run_resume_picker_with_app_servers(
+    let (backends, displayed_owner) = resume_picker_backends(
         uses_remote_filesystem,
-        tui,
         config,
-        local_settings,
-        show_all,
         ResumePickerAppServers::singleton(app_server),
-        matching_ids,
-    )
-    .await
-}
-
-pub(crate) async fn run_resume_picker_with_app_servers(
-    uses_remote_filesystem: bool,
-    tui: &mut Tui,
-    config: &Config,
-    local_settings: &crate::local_settings::LocalSettings,
-    show_all: bool,
-    app_servers: ResumePickerAppServers,
-    matching_ids: Option<HashSet<ThreadId>>,
-) -> Result<SessionSelection> {
-    let (backends, displayed_owner) =
-        resume_picker_backends(uses_remote_filesystem, config, app_servers);
+    );
     run_resume_picker_with_launch_context(
         tui,
         config.cwd.as_path(),

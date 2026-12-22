@@ -30,7 +30,7 @@ use crate::RolloutRecorderParams;
 use crate::RolloutSnippetMatcher;
 use crate::append_rollout_item_to_path;
 use crate::read_session_meta_line;
-use crate::search_rollout_matches;
+use crate::search_rollout_matches_with_progress;
 
 #[tokio::test]
 async fn load_rollout_items_reads_compressed_rollout() -> anyhow::Result<()> {
@@ -325,11 +325,13 @@ async fn search_rollout_matches_uses_logical_path_for_compressed_rollout() -> an
     write_rollout(&rollout_path, thread_id, "targeted search term")?;
     compress_now(&rollout_path)?;
 
-    let matches = search_rollout_matches(
+    let matches = search_rollout_matches_with_progress(
         std::path::Path::new("missing-rg-for-test"),
         home.path(),
         /*archived*/ false,
         "search term",
+        /*progress*/ None,
+        Box::pin(std::future::pending()),
     )
     .await?;
 

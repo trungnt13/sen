@@ -23,7 +23,6 @@ use codex_protocol::protocol::SessionMetaLine;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::TokenCountEvent;
-use codex_protocol::protocol::TurnContextItem;
 use codex_protocol::protocol::UserMessageEvent;
 use codex_protocol::security_risk::SecurityRiskScore;
 use codex_utils_absolute_path::test_support::PathExt;
@@ -1598,18 +1597,18 @@ async fn discovery_without_database_skips_attached_threads_before_pagination() -
             Some(child)
         );
     }
-    let named = crate::session_index::find_thread_meta_by_name_str(
+    let named = crate::find_thread_meta_candidates_by_name_str(
         home.path(),
         "shared title",
         /*state_db_ctx*/ None,
     )
     .await?;
-    assert_eq!(named.map(|(_, meta)| meta.meta.id), Some(parent));
+    assert_eq!(named.first().map(|(_, meta)| meta.meta.id), Some(parent));
 
-    let default_provider = config.model_provider_id.clone();
     let page1 = RolloutRecorder::list_threads(
         /*state_db_ctx*/ None,
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 1,
         /*cursor*/ None,
         ThreadSortKey::CreatedAt,
@@ -1618,7 +1617,6 @@ async fn discovery_without_database_skips_attached_threads_before_pagination() -
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        default_provider.as_str(),
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
@@ -1630,6 +1628,7 @@ async fn discovery_without_database_skips_attached_threads_before_pagination() -
     let page2 = RolloutRecorder::list_threads(
         /*state_db_ctx*/ None,
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 1,
         Some(&cursor),
         ThreadSortKey::CreatedAt,
@@ -1638,7 +1637,6 @@ async fn discovery_without_database_skips_attached_threads_before_pagination() -
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        default_provider.as_str(),
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
@@ -1667,9 +1665,10 @@ async fn list_archived_threads_without_db_keeps_threads_without_previews() -> st
     let mut cursor = None;
     let mut found = Vec::new();
     for expected_more in [true, false] {
-        let page = RolloutRecorder::list_archived_threads(
+        let page = RolloutRecorder::list_threads(
             /*state_db_ctx*/ None,
             &config,
+            ThreadListArchiveFilter::Archived,
             /*page_size*/ 1,
             cursor.as_ref(),
             ThreadSortKey::CreatedAt,
@@ -1678,7 +1677,6 @@ async fn list_archived_threads_without_db_keeps_threads_without_previews() -> st
             &[],
             /*model_providers*/ None,
             /*cwd_filters*/ None,
-            config.model_provider_id.as_str(),
             /*search_term*/ None,
             /*include_attached_threads*/ false,
         )
@@ -1763,10 +1761,10 @@ async fn list_threads_db_enabled_preserves_metadata_for_missing_rollout_paths()
 
     let older_path = write_session_file(home.path(), "2025-01-01T13-00-00", Uuid::from_u128(9014))?;
 
-    let default_provider = config.model_provider_id.clone();
     let page = RolloutRecorder::list_threads(
         Some(runtime.clone()),
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 1,
         /*cursor*/ None,
         ThreadSortKey::CreatedAt,
@@ -1775,7 +1773,6 @@ async fn list_threads_db_enabled_preserves_metadata_for_missing_rollout_paths()
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        default_provider.as_str(),
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
@@ -1798,6 +1795,7 @@ async fn list_threads_db_enabled_preserves_metadata_for_missing_rollout_paths()
     let fallback = RolloutRecorder::list_threads(
         Some(runtime),
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 1,
         Some(&cursor),
         ThreadSortKey::CreatedAt,
@@ -1806,7 +1804,6 @@ async fn list_threads_db_enabled_preserves_metadata_for_missing_rollout_paths()
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        default_provider.as_str(),
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
@@ -1814,6 +1811,33 @@ async fn list_threads_db_enabled_preserves_metadata_for_missing_rollout_paths()
     assert_eq!(fallback.items.len(), 1);
     assert_eq!(fallback.items[0].path, older_path);
     Ok(())
+}
+
+async fn list_indexed_threads(
+    runtime: &StateRuntime,
+    config: &crate::RolloutConfig,
+    cwd_filters: Option<&[PathBuf]>,
+    search_term: Option<&str>,
+) -> Option<codex_state::ThreadsPage> {
+    state_db::list_threads_db(
+        Some(runtime),
+        &config.sqlite,
+        /*page_size*/ 10,
+        /*cursor*/ None,
+        ThreadSortKey::CreatedAt,
+        SortDirection::Desc,
+        ThreadListScope::All,
+        &[],
+        /*model_providers*/ None,
+        cwd_filters,
+        /*included_thread_ids*/ None,
+        /*relation_filter*/ None,
+        /*archived*/ false,
+        /*section*/ None,
+        /*project_id*/ None,
+        search_term,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -1865,25 +1889,20 @@ async fn list_threads_state_db_only_skips_jsonl_repair_scan() -> std::io::Result
     writeln!(file, "{user_event}")?;
 
     let cwd_filters = [home.path().to_path_buf()];
-    let state_db_only_page = RolloutRecorder::list_threads_from_state_db(
-        Some(runtime.clone()),
+    let state_db_only_page = list_indexed_threads(
+        &runtime,
         &config,
-        /*page_size*/ 10,
-        /*cursor*/ None,
-        ThreadSortKey::CreatedAt,
-        SortDirection::Desc,
-        &[],
-        /*model_providers*/ None,
         /*cwd_filters*/ Some(cwd_filters.as_slice()),
-        config.model_provider_id.as_str(),
         /*search_term*/ None,
     )
-    .await?;
+    .await
+    .expect("state db list should succeed");
     assert_eq!(state_db_only_page.items.len(), 0);
 
     let repaired_page = RolloutRecorder::list_threads(
         Some(runtime.clone()),
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         ThreadSortKey::CreatedAt,
@@ -1892,45 +1911,33 @@ async fn list_threads_state_db_only_skips_jsonl_repair_scan() -> std::io::Result
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ Some(cwd_filters.as_slice()),
-        config.model_provider_id.as_str(),
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
     .await?;
     assert_eq!(repaired_page.items.len(), 1);
 
-    let repaired_state_db_only_page = RolloutRecorder::list_threads_from_state_db(
-        Some(runtime.clone()),
+    let repaired_state_db_only_page = list_indexed_threads(
+        &runtime,
         &config,
-        /*page_size*/ 10,
-        /*cursor*/ None,
-        ThreadSortKey::CreatedAt,
-        SortDirection::Desc,
-        &[],
-        /*model_providers*/ None,
         /*cwd_filters*/ Some(cwd_filters.as_slice()),
-        config.model_provider_id.as_str(),
-        /*search_term*/ None,
-    )
-    .await?;
-    assert_eq!(repaired_state_db_only_page.items.len(), 1);
-    runtime.close().await;
-    let error = RolloutRecorder::list_threads_from_state_db(
-        Some(runtime),
-        &config,
-        /*page_size*/ 10,
-        /*cursor*/ None,
-        ThreadSortKey::CreatedAt,
-        SortDirection::Desc,
-        &[],
-        /*model_providers*/ None,
-        /*cwd_filters*/ Some(cwd_filters.as_slice()),
-        config.model_provider_id.as_str(),
         /*search_term*/ None,
     )
     .await
-    .expect_err("a failed database query must not look like an exhausted listing");
-    assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    .expect("state db list should succeed");
+    assert_eq!(repaired_state_db_only_page.items.len(), 1);
+    runtime.close().await;
+    assert!(
+        list_indexed_threads(
+            &runtime,
+            &config,
+            Some(cwd_filters.as_slice()),
+            /*search_term*/ None,
+        )
+        .await
+        .is_none(),
+        "a failed database query must not look like an exhausted listing"
+    );
     Ok(())
 }
 
@@ -1975,25 +1982,20 @@ async fn list_threads_default_filter_returns_filesystem_scan_results() -> std::i
         .expect("state db upsert should succeed");
 
     let cwd_filters = [stale_cwd];
-    let state_db_only_page = RolloutRecorder::list_threads_from_state_db(
-        Some(runtime.clone()),
+    let state_db_only_page = list_indexed_threads(
+        &runtime,
         &config,
-        /*page_size*/ 10,
-        /*cursor*/ None,
-        ThreadSortKey::CreatedAt,
-        SortDirection::Desc,
-        &[],
-        /*model_providers*/ None,
         /*cwd_filters*/ Some(cwd_filters.as_slice()),
-        config.model_provider_id.as_str(),
         /*search_term*/ None,
     )
-    .await?;
+    .await
+    .expect("state db list should succeed");
     assert_eq!(state_db_only_page.items.len(), 1);
 
     let scanned_page = RolloutRecorder::list_threads(
         Some(runtime.clone()),
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         ThreadSortKey::CreatedAt,
@@ -2002,27 +2004,20 @@ async fn list_threads_default_filter_returns_filesystem_scan_results() -> std::i
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ Some(cwd_filters.as_slice()),
-        config.model_provider_id.as_str(),
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
     .await?;
     assert_eq!(scanned_page.items.len(), 0);
 
-    let repaired_state_db_only_page = RolloutRecorder::list_threads_from_state_db(
-        Some(runtime.clone()),
+    let repaired_state_db_only_page = list_indexed_threads(
+        &runtime,
         &config,
-        /*page_size*/ 10,
-        /*cursor*/ None,
-        ThreadSortKey::CreatedAt,
-        SortDirection::Desc,
-        &[],
-        /*model_providers*/ None,
         /*cwd_filters*/ Some(cwd_filters.as_slice()),
-        config.model_provider_id.as_str(),
         /*search_term*/ None,
     )
-    .await?;
+    .await
+    .expect("state db list should succeed");
     assert_eq!(repaired_state_db_only_page.items.len(), 0);
     Ok(())
 }
@@ -2074,6 +2069,7 @@ async fn list_threads_metadata_filter_overlays_state_db_list_metadata() -> std::
     let page = RolloutRecorder::list_threads(
         Some(runtime.clone()),
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         ThreadSortKey::CreatedAt,
@@ -2082,7 +2078,6 @@ async fn list_threads_metadata_filter_overlays_state_db_list_metadata() -> std::
         &[SessionSource::Cli],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        config.model_provider_id.as_str(),
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
@@ -2246,25 +2241,16 @@ async fn list_threads_search_repairs_stale_state_db_hits_before_returning() -> s
         .await
         .expect("state db upsert should succeed");
 
-    let stale_state_db_only_page = RolloutRecorder::list_threads_from_state_db(
-        Some(runtime.clone()),
-        &config,
-        /*page_size*/ 10,
-        /*cursor*/ None,
-        ThreadSortKey::CreatedAt,
-        SortDirection::Desc,
-        &[],
-        /*model_providers*/ None,
-        /*cwd_filters*/ None,
-        config.model_provider_id.as_str(),
-        Some("needle"),
-    )
-    .await?;
+    let stale_state_db_only_page =
+        list_indexed_threads(&runtime, &config, /*cwd_filters*/ None, Some("needle"))
+            .await
+            .expect("state db list should succeed");
     assert_eq!(stale_state_db_only_page.items.len(), 1);
 
     let scanned_page = RolloutRecorder::list_threads(
         Some(runtime.clone()),
         &config,
+        ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         ThreadSortKey::CreatedAt,
@@ -2273,76 +2259,17 @@ async fn list_threads_search_repairs_stale_state_db_hits_before_returning() -> s
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        config.model_provider_id.as_str(),
         Some("needle"),
         /*include_attached_threads*/ false,
     )
     .await?;
     assert_eq!(scanned_page.items.len(), 0);
 
-    let repaired_state_db_only_page = RolloutRecorder::list_threads_from_state_db(
-        Some(runtime.clone()),
-        &config,
-        /*page_size*/ 10,
-        /*cursor*/ None,
-        ThreadSortKey::CreatedAt,
-        SortDirection::Desc,
-        &[],
-        /*model_providers*/ None,
-        /*cwd_filters*/ None,
-        config.model_provider_id.as_str(),
-        Some("needle"),
-    )
-    .await?;
+    let repaired_state_db_only_page =
+        list_indexed_threads(&runtime, &config, /*cwd_filters*/ None, Some("needle"))
+            .await
+            .expect("state db list should succeed");
     assert_eq!(repaired_state_db_only_page.items.len(), 0);
-    Ok(())
-}
-
-#[tokio::test]
-async fn resume_candidate_matches_cwd_reads_latest_turn_context() -> std::io::Result<()> {
-    let home = TempDir::new().expect("temp dir");
-    let stale_cwd = home.path().join("stale");
-    let latest_cwd = home.path().join("latest");
-    fs::create_dir_all(&stale_cwd)?;
-    fs::create_dir_all(&latest_cwd)?;
-
-    let path = write_session_file(home.path(), "2025-01-03T13-00-00", Uuid::from_u128(9012))?;
-    let mut file = std::fs::OpenOptions::new().append(true).open(&path)?;
-    let turn_context = RolloutLine {
-        timestamp: "2025-01-03T13:00:01Z".to_string(),
-        ordinal: None,
-        item: RolloutItem::TurnContext(TurnContextItem {
-            turn_id: Some("turn-1".to_string()),
-            root_turn_id: None,
-            direct_only_tool_namespaces: None,
-            disabled_plugin_ids: None,
-            cwd: serde_json::from_value(serde_json::json!(&latest_cwd))
-                .expect("absolute latest cwd"),
-            approval_policy: AskForApproval::Never,
-            approvals_reviewer: None,
-            permission_profile: codex_protocol::models::PermissionProfile::read_only(),
-            active_permission_profile: None,
-            model: "test-model".to_string(),
-            comp_hash: None,
-            collaboration_mode: None,
-            multi_agent_version: None,
-            realtime_active: None,
-            cyber_access_program: None,
-            effort: None,
-            summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
-        }),
-    };
-    writeln!(file, "{}", serde_json::to_string(&turn_context)?)?;
-
-    assert!(
-        resume_candidate_matches_cwd(
-            path.as_path(),
-            Some(stale_cwd.as_path()),
-            latest_cwd.as_path(),
-            "test-provider",
-        )
-        .await
-    );
     Ok(())
 }
 

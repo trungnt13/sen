@@ -2492,8 +2492,6 @@ async fn resolve_resume_thread_id(
             &config.codex_home,
             session_id,
             Some(state_db.as_ref()),
-            &[],
-            &[],
         )
         .await?;
         if let Some((_, session_meta)) = candidates.into_iter().find(|(_, line)| {

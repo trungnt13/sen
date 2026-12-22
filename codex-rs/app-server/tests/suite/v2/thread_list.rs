@@ -1014,6 +1014,7 @@ async fn thread_list_respects_search_term_filter() -> Result<()> {
     let repaired_page = codex_core::RolloutRecorder::list_threads(
         Some(state_db.clone()),
         &rollout_config,
+        codex_rollout::ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         codex_core::ThreadSortKey::CreatedAt,
@@ -1022,7 +1023,6 @@ async fn thread_list_respects_search_term_filter() -> Result<()> {
         &[],
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        "mock_provider",
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )
@@ -2771,6 +2771,7 @@ async fn thread_list_sort_recency_at_uses_state_db_order_with_provider_filter() 
     codex_core::RolloutRecorder::list_threads(
         Some(state_db.clone()),
         &rollout_config,
+        codex_rollout::ThreadListArchiveFilter::Active,
         /*page_size*/ 10,
         /*cursor*/ None,
         codex_core::ThreadSortKey::CreatedAt,
@@ -2779,7 +2780,6 @@ async fn thread_list_sort_recency_at_uses_state_db_order_with_provider_filter() 
         codex_core::INTERACTIVE_SESSION_SOURCES.as_slice(),
         /*model_providers*/ None,
         /*cwd_filters*/ None,
-        "mock_provider",
         /*search_term*/ None,
         /*include_attached_threads*/ false,
     )

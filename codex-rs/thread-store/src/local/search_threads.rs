@@ -232,7 +232,6 @@ async fn finish_search(
         let page = list_rollout_threads(
             state_db.clone(),
             rollout_config,
-            store.config.default_model_provider_id.as_str(),
             &scan_params,
             page_cursor.as_ref(),
             sort_key,
