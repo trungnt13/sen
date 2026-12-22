@@ -1,8 +1,11 @@
+use crate::ClaudeToolBatch;
 use crate::ExternalTurnOutcome;
 use crate::Prompt;
 use crate::claude::ClaudeDriver;
 use crate::claude::ClaudeOptions;
 use crate::claude::is_session_writes_lost;
+use crate::claude_batch::post_tool_batch;
+use crate::claude_batch::release_batch_hook;
 use anyhow::Context;
 use anyhow::Result;
 use serde_json::Value;
@@ -31,6 +34,7 @@ struct TurnRequest {
     events: mpsc::Sender<Value>,
     cancel: CancellationToken,
     steering: Option<crate::SteeringReceiver>,
+    batches: Option<mpsc::Sender<ClaudeToolBatch>>,
     reply: oneshot::Sender<Result<(ExternalTurnOutcome, u64)>>,
 }
 
@@ -139,9 +143,18 @@ impl ClaudeRuntime {
                             publish_snapshot(&driver, &snapshot_tx, &publication);
                             continue;
                         }
+                        if driver.step_effort_enabled && let Some((id, _)) = post_tool_batch(&frame) {
+                            if driver.observe_session_frame(&frame).is_err()
+                                || release_batch_hook(&mut driver.process, id).await.is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         let generation = {
                             let publication = publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             let metadata = frame["type"] == "command_lifecycle"
+                                || (driver.step_effort_enabled && frame["type"] == "control_response")
                                 || (frame["type"] == "system" && matches!(frame["subtype"].as_str(),
                                     Some("init" | "per_turn_effort_changed" | "background_tasks_changed")))
                                 || (frame["type"] == "system" && frame["subtype"] == "session_state_changed" && frame["state"] == "idle");
@@ -195,7 +208,7 @@ impl ClaudeRuntime {
                         let sink = foreground.as_ref().map_or(&events_tx, |request| &request.events);
                         let cancel = foreground.as_ref().map_or(cancel, |request| request.cancel.clone());
                         *cancellation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel.clone());
-                        let result = driver.read_result(sink, cancel, "", child.then_some(steering_rx)).await;
+                        let result = driver.read_result(sink, cancel, "", child.then_some(steering_rx), /*batches*/ None).await;
                         *cancellation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         publish_snapshot(&driver, &snapshot_tx, &publication);
                         if let Some(request) = foreground {
@@ -234,6 +247,7 @@ impl ClaudeRuntime {
                                 request.events,
                                 request.cancel,
                                 request.steering,
+                                request.batches,
                             )
                             .await;
                         *cancellation
@@ -401,6 +415,7 @@ impl ClaudeRuntime {
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
         steering: Option<crate::SteeringReceiver>,
+        batches: Option<mpsc::Sender<ClaudeToolBatch>>,
     ) -> Result<ExternalTurnOutcome> {
         let (reply, result) = oneshot::channel();
         self.requests
@@ -409,6 +424,7 @@ impl ClaudeRuntime {
                 events,
                 cancel,
                 steering,
+                batches,
                 reply,
             }))
             .await

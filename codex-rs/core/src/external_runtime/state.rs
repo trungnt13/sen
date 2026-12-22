@@ -190,6 +190,7 @@ pub(crate) struct ExternalSession {
     pub(super) initial_context: Option<serde_json::Value>,
     pub(super) runtime: RuntimeProcess,
     pub(super) foreground_idle: bool,
+    pub(super) reconfirm_effort: bool,
     pub(super) cursor_input_confirmed: bool,
     pub(super) page_context: codex_config::PageContextPolicy,
     pub(super) bridge: ExternalMessageBridge,
@@ -269,8 +270,8 @@ impl ExternalSession {
     pub(super) async fn spawn_runtime(
         bridge: &ExternalMessageBridge,
         system_instructions: String,
-        session_kind: codex_external_runtime::ClaudeSessionKind,
-        queued_input_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        host: &Session,
+        turn: &TurnContext,
         checkpoint: &Checkpoint,
         session: SessionStart,
         saved_checkpoint_path: Option<&Path>,
@@ -325,11 +326,21 @@ impl ExternalSession {
             model,
             effort: checkpoint.native_effort().map(str::to_owned),
             auto_compact_window: checkpoint.auto_compact_window,
-            session_kind,
+            session_kind: if super::is_thread_spawn_child(turn) {
+                codex_external_runtime::ClaudeSessionKind::Child
+            } else {
+                codex_external_runtime::ClaudeSessionKind::Chat
+            },
+            enable_step_effort: turn
+                .config
+                .system1
+                .update_on
+                .contains(&codex_config::System1Trigger::ToolResult)
+                && host.native_system1_eligible(turn, super::context::CLAUDE_EFFORTS),
             system_prompt: system_instructions,
             session,
             bridge_directory: bridge.directory().to_owned(),
-            queued_input_count,
+            queued_input_count: std::sync::Arc::clone(&host.external_runtime.queued_input_count),
         })
         .await?;
         if let Err(error) = bridge.wait_ready().await {

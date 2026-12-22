@@ -59,7 +59,6 @@ use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::NativeRuntime;
-use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
@@ -326,6 +325,13 @@ impl std::error::Error for ConfirmedInterrupt {}
 #[error(transparent)]
 struct NativePromptRejected(anyhow::Error);
 
+fn is_thread_spawn_child(turn: &TurnContext) -> bool {
+    matches!(
+        turn.session_source,
+        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+    )
+}
+
 /// Main chats and their forks keep their starting window so config edits cannot break resume.
 fn bound_auto_compact_window(
     thread_spawn_child: bool,
@@ -386,16 +392,13 @@ async fn run_conversation(
     if native_runtime == NativeRuntime::ClaudeCode
         && effort
             .as_deref()
-            .is_some_and(|value| !matches!(value, "low" | "medium" | "high" | "xhigh" | "max"))
+            .is_some_and(|value| !context::CLAUDE_EFFORTS.contains(&value))
     {
         bail!("unsupported Claude effort; use low, medium, high, xhigh, or max");
     }
     // Only root sessions read the scalar: children inherit it, and metadata is never a native setting.
     // Cursor exposes no compaction window, so the Claude window never applies to it.
-    let thread_spawn_child = matches!(
-        turn.session_source,
-        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-    );
+    let thread_spawn_child = is_thread_spawn_child(turn);
     let auto_compact_window = if native_runtime == NativeRuntime::ClaudeCode && thread_spawn_child {
         turn.config.role_model_context_window.or_else(|| {
             (turn.multi_agent_version.uses_v2_runtime())
@@ -427,7 +430,6 @@ async fn run_conversation(
     };
     session.start_system1_turn(turn);
     let mut first_prompt = true;
-    let mut decision_effort: Option<ReasoningEffort> = None;
     let mut decision_eligible = false;
     let mut last_message = None;
     loop {
@@ -445,7 +447,8 @@ async fn run_conversation(
         if let Some(runtime) = &lease.runtime
             && let RuntimeProcess::Claude(process) = &runtime.runtime
             && (process.has_background_work() || process.has_unprojected_activity())
-            && (runtime.checkpoint.effort != effort
+            && (runtime.reconfirm_effort
+                || runtime.checkpoint.effort != effort
                 || (first_prompt
                     && runtime.checkpoint.native_effort() != effort.as_deref()
                     && !session.system1_enabled(turn.config.system1.enabled)))
@@ -801,18 +804,20 @@ async fn run_conversation(
                                 boundary,
                                 codex_external_runtime::AgyRuntime::validate_prompt,
                             )?;
-                            *launch_override = context::select_effort(
-                                session,
-                                turn,
-                                input,
-                                agy_prewarm::LAUNCH_EFFORTS,
-                                cancellation,
-                            )
-                            .await
-                            .map(|effort| effort.to_string())
-                            .filter(|requested| {
-                                baseline.as_deref().unwrap_or("medium") != requested
-                            });
+                            context::record_system1_inputs(session, turn, input);
+                            *launch_override = session
+                                .adapt_reasoning(
+                                    turn,
+                                    codex_config::System1Trigger::TurnStart,
+                                    /*pending_input*/ &[],
+                                    cancellation,
+                                    Some(agy_prewarm::LAUNCH_EFFORTS),
+                                )
+                                .await
+                                .map(|effort| effort.to_string())
+                                .filter(|requested| {
+                                    baseline.as_deref().unwrap_or("medium") != requested
+                                });
                             if cancellation.is_cancelled() {
                                 bail!("Antigravity turn was not submitted");
                             }
@@ -867,12 +872,8 @@ async fn run_conversation(
                 let runtime = ExternalSession::spawn_runtime(
                     &bridge,
                     system_instructions,
-                    if thread_spawn_child {
-                        codex_external_runtime::ClaudeSessionKind::Child
-                    } else {
-                        codex_external_runtime::ClaudeSessionKind::Chat
-                    },
-                    Arc::clone(&session.external_runtime.queued_input_count),
+                    session,
+                    turn,
                     &checkpoint,
                     session_start,
                     saved_path,
@@ -928,6 +929,7 @@ async fn run_conversation(
             lease.runtime = Some(ExternalSession {
                 initial_context,
                 foreground_idle: true,
+                reconfirm_effort: false,
                 cursor_input_confirmed: true,
                 runtime,
                 page_context,
@@ -956,7 +958,6 @@ async fn run_conversation(
             let runtime = &mut *runtime;
             let input = input.as_slice();
             let effort = &effort;
-            let decision_effort = &mut decision_effort;
             let decision_eligible = &mut decision_eligible;
             let cwd = &cwd;
             let model = &settings.model_info.slug;
@@ -1008,14 +1009,16 @@ async fn run_conversation(
                     let cache_safe = new_conversation
                         || matches!(&runtime.runtime,
                         RuntimeProcess::Claude(process) if process.per_turn_effort_active());
-                    if first_prompt && !agy {
+                    let mut decision_effort = None;
+                    if !agy {
+                        context::record_system1_inputs(session, turn, input);
                         let cursor_efforts;
                         let supported = match &runtime.runtime {
                             RuntimeProcess::Claude(process)
                                 if !process.has_background_work()
                                     && !process.has_unprojected_activity() =>
                             {
-                                &["low", "medium", "high", "xhigh", "max"][..]
+                                context::CLAUDE_EFFORTS
                             }
                             RuntimeProcess::Claude(_) | RuntimeProcess::Agy(_) => &[],
                             RuntimeProcess::Cursor(process) => {
@@ -1024,44 +1027,49 @@ async fn run_conversation(
                             }
                         };
                         *decision_eligible = session.native_system1_eligible(turn, supported);
-                        if session.system1_enabled(turn.config.system1.enabled) {
-                            if cache_safe && *decision_eligible {
-                                *decision_effort = context::select_effort(
-                                    session,
+                        if first_prompt
+                            && cache_safe
+                            && *decision_eligible
+                            && session.system1_enabled(turn.config.system1.enabled)
+                        {
+                            decision_effort = session
+                                .adapt_reasoning(
                                     turn,
-                                    input,
-                                    supported,
+                                    codex_config::System1Trigger::TurnStart,
+                                    /*pending_input*/ &[],
                                     cancellation,
+                                    Some(supported),
                                 )
                                 .await;
-                            } else if runtime.checkpoint.effort == *effort {
-                                // Retention does not require two choices, or an idle control write.
-                                *decision_effort = runtime
-                                    .checkpoint
-                                    .adaptive_effort
-                                    .as_deref()
-                                    .and_then(|value| value.parse().ok());
-                            }
                         }
                     }
                     if cancellation.is_cancelled() {
                         bail!("turn interrupted");
                     }
-                    let requested = decision_effort
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .or_else(|| effort.clone());
+                    let mode = session
+                        .system1_state(turn.config.system1.enabled, /*initial_revision*/ 0);
+                    let requested = if mode.enabled
+                        && decision_effort.is_none()
+                        && runtime.checkpoint.effort == *effort
+                        && (mode.error.is_none() || !cache_safe || !*decision_eligible)
+                    {
+                        runtime.checkpoint.native_effort().map(str::to_owned)
+                    } else {
+                        decision_effort
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .or_else(|| effort.clone())
+                    };
                     if !agy
                         && (runtime.checkpoint.native_effort() != requested.as_deref()
                             || runtime.checkpoint.effort != *effort
-                            || (cache_safe
-                                && *decision_eligible
-                                && first_prompt
-                                && decision_effort.is_some()))
+                            || runtime.reconfirm_effort
+                            || decision_effort.is_some())
                     {
                         let changed = match &mut runtime.runtime {
                             RuntimeProcess::Claude(process) => {
                                 let update = if !new_conversation
+                                    && !runtime.reconfirm_effort
                                     && runtime.checkpoint.effort == *effort
                                     && session.system1_enabled(turn.config.system1.enabled)
                                 {
@@ -1070,15 +1078,11 @@ async fn run_conversation(
                                     ClaudeEffortUpdate::InitialOrManual
                                 };
                                 match process.set_effort(requested.as_deref(), update).await {
-                                    Ok(true) => runtime.checkpoint.in_flight = true,
-                                    Ok(false) => {
-                                        *decision_effort = runtime
-                                            .checkpoint
-                                            .adaptive_effort
-                                            .as_deref()
-                                            .and_then(|value| value.parse().ok());
-                                        return Ok(());
+                                    Ok(true) => {
+                                        runtime.checkpoint.in_flight = true;
+                                        runtime.reconfirm_effort = false;
                                     }
+                                    Ok(false) => return Ok(()),
                                     Err(error) => {
                                         if !needs_binding && error.is::<EffortRejected>() {
                                             runtime.bridge.clear_turn().await?;
@@ -1178,8 +1182,11 @@ async fn run_conversation(
             }
             .and_then(|effort| effort.parse().ok());
             session
-                .report_system1_effort(turn, applied, decision_eligible)
+                .report_system1_effort(turn, applied.clone(), decision_eligible)
                 .await;
+            if native_runtime == NativeRuntime::ClaudeCode {
+                session.record_system1_model_step(turn, applied);
+            }
             first_prompt = false;
         }
         runtime.checkpoint.input_count = messages.len();
@@ -1245,12 +1252,14 @@ async fn run_conversation(
                 .await;
             let result = {
                 let (steering, receiver) = SteeringSender::channel();
+                let (batches, mut batch_rx) = tokio::sync::mpsc::channel(/*buffer*/ 1);
+                let batches = decision_eligible.then_some(batches);
                 let cancel = cancellation.clone();
                 let mut run = Box::pin(async {
                     match &mut runtime.runtime {
                         RuntimeProcess::Claude(process) => {
                             process
-                                .run_turn(&prompt, events_tx, cancel, Some(receiver))
+                                .run_turn(&prompt, events_tx, cancel, Some(receiver), batches)
                                 .await
                         }
                         RuntimeProcess::Cursor(process) => {
@@ -1302,6 +1311,12 @@ async fn run_conversation(
                             if frame["type"] == "steer_ack" {
                                 pending_activity = Some(crate::session::InputQueueActivity::Steer);
                             }
+                        }
+                        Some(batch) = batch_rx.recv() => {
+                            context::after_claude_tools(
+                                session, turn, &mut runtime.checkpoint, &mut runtime.reconfirm_effort,
+                                batch, cancellation,
+                            ).await;
                         }
                     }
                 }
