@@ -5,10 +5,12 @@ use super::DeferredWorldStateKeys;
 use super::INPUT_SECTIONS;
 use super::PreviousSectionState;
 use super::SectionTransition;
+use super::WorldState;
 use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateSnapshot;
 use super::WorldStateUpdate;
+use crate::session::SubmittedAdditionalContext;
 use crate::session::turn_context::TurnContext;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::RenderedFragment;
@@ -36,6 +38,92 @@ use std::collections::HashMap;
 
 const MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS: usize = 10_000;
 const MAX_DERIVED_TOOL_NAME_CHARS: usize = 128;
+
+/// A transition in the submitted map, not a change of delivery route. This
+/// notice belongs to history, never to the active entries pinned at compaction.
+pub(super) enum ClientTransition {
+    Start,
+    Reset,
+    Keys(String),
+}
+
+impl ClientTransition {
+    pub(super) fn update(&self) -> WorldStateUpdate {
+        let text = match self {
+            Self::Start => "Client context entries stay active across turns until explicitly replaced or removed. No update means unchanged.".to_owned(),
+            Self::Reset => {
+                "All prior client additional context is now inactive, including its deferred keys."
+                    .to_owned()
+            }
+            Self::Keys(keys) => format!(
+                "Client additional context keys no longer active (including deferred): {keys}."
+            ),
+        };
+        WorldStateUpdate::item(message("developer", "transition", text))
+    }
+}
+
+impl WorldState {
+    pub(crate) fn note_client_transition(
+        &mut self,
+        previous: Option<&SubmittedAdditionalContext>,
+        current: &SubmittedAdditionalContext,
+    ) {
+        let Some(previous) = previous else {
+            if !current.entries.is_empty() {
+                self.client_transition = Some(ClientTransition::Start);
+            }
+            return;
+        };
+        if previous.revision == current.revision {
+            return;
+        }
+        if current.entries.is_empty() {
+            self.client_transition = Some(ClientTransition::Reset);
+            return;
+        }
+        let mut keys = Vec::new();
+        let mut bytes = 2;
+        for (key, entry) in previous.entries.iter() {
+            if current.entries.contains_key(key) {
+                continue;
+            }
+            // Only quote short, unambiguous identifiers in a harness message.
+            // Never interpolate free text or guess a rendered tool alias.
+            bytes += key.len() + 3;
+            if key.is_empty()
+                || key.len() > MAX_DERIVED_TOOL_NAME_CHARS
+                || bytes > 512
+                || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || entry.name.as_ref().is_some_and(|name| name != key)
+            {
+                self.client_transition = Some(ClientTransition::Reset);
+                return;
+            }
+            keys.push(key.as_str());
+        }
+        if keys.is_empty() {
+            return;
+        }
+        // A surviving output may share a removed key's name after aliasing,
+        // sanitization or truncation. Redisplay it after the reset in that case.
+        for (key, entry) in current.entries.iter() {
+            if entry.kind == AdditionalContextKind::Untrusted
+                && entry.name.as_ref().map_or_else(
+                    || {
+                        keys.binary_search(&tool_name_from_key(key).as_str())
+                            .is_ok()
+                    },
+                    |name| keys.binary_search(&name.as_str()).is_ok(),
+                )
+            {
+                self.client_transition = Some(ClientTransition::Reset);
+                return;
+            }
+        }
+        self.client_transition = Some(ClientTransition::Keys(serde_json::json!(keys).to_string()));
+    }
+}
 
 /// A delivered client submission replaces the active sources. Extension inputs only update their own keys.
 pub(crate) struct AdditionalContextState {

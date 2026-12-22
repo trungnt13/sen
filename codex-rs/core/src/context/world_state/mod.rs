@@ -524,6 +524,7 @@ pub(crate) struct WorldState {
     pub(crate) with_input: bool,
     pub(crate) deferred: Option<DeferredWorldState>,
     pub(crate) client: Option<SubmittedAdditionalContext>,
+    client_transition: Option<additional_context::ClientTransition>,
     input_step: Option<Arc<WorldState>>,
     // Initialized only when the step leaves an environment update for input.
     input_roster: std::sync::OnceLock<Option<String>>,
@@ -1072,13 +1073,26 @@ impl WorldState {
         previous: Option<&WorldStateSnapshot>,
         items: impl IntoIterator<Item = &'a ResponseItem, IntoIter: DoubleEndedIterator> + Clone,
     ) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
-        let (current, updates) = self.render_history_diff(previous, items);
-        let mut snapshot = previous.cloned().unwrap_or_default();
-        for (id, _) in self.sections() {
-            snapshot.remove_section(id);
+        // An oversized or ambiguous delta resets only client delivery. Reissue
+        // surviving values and the index, not unrelated step sections.
+        let mut baseline = previous.cloned().unwrap_or_default();
+        if matches!(
+            self.client_transition,
+            Some(additional_context::ClientTransition::Reset)
+        ) {
+            for id in INPUT_SECTIONS {
+                baseline.remove_section(id);
+            }
         }
-        snapshot.sections.extend(current.sections);
-        (snapshot, updates)
+        let (current, mut updates) = self.render_history_diff(Some(&baseline), items);
+        if let Some(transition) = &self.client_transition {
+            updates.insert(0, transition.update());
+        }
+        for (id, _) in self.sections() {
+            baseline.remove_section(id);
+        }
+        baseline.sections.extend(current.sections);
+        (baseline, updates)
     }
 
     pub(crate) fn render_full(&self) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
