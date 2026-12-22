@@ -117,6 +117,13 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    // Native providers own compaction even when we know their window size.
+    pub(super) fn has_managed_context_window(&self) -> bool {
+        let model = &self.settings.model_info;
+        !crate::external_runtime::is_native_model(&model.slug)
+            && model.resolved_context_window().is_some()
+    }
+
     pub(super) fn persistent_turn_budget(&self) -> Option<&PersistentTurnBudget> {
         if self.turn.root_capabilities_restricted
             || self.settings.effective_reasoning_effort() != Some(ReasoningEffort::Persistent)

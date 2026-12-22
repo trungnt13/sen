@@ -26,7 +26,6 @@ pub(super) struct MessageStream {
     generation_started_at: Option<Instant>,
     non_reasoning_tokens: Option<i64>,
     pub(super) output_tps: Option<f64>,
-    pub(super) context: Option<RequestContext>,
     pub(super) pending_steer: Option<u64>,
     pub(super) steer_declined: bool,
     pub(super) cursor_thinking: Option<super::cursor::CursorThinking>,
@@ -108,7 +107,7 @@ pub(super) async fn record_assistant_frame(
         None
     };
     if let Some(message) = message {
-        stream.context = (|| {
+        let context = (|| {
             let model = message["model"].as_str()?.to_owned();
             let usage = &message["usage"];
             let uncached = usage["input_tokens"]
@@ -133,6 +132,11 @@ pub(super) async fn record_assistant_frame(
                 },
             })
         })();
+        if let Some(context) = context {
+            turn.extension_data.insert(context);
+        } else {
+            turn.extension_data.remove::<RequestContext>();
+        }
     }
     if frame["type"] == "stream_event" {
         let event = &frame["event"];

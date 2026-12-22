@@ -327,11 +327,7 @@ impl Session {
         }
         world_state.add_section(model_state);
         let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
-            && step_context
-                .settings
-                .model_info
-                .resolved_context_window()
-                .is_some();
+            && step_context.has_managed_context_window();
         if token_budget_enabled
             && turn_context
                 .config

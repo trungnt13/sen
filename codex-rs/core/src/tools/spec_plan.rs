@@ -1218,6 +1218,9 @@ fn register_code_mode_executors(
         return (BTreeMap::new(), None);
     }
 
+    let model_messages = ResolvedModelMessages::from_model(model_info);
+    let native = crate::external_runtime::is_native_model(&model_info.slug);
+    let compact_native = native && model_messages.code_mode().is_none();
     let mut code_mode_tool_names = BTreeMap::new();
     let mut code_mode_nested_tool_specs = Vec::new();
     let mut exec_prompt_tool_specs = Vec::new();
@@ -1241,7 +1244,8 @@ fn register_code_mode_executors(
         code_mode_tool_names.insert(name, tool_name);
         // Deferred tools need an execution route, but the prompt only describes how
         // to discover them. Direct tools already carry their JavaScript declarations.
-        if tool.exposure != ToolExposure::Deferred
+        if !compact_native
+            && tool.exposure != ToolExposure::Deferred
             && !is_directly_visible(turn_context, model_info, tool)
         {
             exec_prompt_tool_specs.push(Arc::clone(&spec));
@@ -1273,7 +1277,6 @@ fn register_code_mode_executors(
             search.description.push_str(hint);
         }
     }
-    let model_messages = ResolvedModelMessages::from_model(model_info);
     indirect_prefixes.apply_exec_prompt(&mut enabled_tools, &mut namespace_descriptions);
     enabled_tools
         .sort_by(|left, right| compare_code_mode_tools(left, right, &namespace_descriptions));
@@ -1296,6 +1299,41 @@ fn register_code_mode_executors(
     } else {
         codex_code_mode::ToolCatalogFormat::Legacy
     };
+    // Native hosts cache a fixed, sometimes truncated tool description. Keep the
+    // live declarations in ALL_TOOLS rather than freezing a second copy at launch.
+    let compact = compact_native.then(|| {
+        let mut description = String::from(
+            "Run raw JavaScript in a fresh async V8 cell (no Node, console, filesystem or network). Await tools[name](args); emit via text(value), image(item) or audio(item). Inspect exact signatures: text(ALL_TOOLS.filter(t=>t.name.includes('...'))). ALL_TOOLS is an array, not a map; don't guess arguments. store/load persist JSON. yield_control() yields; wait only on running cell IDs. Default yield {{ default_exec_yield_time_ms }} ms.",
+        );
+        for (name, tool) in &code_mode_tool_names {
+            let agent = tool.namespace == turn_context.config.multi_agent_v2.tool_namespace;
+            let args = match tool.name.as_str() {
+                "exec_command" if tool.is_default_namespace() => "{cmd}",
+                "get_context_remaining" if tool.is_default_namespace() => "{}",
+                "list_agents" if agent && model_messages.multi_agent_tool_parameters_override("list_agents").is_none() => "{}",
+                "post" if agent => "{text, channel_name} or {text, new_channel_name} or {text, thread_id}",
+                "read_post" if agent => "{message_id}",
+                _ => continue,
+            };
+            description.push_str(&format!("\ntools.{name}({args})"));
+        }
+        if deferred_tool_discovery == codex_code_mode::DeferredToolDiscovery::RankedSearch {
+            description.push_str("\n(await tools.tool_search({query:'...'})).tools returns matching declarations. Call known matches in the same cell.");
+            for hint in discovery_hints {
+                description.push(' ');
+                description.push_str(hint);
+            }
+        }
+        codex_protocol::openai_models::CodeModeToolMessages {
+            exec: Some(codex_protocol::openai_models::ToolMessage {
+                description: Some(description.into()),
+                ..Default::default()
+            }),
+            deferred_nested_tools_guidance: Some("".into()),
+            mcp_typescript_preamble: Some("".into()),
+            ..Default::default()
+        }
+    });
     let (exec_description, exec_definitions) =
         codex_code_mode::build_exec_tool_description_and_definitions(
             &enabled_tools,
@@ -1308,7 +1346,7 @@ fn register_code_mode_executors(
             incremental_exec_enabled,
             catalog_format,
             schema_options.composition,
-            model_messages.code_mode(),
+            model_messages.code_mode().or(compact.as_ref()),
         );
     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
     let execute_handler = CodeModeExecuteHandler::new(
@@ -1319,7 +1357,9 @@ fn register_code_mode_executors(
 
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(
         turn_context.config.code_mode.default_exec_yield_time_ms,
-        model_messages.code_mode_wait_description_override(),
+        model_messages.code_mode_wait_description_override().or(native.then_some(
+            "Collect new output from a yielded exec cell. Repeat with the same ID only while running.",
+        )),
         model_messages.code_mode_wait_parameters_override(),
     )));
     registry.prepend_trusted(Arc::new(execute_handler));
@@ -1722,15 +1762,18 @@ fn add_core_utility_tools(
 
     if features.enabled(Feature::TokenBudget) {
         let messages = model_messages.context_management();
-        registry.add_with_exposure(
-            NewContextWindowHandler::new(
-                turn_context.context_window_action(context.model_info),
-                messages.and_then(|messages| messages.new_context.as_ref()),
-            ),
-            ToolExposure::DirectModelOnly,
-        );
+        if !crate::external_runtime::is_native_model(&context.model_info.slug) {
+            registry.add_with_exposure(
+                NewContextWindowHandler::new(
+                    turn_context.context_window_action(context.model_info),
+                    messages.and_then(|messages| messages.new_context.as_ref()),
+                ),
+                ToolExposure::DirectModelOnly,
+            );
+        }
         registry.add(GetContextRemainingHandler::new(
             messages.and_then(|messages| messages.get_context_remaining.as_ref()),
+            &context.model_info.slug,
         ));
     }
 

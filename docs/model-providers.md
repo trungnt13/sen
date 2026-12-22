@@ -248,6 +248,8 @@ Separate SEN tool execution from native inference. Use `core/src/external_runtim
 
 Reuse the session’s tool transport across sequential calls without caching tool permissions or results. Cursor’s persistent SDK helper calls the bridge directly with HTTP keep-alive. Antigravity uses the session’s MCP endpoint directly. Neither needs a per-call SEN process. Claude’s plugin reuses a helper pipe as described below. Never retry a call automatically after a transport failure.
 
+Use one bridge surface for all three runtimes. Default to compact Code Mode instructions with live nested declarations in `ALL_TOOLS` and ranked discovery when enabled. Honor catalog overrides. Discover only current direct-only tools through `direct_tool`; invoke them there, not inside `exec`. Keep the tool router authoritative for each call.
+
 Store native runtime state only in `$CODEX_HOME/native-runtime` (`~/.codex/native-runtime` by default).
 
 Delete all thread-private runtime files (linkage, diagnostics, login markers) only with exclusive runtime ownership. Keep native conversation history. In opt-in failure diagnostics, record bounded CLI versions from protocol initialization. Do not launch extra CLIs or gate admission on versions.
@@ -356,7 +358,7 @@ Explicit `agy/gemini-*` models use the official Antigravity CLI in headless prin
 
 Run AGY with its own thread-owned HOME and neutral workspace. Do not copy standalone AGY settings, rules, plugins, skills, hooks, projects, or histories. Supply SEN instructions through the generated agent. SEN tools still run in the chat's actual environment.
 
-- Configure only the private, authenticated SEN MCP bridge with eager `exec` and `wait` tools. Keep the bearer out of agent instructions and remove the private MCP file when done. Do not use the Gemini API, enterprise auth, or AI credit overages.
+- Configure only the private, authenticated SEN MCP bridge with eager `exec`, `wait` and `direct_tool` tools. Keep the bearer out of agent instructions and remove the private MCP file when done. Do not use the Gemini API, enterprise auth, or AI credit overages.
 - The generated agent excludes default prompt sections and regular AGY tools. AGY may still offer native task and resource tools. Print mode auto-approves permission requests and is not a sandbox: require local Full Access in a saved main or a Side chat. Temporary Side keeps its starting model and effort; its private AGY workspace lasts only while that runtime is open. Warn that AGY built-ins are outside SEN approvals, Guardian, strict Code Mode Only, project trust, and shell or network policy. SEN tools still follow their normal policy. Native AGY models cannot be selected or inherited by subagents.
 - Set a 30-minute timeout on the private AGY MCP server and cap each outer Code Mode observation at 29½ minutes. Shorter waits, cell execution, and terminal lifetimes are unchanged.
 - Set `AGY_CLI_AUTO_COMPACT_OVERRIDE` from the model catalog's `max_context_window`, not the backend environment. Use the same configured window (372000 tokens for bundled models) for context display. Publish the last completed inference step's input and cache counts separately from cumulative spending; do not infer missing usage from spending totals.

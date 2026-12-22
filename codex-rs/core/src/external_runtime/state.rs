@@ -2,6 +2,7 @@ use super::Session;
 use super::TurnContext;
 use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
+use super::events::RequestContext;
 use super::native_runtime_directory;
 use crate::context::world_state::WorldStateSnapshot;
 use anyhow::Context;
@@ -426,6 +427,52 @@ struct SlotState {
     runtime: Option<ExternalSession>,
     leased: bool,
     discard_on_return: bool,
+}
+
+// TokenCount has no model identity; never apply its capacity to a different model.
+struct ReportedContextModel(String);
+
+impl Session {
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn record_native_context_usage(
+        &self,
+        model: Option<&str>,
+        usage: TokenUsage,
+        window: Option<i64>,
+    ) {
+        self.set_reported_context_usage(usage, window).await;
+        let store = &self.services.thread_extension_data;
+        if let Some((model, _)) = model.zip(window) {
+            store.insert(ReportedContextModel(model.to_owned()));
+        } else {
+            store.remove::<ReportedContextModel>();
+        }
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn native_context_tokens_remaining(
+        &self,
+        turn: &TurnContext,
+        runtime: NativeRuntime,
+        model: &str,
+    ) -> Option<i64> {
+        let snapshot = self.token_usage_info().await?;
+        let window = snapshot.model_context_window.filter(|window| *window > 0)?;
+        let live = match runtime {
+            NativeRuntime::ClaudeCode => Some(turn.extension_data.get::<RequestContext>()?),
+            NativeRuntime::CursorAgent | NativeRuntime::Agy => None,
+        };
+        let (model, input) = live
+            .as_ref()
+            .map_or((model, snapshot.last_token_usage.input_tokens), |request| {
+                (request.model.as_str(), request.usage.input_tokens)
+            });
+        let reported_model = self
+            .services
+            .thread_extension_data
+            .get::<ReportedContextModel>()?;
+        (reported_model.0 == model && input > 0).then(|| window.saturating_sub(input).max(0))
+    }
 }
 
 impl RuntimeSlot {

@@ -6317,11 +6317,7 @@ impl Session {
                 .config
                 .features
                 .enabled(Feature::ContextManagement)
-            && step_context
-                .settings
-                .model_info
-                .resolved_context_window()
-                .is_some()
+            && step_context.has_managed_context_window()
         {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.

@@ -118,24 +118,28 @@ pub(super) async fn complete_response(
                 || (TokenUsage::default(), None),
                 |(usage, window)| (usage, Some(window)),
             );
-            session.set_reported_context_usage(usage, window).await;
+            session
+                .record_native_context_usage(Some(&runtime.checkpoint.model), usage, window)
+                .await;
         }
     } else if cumulative_usage {
-        let model_context_window = stream.context.as_ref().and_then(|context| {
+        let context = turn.extension_data.remove::<events::RequestContext>();
+        let model_context_window = context.as_ref().and_then(|context| {
             result["modelUsage"].get(&context.model)?["contextWindow"]
                 .as_i64()
                 .filter(|window| *window > 0 && context.usage.input_tokens <= *window)
         });
-        if stream.context.is_none() || model_context_window.is_none() {
+        if model_context_window.is_none() {
             session.send_event(turn, EventMsg::Warning(WarningEvent {
                 message: "Claude context fill is unavailable: the latest main request usage or its model context window was not reported.".to_owned(),
             })).await;
         }
         session
-            .set_reported_context_usage(
-                stream
-                    .context
-                    .map(|context| context.usage)
+            .record_native_context_usage(
+                context.as_ref().map(|context| context.model.as_str()),
+                context
+                    .as_ref()
+                    .map(|context| context.usage.clone())
                     .unwrap_or_default(),
                 model_context_window,
             )
@@ -263,7 +267,11 @@ pub(super) async fn record_native_spending_usage(
                 .as_ref()
                 .and_then(|_| turn.cursor_status_context_window());
             session
-                .set_reported_context_usage(latest.unwrap_or_default(), window)
+                .record_native_context_usage(
+                    Some(&runtime.checkpoint.model),
+                    latest.unwrap_or_default(),
+                    window,
+                )
                 .await;
         }
     }
