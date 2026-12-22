@@ -942,6 +942,11 @@ impl WorldState {
         let current = turn.extension_data.get::<DeferredWorldState>();
         let mut deferred = current.as_deref().cloned();
         let mut eager = BTreeMap::new();
+        // Spend a bounded allowance on small untrusted entries in stable map order.
+        // Mandatory and catalog-selected keys never compete for this budget.
+        const SMALL_ENTRY_BYTES: usize = 512;
+        const EAGER_BUDGET_BYTES: usize = 2048;
+        let mut remaining = EAGER_BUDGET_BYTES;
         let mut volume = AdditionalContextVolume::default();
         let mut collision = false;
         if let Some(state) = &mut deferred {
@@ -952,16 +957,27 @@ impl WorldState {
             let can_defer = entry.kind == AdditionalContextKind::Untrusted
                 && Some(key.as_str()) != task_source
                 && !matches!(key.as_str(), "automation_run" | "goal_objective");
-            let defer = should_defer_key(model, key, can_defer);
-            if defer {
+            let eligible = should_defer_key(model, key, can_defer);
+            if eligible {
                 volume.eligible_count += 1;
                 volume.eligible_bytes += entry.value.len();
             }
             if let Some(state) = &mut deferred {
                 collision |= additional_context::shadows_index(turn, key, entry);
-                if defer {
+                // Estimate the envelope plus both tag names or the explicit tool
+                // name. This is a selection heuristic, not a wire/token limit.
+                let cost = 64
+                    + 2 * key.len()
+                    + entry.name.as_ref().map_or(0, String::len)
+                    + entry.value.len();
+                if eligible && cost > remaining.min(SMALL_ENTRY_BYTES) {
+                    volume.deferred_count += 1;
+                    volume.deferred_bytes += entry.value.len();
                     state.input.insert(key.clone());
                 } else {
+                    if eligible {
+                        remaining -= cost;
+                    }
                     eager.insert(key.clone(), entry.clone());
                 }
             }
@@ -971,11 +987,11 @@ impl WorldState {
             && !collision
             && let Some(state) = deferred.index_state(turn, model, ids)
         {
-            volume.deferred_count = volume.eligible_count;
-            volume.deferred_bytes = volume.eligible_bytes;
             turn.extension_data.insert(deferred);
             (state, &eager)
         } else {
+            volume.deferred_count = 0;
+            volume.deferred_bytes = 0;
             // A bad index is local to this submission, not a loss of capability.
             if current.is_some() {
                 turn.extension_data.insert(DeferredWorldState::default());
