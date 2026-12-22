@@ -184,10 +184,7 @@ impl NotePath<'_> {
     }
 }
 
-pub(crate) struct NoteResponse {
-    pub(crate) result: Value,
-    pub(crate) memo: Option<MemoRecord>,
-}
+pub(crate) type NoteResponse = (Value, Option<MemoRecord>);
 
 impl LocalBackend {
     async fn note_path<'a>(&'a self, path: Option<&'a str>) -> Result<NotePath<'a>, String> {
@@ -315,13 +312,13 @@ impl LocalBackend {
             (true, true) => MemoActivity::CheckpointAppended,
             (false, _) => MemoActivity::NoteUpdated,
         };
-        Ok(NoteResponse {
-            result: output,
-            memo: Some(MemoRecord {
+        Ok((
+            output,
+            Some(MemoRecord {
                 thread_id: self.thread,
                 activity,
             }),
-        })
+        ))
     }
 }
 
@@ -435,10 +432,7 @@ impl Handle<NotesReadFile> for LocalBackend {
             },
         });
         result["text"] = json!(text);
-        Ok(NoteResponse {
-            result: fit(result, budget)?,
-            memo,
-        })
+        Ok((fit(result, budget)?, memo))
     }
 }
 

@@ -20,7 +20,6 @@ impl ChatWidget {
     pub(crate) fn invalidate_memento_counts(&mut self) {
         self.memento_status = MementoStatus::default();
         self.refresh_status_line();
-        self.request_redraw();
     }
 
     pub(super) fn request_memento_counts(&mut self) {
@@ -30,6 +29,11 @@ impl ChatWidget {
             && !self.statusline_disconnected
             && self.app_event_tx.view_focused()
         {
+            if self.config.ephemeral {
+                self.memento_status.valid_for = Some(thread);
+                self.memento_status.text = Some("C?·R?·S?".into());
+                return;
+            }
             let (cancel, dismissed) = watch::channel(());
             self.memento_status.request = Some(cancel);
             self.app_event_tx
@@ -49,6 +53,5 @@ impl ChatWidget {
             value(counts.summaries)
         ));
         self.refresh_status_line();
-        self.request_redraw();
     }
 }

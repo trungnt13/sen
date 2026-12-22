@@ -1,16 +1,17 @@
 //! Owner inspection of a loaded thread. Read applied state and original records,
 //! never reconstruct prompts from today's files or feed inspection back to the model.
 
+use super::context_activity::note_label;
 use super::*;
 use codex_app_server_protocol::ContextAuditSection as Section;
 use codex_app_server_protocol::ThreadContextAuditParams;
 use codex_app_server_protocol::ThreadContextAuditResponse as Response;
 use codex_protocol::items::MemoActivity;
-use codex_protocol::openai_models::NativeRuntime;
 use codex_rollout::ContextCounts;
 use codex_rollout::ContextTransitionKind;
 use codex_rollout::RolloutLine;
-use codex_thread_store::MementoHistoryRecord;
+use codex_thread_store::MementoHistoryRecord as Record;
+use codex_thread_store::MementoScan;
 use std::collections::BTreeMap;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
@@ -70,6 +71,20 @@ impl ThreadRequestProcessor {
         params: ThreadContextAuditParams,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let (id, thread) = self.load_thread(&params.thread_id).await?;
+        let section = params.section;
+        let mut response = Response::default();
+        if section == Section::Counts {
+            if thread.rollout_path().is_some() {
+                let counts = thread.context_counts().await;
+                set_counts(&mut response, counts);
+                if counts.legacy && response.resets.is_some() {
+                    response
+                        .data
+                        .push("Confirmed activity only; excludes unclassified boundaries.".into());
+                }
+            }
+            return Ok(Some(response.into()));
+        }
         let cursor: Cursor = params
             .cursor
             .as_deref()
@@ -81,43 +96,27 @@ impl ThreadRequestProcessor {
             resume: cursor.split,
             ..Page::default()
         };
-        (id, params.section as u8, &cursor.source).hash(&mut page.prefix);
-        let mut response = Response::default();
-        let mut next = None;
-        match params.section {
-            Section::Counts => {
-                if thread.rollout_path().is_some() {
-                    let counts = thread.context_counts().await;
-                    set_counts(&mut response, counts);
-                    if counts.legacy && response.resets.is_some() {
-                        page.push("Confirmed activity only; excludes unclassified boundaries.");
-                    }
+        (id, section as u8, &cursor.source).hash(&mut page.prefix);
+        let source = cursor.source.as_deref();
+        let next = match section {
+            Section::Board => board::read(&thread, id, source, &mut page).await?,
+            Section::Memento if let Some(after) = source => {
+                let data = thread.thread_extension_data();
+                let note = codex_history_notes_extension::audit_note(data, after)
+                    .await
+                    .map_err(internal_error)?;
+                if let Some((path, updated, body)) = note {
+                    let time = chrono::DateTime::from_timestamp_micros(updated)
+                        .map_or_else(|| "?".into(), |t| t.to_rfc3339());
+                    page.push(&format!("Current note · {path} · updated {time}"));
+                    page.push(&body);
+                    Some(path)
+                } else {
+                    page.push("No further saved notes.");
+                    None
                 }
             }
-            Section::Board => {
-                next = board::read(&thread, id, cursor.source.as_deref(), &mut page).await?;
-            }
-            Section::Memento if let Some(after) = &cursor.source => {
-                match codex_history_notes_extension::audit_note(
-                    thread.thread_extension_data(),
-                    after,
-                )
-                .await
-                {
-                    Ok(Some((path, updated, body))) => {
-                        page.push(&format!(
-                            "Current note · {path} · updated {}",
-                            chrono::DateTime::from_timestamp_micros(updated)
-                                .map_or_else(|| "?".into(), |t| t.to_rfc3339())
-                        ));
-                        page.push(&body);
-                        next = Some(path);
-                    }
-                    Ok(None) => page.push("No further saved notes."),
-                    Err(error) => page.push(&error),
-                }
-            }
-            section => {
+            Section::Context | Section::Memento | Section::Instructions => {
                 let snapshot = thread.config_snapshot().await;
                 let agent = snapshot
                     .session_source
@@ -132,50 +131,58 @@ impl ThreadRequestProcessor {
                 }
                 if section == Section::Memento {
                     page.push("Recorded operations · current files follow the timeline");
-                    next = Some(String::new());
                 }
                 if section == Section::Context {
-                    page.push("SEN transitions · C counts writes and appends to checkpoint or checkpoint.md. * excludes unclassified boundaries. Other filenames leave intent unknown. Provider-internal changes may not be visible.");
+                    page.push("SEN transitions only · C counts writes and appends to checkpoint or checkpoint.md. * excludes unclassified boundaries. Provider-internal changes are not counted.");
                 }
-                let audit = Audit {
-                    section,
-                    page: page.clone(),
-                    owner: id,
-                    state: State::default(),
-                };
-                if let Some(store) = self
+                let store = self
                     .local_store()
-                    .filter(|_| !snapshot.ephemeral && thread.rollout_path().is_some())
-                {
-                    let scan = store
-                        .scan_context_audit(
-                            id,
-                            audit,
-                            move |audit, record| match record {
-                                MementoHistoryRecord::Window(window)
-                                    if matches!(section, Section::Context | Section::Memento) =>
-                                {
-                                    audit.page.push(&format!("\nWindow {window}"));
-                                }
-                                _ => {}
-                            },
-                            Audit::observe,
-                        )
-                        .await;
-                    match scan {
-                        Ok(mut result) => {
+                    .filter(|_| !snapshot.ephemeral && thread.rollout_path().is_some());
+                if let Some(store) = store {
+                    let history = History {
+                        page: page.clone(),
+                        ..History::default()
+                    };
+                    let visit = move |h: &mut History, record: Record<'_>| match record {
+                        Record::Window(window) if section != Section::Instructions => {
+                            h.page.push(&format!("\nWindow {window}"))
+                        }
+                        Record::Original(line) => h.observe(section, id, line),
+                        _ => {}
+                    };
+                    match store
+                        .scan_memento_history(id, MementoScan::Inspect, history, visit)
+                        .await
+                    {
+                        Ok((mut history, _)) => {
                             if section == Section::Context {
-                                result.finish(&mut response, &snapshot.model);
+                                history.report_unread();
+                                set_counts(&mut response, history.counts);
+                                let counts = history.counts;
+                                if counts.ambiguous {
+                                    history.page.push("Checkpoint total unknown · other filenames or older unverified writes.");
+                                }
+                                if counts.legacy {
+                                    history
+                                        .page
+                                        .push("Incomplete coverage · unclassified records.");
+                                }
+                                history.page.push(&format!(
+                                    "\nConfirmed · named writes {} · resets {} · summaries {}",
+                                    counts.checkpoints, counts.resets, counts.summaries
+                                ));
                             }
-                            page = result.page;
+                            page = history.page;
                         }
                         Err(err) => page.push(&format!("Recorded context unavailable: {err}")),
                     }
                 } else {
                     page.push("Durable history unavailable for this thread.");
                 }
+                (section == Section::Memento).then(String::new)
             }
-        }
+            Section::Counts => unreachable!(),
+        };
         if page.resume.is_some() {
             return Err(invalid_params(
                 "Records changed. Reopen this audit section.",
@@ -213,98 +220,80 @@ fn set_counts(response: &mut Response, counts: ContextCounts) {
     }
 }
 
+// Fold original records in order. Never follow replacement histories, which can
+// repeat an operation. Correlation is per path and only spans the next window.
 #[derive(Default)]
-struct State {
+struct History {
+    page: Page,
     counts: ContextCounts,
     pending: HashMap<String, String>,
-    saved: BTreeMap<String, MemoActivity>,
-    awaiting_read: BTreeMap<String, MemoActivity>,
+    saved: BTreeMap<String, &'static str>,
+    unread: BTreeMap<String, &'static str>,
 }
 
-struct Audit {
-    section: Section,
-    owner: ThreadId,
-    page: Page,
-    state: State,
-}
-
-fn pending_reads(page: &mut Page, paths: &BTreeMap<String, MemoActivity>) {
-    for (path, activity) in paths {
-        let kind = if matches!(
-            activity,
-            MemoActivity::CheckpointSaved | MemoActivity::CheckpointAppended
-        ) {
-            "Checkpoint"
-        } else {
-            "Note"
-        };
-        page.push(&format!("{kind} · no matching read after reset · {path}"));
+impl History {
+    fn report_unread(&mut self) {
+        for (path, kind) in std::mem::take(&mut self.unread) {
+            self.page
+                .push(&format!("{kind} · no matching read after reset · {path}"));
+        }
     }
-}
 
-impl Audit {
-    fn observe(&mut self, line: &RolloutLine) {
-        if self.section == Section::Instructions {
-            instructions::observe(&mut self.page, line);
-            return;
+    fn observe(&mut self, section: Section, owner: ThreadId, line: &RolloutLine) {
+        if section == Section::Instructions {
+            return instructions::observe(&mut self.page, line);
         }
         let time = &line.timestamp;
-        let context = self.section == Section::Context;
-        let state = &mut self.state;
+        let context = section == Section::Context;
         match &line.item {
             RolloutItem::EventMsg {
                 event: EventMsg::ThreadSettingsApplied(event),
                 ..
-            } => {
+            } if context => {
                 let settings = &event.thread_settings;
-                state.counts.incomplete |= NativeRuntime::for_model(&settings.model).is_some();
-                if context {
-                    self.page.push(&format!(
-                        "{time} · Settings · {} · {}",
-                        settings.model, settings.model_provider_id
-                    ));
-                }
+                self.page.push(&format!(
+                    "{time} · Settings · {} · {}",
+                    settings.model, settings.model_provider_id
+                ));
             }
-            RolloutItem::TurnContext(turn) => {
-                state.counts.incomplete |= NativeRuntime::for_model(&turn.model).is_some();
-                if context {
-                    self.page.push(&format!(
-                        "{time} · Turn {} · {}",
-                        turn.turn_id.as_deref().unwrap_or("?"),
-                        turn.model
-                    ));
-                }
+            RolloutItem::TurnContext(turn) if context => {
+                self.page.push(&format!(
+                    "{time} · Turn {} · {}",
+                    turn.turn_id.as_deref().unwrap_or("?"),
+                    turn.model
+                ));
             }
             RolloutItem::Compacted(item) => {
-                let transition = item.context_transition().unwrap_or_default();
-                if context {
-                    let outcome = match transition.kind {
-                        ContextTransitionKind::Reset => "Context reset · Memento",
-                        ContextTransitionKind::Summary => "Context summarized",
-                        ContextTransitionKind::Audio => "Audio evicted",
-                        ContextTransitionKind::Unknown => "Unclassified compaction",
-                    };
-                    self.page
-                        .push(&format!("{time} · {outcome} · {:?}", transition.actor));
-                    pending_reads(&mut self.page, &state.awaiting_read);
+                self.pending.clear();
+                if !context {
+                    return;
                 }
-                state.awaiting_read.clear();
-                state.counts.transition(transition.kind);
-                if context && transition.kind == ContextTransitionKind::Reset {
-                    state.awaiting_read = std::mem::take(&mut state.saved);
-                    if state.awaiting_read.is_empty() {
+                let transition = item.context_transition().unwrap_or_default();
+                self.counts.transition(transition.kind);
+                let outcome = match transition.kind {
+                    ContextTransitionKind::Reset => "Context reset · Memento",
+                    ContextTransitionKind::Summary => "Context summarized",
+                    ContextTransitionKind::Audio => "Audio evicted",
+                    ContextTransitionKind::Unknown => "Unclassified compaction",
+                };
+                self.page
+                    .push(&format!("{time} · {outcome} · {:?}", transition.actor));
+                self.report_unread();
+                if transition.kind == ContextTransitionKind::Reset {
+                    self.unread = std::mem::take(&mut self.saved);
+                    if self.unread.is_empty() {
                         self.page
                             .push("No confirmed note save in the preceding window.");
                     }
+                } else {
+                    self.saved.clear();
                 }
-                state.saved.clear();
-                state.pending.clear();
             }
             RolloutItem::ResponseItem(record) => {
                 if context {
-                    state.counts.record(self.owner, record);
+                    self.counts.record(owner, record);
                 }
-                let activity = record.memo_activity(self.owner);
+                let activity = record.memo_activity(owner);
                 match record.item.as_ref() {
                     ResponseItem::FunctionCall {
                         namespace: Some(ns),
@@ -314,75 +303,35 @@ impl Audit {
                         ..
                     } if matches!(ns.as_str(), "memo" | "recall") => {
                         let op = format!("{ns}.{name}");
-                        if self.section == Section::Memento {
+                        if !context {
                             self.page
                                 .push(&format!("{time} · Request · {op} · {call_id}"));
                             self.page.push(arguments);
                         }
-                        state.pending.insert(call_id.clone(), op);
+                        self.pending.insert(call_id.clone(), op);
                     }
                     ResponseItem::FunctionCallOutput {
                         call_id: Some(id),
                         output,
                         ..
                     } => {
-                        let op = state.pending.remove(id);
-                        if self.section == Section::Memento {
-                            if op.is_some() || activity.is_some() {
-                                let status = match activity {
-                                    Some(MemoActivity::Requested) | None => {
-                                        "Recorded result · execution unverified"
-                                    }
-                                    Some(_) => "Confirmed local result",
-                                };
-                                self.page.push(&format!("{time} · {status} · {id}"));
-                                self.page.push(&output.body.to_text().unwrap_or_default());
+                        let op = self.pending.remove(id);
+                        if let Some(activity) = activity.filter(|a| *a != MemoActivity::Requested) {
+                            if context {
+                                return self.note(time, activity, output.text_content());
                             }
-                            return;
-                        }
-                        let Some(activity) = activity else {
-                            if let Some(op) = op {
-                                self.page.push(&format!(
-                                    "{time} · Recorded result · {op} · execution unverified"
-                                ));
-                            }
-                            return;
-                        };
-                        // Only the backend's receipt identifies a successful operation.
-                        // The serialized body supplies a path for explicit inspection.
-                        #[derive(serde::Deserialize)]
-                        struct PathResult {
-                            path: String,
-                        }
-                        let Some(PathResult { path }) = output
-                            .text_content()
-                            .and_then(|text| serde_json::from_str(text).ok())
-                        else {
                             self.page
-                                .push(&format!("{time} · {activity:?} · path unavailable"));
+                                .push(&format!("{time} · Confirmed local result · {id}"));
+                        } else if let Some(op) = op {
+                            self.page.push(&format!(
+                                "{time} · Recorded result · {op} · {id} · execution unverified"
+                            ));
+                        } else {
                             return;
-                        };
-                        let label = match activity {
-                            MemoActivity::Requested => return,
-                            MemoActivity::CheckpointSaved
-                            | MemoActivity::CheckpointAppended
-                            | MemoActivity::NoteUpdated => {
-                                if state.awaiting_read.remove(&path).is_some() {
-                                    self.page
-                                        .push(&format!("Updated before a matching read · {path}"));
-                                }
-                                state.saved.insert(path.clone(), activity);
-                                super::context_activity::note_label(activity)
-                            }
-                            MemoActivity::CheckpointRead | MemoActivity::NoteRead => {
-                                if state.awaiting_read.remove(&path).is_some() {
-                                    "Read after reset"
-                                } else {
-                                    "Note read"
-                                }
-                            }
-                        };
-                        self.page.push(&format!("{time} · {label} · {path}"));
+                        }
+                        if !context {
+                            self.page.push(&output.body.to_text().unwrap_or_default());
+                        }
                     }
                     _ => {}
                 }
@@ -391,22 +340,38 @@ impl Audit {
         }
     }
 
-    fn finish(&mut self, response: &mut Response, model: &str) {
-        let mut counts = self.state.counts;
-        counts.incomplete |= NativeRuntime::for_model(model).is_some();
-        set_counts(response, counts);
-        pending_reads(&mut self.page, &self.state.awaiting_read);
-        if counts.ambiguous {
-            self.page
-                .push("Checkpoint total unknown · other filenames or older unverified writes.");
+    fn note(&mut self, time: &str, activity: MemoActivity, text: Option<&str>) {
+        // Only the receipt proves execution. Read the path for inspection, not classification.
+        #[derive(serde::Deserialize)]
+        struct Note {
+            path: String,
         }
-        if counts.incomplete || counts.legacy {
+        let Some(Note { path }) = text.and_then(|s| serde_json::from_str(s).ok()) else {
             self.page
-                .push("Incomplete coverage · provider-managed or unclassified records.");
-        }
-        self.page.push(&format!(
-            "\nConfirmed · named writes {} · resets {} · summaries {}",
-            counts.checkpoints, counts.resets, counts.summaries
-        ));
+                .push(&format!("{time} · {activity:?} · path unavailable"));
+            return;
+        };
+        let pending = self.unread.remove(&path).is_some();
+        let label = match activity {
+            MemoActivity::CheckpointRead | MemoActivity::NoteRead if pending => "Read after reset",
+            MemoActivity::CheckpointRead | MemoActivity::NoteRead => "Note read",
+            MemoActivity::Requested => return,
+            MemoActivity::CheckpointSaved
+            | MemoActivity::CheckpointAppended
+            | MemoActivity::NoteUpdated => {
+                if pending {
+                    self.page
+                        .push(&format!("Updated before a matching read · {path}"));
+                }
+                let kind = if activity == MemoActivity::NoteUpdated {
+                    "Note"
+                } else {
+                    "Checkpoint"
+                };
+                self.saved.insert(path.clone(), kind);
+                note_label(activity)
+            }
+        };
+        self.page.push(&format!("{time} · {label} · {path}"));
     }
 }

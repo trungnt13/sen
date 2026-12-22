@@ -866,11 +866,7 @@ impl Session {
         )?)
     }
 
-    fn compaction_resume_metadata(
-        &self,
-        state: &SessionState,
-        transition: ContextTransition,
-    ) -> CompactionResumeMetadata {
+    fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
         CompactionResumeMetadata {
             next_item_ordinal: None,
             rejected_audio_file_ids: state.history.rejected_audio_file_ids(),
@@ -894,12 +890,8 @@ impl Session {
             last_started_turn_id: state.last_started_turn_id.clone(),
             turn_attribution: state.turn_attribution.clone(),
             previous_turn_settings: state.previous_turn_settings(),
-            context_transition: Some(transition),
-            context_counts: Some((self.thread_id(), {
-                let mut counts = state.context_counts;
-                counts.transition(transition.kind);
-                counts
-            })),
+            context_transition: None,
+            context_counts: None,
         }
     }
 
@@ -2250,12 +2242,11 @@ impl Session {
 
     pub(crate) async fn context_counts(&self) -> codex_history::ContextCounts {
         let state = self.state.lock().await;
-        let config = &state.session_configuration;
         let mut counts = state.context_counts;
-        counts.incomplete |= config.original_config_do_not_use.ephemeral
-            || crate::external_runtime::is_native_model(
-                config.step_settings.collaboration_mode.model(),
-            );
+        counts.incomplete |= state
+            .session_configuration
+            .original_config_do_not_use
+            .ephemeral;
         counts
     }
 
@@ -6157,9 +6148,13 @@ impl Session {
             state
                 .history
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);
+            let mut context_counts = state.context_counts;
+            context_counts.transition(metadata.transition.kind);
             let resume_metadata = CompactionResumeMetadata {
                 observation_clock_floor_ms,
-                ..self.compaction_resume_metadata(&state, metadata.transition)
+                context_transition: Some(metadata.transition),
+                context_counts: Some((self.thread_id(), context_counts)),
+                ..self.compaction_resume_metadata(&state)
             };
             let compacted_item = CompactedItem {
                 message: metadata.message,
@@ -6208,7 +6203,7 @@ impl Session {
                     reviewer_compaction_hash: metadata.reviewer_compaction_hash,
                 },
             );
-            state.context_counts.transition(metadata.transition.kind);
+            state.context_counts = context_counts;
             state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
             state
                 .history
@@ -6737,6 +6732,7 @@ impl Session {
             &turn_context.model_info().slug,
             &turn_context.provider.info().name,
         );
+        let legacy = boundary.as_legacy_event();
         let item = TurnItem::ContextCompaction(boundary);
         self.emit_turn_item_started(turn_context, &item).await;
         // Never retire the only copy of a window if its rollout cannot be flushed.
@@ -6773,9 +6769,7 @@ impl Session {
             .await;
         let durable = match turn_context.history_mode {
             ThreadHistoryMode::Paginated => EventMsg::ItemCompleted(completed.clone()),
-            ThreadHistoryMode::Legacy => {
-                EventMsg::ContextCompacted(codex_protocol::protocol::ContextCompactedEvent)
-            }
+            ThreadHistoryMode::Legacy => legacy,
         };
         let installed = self
             .replace_compacted_history(

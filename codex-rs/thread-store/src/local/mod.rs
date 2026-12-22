@@ -33,6 +33,7 @@ mod update_thread_metadata;
 
 pub use memento_history::MementoCheckpoint;
 pub use memento_history::MementoHistoryRecord;
+pub use memento_history::MementoScan;
 pub use thread_history::ImageHydration;
 pub use thread_history::turn_sources::TurnChange;
 

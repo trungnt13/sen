@@ -462,6 +462,7 @@ async fn run_compact_task_inner_impl(
         sess.emit_turn_item_started(&turn_context, &compaction_item)
             .await;
     }
+    let transition = compaction_metadata.summary_transition();
     sess.replace_compacted_history(
         new_history,
         replacement_step_context.to_turn_context_item(),
@@ -474,7 +475,7 @@ async fn run_compact_task_inner_impl(
                 number: window_number,
                 ids: window_ids,
             },
-            transition: compaction_metadata.summary_transition(),
+            transition,
             compaction_response_id: Some(compaction_response.response_id),
             compaction_model_hash: turn_context.model_info().comp_hash.clone(),
             reviewer_compaction_hash: None,
@@ -486,7 +487,7 @@ async fn run_compact_task_inner_impl(
 
     sess.emit_turn_item_completed(
         &turn_context,
-        compaction_item.with_installed_transition(compaction_metadata.summary_transition()),
+        compaction_item.with_installed_transition(transition),
     )
     .await;
     Ok(summary_suffix)

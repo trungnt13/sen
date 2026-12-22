@@ -613,9 +613,7 @@ impl ChatWidget {
                 }
             }
             SlashCommand::ContextAudit => {
-                self.app_event_tx.send(AppEvent::ContextAudit(
-                    crate::app::context_audit::Event::Open,
-                ));
+                self.show_selection_view(crate::app::context_audit::menu(self.thread_id));
             }
             SlashCommand::Export => {
                 self.show_transcript_export_popup();

@@ -38,11 +38,7 @@ impl ChatWidget {
         let fresh = started.turns.is_empty()
             && started.session.forked_from_id.is_none()
             && !started.blocks_direct_input;
-        if fresh
-            && audit_supported
-            && !self.config.ephemeral
-            && !codex_protocol::openai_models::is_native_runtime_model(&started.session.model)
-        {
+        if fresh && audit_supported && !self.config.ephemeral {
             self.memento_status = memento_status::MementoStatus {
                 valid_for: Some(started.session.thread_id),
                 text: Some("C0·R0·S0".into()),

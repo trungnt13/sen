@@ -256,11 +256,9 @@ impl ContextManager {
                                 })
                             })
                             .is_none_or(|id| id == meta.id),
-                        RolloutItem::ResponseItem(record) => record
-                            .metadata
-                            .as_ref()
-                            .and_then(|m| m.memo.as_deref())
-                            .is_some_and(|m| m.thread_id == meta.id),
+                        RolloutItem::ResponseItem(record) => {
+                            record.memo_activity(meta.id).is_some()
+                        }
                         _ => false,
                     };
                 }

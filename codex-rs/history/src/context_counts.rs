@@ -6,7 +6,6 @@ use crate::RolloutItem;
 use codex_protocol::ThreadId;
 use codex_protocol::items::MemoActivity;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::EventMsg;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -91,12 +90,6 @@ impl ContextCounts {
                 event: EventMsg::ThreadRolledBack(_),
                 ..
             } => self.incomplete = true,
-            RolloutItem::EventMsg {
-                event: EventMsg::ThreadSettingsApplied(event),
-                ..
-            } if event.thread_id == Some(owner) => {
-                self.incomplete |= NativeRuntime::for_model(&event.thread_settings.model).is_some();
-            }
             _ => {}
         }
     }

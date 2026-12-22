@@ -227,8 +227,9 @@ impl ToolResponse for Value {
 
 impl ToolResponse for NoteResponse {
     fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
-        let mut output = HistoryNotesToolOutput::new(self.result)?;
-        output.memo = self.memo;
+        let (result, memo) = self;
+        let mut output = HistoryNotesToolOutput::new(result)?;
+        output.memo = memo;
         Ok(Box::new(output))
     }
 }
