@@ -1,6 +1,7 @@
 """Harbor adapter for an existing Linux SEN CLI and its matching helper."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ from uuid import UUID
 
 import certifi
 import lizard
-from audit import collect_audit, stream_events
+from audit import MAX_SOURCE_BYTES, collect_audit, stream_events
 from harbor.agents.base import BaseAgent
 from steps import events, records
 
@@ -33,6 +34,38 @@ COLLECT = shlex.join(
 
 def system1_enabled(cfg):
     return cfg.get("system1", cfg.get("adaptive_reasoning", {})).get("enabled", False)
+
+
+def codex_login():
+    home = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        record = json.loads((home / "auth.json").read_bytes())
+        tokens = record["tokens"]
+        token, account = tokens["access_token"], tokens["account_id"]
+        _, payload, _ = token.split(".")
+        expires = json.loads(base64.urlsafe_b64decode(payload + "=="))["exp"]
+        if (
+            record.get("auth_mode", "chatgpt") != "chatgpt"
+            or not isinstance(account, str)
+            or not account
+            or type(expires) is not int
+        ):
+            raise ValueError
+        # Match SEN's external-token login. Never copy the ID or refresh token.
+        return {
+            "auth_mode": "chatgptAuthTokens",
+            "tokens": {
+                "id_token": token,
+                "access_token": token,
+                "account_id": account,
+                "refresh_token": "",
+            },
+            "last_refresh": record["last_refresh"],
+        }, expires
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise SystemExit(
+            "Sign in to Codex with ChatGPT (CODEX_HOME/auth.json)"
+        ) from None
 
 
 async def snapshot(environment):
@@ -74,23 +107,34 @@ class Sen(BaseAgent):
     ):
         # Register the key name for Harbor output scrubbing, but supply the
         # value ourselves via stdin, not an installed-agent connection.
-        if audit and model_api_key_name != "CODEX_API_KEY":
-            raise ValueError("Missing audit credential name")
+        if audit and env_names != ([model_api_key_name] if model_api_key_name else []):
+            raise ValueError("Unexpected audit credential name")
         super().__init__(**kwargs)
         self.binary = Path(binary)
         self.hashes = hashes
         self.config = config
         self.config_hash = config_hash
         self.decision_dir = None
-        self.env_names = env_names
+        self.login = None
+        self.env = {name: os.environ[name] for name in env_names}
         self.rates = rates
         self.timeout = timeout
         self.audit = audit
 
+    @property
+    def secrets(self):
+        values = set(self.env.values())
+        if self.login:
+            tokens = self.login["tokens"]
+            values.update((tokens["access_token"], tokens["account_id"]))
+        return values
+
     async def setup(self, environment):
         # Keep credentials out of TrialConfig, Docker command arguments and logs.
         result = await environment.exec(
-            "umask 077; mkdir /tmp/sen && mkdir /tmp/sen/home"
+            "chmod 700 /tmp/sen /tmp/sen/home"
+            if self.audit
+            else "umask 077; mkdir /tmp/sen && mkdir /tmp/sen/home"
         )
         if result.return_code:
             raise RuntimeError("Cannot create isolated SEN home")
@@ -100,23 +144,29 @@ class Sen(BaseAgent):
                 "/tmp/sen/codex" + suffix,
             )
         sums = f"{self.hashes[0]}  codex\n{self.hashes[1]}  codex-code-mode-host"
-        verified = await environment.exec(
-            f"cd /tmp/sen && echo {shlex.quote(sums)} | sha256sum -c -"
-        )
-        if verified.return_code:
-            raise RuntimeError("Uploaded SEN binary or helper hash mismatch")
         with tempfile.TemporaryDirectory() as folder:
+            cfg = {}
             if self.config:
                 config = Path(folder) / "config.toml"
                 raw = Path(self.config).read_bytes()
                 if hashlib.sha256(raw).hexdigest() != self.config_hash:
                     raise ValueError("SEN config changed during evaluation")
                 config.write_bytes(raw)
-                await environment.upload_file(config, "/tmp/sen/home/config.toml")
+                # Docker cp can write beneath a tmpfs mount. Move into the home inside Docker.
+                await environment.upload_file(config, "/tmp/sen/config.toml")
+                sums += f"\n{self.config_hash}  home/config.toml"
                 cfg = tomllib.loads(raw.decode())
                 if system1_enabled(cfg) and cfg.get("diagnostic_log_capture"):
                     root = Path("/tmp/sen/home") / cfg.get("log_dir", "log")
                     self.decision_dir = root / "system1"
+            install = "mv config.toml home/ && " if self.config else ""
+            verified = await environment.exec(
+                f"cd /tmp/sen && {install}echo {shlex.quote(sums)} | sha256sum -c -"
+            )
+            if verified.return_code:
+                raise RuntimeError(
+                    "Uploaded SEN binary, helper or config hash mismatch"
+                )
             # Minimal Ubuntu task images can lack a CA bundle. Supply it to SEN
             # without installing software or changing the task's system trust.
             bundle = await environment.exec(
@@ -124,17 +174,26 @@ class Sen(BaseAgent):
             )
             if bundle.return_code:
                 await environment.upload_file(Path(certifi.where()), "/tmp/sen/ca.pem")
+            if self.audit and self.env:
+                _, key = self.env.popitem()
+                if not self.login:
+                    self.env["CODEX_API_KEY"] = key
+                if self.decision_dir:
+                    self.env["SEN_EVAL_DECISIONS_KEY"] = key
             if not self.audit:
+                if (
+                    "OPENAI_API_KEY" in self.env
+                    and not os.getenv("SEN_EVAL_AUTH")
+                    and cfg.get("model_provider", "openai") == "openai"
+                ):
+                    self.env.setdefault("CODEX_API_KEY", self.env["OPENAI_API_KEY"])
+                if bundle.return_code:
+                    self.env["CODEX_CA_CERTIFICATE"] = "/tmp/sen/ca.pem"
                 exports = Path(folder) / "env"
                 exports.write_text(
-                    (
-                        "export CODEX_CA_CERTIFICATE=/tmp/sen/ca.pem\n"
-                        if bundle.return_code
-                        else ""
-                    )
-                    + "".join(
-                        f"export {name}={shlex.quote(os.environ[name])}\n"
-                        for name in self.env_names
+                    "".join(
+                        f"export {name}={shlex.quote(value)}\n"
+                        for name, value in self.env.items()
                     )
                 )
                 await environment.upload_file(exports, "/tmp/sen/env")
@@ -177,9 +236,7 @@ class Sen(BaseAgent):
         start = time.monotonic()
         command = f"export CODEX_HOME=/tmp/sen/home; exec {cmd} 2>/tmp/sen/stderr"
         if self.audit:
-            result = await stream_events(
-                environment, self.logs_dir, command, context.metadata
-            )
+            result = await stream_events(environment, self, command, context.metadata)
         else:
             result = await environment.exec(
                 "set -e; . /tmp/sen/env; rm /tmp/sen/env; "
@@ -207,7 +264,7 @@ class Sen(BaseAgent):
             async with asyncio.timeout(5 if stopped and not self.audit else 60):
                 await self.environment.exec("rm -f /tmp/sen/home/auth.json")
                 if self.audit:
-                    await collect_audit(self.environment, self.logs_dir, meta)
+                    await collect_audit(self.environment, self, meta)
                 else:
                     result = await self.environment.exec(COLLECT)
                     try:
@@ -253,13 +310,16 @@ class Sen(BaseAgent):
 
     async def measure(self, meta):
         environment = self.environment
-        if self.decision_dir and not self.audit:
+        if self.decision_dir:
             thread = str(UUID(meta["thread"]))
             source = self.decision_dir / thread / "decision.jsonl"
-            with tempfile.TemporaryDirectory() as folder:
-                log = Path(folder) / "decision.jsonl"
-                await environment.download_file(str(source), log)
-                meta["system1"] = decision_summary(log, thread)
+            # Read inside the container: a task can replace logs with symlinks.
+            result = await environment.exec(
+                shlex.join(["head", "-c", str(MAX_SOURCE_BYTES + 1), str(source)])
+            )
+            if result.return_code or len(result.stdout.encode()) > MAX_SOURCE_BYTES:
+                raise ValueError("Missing or oversized System1 log")
+            meta["system1"] = decision_summary(result.stdout, thread)
         after = await snapshot(environment)
         if self.before is not None and after is not None and (self.before or after):
             meta.update(await asyncio.to_thread(code_delta, self.before, after))
@@ -298,7 +358,7 @@ def decision_summary(log, thread):
     selected = []
     missing = elapsed = escalations = reversals = requests = warmups = 0
     last_raise = None
-    for row in map(json.loads, log.read_bytes().splitlines()):
+    for row in map(json.loads, log.splitlines()):
         if row["thread_id"] != thread:
             continue
         if row["purpose"] == "warmup":
@@ -327,7 +387,17 @@ def decision_summary(log, thread):
             else:
                 missing += 1
         elif disposition not in ("applied", "unchanged"):
-            failures[row["api"] if row["api"] != "success" else disposition] += 1
+            reason = row["api"] if row["api"] != "success" else disposition
+            if reason not in (
+                "timeout",
+                "error",
+                "cancelled",
+                "rejected",
+                "superseded",
+                "target_unavailable",
+            ):
+                reason = "unknown"
+            failures[reason] += 1
         elif row["api"] != "success" or effort not in EFFORTS:
             missing += 1
         else:

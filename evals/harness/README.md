@@ -2,22 +2,46 @@
 
 From the repository root on Linux x86-64, use uv, Git, curl, Docker Engine with
 Compose v2, and a Linux SEN CLI with its matching `codex-code-mode-host`.
-Use a dedicated local Docker daemon and a scoped, low-budget key. Do not mount
-a personal SEN home. These are opt-in local runs, not official leaderboard scores.
+Use a dedicated local Docker daemon. Do not mount a personal SEN home.
+Use the results for local comparisons only.
 
 ```sh
 evals/harness/run --prepare
 evals/harness/run --check
-# Paid: supply CODEX_API_KEY outside the command, only after checking controls.
-evals/harness/run --env CODEX_API_KEY
+# After checking controls, set OPENAI_API_KEY outside the command.
+evals/harness/run --env OPENAI_API_KEY
+# Or use the existing Codex login for inference and the key for System1.
+evals/harness/run --oauth --tasks deepswe --models gpt-6.2-sol \
+  --configs fixed-medium.toml sen-optimized.toml
 ```
 
-[Five tasks](tasks.toml) × Luna, Terra and Sol × two rounds = 30 attempts.
-[Fixed Medium](fixed-medium.toml), standard tier, System1 and delegation off.
+## Configuration
+
+The default is [Fixed Medium](fixed-medium.toml): Medium effort, standard tier,
+System1 and delegation off. [Five tasks](tasks.toml) × three models (Luna, Terra,
+Sol) × two rounds = 30 attempts. [SEN Optimized](sen-optimized.toml) adds adaptive
+effort (Medium fallback) and one direct child at a time, inheriting the model.
+
+`--configs FILE [FILE ...]` takes absolute paths or paths relative to `evals/harness/`.
+The first file is the reference. To compare files, select one model and one binary.
+Each file replaces the full configuration. Keep the OpenAI provider, file store
+and shell exclusions. Disable web search, apps and memories. Omit custom roles. For
+[System1](../../docs/porting-from-codex.md#system1), keep SEN Optimized's selector,
+`SEN_EVAL_DECISIONS_KEY` exclusion and diagnostics. Use Sol or Terra: bundled Luna
+lacks live effort updates. The profile name does not imply a measured improvement.
+
 The 900-second agent deadline excludes provisioning and grading. To select a
 subset, use `--tasks terminal`, `science`, `deepswe` or individual names.
 Pin an installed release with `--candidate /path/to/codex`. For a paired binary
 comparison add `--baseline /other/codex --models gpt-6-luna`.
+
+## Authentication
+
+Use one `--env NAME` with a scoped OpenAI key (e.g. `OPENAI_API_KEY`), or `--oauth`
+with the ChatGPT login at `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`).
+Do not combine them or set `SEN_EVAL_AUTH`. OAuth uses `OPENAI_API_KEY` only for
+System1 Decisions, never for inference. The token must outlast the attempt;
+the runner does not refresh it or modify your login.
 
 ## Preparation and isolation
 
@@ -39,11 +63,11 @@ comparison add `--baseline /other/codex --models gpt-6-luna`.
   verifier logs for setup failures before interpreting results. Only oracles
   receive reference solutions. Hidden tests run in separate verifier images.
   DeepSWE grades committed patches, not the dirty working tree.
-- **Live runs.** Only the pinned OpenAI profile is supported. Harbor filters
-  hostnames; a second packet filter limits outbound traffic to the resolved
-  IPv4 address on TCP 443, including blocking Docker DNS. The host resolves
-  the endpoint. The runner probes unrelated destinations and validates
-  endpoint TLS before starting SEN. It denies egress again before grading.
+- **Live runs.** Harbor permits `api.openai.com` for API-key runs and
+  `chatgpt.com` for OAuth, adding `api.openai.com` only for OAuth with System1.
+  A second packet filter permits only the host-resolved IPv4 destinations on
+  TCP 443 and blocks Docker DNS. The runner probes unrelated destinations,
+  validates endpoint TLS before starting SEN and denies egress before grading.
   No implicit image builds or pulls are allowed. Re-run preparation after
   changing inputs, dependencies, Docker daemon or images. Do not prepare
   concurrently with an evaluation.
@@ -68,7 +92,7 @@ comparison add `--baseline /other/codex --models gpt-6-luna`.
 3. Stage the task files, then from `evals/harness` refresh the tracked inventory
    with `git ls-files -z tasks | xargs -0 sha256sum > sources.sha256`. Review the
    diff, run `./run --prepare`, then `./run --check --tasks NAME`. Confirm a
-   genuine grading failure for the no-op and a passing oracle before paid runs.
+   genuine grading failure for the no-op and a passing oracle before live runs.
 
 ## Audit
 
@@ -87,17 +111,19 @@ per attempt. SQLite stores summaries in `results/evals.db`. Review:
   grading output and reward, if produced. No submission or reward may exist
   when a task stops early. Never treat a timed-out solution as an on-time pass.
 
-The CLI receives the key over stdin, not in command arguments or a key file.
-Tool environments exclude it. Redaction, credential scans and isolation reduce
+The runner sends credentials over stdin and excludes keys from tool environments.
+OAuth's temporary auth file omits the original ID and refresh tokens. Use only
+trusted tasks and binaries. Redaction, credential scans and isolation reduce
 risk but are not a security boundary against malicious code in the CLI's own
 container. Supplemental rollouts can be tampered with; abrupt host or container
 loss can interrupt collection. Review the submitted changes against the
 [starter](tasks/) and verifier evidence, not just the recorded score.
 
 See [shared metrics](../system1/README.md#shared-behavior-metrics) and
-[rates](../infra/models.toml). Missing usage is not zero cost. To resume a
-stopped run, repeat its options with `--resume RUN_ID`. Missing and error
-slots can incur charges. Never resume a running job.
+[rates](../infra/models.toml). The report shows root usage and System1 decisions;
+cost estimates omit child agents and Decisions. OAuth does not accept `--rates`.
+Missing usage is not zero cost. To resume a stopped run, repeat its options with
+`--resume RUN_ID`. Missing and error slots can incur charges. Never resume a running job.
 
 The earlier public-network calibration is **not an offline baseline**. Two
 rounds screen for difficulty, not the underlying pass probability.
