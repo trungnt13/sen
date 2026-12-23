@@ -22,57 +22,35 @@ SIDECAR = "sen-eval-egress:locked"
 REPAIR = "Run evals/harness/run --prepare"
 
 
-def validate_profile(cfg):
-    """Allow SEN tuning, not alternate providers, credentials or command hooks."""
-    defaults = {"model_provider": "openai", "cli_auth_credentials_store": "file"}
-    fixed = {
-        **defaults,
-        "web_search": "disabled",
-        "shell_environment_policy": {"exclude": ["CODEX_API_KEY", "OPENAI_API_KEY"]},
-    }
-    for key, value in fixed.items():
-        if cfg.get(key, defaults.get(key)) != value:
-            raise ValueError(f"keep {key} as in fixed-medium.toml")
-    tuning = {
-        "model_reasoning_effort",
-        "service_tier",
-        "diagnostic_log_capture",
-        "features",
-        "agents",
-        "system1",
-    }
-    if extra := cfg.keys() - fixed.keys() - tuning:
-        raise ValueError(f"unsupported harness settings: {', '.join(sorted(extra))}")
-
+def validate_profile(cfg, parser):
+    """Allow tuning without opening other providers, role files or command hooks."""
+    baseline = tomllib.loads(Path("fixed-medium.toml").read_text())
     features = cfg.get("features", {})
-    agents = cfg.get("agents", {})
     policy = cfg.get("system1", {})
-    if not all(isinstance(t, dict) for t in (features, agents, policy)):
-        raise ValueError("features, agents and system1 must be tables")
-    if (
-        features.get("apps") is not False
-        or features.get("memories", False) is not False
-    ):
-        raise ValueError("keep features.apps and features.memories disabled")
-    if any(isinstance(v, dict) for v in agents.values()):
-        raise ValueError("agent role files are not supported")
+    keys = {"CODEX_API_KEY", "OPENAI_API_KEY"}
     if policy.get("enabled"):
-        profiles = policy.get("profiles", {})
-        name = policy.get("profile")
-        if not isinstance(profiles, dict) or not isinstance(name, str):
-            raise ValueError("select decision_api or a custom OpenAI System1 profile")
-        if name == "decision_api" and name not in profiles:
-            return
-        profile = profiles.get(name)
+        profile = policy.get("profiles", {}).get(policy.get("profile"), {})
+        keys.add("SEN_EVAL_DECISIONS_KEY")
         if (
-            not isinstance(profile, dict)
-            or profile.get("protocol") != "openai"
-            or profile.get("api_key_env") not in ("OPENAI_API_KEY", "CODEX_API_KEY")
+            profile.get("protocol") != "openai"
             or "endpoint" in profile
+            or profile.get("api_key_env") != "SEN_EVAL_DECISIONS_KEY"
         ):
-            raise ValueError(
-                "use OpenAI Decisions with OPENAI_API_KEY and no endpoint override"
-            )
+            parser.error("use the Decisions settings from sen-optimized.toml")
+    if (
+        cfg.keys() - baseline.keys() - {"diagnostic_log_capture"}
+        or cfg.get("model_provider", "openai") != "openai"
+        or cfg.get("cli_auth_credentials_store", "file") != "file"
+        or cfg.get("web_search") != "disabled"
+        or features.get("apps") is not False
+        or features.get("memories", False)
+        or any(isinstance(v, dict) for v in cfg.get("agents", {}).values())
+        or not keys.issubset(cfg.get("shell_environment_policy", {}).get("exclude", []))
+        or cfg.get("shell_environment_policy", {}).keys() - {"exclude"}
+    ):
+        parser.error(
+            "keep the isolation settings from the corresponding harness profile"
+        )
 
 
 def identity():
@@ -157,27 +135,12 @@ def prepared(names, build):
 class OfflineDocker(DockerEnvironment):
     """Use Docker none except during inference. Never let Compose fetch or build."""
 
-    def __init__(
-        self,
-        *,
-        network_policy,
-        phase_network_policies,
-        image_ids,
-        expected_hosts=(),
-        **kwargs,
-    ):
+    def __init__(self, *, network_policy, phase_network_policies, image_ids, **kwargs):
         if network_policy.network_mode != NetworkMode.NO_NETWORK:
             raise ValueError("Expected offline baseline")
         self.live = any(
             p.network_mode != NetworkMode.NO_NETWORK for p in phase_network_policies
         )
-        self.expected_hosts = tuple(sorted(expected_hosts))
-        if self.live and self.expected_hosts not in (
-            ("api.openai.com",),
-            ("chatgpt.com",),
-            ("api.openai.com", "chatgpt.com"),
-        ):
-            raise ValueError("Unexpected model endpoints")
         self.role = kwargs["environment_dir"].name
         self.images = image_ids
         # Only the isolated verifier may bind its output directory. This also
@@ -195,7 +158,7 @@ class OfflineDocker(DockerEnvironment):
         main = {"pull_policy": "never", "cap_drop": ["NET_RAW", "NET_ADMIN"]}
         if not self.live:
             main["network_mode"] = "none"
-        elif "chatgpt.com" in self.expected_hosts:
+        else:
             main["tmpfs"] = ["/tmp/sen/home:mode=0700"]
         self.override.write_text(json.dumps({"services": {"main": main}}))
 
@@ -247,32 +210,28 @@ class OfflineDocker(DockerEnvironment):
         else:
             await self.probe(())
 
-    async def run_sen(self, command, credentials, receive):
-        if not self.live or self.network_policy.network_mode != NetworkMode.ALLOWLIST:
-            raise RuntimeError("Model endpoint isolation is not active")
-        if bool(credentials.login) != ("chatgpt.com" in self.expected_hosts) or bool(
-            credentials.api_key
-        ) != ("api.openai.com" in self.expected_hosts):
-            raise RuntimeError("Credentials do not match the endpoint policy")
-        # Never pass credentials in Compose configuration or command arguments.
-        script = "set -e; unset CODEX_API_KEY OPENAI_API_KEY SEN_EVAL_DECISIONS_KEY; "
+    async def run_sen(self, command, agent, receive):
+        # Send only the credentials required by this attempt, over stdin.
+        policy = self.network_policy
+        hosts = {"api.openai.com"} if agent.env else set()
         lines = []
-        if credentials.login:
-            lines.append(json.dumps(credentials.login))
+        script = "set -e; unset CODEX_API_KEY OPENAI_API_KEY SEN_EVAL_DECISIONS_KEY; "
+        if agent.login:
+            hosts.add("chatgpt.com")
+            lines.append(json.dumps(agent.login))
             script += (
                 "umask 077; trap 'rm -f /tmp/sen/home/auth.json' EXIT; "
                 "IFS= read -r login; printf '%s' \"$login\" > /tmp/sen/home/auth.json; unset login; "
             )
-            if credentials.api_key:
-                script += "IFS= read -r SEN_EVAL_DECISIONS_KEY; export SEN_EVAL_DECISIONS_KEY; "
-            script += f"( {command} )"
-        else:
-            script += (
-                'IFS= read -r OPENAI_API_KEY; export OPENAI_API_KEY CODEX_API_KEY="$OPENAI_API_KEY"; '
-                + command
-            )
-        if credentials.api_key:
-            lines.append(credentials.api_key)
+        if (
+            policy.network_mode != NetworkMode.ALLOWLIST
+            or set(policy.allowed_hosts) != hosts
+        ):
+            raise RuntimeError("Model endpoint isolation is not active")
+        for name, value in agent.env.items():
+            lines.append(value)
+            script += f"IFS= read -r {name}; export {name}; "
+        script += f"( {command} )"
         return await self._run_docker_compose_command(
             ["exec", "-T", "main", "bash", "-c", script],
             on_output=receive,
@@ -311,16 +270,14 @@ for host in hosts:
         # DNS DNAT and Harbor's transparent proxy. Only the sidecar has NET_ADMIN.
         service = self._EGRESS_CONTROL_SERVICE_NAME
         command = ["exec", "-T", service]
-        entries = []
-        permits = []
+        allow = ""
         for host in hosts:
             ip = await asyncio.to_thread(socket.gethostbyname, host)
-            entries.append(f"{ip} {host}")
-            permits.append(f"ip daddr {ip} tcp dport 443 accept")
-        if entries:
-            hosts_update = f"printf '%s\\n' {shlex.join(entries)} >> /etc/hosts"
-            await self._run_docker_compose_command([*command, "sh", "-c", hosts_update])
-        allow = "\n    ".join(permits)
+            allow += f"ip daddr {ip} tcp dport 443 accept\n"
+            entry = shlex.quote(f"{ip} {host}")
+            await self._run_docker_compose_command(
+                [*command, "sh", "-c", f"echo {entry} >> /etc/hosts"]
+            )
         rules = f"""
 add table inet sen
 flush table inet sen
@@ -345,16 +302,18 @@ table inet sen {{
             await self.restrict(())
             await super()._apply_network_policy(network_policy)
             return
+        hosts = network_policy.allowed_hosts
         if (
             not self.live
             or network_policy.network_mode != NetworkMode.ALLOWLIST
-            or tuple(sorted(network_policy.allowed_hosts)) != self.expected_hosts
+            or not hosts
+            or not set(hosts) <= {"chatgpt.com", "api.openai.com"}
         ):
             raise ValueError("Unexpected model endpoint or network policy")
         try:
             await super()._apply_network_policy(network_policy)
-            await self.restrict(self.expected_hosts)
-            await self.probe(self.expected_hosts)
+            await self.restrict(hosts)
+            await self.probe(hosts)
         except (Exception, asyncio.CancelledError):
             # Harbor restores baseline only after entry into the agent phase succeeds.
             await self.restrict(())
