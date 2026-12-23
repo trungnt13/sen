@@ -247,6 +247,7 @@ impl App {
             tui.frame_requester().schedule_frame();
             return;
         }
+        self.overlay = None;
         let _ = tui.leave_alt_screen();
         let was_backtrack = self.backtrack.overlay_preview_active;
         if !self.deferred_history_lines.is_empty() {

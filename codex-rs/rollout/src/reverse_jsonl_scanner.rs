@@ -23,6 +23,7 @@ pub enum ScanOutcome<T> {
 pub struct ReverseJsonlScanner<R> {
     reader: R,
     next_chunk_end: u64,
+    read_floor: u64,
     chunk_position: usize,
     chunk: Vec<u8>,
     record_reversed: Vec<u8>,
@@ -54,6 +55,7 @@ where
         Ok(Self {
             reader,
             next_chunk_end: end_byte_offset,
+            read_floor: 0,
             chunk_position: 0,
             chunk: vec![0; READ_CHUNK_SIZE],
             record_reversed: Vec::new(),
@@ -66,6 +68,12 @@ where
     pub fn with_max_record_bytes(mut self, max_record_bytes: usize) -> Self {
         self.max_record_bytes = Some(max_record_bytes);
         self
+    }
+
+    /// Bound a best-effort continuation without reopening the file. The last
+    /// chunk can cross the limit; an unfinished record is never returned.
+    pub fn limit_lookback(&mut self, bytes: u64) {
+        self.read_floor = self.next_chunk_end.saturating_sub(bytes);
     }
 
     /// Scans the next nonblank record.
@@ -96,7 +104,7 @@ where
     ) -> io::Result<Option<ScanOutcome<T>>> {
         loop {
             if self.chunk_position == 0 {
-                if self.next_chunk_end == 0 {
+                if self.next_chunk_end <= self.read_floor {
                     return Ok(None);
                 }
 

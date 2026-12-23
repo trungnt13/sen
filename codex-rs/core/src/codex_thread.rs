@@ -1691,6 +1691,18 @@ impl CodexThread {
         self.session.services.client_mcp_extensions.clone()
     }
 
+    /// Session counters restored with model history; this does not open the rollout.
+    pub async fn context_counts(&self) -> codex_history::ContextCounts {
+        self.session.context_counts().await
+    }
+
+    /// Read the applied instructions without reloading files or running providers.
+    pub async fn applied_instructions(&self) -> (String, Option<String>) {
+        let base = self.session.get_base_instructions().await;
+        let loaded = self.session.services.agents_md_manager.get_loaded().await;
+        (base.text, loaded.map(|instructions| instructions.text()))
+    }
+
     /// Returns the files that supplied the thread's loaded model instructions.
     pub async fn instruction_sources(&self) -> Vec<PathUri> {
         self.session.instruction_sources().await

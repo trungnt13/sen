@@ -394,6 +394,7 @@ mod windows_sandbox_prompts;
 use self::status_state::StatusIndicatorState;
 use self::status_state::StatusState;
 use self::status_state::TerminalTitleStatusKind;
+mod memento_status;
 mod status_controls;
 mod status_surface_commands;
 mod status_surfaces;
@@ -600,6 +601,7 @@ pub(crate) struct ChatWidget {
     token_usage_pending: bool,
     // Cached display text; status-line refreshes do not recalculate throughput.
     output_tps: Option<String>,
+    memento_status: memento_status::MementoStatus,
     active_agents: (usize, usize, usize),
     // ChatGPT limits are shared across chats. Gateway spend belongs to this widget’s thread.
     rate_limit_snapshots_by_limit_id: BTreeMap<String, RateLimitSnapshotDisplay>,

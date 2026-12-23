@@ -172,7 +172,7 @@ impl Completion {
                     let view = match self.write {
                         Write::Default { .. } => SAVING_VIEW,
                         Write::Settings(_) => {
-                            app.chat_widget.dismiss_provider_view(SAVING_VIEW);
+                            app.chat_widget.dismiss_view_by_id(SAVING_VIEW);
                             LIST_VIEW
                         }
                     };

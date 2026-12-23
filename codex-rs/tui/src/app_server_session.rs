@@ -759,6 +759,14 @@ async fn request_thread_start_in_environment(
 }
 
 impl AppServerSession {
+    pub(crate) fn supports_context_audit(&self) -> bool {
+        match &self.request_handle {
+            AppServerRequestHandle::InProcess(_) => true,
+            AppServerRequestHandle::Remote(remote) => remote.context_audit,
+            AppServerRequestHandle::Cloud(_) => false,
+        }
+    }
+
     pub(crate) fn path_convention(&self) -> Option<PathConvention> {
         Platform::from_platform_os(self.request_handle.platform_os()).path_convention()
     }

@@ -979,6 +979,12 @@ client_request_definitions! {
         serialization: None,
         response: v2::ThreadLoadedListResponse,
     },
+    #[experimental("thread/contextAudit")]
+    ThreadContextAudit => "thread/contextAudit" {
+        params: v2::ThreadContextAuditParams,
+        serialization: None,
+        response: v2::ThreadContextAuditResponse,
+    },
     ThreadSystem1StatsRead => "thread/system1Stats/read" {
         params: v2::ThreadSystem1StatsReadParams,
         serialization: None,

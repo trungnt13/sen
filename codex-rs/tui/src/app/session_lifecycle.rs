@@ -1252,7 +1252,8 @@ impl App {
             .set_queue_submissions_until_session_configured(/*queue*/ false);
         match result {
             Ok(started) => {
-                self.chat_widget.mark_fresh_task(&started);
+                self.chat_widget
+                    .mark_fresh_task(&started, app_server.supports_context_audit());
                 let thread_id = started.session.thread_id;
                 if started.task_tools_available {
                     app_server.remember_task_tool_thread(thread_id);
@@ -1980,7 +1981,8 @@ impl App {
             presentation,
             ThreadAttachPresentation::Fresh | ThreadAttachPresentation::FreshWithDraft
         ) {
-            self.chat_widget.mark_fresh_task(&started);
+            self.chat_widget
+                .mark_fresh_task(&started, app_server.supports_context_audit());
             // FreshWithDraft inherits its provisional replay at the handoff.
             if matches!(presentation, ThreadAttachPresentation::Fresh) {
                 self.chat_widget

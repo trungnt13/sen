@@ -7,6 +7,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_rollout::ContextCounts;
 use codex_rollout::ModelContextScan;
 use codex_rollout::ModelContextScanProgress;
 use codex_rollout::ReverseJsonlScanner;
@@ -79,7 +80,11 @@ pub(super) async fn load_from_rollout_path(
             .await?;
         let mut items = lineage
             .read_with_fallback(store, |lineage| {
-                scan_model_context_from_lineage(store.config.codex_home.as_path(), lineage)
+                scan_model_context_from_lineage(
+                    store.config.codex_home.as_path(),
+                    lineage,
+                    Some(thread_id),
+                )
             })
             .await?;
         items.insert(0, RolloutItem::SessionMeta(Box::new(session_meta)));
@@ -106,7 +111,9 @@ pub(super) async fn load_latest_fork_settings(
         .await?;
     let mut meta = read_required_session_meta_line(&lineage.fork_source()?.rollout_path).await?;
     let (mut items, _) = lineage
-        .read_with_fallback(store, scan_stored_context)
+        .read_with_fallback(store, |lineage| {
+            scan_stored_context(lineage, /*resume_owner*/ None)
+        })
         .await?;
     // A compaction can carry the version even when there is no later TurnContext.
     meta.meta.multi_agent_version = meta.meta.multi_agent_version.or_else(|| {
@@ -134,7 +141,8 @@ pub(super) async fn next_fork_item_ordinal(
     lineage: RolloutLineage,
     base: HistoryPosition,
 ) -> ThreadStoreResult<u64> {
-    let (items, _) = scan_stored_context(lineage.truncate_at(base).await?).await?;
+    let (items, _) =
+        scan_stored_context(lineage.truncate_at(base).await?, /*resume_owner*/ None).await?;
     Ok(codex_rollout::next_model_id_ordinals(&items).0)
 }
 
@@ -150,17 +158,22 @@ pub(super) async fn load_for_fork(
     if session_meta.meta.multi_agent_version.is_none() {
         // Recover only the runtime version before applying the fork cutoff. Stop at the
         // newest version-bearing context instead of retaining the source's full replay.
-        let (version, _) = scan_lineage(lineage.clone(), /*state*/ None, |version, item| {
-            *version = codex_rollout::resume_multi_agent_version(&item);
-            version.is_some()
-        })
+        let (version, _) = scan_lineage(
+            lineage.clone(),
+            /*resume_owner*/ None,
+            /*state*/ None,
+            |version, item| {
+                *version = codex_rollout::resume_multi_agent_version(&item);
+                version.is_some()
+            },
+        )
         .await?;
         session_meta.meta.multi_agent_version = version;
     }
     let mut items = match history_base {
         Some(history_base) => {
             let lineage = lineage.truncate_at(history_base).await?;
-            scan_model_context_from_lineage(codex_home, lineage).await?
+            scan_model_context_from_lineage(codex_home, lineage, /*resume_owner*/ None).await?
         }
         None => Vec::new(),
     };
@@ -172,9 +185,10 @@ pub(super) async fn load_for_fork(
 async fn scan_model_context_from_lineage(
     codex_home: &Path,
     lineage: RolloutLineage,
+    resume_owner: Option<ThreadId>,
 ) -> ThreadStoreResult<Vec<RolloutItem>> {
     let reads = lineage.reads.clone();
-    let (mut items, segments) = scan_stored_context(lineage).await?;
+    let (mut items, segments) = scan_stored_context(lineage, resume_owner).await?;
     let mut remaining = items.as_mut_slice();
     for (path, count) in segments.into_iter().rev() {
         let (batch, rest) = remaining.split_at_mut(count);
@@ -189,10 +203,14 @@ type ScannedSegments = Vec<(std::path::PathBuf, usize)>;
 
 async fn scan_stored_context(
     lineage: RolloutLineage,
+    resume_owner: Option<ThreadId>,
 ) -> ThreadStoreResult<(Vec<RolloutItem>, ScannedSegments)> {
-    let (scan, segments) = scan_lineage(lineage, ModelContextScan::default(), |scan, item| {
-        scan.push(item) == ModelContextScanProgress::Complete
-    })
+    let (scan, segments) = scan_lineage(
+        lineage,
+        resume_owner,
+        ModelContextScan::default(),
+        |scan, item| scan.push(item) == ModelContextScanProgress::Complete,
+    )
     .await?;
     Ok((scan.finish(), segments))
 }
@@ -201,6 +219,7 @@ async fn scan_stored_context(
 /// Each scan honors the same frozen offsets and cancellation signal.
 async fn scan_lineage<T: Send + 'static>(
     lineage: RolloutLineage,
+    mut resume_owner: Option<ThreadId>,
     mut state: T,
     mut visit: impl FnMut(&mut T, RolloutItem) -> bool + Send + 'static,
 ) -> ThreadStoreResult<(T, ScannedSegments)> {
@@ -215,11 +234,26 @@ async fn scan_lineage<T: Send + 'static>(
                 None => ReverseJsonlScanner::new(file)?,
             };
             while let Some(outcome) = scanner.scan_next_model_context_item()? {
-                let ScanOutcome::Parsed(item) = outcome else {
+                let ScanOutcome::Parsed(mut item) = outcome else {
                     continue;
                 };
                 if matches!(item, RolloutItem::SessionMeta(_)) {
                     break;
+                }
+                // Stock checkpoints replace the model window but omit SEN totals.
+                // Continue only the existing reader, never replay the older items.
+                if let RolloutItem::Compacted(checkpoint) = &mut item
+                    && let Some(owner) = resume_owner.take()
+                    && checkpoint.replacement_history.is_some()
+                    && checkpoint.window_number.is_some()
+                    && let Some(meta) = &mut checkpoint.resume_metadata
+                    && meta.context_counts.is_none()
+                    && meta
+                        .dynamic_tools
+                        .as_ref()
+                        .is_some_and(|tools| tools.thread_id == owner)
+                {
+                    meta.context_counts = prior_counts(&mut scanner, owner, || stop.is_closed());
                 }
                 *count += 1;
                 if visit(&mut state, item) {
@@ -237,4 +271,44 @@ async fn scan_lineage<T: Send + 'static>(
     scan.map_err(|err| ThreadStoreError::Internal {
         message: format!("failed to scan paginated model context lineage: {err}"),
     })
+}
+
+/// Stock never carries SEN totals forward. Use only confirmed activity on this
+/// segment, stopping at the first saved baseline. A gap must not fail resume.
+fn prior_counts(
+    scanner: &mut ReverseJsonlScanner<impl io::Read + io::Seek>,
+    owner: ThreadId,
+    cancelled: impl Fn() -> bool,
+) -> Option<(ThreadId, ContextCounts)> {
+    scanner.limit_lookback(8 * 1024 * 1024);
+    let mut delta = ContextCounts::default();
+    while !cancelled() && !delta.incomplete {
+        let ScanOutcome::Parsed(item) = scanner.scan_next_model_context_item().ok()?? else {
+            return None;
+        };
+        match &item {
+            RolloutItem::Compacted(item) => {
+                let Some((id, mut totals)) = item.resume_metadata.as_ref()?.context_counts else {
+                    continue;
+                };
+                if id != owner || totals.incomplete {
+                    return None;
+                }
+                totals.checkpoints += delta.checkpoints;
+                totals.ambiguous |= delta.ambiguous;
+                totals.legacy = true;
+                return Some((owner, totals));
+            }
+            RolloutItem::SessionMeta(header) => {
+                delta.legacy = true;
+                return (header.meta.id == owner
+                    && header.meta.history_base.is_none()
+                    && header.meta.forked_from_id.is_none()
+                    && delta.checkpoints > 0)
+                    .then_some((owner, delta));
+            }
+            _ => delta.restore(owner, &item),
+        }
+    }
+    None
 }

@@ -25,6 +25,9 @@ use crate::client::X_CODEX_PARENT_THREAD_ID_HEADER;
 use crate::client::X_CODEX_TURN_METADATA_HEADER;
 use crate::client::X_CODEX_WINDOW_ID_HEADER;
 use crate::client::X_OPENAI_SUBAGENT_HEADER;
+use codex_history::ContextTransition;
+use codex_history::ContextTransitionActor;
+use codex_history::ContextTransitionKind;
 use codex_history::HistoryInitialization;
 
 pub(crate) const INSTALLATION_ID_KEY: &str = "installation_id";
@@ -155,6 +158,23 @@ impl CompactionTurnMetadata {
 
     pub(crate) fn reason(self) -> CompactionReason {
         self.reason
+    }
+
+    pub(crate) fn summary_transition(self) -> ContextTransition {
+        let actor = match self.trigger {
+            CompactionTrigger::Manual => ContextTransitionActor::Manual,
+            CompactionTrigger::Auto => match self.reason {
+                // The inline path uses this reason for a model context-tool request.
+                CompactionReason::UserRequested => ContextTransitionActor::Agent,
+                CompactionReason::ContextLimit
+                | CompactionReason::ModelDownshift
+                | CompactionReason::CompHashChanged => ContextTransitionActor::Auto,
+            },
+        };
+        ContextTransition {
+            kind: ContextTransitionKind::Summary,
+            actor,
+        }
     }
 
     pub(crate) fn implementation(self) -> CompactionImplementation {
