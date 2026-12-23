@@ -397,11 +397,9 @@ async fn run_conversation(
         bail!("could not persist native turn settings");
     }
     session.flush_rollout().await?;
-    let effort = match native_runtime {
-        NativeRuntime::ClaudeCode | NativeRuntime::Agy => settings.effective_reasoning_effort(),
-        NativeRuntime::CursorAgent => settings.reasoning_effort().cloned(),
-    }
-    .map(|effort| effort.to_string());
+    let effort = settings
+        .effective_reasoning_effort()
+        .map(|effort| effort.to_string());
     if native_runtime == NativeRuntime::ClaudeCode
         && effort
             .as_deref()
