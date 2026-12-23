@@ -320,38 +320,46 @@ pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample
     let Some(run) = turn.extension_data.get::<NativeMailbox>() else {
         return;
     };
-    let Some(usage) = reported_usage(&sample["usage"]) else {
-        return;
-    };
     let mut requests = run.requests.lock().await;
     if !requests.seen.insert(index) {
         return;
     }
-    requests.counted.add_assign(&usage);
-    // Use the same response path as other native completions. It also supplies
-    // turn summaries and durable records, even if the SDK run never finishes.
-    let id = sample["modelCallId"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if let Err(error) = record_spending_usage(
-        session,
-        turn,
-        Some(&id),
-        Some(&usage),
-        TokenUsageContext::AggregateSpending,
-    )
-    .await
-    {
-        requests.budget_error.get_or_insert(error);
+    let usage = reported_usage(&sample["usage"]);
+    if let Some(usage) = usage.as_ref() {
+        requests.counted.add_assign(usage);
+        // Use the same response path as other native completions. It also supplies
+        // turn summaries and durable records, even if the SDK run never finishes.
+        let id = sample["modelCallId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if let Err(error) = record_spending_usage(
+            session,
+            turn,
+            Some(&id),
+            Some(usage),
+            TokenUsageContext::AggregateSpending,
+        )
+        .await
+        {
+            requests.budget_error.get_or_insert(error);
+        }
     }
     if requests.seen.last() == Some(&index) {
-        let window = turn
-            .cursor_status_context_window()
-            .filter(|_| usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens);
+        let latest = usage.filter(|usage| {
+            usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens
+        });
+        let window = latest
+            .as_ref()
+            .and_then(|_| turn.cursor_status_context_window());
         session
-            .record_native_context_usage(turn, Some(&turn.model_info().slug), usage, window)
+            .record_native_context_usage(
+                turn,
+                Some(&turn.model_info().slug),
+                latest.unwrap_or_default(),
+                window,
+            )
             .await;
     }
     session

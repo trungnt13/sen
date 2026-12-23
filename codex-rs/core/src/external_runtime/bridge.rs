@@ -225,20 +225,15 @@ impl ExternalMessageBridge {
             });
         {
             let mut original = self.state.message_tools.lock().await;
-            if self.state.runtime != NativeRuntime::ClaudeCode {
+            if self.state.runtime == NativeRuntime::Agy {
                 anyhow::ensure!(
                     message_tools.len() == mcp::BRIDGE_TOOLS.len()
                         && mcp::BRIDGE_TOOLS
                             .iter()
-                            .all(|name| message_tools.iter().any(|tool| tool.name.name == *name)),
-                    "Incomplete native Code Mode tool inventory"
-                );
-            }
-            if self.state.runtime == NativeRuntime::Agy {
-                anyhow::ensure!(
-                    original
-                        .as_ref()
-                        .is_none_or(|tools| *tools == message_tools),
+                            .all(|name| message_tools.iter().any(|tool| tool.name.name == *name))
+                        && original
+                            .as_ref()
+                            .is_none_or(|tools| *tools == message_tools),
                     "Antigravity startup tools changed"
                 );
             } else if original.as_ref().is_some_and(|original| {

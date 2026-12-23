@@ -250,7 +250,19 @@ pub(super) async fn record_native_spending_usage(
         RuntimeProcess::Cursor(_) => {
             // Stop can interrupt forwarding a frame. The result carries the
             // same numbered sample, so it can fill that gap without a second charge.
-            cursor::publish_sample(session, turn, &result["sample"]).await;
+            if let Some(sample) = result.get("sample") {
+                cursor::publish_sample(session, turn, sample).await;
+            } else if !result.is_null() && session.token_usage_info().await.is_some() {
+                // A run total cannot describe the latest request's context.
+                session
+                    .record_native_context_usage(
+                        turn,
+                        /*model*/ None,
+                        TokenUsage::default(),
+                        /*window*/ None,
+                    )
+                    .await;
+            }
             let mut usage = cursor::reported_usage(&result["usage"]);
             if let Some(run) = turn.extension_data.get::<super::NativeMailbox>() {
                 let mut requests = run.requests.lock().await;
