@@ -217,11 +217,11 @@
       "max_context_window": 1000000
     },
     {
-      "slug": "cursor-agent/claude-opus-5-5",
+      "slug": "cursor-agent/claude-opus-5-6",
       "tool_mode": "code_mode_only",
-      "display_name": "Opus 5.5 · Cursor",
+      "display_name": "Opus 5.6 · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "medium",
+      "default_reasoning_level": "high",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -270,9 +270,9 @@
       "context_window": 372000
     },
     {
-      "slug": "cursor-agent/claude-sonnet-5-5",
+      "slug": "cursor-agent/claude-sonnet-5-6",
       "tool_mode": "code_mode_only",
-      "display_name": "Sonnet 5.5 · Cursor",
+      "display_name": "Sonnet 5.6 · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
       "default_reasoning_level": "high",
       "supported_reasoning_levels": [
@@ -553,9 +553,9 @@
       "node_repl_disabled": true
     },
     {
-      "slug": "cursor-agent/gpt-6.2-astra",
+      "slug": "cursor-agent/gpt-6.3-astra",
       "tool_mode": "code_mode_only",
-      "display_name": "GPT-6.2 Astra · Cursor",
+      "display_name": "GPT-6.3 Astra · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
       "default_reasoning_level": "high",
       "supported_reasoning_levels": [
