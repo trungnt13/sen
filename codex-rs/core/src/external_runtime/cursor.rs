@@ -23,6 +23,7 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
+use codex_protocol::protocol::StreamErrorEvent;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
@@ -33,6 +34,29 @@ use tokio_util::sync::CancellationToken;
 pub(super) const RECOVERY_CONTEXT: &str = "SEN recovery context: The previous attempt at this \
     request was interrupted. Some tool actions may already have taken effect. Continue the \
     original request from the current state and use your judgment about what still needs doing.";
+
+/// Only a matched run result and reconciled input can advance durable linkage.
+#[tracing::instrument(skip_all)]
+pub(super) async fn finalize(
+    runtime: &mut ExternalSession,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<bool> {
+    let RuntimeProcess::Cursor(process) = &mut runtime.runtime else {
+        return Ok(true);
+    };
+    if process.is_finalizing() {
+        let Some(checkpoint) = process.finalize_previous(cancellation).await? else {
+            return Ok(false);
+        };
+        if runtime.cursor_input_confirmed {
+            runtime.checkpoint.cursor_checkpoint = Some(checkpoint);
+            super::save_reconciled_checkpoint(
+                runtime, /*generation*/ None, /*successful*/ true,
+            )?;
+        }
+    }
+    Ok(true)
+}
 
 #[tracing::instrument(skip_all)]
 pub(super) async fn prepare_prompt(
@@ -54,19 +78,7 @@ pub(super) async fn prepare_prompt(
             return Ok(());
         }
     } else {
-        let RuntimeProcess::Cursor(process) = &mut runtime.runtime else {
-            return Ok(());
-        };
-        if !process.is_finalizing() {
-            return Ok(());
-        }
-        if let Some(checkpoint) = process.finalize_previous(cancellation).await? {
-            if runtime.cursor_input_confirmed {
-                runtime.checkpoint.cursor_checkpoint = Some(checkpoint);
-                super::save_reconciled_checkpoint(
-                    runtime, /*generation*/ None, /*successful*/ true,
-                )?;
-            }
+        if finalize(runtime, cancellation).await? {
             return Ok(());
         }
         session.send_event(turn, EventMsg::Warning(WarningEvent {
@@ -105,24 +117,58 @@ pub(super) async fn record_cursor_frame(
     let kind = frame["type"].as_str();
     match kind {
         Some("steer_ack") => {
+            // The Cursor transport only forwards ACKs for the matching wire submission.
             let order = stream
                 .pending_steer
                 .take()
                 .context("Unexpected Cursor steer acknowledgement")?;
-            stream.steer_declined = frame["outcome"] == "declined";
-            if !stream.steer_declined {
-                turn.extension_data
+            let confirmed = frame["outcome"] == "delivered";
+            // Don't send later inputs live if the queue head may not have been delivered.
+            stream.steer_declined = !confirmed;
+            if frame["outcome"] != "declined" {
+                let delivery = turn
+                    .extension_data
                     .get::<NativeMailbox>()
                     .context("Cursor input boundary missing")?
-                    .append(
-                        session,
+                    .append(session, turn, Delivery::Steer { order, confirmed })
+                    .await;
+                if let Err(error) = delivery {
+                    if session
+                        .active_turn
+                        .lock()
+                        .await
+                        .as_ref()
+                        .is_some_and(|slot| slot.task_for(turn).is_some())
+                    {
+                        return Err(error);
+                    }
+                    // Stop detaches the queue before the Cursor cancellation arrives.
+                    tracing::warn!(%error, "Cursor steer could not be reconciled after Stop");
+                    session.send_event(turn, EventMsg::Warning(WarningEvent {
+                        message: "Cursor may have received your steer before the interruption. Check before resending it.".to_owned(),
+                    })).await;
+                }
+            }
+            return Ok(None);
+        }
+        Some("request_usage") => {
+            publish_sample(session, turn, &frame["sample"]).await;
+            return Ok(None);
+        }
+        Some("connection") => {
+            if let Some(attempt) = frame["attempt"].as_u64() {
+                session
+                    .send_event(
                         turn,
-                        Delivery::Steer {
-                            order,
-                            confirmed: frame["outcome"] == "delivered",
-                        },
+                        EventMsg::StreamError(StreamErrorEvent {
+                            message: format!("Cursor SDK reconnecting (attempt {attempt})"),
+                            codex_error_info: None,
+                            additional_details: None,
+                        }),
                     )
-                    .await?;
+                    .await;
+            } else {
+                tracing::info!("Cursor SDK reconnected");
             }
             return Ok(None);
         }
@@ -252,6 +298,46 @@ async fn complete_cursor_thinking(
             }),
         )
         .await;
+}
+
+// SDK output and loopback callbacks arrive independently. Publish each sample
+// once, never replacing a newer observation with a delayed callback.
+#[tracing::instrument(skip_all)]
+pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample: &Value) {
+    let Some(index) = sample["index"].as_u64() else {
+        return;
+    };
+    let Some(run) = turn.extension_data.get::<NativeMailbox>() else {
+        return;
+    };
+    let mut latest = run.latest_request.lock().await;
+    if index > *latest {
+        *latest = index;
+        record_request_usage(session, turn, &sample["usage"]).await;
+        session
+            .send_token_count_event(turn, /*output_tokens_per_second*/ None)
+            .await;
+    }
+}
+
+// A request sample replaces the context estimate, never the spending total.
+#[tracing::instrument(skip_all)]
+pub(super) async fn record_request_usage(session: &Session, turn: &TurnContext, sample: &Value) {
+    let latest = reported_usage(sample)
+        .filter(|usage| usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens);
+    if latest.is_some() || session.token_usage_info().await.is_some() {
+        let window = latest
+            .as_ref()
+            .and_then(|_| turn.cursor_status_context_window());
+        session
+            .record_native_context_usage(
+                turn,
+                Some(&turn.model_info().slug),
+                latest.unwrap_or_default(),
+                window,
+            )
+            .await;
+    }
 }
 
 pub(super) fn reported_usage(usage: &Value) -> Option<TokenUsage> {

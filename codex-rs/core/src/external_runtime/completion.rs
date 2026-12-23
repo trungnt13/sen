@@ -267,22 +267,7 @@ pub(super) async fn record_native_spending_usage(
     let budget_result =
         record_spending_usage(session, turn, response_id, usage.as_ref(), context).await;
     if matches!(&runtime.runtime, RuntimeProcess::Cursor(_)) {
-        let latest = cursor::reported_usage(&result["lastRequestUsage"]).filter(|usage| {
-            usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens
-        });
-        if latest.is_some() || session.token_usage_info().await.is_some() {
-            let window = latest
-                .as_ref()
-                .and_then(|_| turn.cursor_status_context_window());
-            session
-                .record_native_context_usage(
-                    turn,
-                    Some(&runtime.checkpoint.model),
-                    latest.unwrap_or_default(),
-                    window,
-                )
-                .await;
-        }
+        cursor::record_request_usage(session, turn, &result["lastRequestUsage"]).await;
     }
     budget_result
 }

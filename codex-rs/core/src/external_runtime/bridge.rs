@@ -225,15 +225,20 @@ impl ExternalMessageBridge {
             });
         {
             let mut original = self.state.message_tools.lock().await;
-            if self.state.runtime == NativeRuntime::Agy {
+            if self.state.runtime != NativeRuntime::ClaudeCode {
                 anyhow::ensure!(
                     message_tools.len() == mcp::BRIDGE_TOOLS.len()
                         && mcp::BRIDGE_TOOLS
                             .iter()
-                            .all(|name| message_tools.iter().any(|tool| tool.name.name == *name))
-                        && original
-                            .as_ref()
-                            .is_none_or(|tools| *tools == message_tools),
+                            .all(|name| message_tools.iter().any(|tool| tool.name.name == *name)),
+                    "Incomplete native Code Mode tool inventory"
+                );
+            }
+            if self.state.runtime == NativeRuntime::Agy {
+                anyhow::ensure!(
+                    original
+                        .as_ref()
+                        .is_none_or(|tools| *tools == message_tools),
                     "Antigravity startup tools changed"
                 );
             } else if original.as_ref().is_some_and(|original| {
@@ -256,8 +261,8 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        // AGY already published its bridge inventory before starting print mode.
-        if self.state.runtime != NativeRuntime::Agy {
+        // Cursor and AGY publish definitions before recording input, without tool authority.
+        if self.state.runtime == NativeRuntime::ClaudeCode {
             self.publish_tools(&step).await?;
         }
         let mut turn = self.state.turn.lock().await;
@@ -584,6 +589,11 @@ async fn invoke_message_tool(
         bail!("Context reset queued; end this response now. No tool was dispatched.");
     }
     let session = turn.session.upgrade().context("ASM thread stopped")?;
+    if native_runtime == NativeRuntime::CursorAgent
+        && let Some(sample) = params.get("sample")
+    {
+        super::cursor::publish_sample(&session, &turn.step.turn, sample).await;
+    }
     let step = session
         .capture_step_context(Arc::clone(&turn.step.turn), &turn.cancel)
         .await?;
@@ -835,34 +845,34 @@ async fn deliver_response(
     if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
         && !turn.stop.is_cancelled()
         && !turn.cancel.is_cancelled()
-        && (native_runtime != NativeRuntime::Agy || !disconnected.is_cancelled())
+        && !disconnected.is_cancelled()
     {
         let woke = mailbox.take_wake();
-        let mut empty_wake = false;
-        if woke {
+        if woke || native_runtime == NativeRuntime::Agy {
             let count = body["content"].as_array().map(Vec::len);
-            mailbox
-                .append(session, &step.turn, Delivery::Mail(&mut body))
-                .await?;
-            empty_wake = body["content"].as_array().map(Vec::len) == count;
-            (response, remaining) = bounded_tool_response(&body)?;
-        }
-        if native_runtime == NativeRuntime::Agy {
-            // Reserve space only after earlier mail. A failed steer must not hide a tool result.
-            let content = body["content"]
-                .as_array_mut()
-                .context("Missing ASM tool result content")?;
-            let before = content.len();
-            let delivery = Delivery::AgySteers {
-                content,
+            let delivery = Delivery::Callback {
+                body: &mut body,
                 remaining,
                 disconnected: &disconnected,
-                empty_wake,
+                woke,
             };
-            if let Err(error) = mailbox.append(session, &step.turn, delivery).await {
-                tracing::warn!(%error, "Antigravity steering callback failed");
-            } else if content.len() != before {
-                (response, _) = bounded_tool_response(&body)?;
+            match mailbox.append(session, &step.turn, delivery).await {
+                Ok(())
+                    if body["content"].as_array().map(Vec::len) != count
+                        || body["mailBatch"] == true =>
+                {
+                    match bounded_tool_response(&body) {
+                        Ok((updated, _)) => response = updated,
+                        Err(error) => {
+                            tracing::warn!(%error, "Native mailbox response exceeded budget")
+                        }
+                    }
+                }
+                Ok(()) => {}
+                Err(error) if !disconnected.is_cancelled() => {
+                    tracing::warn!(%error, "Native mailbox callback failed");
+                }
+                Err(_) => {}
             }
         }
     }
