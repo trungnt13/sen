@@ -87,6 +87,15 @@ pub enum TurnInput {
 pub(crate) struct SubmittedAdditionalContext {
     pub(crate) entries: Arc<BTreeMap<String, AdditionalContextEntry>>,
     pub(crate) revision: u64,
+    // Older checkpoints used the submission revision for both purposes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) index_revision: Option<u64>,
+}
+
+impl SubmittedAdditionalContext {
+    pub(crate) fn index_revision(&self) -> u64 {
+        self.index_revision.unwrap_or(self.revision)
+    }
 }
 
 impl From<BTreeMap<String, AdditionalContextEntry>> for SubmittedAdditionalContext {
@@ -94,6 +103,7 @@ impl From<BTreeMap<String, AdditionalContextEntry>> for SubmittedAdditionalConte
         Self {
             entries: Arc::new(entries),
             revision: 0,
+            index_revision: None,
         }
     }
 }

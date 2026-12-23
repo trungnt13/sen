@@ -604,8 +604,9 @@ impl DeferredWorldState {
             }
         }
         // A steer can invalidate an earlier read without changing the list of keys.
-        if self.source.revision != 0 {
-            index["revision"] = self.source.revision.into();
+        let revision = self.source.index_revision();
+        if revision != 0 {
+            index["revision"] = revision.into();
         }
         Some((
             DeferredWorldStateKeys::ID.to_owned(),
@@ -968,7 +969,8 @@ impl WorldState {
         task_source: Option<&str>,
         turn: &TurnContext,
         model: &ModelInfo,
-        input: &SubmittedAdditionalContext,
+        mut input: SubmittedAdditionalContext,
+        previous: Option<&SubmittedAdditionalContext>,
         ids: &ThreadContextIds,
         delivery: ContextDelivery,
     ) -> Self {
@@ -982,9 +984,9 @@ impl WorldState {
         let mut remaining = EAGER_BUDGET_BYTES;
         let mut volume = AdditionalContextVolume::default();
         let mut collision = false;
+        let mut unchanged_index = previous;
         if let Some(state) = &mut deferred {
             state.input.clear();
-            state.source = input.clone();
         }
         for (key, entry) in input.entries.iter() {
             let can_defer = entry.kind == AdditionalContextKind::Untrusted
@@ -1006,6 +1008,15 @@ impl WorldState {
                 if eligible && cost > remaining.min(SMALL_ENTRY_BYTES) {
                     volume.deferred_count += 1;
                     volume.deferred_bytes += entry.value.len();
+                    if let Some(prior) = unchanged_index
+                        && prior.revision != input.revision
+                        && prior
+                            .entries
+                            .get(key)
+                            .is_some_and(|old| old.value != entry.value)
+                    {
+                        unchanged_index = None;
+                    }
                     state.input.insert(key.clone());
                 } else {
                     if eligible {
@@ -1014,6 +1025,14 @@ impl WorldState {
                     eager.insert(key.clone(), entry.clone());
                 }
             }
+        }
+        if let Some(state) = &mut deferred {
+            // Key and alias changes already change the rendered index. Only
+            // invalidate earlier reads when a deferred value actually changes.
+            if let Some(prior) = unchanged_index {
+                input.index_revision = Some(prior.index_revision());
+            }
+            state.source = input.clone();
         }
         let (mut state, entries) = if let Some(deferred) = deferred
             && delivery != ContextDelivery::Superseded
@@ -1039,11 +1058,12 @@ impl WorldState {
         };
         if delivery != ContextDelivery::Reselect {
             volume.record();
+            state.note_client_transition(previous, &input);
         }
-        state.client = Some(input.clone());
         // A reselected view replaces the pinned IDs too. Historical copies
         // remain readable but are not carried through compaction as active.
         state.add_section(Self::render_eager(turn, ids, entries));
+        state.client = Some(input);
         state
     }
 

@@ -66,7 +66,7 @@ impl ClientTransition {
 }
 
 impl WorldState {
-    pub(crate) fn note_client_transition(
+    pub(super) fn note_client_transition(
         &mut self,
         previous: Option<&SubmittedAdditionalContext>,
         current: &SubmittedAdditionalContext,

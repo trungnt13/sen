@@ -129,7 +129,8 @@ impl Session {
                 self.services.extensions.context_only_input_source(),
                 turn,
                 model,
-                &client,
+                client.as_ref().clone(),
+                /*previous*/ None,
                 &self.context_ids,
                 ContextDelivery::Reselect,
             );

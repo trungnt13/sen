@@ -363,19 +363,21 @@ pub(crate) async fn record_delivered_additional_context(
             .revision
             .saturating_add(u64::from(previous.entries != client.entries));
     }
-    let mut input = WorldState::input_state(
+    let input = WorldState::input_state(
         sess.services.extensions.context_only_input_source(),
         turn_context,
         model_info,
-        &client,
+        client,
+        previous.as_deref(),
         &sess.context_ids,
         delivery,
     );
-    input.note_client_transition(previous.as_deref(), &client);
-    if client.entries.is_empty() {
-        thread.remove::<SubmittedAdditionalContext>();
+    if let Some(client) = &input.client
+        && !client.entries.is_empty()
+    {
+        thread.insert(client.clone());
     } else {
-        thread.insert(client);
+        thread.remove::<SubmittedAdditionalContext>();
     }
     sess.record_submission_context(turn_context, model_info, Some(input))
         .await;
