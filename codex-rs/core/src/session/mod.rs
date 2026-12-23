@@ -40,6 +40,7 @@ use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
 use crate::context::RecommendedPluginsInstructions;
 use crate::context::world_state::AgentsMdState;
+use crate::context::world_state::CurrentAgentState;
 use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::Placement;
@@ -6772,6 +6773,17 @@ impl Session {
                             == ManagedDeveloperInstructions::type_markers().0 =>
                     {
                         managed_developer_instructions = Some(fragment);
+                    }
+                    "developer" if fragment.content_kind().as_str() == CurrentAgentState::KIND => {
+                        let identity = fragment.render_fragment();
+                        if window.is_none() {
+                            next_item = Some(identity.into());
+                            break;
+                        }
+                        // Sharing this message also keeps the following skills in it. We observed
+                        // OpenAI stop reusing AGENTS.md on rebuilt requests with six or more developer
+                        // messages before the first user message. This is not a documented limit.
+                        developer_sections.push(identity);
                     }
                     "developer" if fragment.markers() == MultiAgentGuidanceState::MARKERS => {
                         agent_guidance = Some(fragment.render_fragment());
