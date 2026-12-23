@@ -33,11 +33,17 @@ Check disk space before Cargo. For heavy builds on `tn`, verify both target and 
 
 Before PR readiness, follow [sen-live-check](../.agents/skills/sen-live-check/SKILL.md) except for prose-only changes and [local-only upstream rebases](#local-validation-for-upstream-rebases). Check changed inputs, conflicts, fork interactions and unresolved risks. Do not routinely repeat unchanged upstream tests. A clean merge is not a behavior check. Verify CI before claiming it passed.
 
+**Use end-to-end live checks as the behavior evidence for a PR:**
+
+1. **Start small.** Run one focused, real scenario that matches what the PR changes. State the expected result first. Stop when it passes with no unexpected degradation.
+2. **Go wider and deeper only on unexpected degradation**, such as wrong or lost output, errors, or worse latency, memory or token use. Repeat the scenario on the base build to confirm the cause. Then add longer sessions, more turns or agents, resume, and other affected providers until the cause and extent are clear. Fix it, then rerun the failing scenarios and the original one.
+
+Unit tests are not required PR evidence. Do not run them by default.
+
 | Change | Required evidence |
 | --- | --- |
 | Prose only | Review wording, links and anchors; run `git diff --check`. No rebuild or inference. |
-| Runtime or UI | Trace affected paths, including streaming and completion. Use the verified pair in a small real scenario. Mocks are not behavior evidence. |
-| Rust | Use focused existing non-mock `just test -p <crate> <filter>` checks, not direct `cargo test`. Scope formatting and Clippy. Update affected assertions and snapshots together. |
+| Runtime, UI or bundled data | Trace affected paths, including streaming and completion. Run the live check with the verified pair. For bundled data such as model catalog values, confirm the changed values in that run. Mocks are not behavior evidence. |
 | Scripts and workflows | Exercise the script on a small case; run `actionlint` on changed workflows. Build for affected packaging or approved experiments only. |
 | Shared config, history or protocol | Apply the [config rules](#shared-config-compatibility) and [compatibility gate](#shared-compatibility-gate) as applicable. |
 
@@ -45,7 +51,7 @@ Before PR readiness, follow [sen-live-check](../.agents/skills/sen-live-check/SK
 - Limit new fork test files and fork-added behavior checks in inherited files to 200 lines per file. Preserve inherited coverage and necessary compile fixes. Do not split or compress cases to bypass the limit.
 - Use `just fmt --files <paths>` (add `--` before leading hyphens). Include changed Rust children explicitly. Use `just fmt --rust` only when needed. Unscoped formatting and CI checks cover the repository.
 - Run required generators. Keep schemas, locks and Bazel inputs current. Reuse output only with verified matching inputs, bytes, provenance and fork behavior. Regenerate on conflicts or doubt.
-- Explain gaps and ask before widening checks. Avoid whole-crate, workspace, mock, optimized or cross-platform runs by default. Use specialized builds only when required to reproduce affected behavior or requested.
+- Broaden live checks without asking when degradation requires it, within live-check limits. Otherwise explain gaps and ask before widening checks. Avoid whole-crate, workspace, mock, optimized or cross-platform runs by default. Use specialized builds only when required to reproduce affected behavior or requested.
 - Reuse evidence only when effective source, generated files, dependencies, toolchain, features, flags and binary provenance still match. When base or version changes affect build inputs, rebuild the pair and repeat affected checks before merging. Never copy fingerprints to simulate freshness.
 
 ### System1 evals
