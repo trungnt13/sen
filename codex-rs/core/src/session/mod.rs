@@ -40,12 +40,14 @@ use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
 use crate::context::RecommendedPluginsInstructions;
 use crate::context::world_state::AgentsMdState;
+use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::Placement;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::WorldStateUpdate;
+use crate::context::world_state::WorldStateUpdateContent;
 use crate::context::world_state::split_prefix_updates;
 use crate::current_time::TimeProvider;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -6744,10 +6746,11 @@ impl Session {
         let (mut prefix, context) = split_prefix_updates(updates);
         let mut user_context = Vec::new();
         let mut items = Vec::with_capacity(4);
-        let mut context = context.into_iter();
+        let mut context = context.into_iter().peekable();
         // Keep the initial-context grouping within each fragment run, but never across an item.
         loop {
             let mut next_item = None;
+            let mut agent_guidance = None;
             let mut managed_developer_instructions = None;
             for update in context.by_ref() {
                 let fragment = match update.content.into_fragment() {
@@ -6770,6 +6773,10 @@ impl Session {
                     {
                         managed_developer_instructions = Some(fragment);
                     }
+                    "developer" if fragment.markers() == MultiAgentGuidanceState::MARKERS => {
+                        agent_guidance = Some(fragment.render_fragment());
+                        break;
+                    }
                     "developer"
                         if fragment.markers().0 == MultiAgentRoleInstructions::type_markers().0 =>
                     {
@@ -6788,6 +6795,7 @@ impl Session {
             }
 
             if next_item.is_none()
+                && agent_guidance.is_none()
                 && let Some(recommended_plugins) =
                     recommended_plugin_candidates.and_then(|plugins| {
                         RecommendedPluginsInstructions::from_plugins(
@@ -6806,18 +6814,27 @@ impl Session {
                 items.push(developer_message);
             }
             items.append(&mut standalone_items);
-            // Keep the multi-agent concurrency guidance ahead of user context.
-            let next_item_is_agent_guidance = matches!(
-                &next_item,
-                Some(ResponseItem::Message {
-                    internal_chat_message_metadata_passthrough: Some(metadata),
-                    ..
-                }) if metadata.content_item_kinds.as_deref().is_some_and(|kinds| {
-                    matches!(kinds, [kind] if kind.as_str() == MultiAgentGuidanceState::KIND)
-                })
-            );
-            if next_item_is_agent_guidance {
-                items.extend(next_item.take());
+            // In managed windows the adjacent spawn instructions precede AGENTS.md.
+            // Share their message for prefix reuse, not their World State checkpoints.
+            let has_guidance = agent_guidance.is_some();
+            if let Some(guidance) = agent_guidance {
+                let mut sections = vec![guidance];
+                if window.is_some() {
+                    sections.extend(context.next_if_map(|update| match update {
+                        WorldStateUpdate {
+                            placement: Placement::Mergeable,
+                            content: WorldStateUpdateContent::Fragment(fragment),
+                        } if fragment.role() == "developer"
+                            && fragment.markers() == ModelCatalogState::type_markers() =>
+                        {
+                            Ok(fragment.render_fragment())
+                        }
+                        other => Err(other),
+                    }));
+                }
+                items.extend(crate::context_manager::updates::build_rendered_message(
+                    sections,
+                ));
             }
             if let Some(contextual_user_message) =
                 crate::context_manager::updates::build_rendered_message(std::mem::take(
@@ -6843,7 +6860,7 @@ impl Session {
 
             if let Some(item) = next_item {
                 items.push(item);
-            } else if !next_item_is_agent_guidance {
+            } else if !has_guidance {
                 break;
             }
         }
