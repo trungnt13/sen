@@ -59,11 +59,11 @@ Preserve inherited Linux, macOS, Windows, and mixed app-server/exec-server OS co
 
 ## Validation and tests
 
-Follow the fork guide's narrow validation rules. Use `just test -p <crate> <test-filter>`, not direct `cargo test`; do not default to whole-crate, workspace, or `--all-features` runs. Explain any coverage gap before asking to expand checks.
+Validate behavior with end-to-end live checks as described in the [fork guide](docs/porting-from-codex.md#validate-narrowly). Start with one small, real scenario that matches the PR. Broaden and deepen the scenarios only on unexpected degradation. Write or run other tests only when explicitly requested, or to repair existing cases and update required snapshots.
 
 - After code changes, run `just fmt` from `codex-rs`. For large Rust changes, use scoped `just fix -p <crate>`; avoid workspace-wide Clippy by default.
 - Allow Rust commands to finish; a build lock can explain a delay. Do not kill them by PID.
-- Prefer integration tests for agent changes. Features changing agent logic require integration coverage; identify the major logic changes and user-visible behaviors to cover.
+- Prefer integration tests for agent changes. Cover the major logic changes and user-visible behaviors.
 - Reuse existing helpers. Avoid tests for static values or negative tests for removed logic.
 - Prefer `pretty_assertions::assert_eq` on whole objects rather than separate field assertions.
 - Avoid mutating process environment in tests; pass environment-derived flags or dependencies instead.
