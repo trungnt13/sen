@@ -275,7 +275,7 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 
 - Explicit `claude-code/<model>` selects official persistent `claude -p` for mains and SEN children. At launch, expand versioned `sonnet-`/`opus-` suffixes to native `claude-` names. Pass others unchanged. Keep saved IDs. Other models retain upstream inference.
 - Bundled Sonnet and Opus 5.6 use `claude-code/sonnet-5-6` and `claude-code/opus-5-6` (medium effort). Use `claude-code/claude-haiku-5-5` (low effort) for inexpensive delegation. Do not rewrite saved 5.5 IDs or change the separate Cursor catalog.
-- Allow SEN-only workspace-root, config, and capability metadata updates. Keep the original native executor/cwd unless starting a fresh thread.
+- Allow SEN-only workspace-root, config, and capability metadata updates. Keep the original native executor unless starting a fresh thread. A cwd change keeps the native session: reopen an idle saved Claude process in the new cwd, or wait until its background work ends.
 - Keep upstream `models.json` unchanged. Bundle native entries in [`external_models.json`](../codex-rs/models-manager/external_models.json). Append entries to default catalogs, including cached/remote catalogs. Override duplicate IDs without changing cached payloads. Provider-owned catalogs stay authoritative. Custom catalogs retain their metadata for duplicate IDs. Native model/effort access stays native-owned; metadata grants no access.
 - Show CC entries without OpenAI login. Do not mark them API-supported to bypass filtering. Keep ordinary model defaults.
 - Discard inherited config/profile tiers for native sessions. Only Default passes explicit request/session-flag tier validation. Reject unsupported persistent or turn-only tier changes before committing settings. Keep OpenAI tier resolution.
@@ -343,7 +343,7 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 `[native_runtimes.claude_code]` applies only to SEN-launched Claude processes: roots, children, Side, and cold resume. Require the SEN bridge for every launch. Never modify Claude user/project settings, skill files, installation, or authentication. Native managed policy and mandatory SEN child/Side restrictions remain authoritative.
 
 - `page_context` is `inherit` (default), `when_present` or `off`. Filter only queued Page snapshot/instruction blocks, not user messages or unrelated context. `when_present` omits Page context only when queued snapshots explicitly show no Page and native history has no earlier Page context. Keep clearing snapshots after forwarding a Page. Missing or malformed snapshots preserve context. Leave Cursor and saved history unchanged.
-- Capture launch settings per process. Config edits do not restart live processes or change loaded Page filtering. Cold launch/resume uses current config. Saved native prompt snapshots may still retain earlier context.
+- Capture launch settings per process. Config edits do not restart live processes or change loaded Page filtering. Cold launch/resume uses current config, but existing Claude roots and children keep their saved compaction window. Saved native prompt snapshots may still retain earlier context.
 
 **Claude context and usage**
 

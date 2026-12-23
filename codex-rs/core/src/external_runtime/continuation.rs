@@ -149,7 +149,6 @@ pub(super) async fn run(
         .map_err(|_| anyhow::anyhow!("native continuation owner stopped"))?;
     let mut stream = events::MessageStream::default();
     stream.activity.server = NativeRuntime::ClaudeCode.id();
-    stream.activity.messaging = runtime.checkpoint.messaging;
     let mut last_message = None;
     let mut cancelled = false;
     let mut capabilities = match &runtime.runtime {

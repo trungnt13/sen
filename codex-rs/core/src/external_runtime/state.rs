@@ -27,16 +27,14 @@ pub(super) struct Checkpoint {
     pub(super) reset_from: Option<codex_protocol::ContextWindowId>,
     pub(super) model: String,
     pub(super) effort: Option<String>,
-    #[serde(default)]
+    /// Fixed when a Claude or Cursor chat starts; later config edits must not break resume.
     pub(super) auto_compact_window: Option<i64>,
     pub(super) cwd: PathBuf,
     pub(super) session_id: String,
-    pub(super) messaging: bool,
     pub(super) in_flight: bool,
     pub(super) input_count: usize,
     pub(super) input_prefix: String,
-    /// Final native message of the last successful turn; older checkpoints lack it.
-    #[serde(default)]
+    /// Final native message of the last successful turn.
     pub(super) fork_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cursor_checkpoint: Option<String>,
@@ -104,17 +102,12 @@ impl Checkpoint {
     pub(super) fn validate_live(
         &self,
         model: &str,
-        auto_compact_window: Option<i64>,
-        cwd: &std::path::Path,
-        messaging: bool,
         messages: &[serde_json::Value],
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.model == model
-                && self.auto_compact_window == auto_compact_window
-                && self.cwd == cwd
-                && self.messaging == messaging,
-            "saved native model, compaction window, directory, or messaging configuration changed; start a new chat"
+            self.model == model,
+            "this chat was started with {}, not {model}; start a new chat to change models",
+            self.model
         );
         anyhow::ensure!(
             self.input_count <= messages.len()

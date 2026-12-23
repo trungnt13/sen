@@ -345,19 +345,6 @@ impl std::error::Error for ConfirmedInterrupt {}
 #[error(transparent)]
 struct NativePromptRejected(anyhow::Error);
 
-/// Main chats and their forks keep their starting window so config edits cannot break resume.
-fn bound_auto_compact_window(
-    thread_spawn_child: bool,
-    configured: Option<i64>,
-    checkpoint: &Checkpoint,
-) -> Option<i64> {
-    if thread_spawn_child {
-        configured
-    } else {
-        checkpoint.auto_compact_window
-    }
-}
-
 #[tracing::instrument(skip_all)]
 async fn run_conversation(
     session: &Arc<Session>,
@@ -510,7 +497,13 @@ async fn run_conversation(
                         }
                     }
                 }
-                RuntimeProcess::Claude(_) => false,
+                // SEN tools already use the new directory, so a busy process can move later.
+                RuntimeProcess::Claude(process) => {
+                    matches!(runtime.linkage, Linkage::Saved)
+                        && runtime.checkpoint.cwd != cwd
+                        && !process.has_background_work()
+                        && !process.has_unprojected_activity()
+                }
             }
         {
             // Reopen the saved native conversation when the process can no longer serve this turn.
@@ -649,7 +642,6 @@ async fn run_conversation(
                             auto_compact_window: launch_window,
                             cwd: cwd.clone(),
                             session_id: id.clone(),
-                            messaging: !agy,
                             in_flight: false,
                             input_count,
                             input_prefix: if agy {
@@ -683,10 +675,10 @@ async fn run_conversation(
                     .count();
                 messages.len().saturating_sub(trailing_mail)
             };
+            checkpoint.cwd.clone_from(&cwd);
             if agy {
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
-                checkpoint.cwd.clone_from(&cwd);
                 checkpoint.effort.clone_from(&effort);
                 checkpoint.auto_compact_window = auto_compact_window;
                 if matches!(session_start, SessionStart::Resume { .. }) {
@@ -702,20 +694,10 @@ async fn run_conversation(
             } else {
                 if native_runtime == NativeRuntime::ClaudeCode {
                     checkpoint.validate_completed()?;
-                    // Older linkages omitted the window when there was no explicit setting.
-                    checkpoint
-                        .auto_compact_window
-                        .get_or_insert(CLAUDE_STANDARD_CONTEXT_WINDOW);
                 } else {
                     checkpoint.validate_version()?;
                 }
-                checkpoint.validate_live(
-                    &settings.model_info.slug,
-                    bound_auto_compact_window(thread_spawn_child, auto_compact_window, &checkpoint),
-                    &cwd,
-                    /*messaging*/ true,
-                    &messages,
-                )?;
+                checkpoint.validate_live(&settings.model_info.slug, &messages)?;
             }
             let cursor_retry = native_runtime == NativeRuntime::CursorAgent && checkpoint.in_flight;
             if cursor_retry {
@@ -926,7 +908,6 @@ async fn run_conversation(
             let effort = &effort;
             let decision_effort = &mut decision_effort;
             let decision_eligible = &mut decision_eligible;
-            let cwd = &cwd;
             let model = &settings.model_info.slug;
             let admit = move |context_items: &[ResponseItem], injections: &[ResponseItem]| {
                 let generated = input_messages(context_items.iter().chain(injections));
@@ -941,17 +922,7 @@ async fn run_conversation(
                                 runtime.checkpoint.input_count.min(messages.len());
                         }
                     } else {
-                        runtime.checkpoint.validate_live(
-                            model,
-                            bound_auto_compact_window(
-                                thread_spawn_child,
-                                auto_compact_window,
-                                &runtime.checkpoint,
-                            ),
-                            cwd,
-                            /*messaging*/ true,
-                            &messages,
-                        )?;
+                        runtime.checkpoint.validate_live(model, &messages)?;
                     }
                     messages.extend(generated);
                     validate_pending_prompt(
@@ -1175,7 +1146,6 @@ async fn run_conversation(
             }
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
             let mut stream = events::MessageStream::default();
-            stream.activity.messaging = true;
             stream.activity.server = native_runtime.id();
             let mut mid_turn_delivery = match &runtime.runtime {
                 RuntimeProcess::Claude(process) => process.subscribe_mid_turn_delivery(),
