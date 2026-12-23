@@ -25,6 +25,7 @@ use crate::context_manager::strip_unsupported_media;
 use crate::external_runtime::is_native_model;
 use crate::rollout::truncation::unfinished_turn;
 use crate::session::FileAudioDurations;
+use crate::session::SubmittedAdditionalContext;
 use crate::session::file_audio;
 use crate::session::multi_agents::child_role;
 use crate::session::multi_agents::resolve_usage_hints;
@@ -126,12 +127,16 @@ fn sanitize_forked_rollout_item(
             }
             true
         }
-        RolloutItem::WorldState(world_state)
-            if version.uses_v2_runtime() || preserve_fork_prefix =>
-        {
-            // Reassert identity after the child boundary even if the parent is also a subagent.
-            world_state.state.remove("current_agent");
-            world_state.state.remove("multi_agent_usage_hint");
+        RolloutItem::WorldState(world_state) => {
+            // Recovery belongs to the originating turn, never to its copied prefix.
+            world_state
+                .state
+                .remove(crate::context::world_state::DEFERRED_VALUES);
+            if version.uses_v2_runtime() || preserve_fork_prefix {
+                // Reassert identity after the child boundary even if the parent is also a subagent.
+                world_state.state.remove("current_agent");
+                world_state.state.remove("multi_agent_usage_hint");
+            }
             true
         }
         _ => true,
@@ -373,6 +378,7 @@ pub(super) struct ForkedHistory {
     pub(super) initial_history: InitialHistory,
     pub(super) history_mode: Option<ThreadHistoryMode>,
     pub(super) limit: Option<ChildForkLimit>,
+    pub(super) client_context: Option<SubmittedAdditionalContext>,
 }
 
 pub(crate) struct ChildForkLimit {
@@ -691,7 +697,21 @@ pub(super) async fn prepare_forked_history(
             subagent_usage_hint_message.into(),
         ));
     }
+    // Only a live full fork inherits the active submission, never an arbitrary
+    // ancestor checkpoint. Replacements in either thread are independent.
+    let client_context = if let Some(id) = options.parent_turn_id.as_deref()
+        && parent_thread
+            .session
+            .turn_context_for_sub_id(id)
+            .await
+            .is_some()
+    {
+        parent_thread.session.active_client_context().await
+    } else {
+        None
+    };
     Ok(ForkedHistory {
+        client_context,
         initial_history: InitialHistory::Forked(forked_rollout_items),
         history_mode: destination_history_mode,
         limit,

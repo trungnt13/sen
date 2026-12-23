@@ -54,6 +54,7 @@ use codex_history::RetainedContextEvent;
 use codex_history::RetainedInputSource;
 use codex_prompts::render_model_instructions;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
+use codex_protocol::ThreadId;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::AudioReference;
@@ -669,13 +670,17 @@ impl ContextManager {
     pub(crate) fn render_input_world_state(
         &self,
         state: &WorldState,
+        thread_id: ThreadId,
     ) -> (
         WorldStateSnapshot,
         Vec<WorldStateUpdate>,
         Option<WorldStateItem>,
     ) {
-        let (snapshot, updates) =
+        let (mut snapshot, updates) =
             state.render_input(self.world_state_baseline.as_ref(), self.raw_items());
+        if let Some(view) = &state.delivery {
+            snapshot.record_client_values(thread_id, &view.source);
+        }
         let rollout_item = self.world_state_item(&snapshot);
         (snapshot, updates, rollout_item)
     }
@@ -704,7 +709,7 @@ impl ContextManager {
         (snapshot, fragments, rollout_item)
     }
 
-    fn world_state_item(&self, snapshot: &WorldStateSnapshot) -> Option<WorldStateItem> {
+    pub(crate) fn world_state_item(&self, snapshot: &WorldStateSnapshot) -> Option<WorldStateItem> {
         self.world_state_baseline.as_ref().map_or_else(
             || Some(WorldStateItem::full(snapshot.clone().into_object())),
             |previous| {
@@ -725,8 +730,8 @@ impl ContextManager {
 
     pub(crate) fn world_state_checkpoint(&self) -> Option<WorldStateItem> {
         self.world_state_baseline
-            .clone()
-            .map(|snapshot| WorldStateItem::full(snapshot.into_object()))
+            .as_ref()
+            .map(|snapshot| WorldStateItem::full(snapshot.comparison_state()))
     }
 
     pub(crate) fn set_token_usage_full(&mut self, context_window: i64) {

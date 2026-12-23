@@ -4,11 +4,19 @@
 use super::code_mode_only_strict_3p_tools;
 use super::is_excluded_from_code_mode;
 use crate::session::turn_context::TurnContext;
+use crate::tools::handlers::get_additional_context;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use codex_message_board::MessageBoardTool;
+use codex_prompts::ResolvedModelMessages;
 use codex_protocol::openai_models::ModelInfo;
+use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
+use codex_tools::ToolName;
+use codex_tools::ToolSpec;
+use std::sync::Arc;
+
+pub(super) const SEARCH_GUIDANCE: &str = r#"Call known tools directly. For details find the exact name in `ALL_TOOLS` or use `await tools.tool_search({query: "...", limit: 3})` → {tools: [{name, description}]}. Call clear matches in the same cell if you know the arguments. Emit only useful results or the relevant declaration, not catalogs."#;
 
 pub(super) fn apply(
     turn: &TurnContext,
@@ -51,11 +59,7 @@ pub(super) fn apply(
                 _,
                 "spawn_agent" | "followup_task" | "list_agents" | "interrupt_agent" | "stop_agent",
             ) if agent_namespace && tool.is_trusted => {
-                if turn.config.child_spawn_depth(&turn.session_source).is_ok() {
-                    "Search for agent management tools to list, spawn, follow up with or stop agents."
-                } else {
-                    "Search for agent management tools to list, follow up with or stop agents."
-                }
+                "Search agent management for details, model options and lifecycle controls."
             }
             (_, member)
                 if agent_namespace
@@ -73,4 +77,84 @@ pub(super) fn apply(
         }
     }
     hints
+}
+
+/// Project only winning nested bindings into exec. Search and ALL_TOOLS keep the
+/// complete specs, including model choices and role descriptions.
+pub(super) fn prompt_spec(
+    turn: &TurnContext,
+    messages: ResolvedModelMessages<'_>,
+    name: &ToolName,
+    spec: &Arc<ToolSpec>,
+) -> Option<Arc<ToolSpec>> {
+    if name.namespace.is_none() && name.name == get_additional_context::FUNCTION {
+        // Already short; keep the value framing and untrusted-data guidance.
+        return Some(Arc::clone(spec));
+    }
+    if name.namespace != turn.config.multi_agent_v2.tool_namespace
+        || !turn.multi_agent_version.uses_v2_runtime()
+    {
+        return None;
+    }
+    let description = match name.name.as_str() {
+        "spawn_agent" => {
+            "Use fork_turns=all for parent history or none for a self-contained assignment. Native or cross-provider forks require none; check role details before relying on inheritance. Use lowercase letters, digits and underscores for task_name."
+        }
+        "list_agents" => {
+            "List live agents; omit the prefix or use a path without a trailing slash."
+        }
+        "followup_task" => {
+            "Send work to a non-root agent by ID or canonical name; wakes idle workers."
+        }
+        _ => return None,
+    };
+    // A custom contract can carry constraints not expressible in a signature.
+    if messages
+        .multi_agent_tool_description_override(&name.name)
+        .is_some()
+        || messages
+            .multi_agent_tool_parameters_override(&name.name)
+            .is_some()
+        || (name.name == "spawn_agent" && turn.config.multi_agent_v2.usage_hint_text.is_some())
+    {
+        return None;
+    }
+    let mut prompt = spec.as_ref().clone();
+    let function = match &mut prompt {
+        ToolSpec::Function(function) => function,
+        ToolSpec::Namespace(namespace) => {
+            let [ResponsesApiNamespaceTool::Function(function)] = namespace.tools.as_mut_slice()
+            else {
+                return None;
+            };
+            function
+        }
+        ToolSpec::ToolSearch { .. } | ToolSpec::WebSearch { .. } | ToolSpec::Freeform(_) => {
+            return None;
+        }
+    };
+    function.description = description.into();
+    for (field, schema) in function
+        .parameters
+        .properties
+        .iter_mut()
+        .flat_map(|p| p.iter_mut())
+    {
+        match field.as_str() {
+            "agent_type" => schema.description = Some("Omit unless requested. Check the full declaration: roles can force none; then include all needed references in message.".into()),
+            "model"
+                if turn
+                    .config
+                    .features
+                    .enabled(codex_features::Feature::ModelCatalogInContext)
+                    && !turn.config.multi_agent_v2.requires_spawn_agent_model() =>
+            {
+                schema.description = Some("Omit unless explicitly requested.".into());
+            }
+            "message" | "task_name" | "fork_turns" | "path_prefix" | "target"
+            | "reasoning_effort" => schema.description = None,
+            _ => {}
+        }
+    }
+    Some(Arc::new(prompt))
 }

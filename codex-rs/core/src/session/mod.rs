@@ -2624,11 +2624,46 @@ impl Session {
                         rollout_items.push(thread_settings_applied);
                     }
                 }
+                // A full fork can be materialized before its first assignment.
+                // Make its submission recoverable under the child ID in this append.
+                let client = self
+                    .services
+                    .thread_extension_data
+                    .remove::<SubmittedAdditionalContext>();
+                if let Some(client) = &client {
+                    let mut state = self.state.lock().await;
+                    let mut snapshot = state
+                        .history
+                        .world_state_baseline()
+                        .cloned()
+                        .unwrap_or_default();
+                    snapshot.record_client_values(self.thread_id(), client);
+                    if let Some(item) = state.history.world_state_item(&snapshot) {
+                        rollout_items.push(RolloutItem::WorldState(item));
+                    }
+                    state.history.set_world_state_baseline(snapshot);
+                }
                 if let Some(history) = &self.ephemeral_rollout_items {
                     // Transfer the inherited prefix once; later writes append only their new items.
                     *history.lock().await = rollout_items;
                 } else {
                     self.persist_rollout_items(&rollout_items).await;
+                }
+                if client.is_none()
+                    && self
+                        .state
+                        .lock()
+                        .await
+                        .history
+                        .world_state_baseline()
+                        .is_some_and(WorldStateSnapshot::has_input_context)
+                {
+                    self.record_input_world_state(
+                        &turn_context,
+                        turn_context.model_info(),
+                        WorldState::retire_inherited_input(),
+                    )
+                    .await;
                 }
                 if self.preserve_parent_tool_declarations() {
                     let notice = DeveloperInstructions::new(
@@ -7144,7 +7179,7 @@ impl Session {
             .build_world_state_for_step(step_context, /*new_window*/ true)
             .await?;
         world_state.with_input = with_input;
-        let (updates, snapshot) = self
+        let (updates, mut snapshot) = self
             .build_initial_context_with_world_state(step_context, &world_state)
             .await;
         world_state.prepare_input_roster().await;
@@ -7158,8 +7193,15 @@ impl Session {
         }
         let mut items = crate::context_manager::updates::merge_world_state_updates(updates);
         // Recovery may need to append full instructions after a surviving prefix.
-        if self.state.lock().await.history.annotated_items().is_empty() {
-            self.context_ids.assign_prefix_ids(items.iter_mut());
+        {
+            let state = self.state.lock().await;
+            if state.history.annotated_items().is_empty() {
+                self.context_ids.assign_prefix_ids(items.iter_mut());
+            }
+            // Rejected or interrupted input can precede the first reference context.
+            if let Some(previous) = state.history.world_state_baseline() {
+                snapshot.retain_input_context(previous);
+            }
         }
         self.publish_step_context(
             step_context,
