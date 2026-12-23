@@ -541,7 +541,9 @@ impl TurnOffer {
             settings,
             input: request.input,
             metadata,
-            additional_context: request.additional_context.map(SubmittedAdditionalContext),
+            additional_context: request
+                .additional_context
+                .map(SubmittedAdditionalContext::from),
             client: request.responsesapi_client_metadata,
         })
     }
@@ -811,6 +813,11 @@ async fn start_if_idle(
         });
     }
 
+    // The goal extension submits a steering item, not a replacement client
+    // map. A user submission with the same trigger or key is still client input.
+    let goal_continuation = kind == TurnStartKind::Automatic
+        && matches!(&input, SubmittedTurnInput::ResponseItem(_))
+        && start.turn_trigger.as_deref() == Some("goal");
     let mut settings = match PreparedTurnInputSettings::prepare(
         session,
         WithTurnExtensionData {
@@ -852,7 +859,23 @@ async fn start_if_idle(
         .maybe_emit_model_warnings_for_turn(turn_context.as_ref())
         .await;
 
-    let mut additional_context = additional_context.map(SubmittedAdditionalContext);
+    let mut additional_context = additional_context.map(SubmittedAdditionalContext::from);
+    if goal_continuation
+        && !crate::external_runtime::is_native_model(&turn_context.model_info().slug)
+        && let Some(context) = additional_context.take()
+    {
+        turn_context
+            .extension_data
+            .get_or_init(super::turn_recording::PendingToolContext::default)
+            .lock()
+            .await
+            .push(AdditionalContextState::new(
+                context.entries.iter(),
+                session.enabled(Feature::UntrustedAsToolOutput),
+                &turn_context.session_telemetry,
+                &session.context_ids,
+            ));
+    }
     let mut task_input = Vec::new();
     let mut queued = None;
     match kind {

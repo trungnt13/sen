@@ -99,6 +99,18 @@ let manager = SessionTelemetry::new(
 manager.user_prompt(&prompt_items);
 ```
 
+### Additional context volume diagnostics
+
+`codex.additional_context_volume` reports aggregate eligible and deferred entry
+counts and UTF-8 value bytes before truncation. Eligible entries pass the
+producer and catalog selection rules; a disabled or unavailable getter or an
+unusable index can still keep them eager. Empty eligible batches are omitted.
+The event includes no keys, values, names or session metadata and does not
+render WorldState sections to measure them.
+
+To observe this event on app-server stderr, enable diagnostic capture and set
+`RUST_LOG=codex_otel.log_only.additional_context=debug`. No exporter is required.
+
 ### Skill invocation logs
 
 `codex.skill_invocation` records explicit skill injection and detected implicit use,

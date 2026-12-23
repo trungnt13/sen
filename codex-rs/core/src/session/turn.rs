@@ -252,7 +252,13 @@ pub(crate) async fn run_turn(
         };
     }
     let auto_compaction_enabled = sess.allows_auto_compaction();
-    let has_initial_input = !input.is_empty();
+    // A context-only opener needs the same first-sample boundary as text:
+    // a queued replacement must not retire its getter before it can be read.
+    let has_initial_input = !input.is_empty()
+        || turn_context
+            .extension_data
+            .get::<SubmittedAdditionalContext>()
+            .is_some();
 
     let mut client = prewarmed_client_session.unwrap_or_else(|| {
         FirstTurnClient::Ready(Box::new(sess.services.model_client.new_session()))
@@ -400,7 +406,8 @@ pub(crate) async fn run_turn(
     )
     .await??;
 
-    let mut can_drain_pending_input = input.is_empty();
+    sess.sync_deferred_context(&first_step_context).await;
+    let mut can_drain_pending_input = !has_initial_input;
     record_input_entries(
         &sess,
         &turn_context,
@@ -413,7 +420,7 @@ pub(crate) async fn run_turn(
 
     // A same-turn reentry can have queued steering but no direct input. Decide
     // after that input is drained below, rather than classifying stale evidence.
-    let first_step_context = if input.is_empty() {
+    let first_step_context = if !has_initial_input {
         first_step_context
     } else {
         let _ = sess
@@ -569,6 +576,7 @@ pub(crate) async fn run_turn(
             Vec::new()
         };
 
+        // Preserve drained steers before any blocking tool discovery.
         record_input_entries(
             &sess,
             &turn_context,
@@ -583,7 +591,7 @@ pub(crate) async fn run_turn(
         sess.record_submission_context(
             &turn_context,
             &turn_context.capture_current_model_info(),
-            /*section*/ None,
+            /*input*/ None,
         )
         .await;
         turn_context
@@ -707,6 +715,9 @@ pub(crate) async fn run_turn(
             world_state = sess
                 .record_step_world_state_if_changed(step_context.as_ref())
                 .await?;
+
+            // Reconcile the accepted view with the winning route before sampling.
+            sess.sync_deferred_context(&step_context).await;
 
             // Isolated Guardian reviewers deliberately have no skill catalog.
             if !crate::guardian::is_basic_session_source(&turn_context.session_source) {

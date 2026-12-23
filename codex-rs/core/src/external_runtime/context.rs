@@ -49,7 +49,7 @@ pub(super) fn submitted_additional_context(
     context: &SubmittedAdditionalContext,
 ) -> Vec<TurnInput> {
     let section = AdditionalContextState::new(
-        &context.0,
+        context.entries.iter(),
         session.enabled(Feature::UntrustedAsToolOutput),
         &turn.session_telemetry,
         &session.context_ids,

@@ -1007,6 +1007,9 @@ impl LocalAgentControl {
                 .map_err(|err| err.with_agent_context(AgentErrorContext::ForkHistory))?;
                 start_options.initial_history = forked.initial_history;
                 start_options.history_mode = forked.history_mode;
+                if let Some(client_context) = forked.client_context {
+                    start_options.thread_extension_init.insert(client_context);
+                }
                 if let Some(limit) = forked.limit {
                     start_options.thread_extension_init.insert(limit);
                 }

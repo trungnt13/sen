@@ -201,7 +201,10 @@ fn extension_owned_section_uses_its_snapshot_and_renderer() {
         },
     ));
     let previous = WorldStateSnapshot {
-        sections: BTreeMap::from([("extension_test".to_string(), json!({"value": "before"}))]),
+        sections: BTreeMap::from([(
+            "extension_test".to_string(),
+            json!({"value": "before"}).into(),
+        )]),
         ..Default::default()
     };
 
@@ -332,7 +335,10 @@ fn missing_retained_fragment_is_rendered_again() {
 #[test]
 fn extension_snapshot_updates_preserve_skipped_state() {
     let previous = WorldStateSnapshot {
-        sections: BTreeMap::from([("extension_test".to_string(), json!({"published": true}))]),
+        sections: BTreeMap::from([(
+            "extension_test".to_string(),
+            json!({"published": true}).into(),
+        )]),
         ..Default::default()
     };
     let mut removed = WorldState::default();
@@ -369,7 +375,7 @@ fn unreadable_section_snapshot_is_treated_as_unknown() {
         array: Vec::new(),
     });
     let previous = WorldStateSnapshot {
-        sections: BTreeMap::from([("test".to_string(), json!({"invalid": true}))]),
+        sections: BTreeMap::from([("test".to_string(), json!({"invalid": true}).into())]),
         ..Default::default()
     };
 
@@ -403,16 +409,16 @@ fn snapshot_merge_patch_changes_and_removes_nested_values() {
         sections: BTreeMap::from([
             (
                 "kept".to_string(),
-                json!({"same": true, "changed": "before", "removed": true}),
+                json!({"same": true, "changed": "before", "removed": true}).into(),
             ),
-            ("removed_section".to_string(), json!({"value": true})),
+            ("removed_section".to_string(), json!({"value": true}).into()),
         ]),
         ..Default::default()
     };
     let current = WorldStateSnapshot {
         sections: BTreeMap::from([(
             "kept".to_string(),
-            json!({"same": true, "changed": "after"}),
+            json!({"same": true, "changed": "after"}).into(),
         )]),
         ..Default::default()
     };

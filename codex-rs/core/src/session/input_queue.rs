@@ -82,9 +82,31 @@ pub enum TurnInput {
     InterAgentCommunication(crate::PendingAgentMessage),
 }
 
-/// Client context attached to one submitted input.
-#[derive(Debug, PartialEq)]
-pub(crate) struct SubmittedAdditionalContext(pub(crate) BTreeMap<String, AdditionalContextEntry>);
+/// Immutable client input shared by the queue, active thread, turn view and full forks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SubmittedAdditionalContext {
+    pub(crate) entries: Arc<BTreeMap<String, AdditionalContextEntry>>,
+    pub(crate) revision: u64,
+    // Older checkpoints used the submission revision for both purposes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) index_revision: Option<u64>,
+}
+
+impl SubmittedAdditionalContext {
+    pub(crate) fn index_revision(&self) -> u64 {
+        self.index_revision.unwrap_or(self.revision)
+    }
+}
+
+impl From<BTreeMap<String, AdditionalContextEntry>> for SubmittedAdditionalContext {
+    fn from(entries: BTreeMap<String, AdditionalContextEntry>) -> Self {
+        Self {
+            entries: Arc::new(entries),
+            revision: 0,
+            index_revision: None,
+        }
+    }
+}
 
 /// The sampler owns a batch that suspension cannot save from the queue.
 pub(super) struct PendingInputInFlight;

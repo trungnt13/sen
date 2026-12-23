@@ -10,6 +10,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 #[cfg(test)]
 use crate::tools::handlers::ToolSearchHandlerCache;
+use crate::tools::handlers::get_additional_context::GetAdditionalContext;
 use crate::tools::handlers::list_agent_models::LIST_AGENT_MODELS_TOOL_NAME;
 use crate::tools::handlers::mcp_resource_spec::mcp_resource_tool_namespace;
 use crate::tools::handlers::request_tool_namespace;
@@ -19,6 +20,7 @@ use crate::tools::registry::AnyToolResult;
 use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolArgumentDiffConsumer;
+use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 #[cfg(test)]
@@ -209,6 +211,22 @@ impl ToolRouter {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn can_manage_children(&self) -> bool {
         self.can_manage_children
+    }
+
+    /// Whether this plan provides a discoverable route to the built-in context getter.
+    pub(crate) fn supports_additional_context(&self) -> bool {
+        let nested = GetAdditionalContext::CodeMode.tool_name();
+        let searched = GetAdditionalContext::ModelSearch.tool_name();
+        let trusted = |name| {
+            self.registered_tool(name)
+                .is_some_and(|tool| tool.is_trusted)
+        };
+        // Only the winning JavaScript binding can be reached through ALL_TOOLS.
+        (trusted(&nested) && self.code_mode_tool_names.get(&nested.name) == Some(&nested)
+            && self.model_visible_specs.iter().any(|spec| {
+                matches!(spec, ToolSpec::Freeform(tool) if tool.name == codex_code_mode::PUBLIC_TOOL_NAME)
+            }))
+            || (trusted(&searched) && self.exposes_tool(&searched))
     }
 
     pub(crate) fn exposes_agent_model_lookup(&self) -> bool {
