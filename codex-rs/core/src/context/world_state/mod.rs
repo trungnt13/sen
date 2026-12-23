@@ -888,16 +888,30 @@ impl WorldState {
                 .clone()
                 .into_iter()
                 .filter_map(|item| match item {
-                    ResponseItem::Message { role, content, .. } => Some((role, content)),
+                    ResponseItem::Message { role, content, .. } => {
+                        Some((role.as_str(), content.as_slice(), None))
+                    }
+                    // The window hint can be rendered as a tool output without a call.
+                    ResponseItem::FunctionCallOutput {
+                        call_id: None,
+                        namespace: Some(namespace),
+                        name: Some(name),
+                        output,
+                        ..
+                    } if namespace == "agent" && name == "thread_hint" => {
+                        Some(("tool", &[][..], output.text_content()))
+                    }
                     _ => None,
                 })
-                .flat_map(|(role, content)| {
-                    content.iter().filter_map(move |item| match item {
-                        ContentItem::InputText { text } if matches(role, text) => {
-                            Some(text.as_str())
-                        }
-                        _ => None,
-                    })
+                .flat_map(|(role, content, output)| {
+                    content
+                        .iter()
+                        .filter_map(|item| match item {
+                            ContentItem::InputText { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .chain(output)
+                        .filter(move |text| matches(role, text))
                 });
             let retained = if section.needs_latest_fragment() {
                 fragments.next_back()

@@ -117,7 +117,7 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
-    pub(super) fn has_managed_context_window(&self) -> bool {
+    pub(crate) fn has_managed_context_window(&self) -> bool {
         let model = &self.settings.model_info;
         if crate::external_runtime::is_native_model(&model.slug) {
             self.turn.supports_context_action(model)

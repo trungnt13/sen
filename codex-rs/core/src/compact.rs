@@ -446,42 +446,43 @@ async fn run_compact_task_inner_impl(
         new_history =
             crate::compact_pending_input::insert_summary(new_history, summary, pending_sequence);
     }
-    let rendered = world_state.render_full_with_host_roster().await;
-    let (window_number, window_ids) = sess.advance_auto_compact_window().await;
-    let (updates, world_state_baseline) = sess
-        .assemble_initial_context(
-            &replacement_step_context,
-            rendered,
-            /*window_ids*/ None,
-        )
-        .await;
-    let (prefix, context) = split_prefix_updates(updates);
-    let new_history =
-        assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
+    // Rendering can be interrupted; advance the live window only when installing the summary.
+    let window_ids = sess.plan_compaction_window_ids().await;
+    let (new_history, world_state_baseline) = build_compaction_replacement_history(
+        &sess,
+        &replacement_step_context,
+        &world_state,
+        new_history,
+        Some(window_ids.clone()),
+    )
+    .await;
     if defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)
             .await;
     }
     let transition = compaction_metadata.summary_transition();
-    sess.replace_compacted_history(
-        new_history,
-        replacement_step_context.to_turn_context_item(),
-        world_state_baseline,
-        /*rejected_audio_file_ids*/ Default::default(),
-        CompactedHistoryMetadata {
-            input_goal_ids,
-            message: summary_text,
-            window: CompactionWindow::Advanced {
-                number: window_number,
-                ids: window_ids,
+    let installed = sess
+        .replace_compacted_history(
+            new_history,
+            replacement_step_context.to_turn_context_item(),
+            world_state_baseline,
+            /*rejected_audio_file_ids*/ Default::default(),
+            CompactedHistoryMetadata {
+                input_goal_ids,
+                message: summary_text,
+                window: CompactionWindow::Planned(window_ids),
+                transition,
+                compaction_response_id: Some(compaction_response.response_id),
+                compaction_model_hash: turn_context.model_info().comp_hash.clone(),
+                reviewer_compaction_hash: None,
             },
-            transition,
-            compaction_response_id: Some(compaction_response.response_id),
-            compaction_model_hash: turn_context.model_info().comp_hash.clone(),
-            reviewer_compaction_hash: None,
-        },
-    )
-    .await;
+        )
+        .await;
+    if !installed {
+        return Err(CodexErr::Fatal(
+            "context window changed during compaction".to_string(),
+        ));
+    }
     sess.recompute_token_usage(&replacement_step_context.turn)
         .await;
 

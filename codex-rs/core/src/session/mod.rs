@@ -39,6 +39,7 @@ use crate::context::ModelSwitchInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
 use crate::context::RecommendedPluginsInstructions;
+use crate::context::TokenBudgetContext;
 use crate::context::world_state::AgentsMdState;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::Placement;
@@ -547,7 +548,7 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
     /// Install a local audio-only checkpoint if this exact history is still current.
     AudioBudget {
         snapshot: &'a ContextManager,
-        turn_context: &'a TurnContext,
+        step: &'a StepContext,
         started_item: &'a TurnItem,
     },
     Complete(
@@ -6107,13 +6108,19 @@ impl Session {
             let replacement = match installation {
                 CompactedHistoryInstallation::AudioBudget {
                     snapshot,
-                    turn_context,
+                    step,
                     started_item,
                 } => {
                     if !state.history.same_audio_input(snapshot) {
                         return false;
                     }
                     let (window_number, window_ids) = state.advance_auto_compact_window();
+                    // The retried request uses this history before the next context diff.
+                    if let Some(window) = TokenBudgetContext::for_step(step, window_ids.clone()) {
+                        let mut hint = window.render_with_hints(Vec::new());
+                        hint.set_turn_id_if_missing(&step.turn.sub_id);
+                        items.push(ResponseItemEnvelope::new(hint));
+                    }
                     CompactedHistoryReplacement {
                         items,
                         world_state_baseline,
@@ -6132,7 +6139,7 @@ impl Session {
                             compaction_model_hash: None,
                             reviewer_compaction_hash: None,
                         },
-                        started_item: Some((turn_context, started_item)),
+                        started_item: Some((&step.turn, started_item)),
                     }
                 }
                 CompactedHistoryInstallation::Complete(metadata, _) => {
@@ -6443,12 +6450,9 @@ impl Session {
         let mut contextual_user_sections = Vec::<RenderedFragment>::with_capacity(2);
         let mut standalone_items = Vec::<ResponseItem>::new();
         let mut context_window_hints = Vec::new();
-        let (session_source, auto_compact_window_ids) = {
-            let state = self.state.lock().await;
-            (
-                state.session_configuration.session_source.clone(),
-                window_ids.unwrap_or_else(|| state.auto_compact_window_ids().clone()),
-            )
+        let window_ids = match window_ids {
+            Some(ids) => ids,
+            None => self.state.lock().await.auto_compact_window_ids().clone(),
         };
         if let Some(developer_instructions) = turn_context.developer_instructions.as_deref()
             && !developer_instructions.is_empty()
@@ -6520,13 +6524,7 @@ impl Session {
             }
         }
         // This is full-context metadata. Steady-state context diffs should not re-emit it.
-        if turn_context.config.features.enabled(Feature::TokenBudget)
-            && turn_context
-                .config
-                .features
-                .enabled(Feature::ContextManagement)
-            && step_context.has_managed_context_window()
-        {
+        if let Some(window) = TokenBudgetContext::for_step(step_context, window_ids) {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.
             if !turn_context.config.history_notes_enabled()
@@ -6566,16 +6564,7 @@ impl Session {
                     ContentItemMetadata::tool(source_tool_namespace.map(Into::into)),
                 ));
             }
-            standalone_items.push(
-                crate::context::TokenBudgetContext::new(
-                    session_source
-                        .get_agent_path()
-                        .unwrap_or_else(codex_protocol::AgentPath::root),
-                    auto_compact_window_ids,
-                    step_context.token_budget.as_ref(),
-                )
-                .render_with_hints(context_window_hints),
-            );
+            standalone_items.push(window.render_with_hints(context_window_hints));
         }
         let (mut prefix, context) = split_prefix_updates(updates);
         let mut items = Vec::with_capacity(4);
@@ -6767,11 +6756,6 @@ impl Session {
             window_number,
             context_window_id,
         )
-    }
-
-    pub(crate) async fn advance_auto_compact_window(&self) -> (u64, AutoCompactWindowIds) {
-        let mut state = self.state.lock().await;
-        state.advance_auto_compact_window()
     }
 
     pub(crate) async fn plan_compaction_window_ids(&self) -> AutoCompactWindowIds {

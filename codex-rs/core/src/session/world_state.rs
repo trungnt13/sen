@@ -369,21 +369,9 @@ impl Session {
         world_state.add_section(model_state);
         let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
             && step_context.has_managed_context_window();
-        if token_budget_enabled
-            && turn_context
-                .config
-                .features
-                .enabled(Feature::ContextManagement)
-        {
-            let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
-            world_state.add_section(TokenBudgetContext::new(
-                turn_context
-                    .session_source
-                    .get_agent_path()
-                    .unwrap_or_else(codex_protocol::AgentPath::root),
-                window_ids,
-                step_context.token_budget.as_ref(),
-            ));
+        let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
+        if let Some(window) = TokenBudgetContext::for_step(step_context, window_ids) {
+            world_state.add_section(window);
         }
         let guidance = token_budget_enabled
             .then(|| super::token_budget::window_guidance(step_context))

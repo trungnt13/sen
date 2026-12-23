@@ -5430,7 +5430,7 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
     assert!(futures::poll!(update.as_mut()).is_pending());
     let committed = session.thread_settings_snapshot().await;
     let history_before = session.clone_history().await;
-    let (window_number, window_ids) = session.advance_auto_compact_window().await;
+    let (window_number, window_ids) = session.state.lock().await.advance_auto_compact_window();
     let mut checkpoint = Box::pin(tokio::task::unconstrained(
         session.replace_compacted_history(
             vec![ResponseItemEnvelope::new(user_message("compacted history"))],
@@ -5701,7 +5701,7 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
         .last()
         .cloned()
         .expect("accepted goal");
-    let (window_number, window_ids) = session.advance_auto_compact_window().await;
+    let (window_number, window_ids) = session.state.lock().await.advance_auto_compact_window();
     session
         .replace_compacted_history(
             vec![ResponseItemEnvelope::new(user_message("compacted context"))],
@@ -12628,7 +12628,7 @@ async fn sample_rollout(
     let summary1 = "summary one";
     let rebuilt1 = compact::build_compacted_history(&live_history, summary1);
     live_history.replace_annotated(rebuilt1);
-    let (window_number, window_ids) = session.advance_auto_compact_window().await;
+    let (window_number, window_ids) = session.state.lock().await.advance_auto_compact_window();
     rollout_items.push(RolloutItem::Compacted(Box::new(CompactedItem {
         message: summary1.to_string(),
         replacement_history: None,
@@ -12661,7 +12661,7 @@ async fn sample_rollout(
     let summary2 = "summary two";
     let rebuilt2 = compact::build_compacted_history(&live_history, summary2);
     live_history.replace_annotated(rebuilt2);
-    let (window_number, window_ids) = session.advance_auto_compact_window().await;
+    let (window_number, window_ids) = session.state.lock().await.advance_auto_compact_window();
     rollout_items.push(RolloutItem::Compacted(Box::new(CompactedItem {
         message: summary2.to_string(),
         replacement_history: None,
