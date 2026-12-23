@@ -1,95 +1,124 @@
-# SEN harness calibration
+# SEN benchmark runner
 
-From the repository root on Linux x86-64, use uv, Git, curl, Docker Engine with
-Compose v2, and a Linux SEN CLI with its matching `codex-code-mode-host`.
-Use a dedicated local Docker daemon and a scoped, low-budget key. Do not mount
-a personal SEN home. These are opt-in local runs, not official leaderboard scores.
+Use this runner to compare configurations, models or SEN builds on the same
+[engineering tasks](tasks.toml). The results are for local comparisons only.
+
+## Run a benchmark
+
+Use Linux x86-64 with uv, Git, curl, Docker Engine and Compose v2.
+Use a dedicated Docker daemon. Install the Linux SEN CLI and its matching
+`codex-code-mode-host` in the same directory. Do not mount your personal SEN home.
+
+1. From the repository root, run `evals/harness/run --prepare`.
+2. Run `evals/harness/run --check`. Check the [control results](#preparation-and-isolation).
+3. Set `OPENAI_API_KEY` in your environment. Use a key with limited access.
+   Use `--env NAME` to select one host variable, for example `--env BENCHMARK_KEY`.
+   The runner sends only its value to SEN. Do not put the key in the command
+   or configuration. Unset `SEN_EVAL_AUTH` before the run.
+4. Select the tasks and the settings for the run.
 
 ```sh
-evals/harness/run --prepare
-evals/harness/run --check
-# Paid: supply CODEX_API_KEY outside the command, only after checking controls.
-evals/harness/run --env CODEX_API_KEY
+# Run the default benchmark.
+evals/harness/run --env OPENAI_API_KEY
+
+# Run one task with one model and one configuration.
+evals/harness/run --env OPENAI_API_KEY --tasks deepswe --models gpt-6.2-sol \
+  --configs sen-optimized.toml --repeats 1
+
+# Compare two configurations. Two rounds give four attempts on this task.
+evals/harness/run --env OPENAI_API_KEY --tasks deepswe --models gpt-6.2-sol \
+  --configs fixed-medium.toml sen-optimized.toml --repeats 2
 ```
 
 ## Choose a configuration
 
-Without `--configs`, the runner uses [Fixed Medium](fixed-medium.toml) for
-[five tasks](tasks.toml) × Luna, Terra and Sol × two rounds = 30 attempts.
-The 900-second agent deadline excludes provisioning and grading. Select a
-subset with `--tasks terminal`, `science`, `deepswe` or individual names.
+If you omit `--configs`, the runner uses [Fixed Medium](fixed-medium.toml).
+The default run has five tasks, three models (Luna, Terra and Sol) and
+two rounds. This gives 30 attempts.
 
-| Setting | Fixed Medium (default) | [SEN Optimized](sen-optimized.toml) (opt-in) |
+| Setting | Fixed Medium | [SEN Optimized](sen-optimized.toml) |
 | --- | --- | --- |
-| Reasoning | Fixed Medium | System1 adaptive, Low–XHigh subject to model limits, Medium fallback |
-| Delegation | Off | Multi-agent V2, one direct child at a time, parent model by default |
+| Reasoning | Fixed Medium | System1 selects Low to XHigh within model limits. The fallback is Medium. |
+| Delegation | Off | One direct child at a time. The child uses the parent model by default. |
 | Service tier | Standard | Standard |
-| Code Mode and tool search | SEN binary and model defaults | Same |
+| Code Mode and tool search | SEN and model defaults | SEN and model defaults |
 
-Both run with Full Access **inside the task container**, a fresh SEN home,
-and web search, apps and memories off. Optimized names a configuration, not
-a measured speedup. It enables adaptation and delegation together; to isolate either
-effect, copy the file and disable just that feature.
+Both configurations use Full Access inside a new task container.
+Each attempt has a separate SEN home. Web search, apps and memories are off.
+The name “Optimized” does not indicate a measured improvement.
+To measure one feature, change only that feature in a copy of the configuration.
 
-```sh
-# Paid: one optimized attempt.
-evals/harness/run --env CODEX_API_KEY --models gpt-6.2-sol --tasks deepswe \
-  --configs sen-optimized.toml --repeats 1
+### Select the comparison
 
-# Paid: paired comparison, one task × two profiles × two rounds = four attempts.
-evals/harness/run --env CODEX_API_KEY --models gpt-6.2-sol --tasks deepswe \
-  --configs fixed-medium.toml sen-optimized.toml
-```
+Change only one of these variables per comparison:
 
-- `--configs FILE [FILE ...]` **replaces** the default. Each file is a complete
-  SEN TOML, not an overlay. Use absolute paths or paths relative to
-  `evals/harness/`. The first file is the reference. Keep one model and one
-  binary when comparing configs. Pin a release with `--candidate /path/to/codex`.
-  To compare **binaries**, add `--baseline /other/codex --models gpt-6-luna`
-  and use one config.
-- Start custom profiles from either file. Tune `model_reasoning_effort`,
-  `service_tier`, `diagnostic_log_capture`, `[features]`, `[agents]` (no role
-  tables) or `[system1]`. Keep shell exclusions, web search and apps as
-  shipped. SEN Optimized inherits SEN’s defaults for the OpenAI provider,
-  file credential store and disabled memories. Do not override these values
-  or include secrets.
-- For [System1](../../docs/porting-from-codex.md#system1), keep diagnostics,
-  step model switching and effort overrides enabled. Use a key with access
-  to both Responses and OpenAI Decisions. The selector uses Luna via
-  `CODEX_API_KEY` at the default endpoint. Choose Sol or Terra as root:
-  bundled Luna lacks live effort updates. Check **System1 · root thread**
-  in the report for accepted efforts. Missing or degraded decisions are
-  flagged, not proof of adaptation. Usage and cost estimates cover the root
-  only, not children or Decisions. Built-in rates assume the standard tier.
+- **Configuration:** Use `--configs FILE [FILE ...]` with one model and one
+  binary. The first file is the reference. Each file replaces the full
+  configuration. Use absolute paths or paths relative to `evals/harness/`.
+- **Model:** Use `--models NAME [NAME ...]` with one configuration and one binary.
+- **Binary:** Use `--baseline /old/codex --candidate /new/codex` with one
+  model and one configuration. For a single build, use `--candidate` alone.
+  The default is `codex` on `PATH`.
+
+Use `--tasks` with task names or groups (`terminal`, `science`, `deepswe`).
+Use `--repeats` for the number of rounds and `--jobs` for parallel attempts.
+Use one job for timing comparisons. The default `--timeout 900` applies
+to agent execution only. It excludes setup and grading.
+
+### Use a custom configuration
+
+Copy either TOML file. You can change `model_reasoning_effort`, `service_tier`,
+`diagnostic_log_capture`, `[features]`, `[agents]` and `[system1]`.
+Do not add role tables. Keep the shell exclusions and the settings for
+web search, apps and memories. Use the OpenAI provider and file credential store.
+
+For [System1](../../docs/porting-from-codex.md#system1), use the built-in
+`decision_api` profile or a custom OpenAI profile with the default endpoint.
+For a custom profile, set `api_key_env = "OPENAI_API_KEY"` regardless of the host variable name.
+Keep diagnostics, step model switching and effort overrides on.
+Use one key with access to Responses and Decisions. Select a root model
+that supports effort changes, such as Sol or Terra. The bundled Luna model
+can select the effort but cannot change its own effort during a turn.
+
+Check **System1 · root thread** in the report for accepted decisions.
+The report flags missing or rejected decisions. Usage and cost estimates
+exclude child agents and Decisions. The default rates apply to the standard tier.
 
 ## Preparation and isolation
 
-- **Online preparation only.** Git tracks [task definitions, graders and
-  solutions](tasks/PROVENANCE.md), not large external inputs. `--prepare`
-  fetches missing SGLang and Participle snapshots from GitHub (~21 MB) and
-  four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (~335 MB).
-  Each task pins its inputs in `task.toml`. Preparation verifies new and
-  cached inputs before building. You can copy these ignored files from another
-  prepared checkout to the same paths. Remove a bad cache file before retrying.
-  Do not upload Docker images or private results.
-- Preparation syncs the hash-locked Harbor environment and builds ten task
-  images and Harbor's egress sidecar. Python dependencies are version locked;
-  apt inventories are checked for drift, not mirrored. A clean rebuild needs
-  access to the pinned base images and packages. If a package disappears or
-  an inventory changes, review the upstream change rather than bypassing checks.
-- **Offline controls and grading.** Docker network mode is `none`. Each
-  control must produce its expected reward (no-op 0, oracle 1). Check
-  verifier logs for setup failures before interpreting results. Only oracles
-  receive reference solutions. Hidden tests run in separate verifier images.
-  DeepSWE grades committed patches, not the dirty working tree.
-- **Live runs.** All profiles use only `api.openai.com`. Harbor filters
-  hostnames; a second packet filter limits outbound traffic to the resolved
-  IPv4 address on TCP 443, including blocking Docker DNS. The host resolves
-  the endpoint. The runner probes unrelated destinations and validates
-  endpoint TLS before starting SEN. It denies egress again before grading.
-  No implicit image builds or pulls are allowed. Re-run preparation after
-  changing inputs, dependencies, Docker daemon or images. Do not prepare
-  concurrently with an evaluation.
+### Prepare the images
+
+Git stores the [task definitions, graders and solutions](tasks/PROVENANCE.md).
+Each `task.toml` identifies the external inputs. The runner downloads missing
+SGLang and Participle snapshots from GitHub (about 21 MB). It also downloads
+four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (about 335 MB).
+
+You can copy cached inputs from another prepared checkout to the same paths.
+The runner verifies all inputs before it builds the images. If verification
+fails, remove the incorrect file before you try again.
+
+The runner installs the specified Python packages. It builds ten task images
+and one Harbor container image for network control. It checks the apt package
+lists but does not keep copies of the packages. If a package changes or becomes
+unavailable, review the change. Do not bypass the checks.
+
+Run `--prepare` again if the inputs, dependencies, Docker daemon or images change.
+Do not prepare images during an evaluation. Do not publish images or private results.
+
+### Check the controls
+
+The controls and graders use Docker network mode `none`. The no-op control
+must score 0. The oracle must score 1. Check the verifier logs for setup
+errors. Only the oracle receives the reference solution. Hidden tests run
+in separate verifier images. DeepSWE grades committed changes only.
+
+### Restrict network access
+
+During agent execution, Harbor permits only `api.openai.com`. The host
+resolves the name. A packet filter permits only TCP port 443 at that IPv4
+address. It blocks Docker DNS. The runner checks TLS and verifies that other
+destinations are not accessible. It blocks external traffic again before grading.
+The runner does not build or download images during a benchmark.
 
 ## Adding a task
 
@@ -111,7 +140,7 @@ evals/harness/run --env CODEX_API_KEY --models gpt-6.2-sol --tasks deepswe \
 3. Stage the task files, then from `evals/harness` refresh the tracked inventory
    with `git ls-files -z tasks | xargs -0 sha256sum > sources.sha256`. Review the
    diff, run `./run --prepare`, then `./run --check --tasks NAME`. Confirm a
-   genuine grading failure for the no-op and a passing oracle before paid runs.
+   genuine grading failure for the no-op and a passing oracle before you run SEN.
 
 ## Audit
 
@@ -139,8 +168,8 @@ loss can interrupt collection. Review the submitted changes against the
 
 See [shared metrics](../system1/README.md#shared-behavior-metrics) and
 [rates](../infra/models.toml). Missing usage is not zero cost. To resume a
-stopped run, repeat its options with `--resume RUN_ID`. Missing and error
-slots can incur charges. Never resume a running job.
+stopped run, repeat its options with `--resume RUN_ID`. The runner repeats
+missing attempts and attempts with errors. Do not resume an active run.
 
 The earlier public-network calibration is **not an offline baseline**. Two
 rounds screen for difficulty, not the underlying pass probability.

@@ -16,14 +16,9 @@ default_subagent_reasoning_effort = "medium"
 
 [system1]
 enabled = true
-profile = "harness"
+profile = "decision_api"
 max_effort = "xhigh"
 decision_timeout_ms = 5000
-
-[system1.profiles.harness]
-protocol = "openai"
-model = "gpt-6-luna"
-api_key_env = "CODEX_API_KEY"
 
 [shell_environment_policy]
 exclude = ["CODEX_API_KEY", "OPENAI_API_KEY"]

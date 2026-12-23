@@ -9,13 +9,13 @@ Harbor starts fresh containers. First use downloads tasks and images.
 # Check all ten graders without SEN or a provider. Expect nop to fail and oracle to pass.
 ./run --check
 
-# Compare the previous release to a build. Set CODEX_API_KEY outside this command.
+# Compare the previous release to a build. Set OPENAI_API_KEY outside this command.
 ./run --baseline /old/codex --candidate /new/codex \
-  --env CODEX_API_KEY --tasks session-window-debug
+  --env OPENAI_API_KEY --tasks session-window-debug
 
 # Same binary from PATH; compare two isolated configs, e.g. System1 off vs on.
 ./run --configs /path/off.toml /path/on.toml \
-  --env CODEX_API_KEY --env OPENAI_API_KEY --tasks quick
+  --env OPENAI_API_KEY --tasks quick
 ```
 
 - Supply a Linux CLI with its matching `codex-code-mode-host` beside it. Use
@@ -72,7 +72,7 @@ task checksums, provider and budget fixed within each comparison. Record the
 deadline and concurrency with the score.
 
 ```sh
-./run --candidate /path/codex --env CODEX_API_KEY \
+./run --candidate /path/codex --env OPENAI_API_KEY \
   --tasks private --repeats 4 --jobs 5
 ```
 
@@ -100,10 +100,10 @@ changed. The runner checks hashes, not semantic equivalence.
 ```sh
 ./run --candidate /path/codex --models MODEL \
   --configs previous.toml proposed.toml fixed-high.toml \
-  --env CODEX_API_KEY --env OPENAI_API_KEY --tasks quick --repeats 3
+  --env OPENAI_API_KEY --tasks quick --repeats 3
 ```
 
-This costs 27 trials. The first variant is the reference. For a five-way
+This gives 27 trials. The first variant is the reference. For a five-way
 comparison add fixed Medium and XHigh configs and use five repeats. Each
 round shuffles tasks. Per task, a random initial variant order rotates by
 one each round. Each variant occupies each launch position once per full

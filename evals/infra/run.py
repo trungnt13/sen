@@ -40,6 +40,10 @@ def agents(args, parser):
             AgentConfig(name=name, override_timeout_sec=args.timeout)
             for name in ("nop", "oracle")
         ]
+    if LOCAL and (len(args.env) != 1 or os.getenv("SEN_EVAL_AUTH")):
+        parser.error(
+            "select one key with --env OPENAI_API_KEY or --env NAME; unset SEN_EVAL_AUTH"
+        )
     if not (args.env or args.configs or os.getenv("SEN_EVAL_AUTH")):
         parser.error(
             "provide --env NAME, --configs or SEN_EVAL_AUTH; no ambient SEN login"
@@ -55,6 +59,9 @@ def agents(args, parser):
     for name in args.env:
         if not name.isidentifier() or not name.isascii() or name not in os.environ:
             parser.error(f"invalid or missing environment variable: {name}")
+        value = os.environ[name]
+        if LOCAL and (not value.strip() or "\n" in value or "\r" in value):
+            parser.error("use a nonempty, single-line API key")
     builds = []
     for binary in binaries:
         if not binary:
@@ -84,7 +91,7 @@ def agents(args, parser):
             import_path="sen:Sen",
             model_name=model,
             skip_model_parsing=True,
-            model_api_key_name="CODEX_API_KEY" if LOCAL else None,
+            model_api_key_name=args.env[0] if LOCAL else None,
             exclude_logs=["*"] if LOCAL else [],
             extra_allowed_hosts=SUITE.get("agent_hosts", []),
             # The in-container timer owns the deadline. Allow for shutdown and Docker I/O.
@@ -193,7 +200,9 @@ async def main():
         action="append",
         default=[],
         metavar="NAME",
-        help="Pass this variable to SEN only (repeatable)",
+        help="Host variable with the OpenAI API key (for example, OPENAI_API_KEY)"
+        if LOCAL
+        else "Pass this variable to SEN only (repeatable)",
     )
     parser.add_argument(
         "--rates", nargs=4, type=float, metavar=("INPUT", "CACHED", "WRITE", "OUTPUT")
@@ -229,14 +238,6 @@ async def main():
         preparation = prepared(LOCAL, args.prepare)
         if args.prepare:
             return
-        if not args.check and (
-            args.env != ["CODEX_API_KEY"]
-            or not os.getenv("CODEX_API_KEY")
-            or os.getenv("SEN_EVAL_AUTH")
-        ):
-            parser.error(
-                "Harness requires --env CODEX_API_KEY only; unset SEN_EVAL_AUTH"
-            )
 
     if args.check and "repeats" in SUITE:
         args.repeats = 1
@@ -305,7 +306,7 @@ async def main():
                     result = await trial.run()
                 finally:
                     if LOCAL and not args.check:
-                        scrub_payloads(trial.paths.trial_dir)
+                        scrub_payloads(trial.paths.trial_dir, os.environ[args.env[0]])
                 checksum = result.task_checksum
                 status, elapsed, cost, meta = outcome(result)
                 if result.reward_valid and (

@@ -57,23 +57,21 @@ def validate_profile(cfg):
     if any(isinstance(v, dict) for v in agents.values()):
         raise ValueError("agent role files are not supported")
     if policy.get("enabled"):
-        profiles = policy.get("profiles")
+        profiles = policy.get("profiles", {})
         name = policy.get("profile")
-        if (
-            not isinstance(profiles, dict)
-            or not isinstance(name, str)
-            or name not in profiles
-        ):
-            raise ValueError("select an explicit OpenAI System1 profile")
-        profile = profiles[name]
+        if not isinstance(profiles, dict) or not isinstance(name, str):
+            raise ValueError("select decision_api or a custom OpenAI System1 profile")
+        if name == "decision_api" and name not in profiles:
+            return
+        profile = profiles.get(name)
         if (
             not isinstance(profile, dict)
             or profile.get("protocol") != "openai"
-            or profile.get("api_key_env") != "CODEX_API_KEY"
+            or profile.get("api_key_env") not in ("OPENAI_API_KEY", "CODEX_API_KEY")
             or "endpoint" in profile
         ):
             raise ValueError(
-                "use OpenAI Decisions with CODEX_API_KEY and no endpoint override"
+                "use OpenAI Decisions with OPENAI_API_KEY and no endpoint override"
             )
 
 
@@ -236,7 +234,11 @@ class OfflineDocker(DockerEnvironment):
         # Do not put credentials in the Compose configuration, argv, or a file.
         if not self.live or self.network_policy.network_mode != NetworkMode.ALLOWLIST:
             raise RuntimeError("Model endpoint isolation is not active")
-        script = "set -e; IFS= read -r CODEX_API_KEY; export CODEX_API_KEY; " + command
+        # Standard OpenAI Decisions and SEN exec use different variable names.
+        script = (
+            'set -e; IFS= read -r OPENAI_API_KEY; export OPENAI_API_KEY CODEX_API_KEY="$OPENAI_API_KEY"; '
+            + command
+        )
         return await self._run_docker_compose_command(
             ["exec", "-T", "main", "bash", "-c", script],
             on_output=receive,

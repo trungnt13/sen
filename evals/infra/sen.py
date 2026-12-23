@@ -74,7 +74,7 @@ class Sen(BaseAgent):
     ):
         # Register the key name for Harbor output scrubbing, but supply the
         # value ourselves via stdin, not an installed-agent connection.
-        if audit and model_api_key_name != "CODEX_API_KEY":
+        if audit and (not model_api_key_name or env_names != [model_api_key_name]):
             raise ValueError("Missing audit credential name")
         super().__init__(**kwargs)
         self.binary = Path(binary)
@@ -106,6 +106,7 @@ class Sen(BaseAgent):
         if verified.return_code:
             raise RuntimeError("Uploaded SEN binary or helper hash mismatch")
         with tempfile.TemporaryDirectory() as folder:
+            cfg = {}
             if self.config:
                 config = Path(folder) / "config.toml"
                 raw = Path(self.config).read_bytes()
@@ -126,17 +127,20 @@ class Sen(BaseAgent):
                 await environment.upload_file(Path(certifi.where()), "/tmp/sen/ca.pem")
             if not self.audit:
                 exports = Path(folder) / "env"
-                exports.write_text(
-                    (
-                        "export CODEX_CA_CERTIFICATE=/tmp/sen/ca.pem\n"
-                        if bundle.return_code
-                        else ""
-                    )
-                    + "".join(
-                        f"export {name}={shlex.quote(os.environ[name])}\n"
-                        for name in self.env_names
-                    )
-                )
+                with exports.open("w") as out:
+                    if bundle.return_code:
+                        print("export CODEX_CA_CERTIFICATE=/tmp/sen/ca.pem", file=out)
+                    for name in self.env_names:
+                        print(
+                            f"export {name}={shlex.quote(os.environ[name])}", file=out
+                        )
+                    if (
+                        "OPENAI_API_KEY" in self.env_names
+                        and "CODEX_API_KEY" not in self.env_names
+                        and not os.getenv("SEN_EVAL_AUTH")
+                        and cfg.get("model_provider", "openai") == "openai"
+                    ):
+                        print('export CODEX_API_KEY="$OPENAI_API_KEY"', file=out)
                 await environment.upload_file(exports, "/tmp/sen/env")
         if auth := os.getenv("SEN_EVAL_AUTH"):
             record = json.loads(Path(auth).read_text())
@@ -178,7 +182,11 @@ class Sen(BaseAgent):
         command = f"export CODEX_HOME=/tmp/sen/home; exec {cmd} 2>/tmp/sen/stderr"
         if self.audit:
             result = await stream_events(
-                environment, self.logs_dir, command, context.metadata
+                environment,
+                self.logs_dir,
+                command,
+                context.metadata,
+                os.environ[self.env_names[0]],
             )
         else:
             result = await environment.exec(
@@ -207,7 +215,12 @@ class Sen(BaseAgent):
             async with asyncio.timeout(5 if stopped and not self.audit else 60):
                 await self.environment.exec("rm -f /tmp/sen/home/auth.json")
                 if self.audit:
-                    await collect_audit(self.environment, self.logs_dir, meta)
+                    await collect_audit(
+                        self.environment,
+                        self.logs_dir,
+                        meta,
+                        os.environ[self.env_names[0]],
+                    )
                 else:
                     result = await self.environment.exec(COLLECT)
                     try:
