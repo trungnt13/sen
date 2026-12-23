@@ -4,6 +4,7 @@ use super::NativeRuntime;
 use super::RuntimeSlot;
 use super::Session;
 use crate::session::step_context::StepContext;
+use anyhow::Context;
 use anyhow::bail;
 use codex_external_runtime::AgyOptions;
 use codex_external_runtime::AgyRuntime;
@@ -50,7 +51,7 @@ async fn prepare(session: Arc<Session>) -> anyhow::Result<(PrintSession, File)> 
         .await;
     session.validate_agy_turn(&turn).await?;
     let path = Checkpoint::path(&session, &turn);
-    let lock = Checkpoint::lock(&path)?;
+    let lock = Checkpoint::lock(&path)?.context("native session is in use")?;
     let id = Checkpoint::read(&path)?
         .and_then(|saved| saved.reset_from.is_none().then_some(saved.session_id));
     let step = session

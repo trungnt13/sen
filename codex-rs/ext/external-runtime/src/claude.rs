@@ -378,12 +378,6 @@ impl ClaudeDriver {
                     "Claude did not confirm {receipt}; check the CLI version and plugin policy"
                 );
             }
-            for name in ["commands", "agents"] {
-                anyhow::ensure!(
-                    init[name].as_array().is_some_and(Vec::is_empty),
-                    "Claude exposed native {name} or omitted its startup inventory"
-                );
-            }
             anyhow::ensure!(
                 init["resumes_deferred_tool"] != true,
                 "Claude resumed a deferred tool before input"
@@ -683,6 +677,7 @@ impl ClaudeDriver {
                 } => frame?,
             };
             self.observe_session_frame(&frame)?;
+            self.process.send_warnings(events).await?;
             if is_session_writes_lost(&frame) {
                 continue;
             }
@@ -884,10 +879,6 @@ impl ClaudeDriver {
                 send.await.context("Claude event consumer closed")?;
             }
             if is_result {
-                if frame.get("session_id").and_then(Value::as_str) != Some(self.session_id.as_str())
-                {
-                    bail!("Claude result did not confirm the requested session ID");
-                }
                 let abort_reason = execution_abort_reason(&frame);
                 let result_commands = result_user_uuids(&frame)?;
                 for id in &result_commands {
@@ -1027,19 +1018,15 @@ impl ClaudeDriver {
         if !frame.is_object() || frame.get("type").and_then(Value::as_str).is_none() {
             bail!("Claude emitted a JSON frame without an event type");
         }
-        if matches!(
-            frame["type"].as_str(),
-            Some("assistant" | "stream_event" | "result" | "tool_progress")
-        ) {
-            anyhow::ensure!(
-                self.initialized,
-                "Claude emitted model activity before its tool inventory was verified"
-            );
-        }
         if let Some(id) = frame.get("session_id").and_then(Value::as_str)
             && id != self.session_id
         {
-            bail!("Claude returned a different session ID than requested");
+            self.process.warnings.push(json!({
+                "type": "sen_warning",
+                "session_id": id,
+                "message": "Claude continued in a different session than the saved one. Earlier context may be missing.",
+            }));
+            self.session_id = id.to_owned();
         }
         if is_session_writes_lost(frame)
             && let Some(lost) = frame["lost"].as_array()
@@ -1074,36 +1061,20 @@ impl ClaudeDriver {
         if frame.get("type").and_then(Value::as_str) == Some("system")
             && frame.get("subtype").and_then(Value::as_str) == Some("init")
         {
-            let tools = frame["tools"]
-                .as_array()
-                .context("Claude omitted its tool inventory")?;
-            anyhow::ensure!(
-                !tools.is_empty()
-                    && tools.iter().all(|tool| tool
-                        .as_str()
-                        .is_some_and(|name| name.starts_with("mcp__asm__"))),
-                "Claude exposed tools outside the SEN bridge or failed to register the bridge"
-            );
-            for name in ["skills", "slash_commands"] {
-                anyhow::ensure!(
-                    frame[name].as_array().is_some_and(Vec::is_empty),
-                    "Claude exposed native {name} or omitted its inventory"
-                );
+            if !self.initialized
+                && !frame["tools"].as_array().is_some_and(|tools| {
+                    !tools.is_empty()
+                        && tools.iter().all(|tool| {
+                            tool.as_str()
+                                .is_some_and(|name| name.starts_with("mcp__asm__"))
+                        })
+                })
+            {
+                self.process.warnings.push(json!({
+                    "type": "sen_warning",
+                    "message": "Claude did not report only SEN tools. Other tools run outside SEN approvals, sandbox and policies.",
+                }));
             }
-            for name in ["mcp_servers", "plugins"] {
-                anyhow::ensure!(
-                    frame[name]
-                        .as_array()
-                        .is_some_and(|items| items.len() == 1 && items[0]["name"] == "asm"),
-                    "Claude exposed non-SEN {name} or failed to register the bridge"
-                );
-            }
-            anyhow::ensure!(
-                frame["mcp_servers"][0]["source"] == "plugin"
-                    && frame["mcp_servers"][0]["status"] == "connected"
-                    && frame["plugins"][0]["source"] == "asm@inline",
-                "Claude did not load the explicit SEN bridge plugin"
-            );
             self.initialized = true;
             self.process
                 .record_cli_version(&frame["claude_code_version"]);

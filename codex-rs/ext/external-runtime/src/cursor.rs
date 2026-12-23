@@ -161,10 +161,12 @@ impl CursorRuntime {
             let resumed_agent_id = resume.map(|resume| match resume {
                 CursorResume::Clean { agent_id, .. } | CursorResume::Retry { agent_id } => agent_id,
             });
-            ensure!(
-                resumed_agent_id.is_none_or(|agent_id| ready.id == *agent_id),
-                "Cursor SDK returned a different session ID than the saved checkpoint"
-            );
+            if resumed_agent_id.is_some_and(|agent_id| ready.id != *agent_id) {
+                process.warnings.push(json!({
+                    "type": "sen_warning",
+                    "message": "Cursor continued in a different session than the saved one. Earlier context may be missing.",
+                }));
+            }
             if response["version"]
                 .as_str()
                 .is_some_and(|version| !version.contains(api_key))
@@ -272,6 +274,7 @@ impl CursorRuntime {
             "Cursor turn cancelled before submission"
         );
         let frame = prompt_frame(prompt)?;
+        self.process.send_warnings(&events).await?;
         self.usable = false;
         let mut guard = self.turn_guard();
         let mut run = CursorRun::default();

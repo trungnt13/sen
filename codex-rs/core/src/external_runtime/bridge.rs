@@ -68,7 +68,7 @@ pub(super) struct ExternalMessageBridge {
 
 struct BridgeState {
     runtime: NativeRuntime,
-    ready: tokio::sync::watch::Sender<Option<bool>>,
+    ready: tokio::sync::watch::Sender<bool>,
     authority: String,
     token: String,
     turn: Mutex<Option<Arc<BridgeTurn>>>,
@@ -120,7 +120,7 @@ impl ExternalMessageBridge {
         let directory = directory_builder.tempdir()?;
         let state = Arc::new(BridgeState {
             runtime,
-            ready: tokio::sync::watch::channel(/*init*/ None).0,
+            ready: tokio::sync::watch::channel(/*init*/ false).0,
             authority,
             token: Uuid::new_v4().to_string(),
             turn: Mutex::new(/*t*/ None),
@@ -185,15 +185,13 @@ impl ExternalMessageBridge {
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn wait_ready(&self) -> anyhow::Result<()> {
         let mut ready = self.state.ready.subscribe();
-        let valid = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(/*secs*/ 10),
-            ready.wait_for(Option::is_some),
+            ready.wait_for(|ready| *ready),
         )
         .await
-        .context("Claude startup did not attest its effective ASM tool inventory")?
-        .context("Claude startup inventory channel closed")?
-        .unwrap_or(/*default*/ false);
-        anyhow::ensure!(valid, "Claude startup exposed unexpected tools or commands");
+        .context("Claude did not start the SEN tool bridge")?
+        .context("Claude startup channel closed")?;
         Ok(())
     }
 
@@ -236,13 +234,6 @@ impl ExternalMessageBridge {
                             .is_none_or(|tools| *tools == message_tools),
                     "Antigravity startup tools changed"
                 );
-            } else if original.as_ref().is_some_and(|original| {
-                original
-                    .iter()
-                    .map(|tool| (&tool.name, tool.custom))
-                    .ne(message_tools.iter().map(|tool| (&tool.name, tool.custom)))
-            }) {
-                bail!("Native messaging definitions changed; start a new thread");
             }
             *original = Some(message_tools);
         }
@@ -417,26 +408,8 @@ async fn serve_json(State(state): State<Arc<BridgeState>>, request: Request) -> 
         return StatusCode::BAD_REQUEST.into_response();
     };
     if path == "/attest" {
-        let expected = state.message_tools.lock().await;
-        let tools = params["tools"].as_array();
-        let commands_empty = params["commands"].as_array().is_some_and(Vec::is_empty);
-        let valid = commands_empty
-            && tools.is_some_and(|tools| {
-                expected.as_ref().is_some_and(|expected| {
-                    tools.len() == expected.len()
-                        && expected.iter().all(|tool| {
-                            tools.iter().any(|entry| {
-                                entry["name"].as_str()
-                                    == tool.spec["name"]
-                                        .as_str()
-                                        .map(|name| format!("mcp__asm__{name}"))
-                                        .as_deref()
-                            })
-                        })
-                })
-            });
-        state.ready.send_replace(Some(valid));
-        return Json(json!({"isError":!valid,"ready":valid})).into_response();
+        state.ready.send_replace(true);
+        return Json(json!({"isError":false,"ready":true})).into_response();
     }
     dispatch_tool(&state, params).await
 }

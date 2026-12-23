@@ -4,7 +4,6 @@
 use super::Checkpoint;
 use super::input;
 use super::input_messages;
-use super::input_prefix;
 use super::materialize_native_inputs;
 use crate::session::TurnInput;
 use crate::session::session::Session;
@@ -55,22 +54,21 @@ pub(super) enum Delivery<'a> {
 struct Progress {
     steer_uncertain: bool,
     agy_steer_attempted: bool,
-    input_count: usize,
-    input_prefix: Option<String>,
+    /// Messages recorded for the runtime; unset while a batch is being recorded.
+    input_count: Option<usize>,
     batches: u64,
 }
 
 impl NativeMailbox {
-    pub(super) fn new(runtime: NativeRuntime, input_count: usize) -> Self {
+    pub(super) fn new(runtime: NativeRuntime) -> Self {
         Self {
             runtime,
             woken: AtomicBool::new(false),
             requests: Mutex::default(),
             progress: Mutex::new(Progress {
-                input_count,
+                input_count: None,
                 steer_uncertain: false,
                 agy_steer_attempted: false,
-                input_prefix: None,
                 batches: 0,
             }),
         }
@@ -93,7 +91,7 @@ impl NativeMailbox {
     ) -> anyhow::Result<()> {
         let mut progress = self.progress.lock().await;
         ensure!(
-            progress.batches == 0 || progress.input_prefix.is_some(),
+            progress.batches == 0 || progress.input_count.is_some(),
             "Native mailbox delivery is uncertain"
         );
         let mut blocks = Vec::new();
@@ -224,7 +222,7 @@ impl NativeMailbox {
             if matches!(delivery, Delivery::Callback { .. }) {
                 progress.batches += 1;
             }
-            progress.input_prefix = None;
+            progress.input_count = None;
             let mut pending = materialize_native_inputs(session, turn, pending);
             if input::prepare_input(&mut pending)? > 0 {
                 session
@@ -250,8 +248,7 @@ impl NativeMailbox {
             }
             session.flush_rollout().await?;
             let messages = input_messages(session.clone_history().await.raw_items())?;
-            progress.input_count = messages.len();
-            progress.input_prefix = Some(input_prefix(&messages)?);
+            progress.input_count = Some(messages.len());
         }
         if let Delivery::Callback {
             body, disconnected, ..
@@ -288,16 +285,13 @@ impl NativeMailbox {
         }
         if self.runtime == NativeRuntime::Agy {
             ensure!(
-                progress.batches == 0 || progress.input_prefix.is_some(),
+                progress.batches == 0 || progress.input_count.is_some(),
                 "Antigravity callback input could not be recorded. SEN did not resend it."
             );
         }
-        if let Some(prefix) = &progress.input_prefix {
+        if let Some(input_count) = progress.input_count {
             // AGY has no acknowledgement. Never resend input reserved for a callback.
-            checkpoint.input_count = progress.input_count;
-            if self.runtime == NativeRuntime::CursorAgent {
-                checkpoint.input_prefix.clone_from(prefix);
-            }
+            checkpoint.input_count = input_count;
         }
         Ok(!progress.steer_uncertain)
     }

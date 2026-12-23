@@ -36,6 +36,8 @@ pub(super) struct ExternalProcess {
     cleanup_complete: bool,
     stdin: Option<ChildStdin>,
     pub(super) frames: mpsc::Receiver<Result<Value>>,
+    /// Problems that SEN shows to the user without stopping the session.
+    pub(super) warnings: Vec<Value>,
     stdout_reader: JoinHandle<()>,
     stderr_reader: Option<JoinHandle<std::io::Result<()>>>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
@@ -116,6 +118,7 @@ impl ExternalProcess {
             cleanup_complete: false,
             stdin: Some(stdin),
             frames,
+            warnings: Vec::new(),
             stdout_reader,
             stderr_reader,
             stderr,
@@ -124,6 +127,16 @@ impl ExternalProcess {
             cli_version: None,
             frame_policy,
         })
+    }
+
+    pub(super) async fn send_warnings(&mut self, events: &mpsc::Sender<Value>) -> Result<()> {
+        for warning in self.warnings.drain(..) {
+            events
+                .send(warning)
+                .await
+                .context("native event consumer closed")?;
+        }
+        Ok(())
     }
 
     pub(super) fn record_cli_version(&mut self, version: &Value) {

@@ -62,10 +62,6 @@ use tracing::warn;
 
 #[path = "application_network.rs"]
 pub(crate) mod application_network;
-#[path = "model_provider_admission.rs"]
-mod model_provider_admission;
-
-pub(crate) use model_provider_admission::validate_saved_model_provider;
 
 /// Shared app-server entry point for loading effective Codex configuration.
 #[derive(Clone)]
@@ -592,6 +588,8 @@ impl ConfigManager {
         let (current, model) = thread.config_and_model().await;
         let requirements = Self::validate_thread_model_provider(&current, requirements)?;
         let model = model.as_str();
+        // Route edits apply to new chats; this chat keeps its saved provider.
+        let requested_model = requested_model.filter(|requested| *requested != model);
         for model in [Some(model), requested_model].into_iter().flatten() {
             requirements.check_native_model(model)?;
         }
@@ -613,7 +611,6 @@ impl ConfigManager {
                 })
         };
         let validate_routes = |routes: &ExternalModels| -> std::io::Result<()> {
-            validate_saved_model_provider(routes, model, provider)?;
             if let Some(requested_model) = requested_model
                 && let Some(bound_provider) = routes.provider_for_model(requested_model)
                 && bound_provider != provider
@@ -853,7 +850,6 @@ impl ConfigManager {
                     if requested_model.is_some_and(|model| model != saved_model) {
                         return Ok(());
                     }
-                    validate_saved_model_provider(models, saved_model, saved_provider)?;
                     layers
                         .requirements_toml()
                         .check_model_provider(saved_provider)?;
@@ -934,10 +930,11 @@ impl ConfigManager {
             },
         )
         .await
-        .and_then(|config| {
+        .and_then(|mut config| {
             if let Some(saved) = saved_provider {
                 if let Some(model) = saved_model {
-                    validate_saved_model_provider(&config.external_models, model, saved)?;
+                    Arc::make_mut(&mut config.external_models).retain_saved_provider(model, saved);
+                    config.apply_external_model_provider()?;
                 }
                 if saved != config.model_provider_id {
                     return Err(std::io::Error::new(

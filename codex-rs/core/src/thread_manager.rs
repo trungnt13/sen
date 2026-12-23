@@ -2184,26 +2184,19 @@ impl ThreadManager {
                 .filter(|meta| Some(meta.id) == source_thread_id)
                 .and_then(|meta| meta.model_provider.as_deref())
         });
-        options.config.apply_external_model_provider()?;
-        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back()
+        if let Some((source_model, saved)) = crate::session::recorded_history_models(&history)
+            .next_back()
+            .zip(source_provider)
             && options
                 .config
                 .model
                 .as_deref()
                 .is_none_or(|target| target == source_model)
-            && source_provider.is_some_and(|saved| {
-                options
-                    .config
-                    .external_models
-                    .provider_for_model(source_model)
-                    .is_some_and(|provider| provider != saved)
-            })
         {
-            return Err(CodexErr::InvalidRequest(
-                "The saved model route has changed; choose a different model or start a fresh thread"
-                    .to_string(),
-            ));
+            Arc::make_mut(&mut options.config.external_models)
+                .retain_saved_provider(source_model, saved);
         }
+        options.config.apply_external_model_provider()?;
         let native_source = crate::session::history_native_model(&history);
         let native_target = options
             .config

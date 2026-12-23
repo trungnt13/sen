@@ -25,7 +25,6 @@ use super::thread_input::ensure_direct_input_allowed;
 use super::thread_lifecycle::thread_closing_for_resume;
 use super::*;
 use crate::config_manager::supports_search_mcp;
-use crate::config_manager::validate_saved_model_provider;
 use crate::connection_rpc_gate::ConnectionRpcGate;
 use crate::error_code::method_not_found;
 use crate::thread_image_references as images;
@@ -6245,14 +6244,6 @@ impl ThreadRequestProcessor {
         });
         let (inherited_options, inherited_settings) = inherited_fork.unzip();
         let mut options = if let Some(options) = inherited_options {
-            if let Some(saved_model) = saved_model {
-                validate_saved_model_provider(
-                    &options.config.external_models,
-                    saved_model,
-                    &source_thread.model_provider,
-                )
-                .map_err(|error| config_load_error(&error))?;
-            }
             *options
         } else {
             let config = self

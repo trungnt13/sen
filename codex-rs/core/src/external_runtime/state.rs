@@ -33,7 +33,6 @@ pub(super) struct Checkpoint {
     pub(super) session_id: String,
     pub(super) in_flight: bool,
     pub(super) input_count: usize,
-    pub(super) input_prefix: String,
     /// Final native message of the last successful turn.
     pub(super) fork_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,16 +49,19 @@ impl Checkpoint {
             .join(format!("{}.json", session.thread_id()))
     }
 
-    pub(super) fn lock(path: &Path) -> anyhow::Result<File> {
+    /// Returns `None` when another SEN process is using the native session.
+    pub(super) fn lock(path: &Path) -> anyhow::Result<Option<File>> {
         std::fs::create_dir_all(path.parent().context("missing native runtime directory")?)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(path.with_extension("lock"))?;
-        lock.try_lock()
-            .context("native session is already owned by another SEN process")?;
-        Ok(lock)
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     pub(super) fn read(path: &Path) -> anyhow::Result<Option<Self>> {
@@ -90,32 +92,15 @@ impl Checkpoint {
         Ok(())
     }
 
-    pub(super) fn validate_completed(&self) -> anyhow::Result<()> {
-        self.validate_version()?;
-        anyhow::ensure!(
-            !self.in_flight,
-            "SEN could not confirm that the native runtime finished the previous turn. This chat is blocked to prevent duplicate execution; start a new chat."
-        );
-        Ok(())
-    }
-
-    pub(super) fn validate_live(
-        &self,
-        model: &str,
-        messages: &[serde_json::Value],
-    ) -> anyhow::Result<()> {
+    pub(super) fn validate_model(&self, model: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.model == model,
             "this chat was started with {}, not {model}; start a new chat to change models",
             self.model
         );
-        anyhow::ensure!(
-            self.input_count <= messages.len()
-                && self.input_prefix == super::input_prefix(&messages[..self.input_count])?,
-            "saved user input does not match the native session checkpoint; refusing replay"
-        );
         Ok(())
     }
+
     pub(super) fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
         let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
         let mut options = std::fs::OpenOptions::new();
@@ -178,7 +163,7 @@ pub(crate) struct ExternalSession {
     pub(super) checkpoint: Checkpoint,
     pub(super) checkpoint_path: PathBuf,
     pub(super) linkage: Linkage,
-    pub(super) _lock: File,
+    pub(super) _lock: Option<File>,
     pub(super) diagnostic_capture: bool,
     pub(super) verify_resumed_usage: bool,
 }
@@ -561,10 +546,6 @@ impl<'a> RuntimeLease<'a> {
             .lock()
             .map_err(|_| anyhow::anyhow!("native session lock was poisoned"))?;
         anyhow::ensure!(!state.leased, "native runtime is already in use");
-        anyhow::ensure!(
-            !state.discard_on_return,
-            "native runtime shutdown timed out; start a new chat"
-        );
         state.leased = true;
         let runtime = state.runtime.take();
         Ok(Self { slot, runtime })
@@ -578,8 +559,10 @@ impl Drop for RuntimeLease<'_> {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.discard_on_return {
-            state.runtime = self.runtime.take();
+        let runtime = self.runtime.take();
+        // A discarded process stops here, so the next lease can reopen the saved session.
+        if !std::mem::take(&mut state.discard_on_return) {
+            state.runtime = runtime;
         }
         state.leased = false;
         self.slot.returned.notify_waiters();

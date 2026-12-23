@@ -27,7 +27,6 @@ pub(crate) use deletion::ensure_no_runtime_owner;
 use events::record_assistant_frame;
 pub(crate) use input::context_item;
 use messages::input_messages;
-use messages::input_prefix;
 use messages::prompt_content;
 use messages::validate_pending_prompt;
 pub(crate) use portable::reference_message;
@@ -357,8 +356,13 @@ async fn run_conversation(
         .context("not a native runtime model")?;
     let runtime_name = native_runtime.display_name();
     let agy = native_runtime == NativeRuntime::Agy;
+    let mut agy_restricted = false;
     let cwd = match native_runtime {
-        NativeRuntime::Agy => session.validate_agy_turn(turn).await?,
+        NativeRuntime::Agy => {
+            let (cwd, full_access) = session.validate_agy_turn(turn).await?;
+            agy_restricted = !full_access;
+            cwd
+        }
         NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent => turn
             .initial_environments
             .local_environment_cwd()
@@ -563,10 +567,21 @@ async fn run_conversation(
                     if candidate.options.workspace
                         == checkpoint_path.with_extension("agy-workspace") =>
                 {
-                    (lock, Some(candidate))
+                    (Some(lock), Some(candidate))
                 }
                 _ => (Checkpoint::lock(&checkpoint_path)?, None),
             };
+            if lock.is_none() {
+                session
+                    .send_event(
+                        turn,
+                        EventMsg::Warning(WarningEvent {
+                            message: "Another SEN process is using this chat. You can continue, but messages from the two processes can mix or overwrite each other."
+                                .to_owned(),
+                        }),
+                    )
+                    .await;
+            }
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
             let mut saved = Checkpoint::read(&checkpoint_path)?;
@@ -575,7 +590,7 @@ async fn run_conversation(
             if let Some(saved) = &mut saved
                 && let Some(previous) = saved.reset_from.take()
             {
-                saved.validate_completed()?;
+                saved.validate_version()?;
                 // Before the durable install, the original conversation is still authoritative.
                 if session.current_window().await.2 != previous {
                     anyhow::ensure!(
@@ -644,11 +659,6 @@ async fn run_conversation(
                             session_id: id.clone(),
                             in_flight: false,
                             input_count,
-                            input_prefix: if agy {
-                                String::new()
-                            } else {
-                                input_prefix(&messages[..input_count])?
-                            },
                             fork_point: None,
                             cursor_checkpoint: None,
                             agy_usage: agy.then(Default::default),
@@ -681,37 +691,27 @@ async fn run_conversation(
                 checkpoint.model.clone_from(&settings.model_info.slug);
                 checkpoint.effort.clone_from(&effort);
                 checkpoint.auto_compact_window = auto_compact_window;
-                if matches!(session_start, SessionStart::Resume { .. }) {
-                    // AGY owns its transcript. Never replay uncertain in-flight input,
-                    // but deliver unread worker mail saved to history after a clean turn.
-                    if checkpoint.in_flight {
-                        checkpoint.input_count = messages.len();
-                    } else {
-                        checkpoint.input_count =
-                            checkpoint.input_count.max(mail_start()).min(messages.len());
-                    }
-                }
             } else {
-                if native_runtime == NativeRuntime::ClaudeCode {
-                    checkpoint.validate_completed()?;
-                } else {
-                    checkpoint.validate_version()?;
-                }
-                checkpoint.validate_live(&settings.model_info.slug, &messages)?;
+                checkpoint.validate_version()?;
+                checkpoint.validate_model(&settings.model_info.slug)?;
             }
-            let cursor_retry = native_runtime == NativeRuntime::CursorAgent && checkpoint.in_flight;
-            if cursor_retry {
-                // An older dirty checkpoint may represent an explicit stop, not a transport failure.
+            let unconfirmed = checkpoint.in_flight;
+            checkpoint.input_count = checkpoint.input_count.min(messages.len());
+            if unconfirmed {
+                // The runtime owns its transcript. Never replay input with an unknown outcome.
                 checkpoint.input_count = messages.len();
-                checkpoint.input_prefix = input_prefix(&messages)?;
-            } else if native_runtime == NativeRuntime::CursorAgent
-                && matches!(session_start, SessionStart::Resume { .. })
-            {
-                anyhow::ensure!(
-                    checkpoint.input_count == messages.len()
-                        || checkpoint.input_count >= mail_start(),
-                    "Saved history extends beyond the native checkpoint; refusing to replay input. Start a new chat; saved history remains readable."
-                );
+            } else if matches!(session_start, SessionStart::Resume { .. }) {
+                match native_runtime {
+                    // Deliver unread worker mail saved to history after a clean turn.
+                    NativeRuntime::Agy => {
+                        checkpoint.input_count = checkpoint.input_count.max(mail_start());
+                    }
+                    NativeRuntime::CursorAgent => anyhow::ensure!(
+                        checkpoint.input_count >= mail_start(),
+                        "Saved history extends beyond the native checkpoint; refusing to replay input. Start a new chat; saved history remains readable."
+                    ),
+                    NativeRuntime::ClaudeCode => {}
+                }
             }
             drop(original_history);
             if input.is_empty()
@@ -828,13 +828,14 @@ async fn run_conversation(
                     checkpoint.agy_usage = None;
                 }
             }
-            if cursor_retry {
+            if unconfirmed && !agy {
                 session
                     .send_event(
                         turn,
                         EventMsg::Warning(WarningEvent {
-                            message: "Recovered the saved Cursor chat after an unconfirmed turn."
-                                .to_owned(),
+                            message: format!(
+                                "Recovered the saved {runtime_name} chat after an unconfirmed turn. SEN did not resend that message; its tool actions may already have taken effect."
+                            ),
                         }),
                     )
                     .await;
@@ -914,15 +915,14 @@ async fn run_conversation(
                 async move {
                     let generated = generated?;
                     let mut messages = input_messages(session.clone_history().await.raw_items())?;
-                    if agy {
-                        if first_prompt && needs_binding {
-                            runtime.checkpoint.input_count = messages.len();
-                        } else {
-                            runtime.checkpoint.input_count =
-                                runtime.checkpoint.input_count.min(messages.len());
-                        }
+                    if agy && first_prompt && needs_binding {
+                        runtime.checkpoint.input_count = messages.len();
                     } else {
-                        runtime.checkpoint.validate_live(model, &messages)?;
+                        runtime.checkpoint.input_count =
+                            runtime.checkpoint.input_count.min(messages.len());
+                    }
+                    if !agy {
+                        runtime.checkpoint.validate_model(model)?;
                     }
                     messages.extend(generated);
                     validate_pending_prompt(
@@ -1097,11 +1097,6 @@ async fn run_conversation(
             first_prompt = false;
         }
         runtime.checkpoint.input_count = messages.len();
-        if agy {
-            runtime.checkpoint.input_prefix.clear();
-        } else {
-            runtime.checkpoint.input_prefix = input_prefix(&messages)?;
-        }
         drop(messages);
         let warn_agy = agy
             && match runtime.linkage {
@@ -1114,7 +1109,7 @@ async fn run_conversation(
         runtime
             .linkage
             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
-        if warn_agy {
+        if warn_agy || agy_restricted {
             session
                 .send_event(
                     turn,
@@ -1139,10 +1134,8 @@ async fn run_conversation(
                 native_runtime,
                 NativeRuntime::CursorAgent | NativeRuntime::Agy
             ) {
-                turn.extension_data.insert(NativeMailbox::new(
-                    native_runtime,
-                    runtime.checkpoint.input_count,
-                ));
+                turn.extension_data
+                    .insert(NativeMailbox::new(native_runtime));
             }
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(/*buffer*/ 32);
             let mut stream = events::MessageStream::default();
@@ -1304,7 +1297,6 @@ async fn run_conversation(
                     prompt = prompt_content(&pending_messages)?;
                     if messages.len() > runtime.checkpoint.input_count {
                         runtime.checkpoint.input_count = messages.len();
-                        runtime.checkpoint.input_prefix = input_prefix(&messages)?;
                         runtime
                             .linkage
                             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;
@@ -1376,6 +1368,16 @@ async fn record_frame(
     frame: &Value,
     stream: &mut events::MessageStream,
 ) -> anyhow::Result<Option<String>> {
+    if frame["type"] == "sen_warning" {
+        if let Some(id) = frame["session_id"].as_str() {
+            stream.session_id = Some(id.to_owned());
+        }
+        let message = frame["message"].as_str().unwrap_or_default().to_owned();
+        session
+            .send_event(turn, EventMsg::Warning(WarningEvent { message }))
+            .await;
+        return Ok(None);
+    }
     if native_runtime == NativeRuntime::ClaudeCode
         && frame["type"] == "result"
         && frame.get("parent_tool_use_id").is_none_or(Value::is_null)
