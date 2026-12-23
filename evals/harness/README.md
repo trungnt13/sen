@@ -11,24 +11,47 @@ Use a dedicated Docker daemon. Install the Linux SEN CLI and its matching
 
 1. From the repository root, run `evals/harness/run --prepare`.
 2. Run `evals/harness/run --check`. Check the [control results](#preparation-and-isolation).
-3. Set `OPENAI_API_KEY` in your environment. Use a key with limited access.
-   Use `--env NAME` to select one host variable, for example `--env BENCHMARK_KEY`.
-   The runner sends only its value to SEN. Do not put the key in the command
-   or configuration. Unset `SEN_EVAL_AUTH` before the run.
+3. Select [one authentication method](#select-the-authentication-method).
 4. Select the tasks and the settings for the run.
 
 ```sh
-# Run the default benchmark.
-evals/harness/run --env OPENAI_API_KEY
+# Use the existing Codex login. Fixed Medium needs no API key.
+evals/harness/run --oauth
+
+# Use the same login for both configurations. Set OPENAI_API_KEY for System1.
+evals/harness/run --oauth --tasks deepswe --models gpt-6.2-sol \
+  --configs fixed-medium.toml sen-optimized.toml
 
 # Run one task with one model and one configuration.
 evals/harness/run --env OPENAI_API_KEY --tasks deepswe --models gpt-6.2-sol \
   --configs sen-optimized.toml --repeats 1
-
-# Compare two configurations. Two rounds give four attempts on this task.
-evals/harness/run --env OPENAI_API_KEY --tasks deepswe --models gpt-6.2-sol \
-  --configs fixed-medium.toml sen-optimized.toml --repeats 2
 ```
+
+## Select the authentication method
+
+Use only trusted tasks and binaries. They run with Full Access in the same
+container as SEN. They can read credentials during the attempt.
+
+| Option | Model inference | System1 Decisions | Permitted hosts during execution |
+| --- | --- | --- | --- |
+| `--oauth`, System1 off | Codex login | None | `chatgpt.com` |
+| `--oauth`, System1 on | Codex login | `OPENAI_API_KEY` | `chatgpt.com`, `api.openai.com` |
+| `--env NAME` | Selected API key | Same key if enabled | `api.openai.com` |
+
+- **OAuth:** Sign in to Codex with ChatGPT before the run. The runner reads
+  `$CODEX_HOME/auth.json` or `~/.codex/auth.json` if you did not set `CODEX_HOME`.
+  It needs a valid file-based login. It does not refresh tokens or change
+  your login. The runner stops new attempts if the remaining token lifetime
+  is shorter than the timeout. Sign in again and resume the run.
+- If any configuration enables System1, set `OPENAI_API_KEY` on the host
+  before you use `--oauth`. Only those attempts receive the key. The runner
+  gives it a separate name for Decisions to prevent API fallback for inference.
+  OAuth runs report token usage without API cost estimates. Do not use `--rates`.
+- **API key:** Set a key with limited access in a host environment variable.
+  Use `--env OPENAI_API_KEY` or specify another name, for example `--env BENCHMARK_KEY`.
+
+Do not combine `--oauth` and `--env`. Unset `SEN_EVAL_AUTH`.
+Do not put credentials in the command or configuration.
 
 ## Choose a configuration
 
@@ -76,9 +99,9 @@ For [System1](../../docs/porting-from-codex.md#system1), use the built-in
 `decision_api` profile or a custom OpenAI profile with the default endpoint.
 For a custom profile, set `api_key_env = "OPENAI_API_KEY"` regardless of the host variable name.
 Keep diagnostics, step model switching and effort overrides on.
-Use one key with access to Responses and Decisions. Select a root model
-that supports effort changes, such as Sol or Terra. The bundled Luna model
-can select the effort but cannot change its own effort during a turn.
+Select a root model that supports effort changes, such as Sol or Terra.
+The bundled Luna model can select the effort but cannot change its own
+effort during a turn.
 
 Check **System1 · root thread** in the report for accepted decisions.
 The report flags missing or rejected decisions. Usage and cost estimates
@@ -114,10 +137,11 @@ in separate verifier images. DeepSWE grades committed changes only.
 
 ### Restrict network access
 
-During agent execution, Harbor permits only `api.openai.com`. The host
-resolves the name. A packet filter permits only TCP port 443 at that IPv4
-address. It blocks Docker DNS. The runner checks TLS and verifies that other
-destinations are not accessible. It blocks external traffic again before grading.
+Harbor permits only the hosts in the [authentication table](#select-the-authentication-method).
+The runner resolves each name on the host. A packet filter permits only
+TCP port 443 at the specified IPv4 addresses. It blocks Docker DNS.
+The runner checks TLS and probes two unrelated addresses. It blocks
+external traffic again before grading.
 The runner does not build or download images during a benchmark.
 
 ## Adding a task
@@ -159,11 +183,15 @@ per attempt. SQLite stores summaries in `results/evals.db`. Review:
   grading output and reward, if produced. No submission or reward may exist
   when a task stops early. Never treat a timed-out solution as an on-time pass.
 
-The CLI receives the key over stdin, not in command arguments or a key file.
-Tool environments exclude it. Redaction, credential scans and isolation reduce
-risk but are not a security boundary against malicious code in the CLI's own
-container. Supplemental rollouts can be tampered with; abrupt host or container
-loss can interrupt collection. Review the submitted changes against the
+The runner sends credentials over standard input. It excludes API keys from
+shell tools. For OAuth, it writes only the access token and required account
+metadata to a private file in the container’s temporary memory filesystem.
+It removes the file when SEN exits. It never copies your refresh token,
+original ID token or personal SEN home.
+
+Credential scans and redaction do not protect against malicious task code.
+Task code can change rollout files. Host or container failure can interrupt
+collection. Review the submitted changes against the
 [starter](tasks/) and verifier evidence, not just the recorded score.
 
 See [shared metrics](../system1/README.md#shared-behavior-metrics) and

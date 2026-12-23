@@ -5,6 +5,7 @@ import json
 import mmap
 import os
 import re
+from dataclasses import dataclass
 
 from steps import collect_trace, command_kind, events, token_usage
 
@@ -60,25 +61,41 @@ TOOL_EVENTS = (
 )
 
 
-def scrub_payloads(directory, api_key):
-    """Harbor scrubs text. Also discard opaque artifacts containing the literal key."""
-    secret = api_key.encode()
+@dataclass(frozen=True, repr=False)
+class Credentials:
+    """Runtime only. Never include these values in Harbor's serialized plan."""
+
+    login: dict | None
+    api_key: str | None
+
+    @property
+    def secrets(self):
+        values = [self.api_key] if self.api_key else []
+        if self.login:
+            tokens = self.login["tokens"]
+            values.extend((tokens["access_token"], tokens["account_id"]))
+        return values
+
+
+def scrub_payloads(directory, credentials):
+    """Discard text or opaque artifacts that still contain credentials."""
+    secrets = [value.encode() for value in credentials.secrets]
     discarded = False
     for path in directory.rglob("*"):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size < len(secret):
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             continue
         with (
             path.open("rb") as source,
             mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data,
         ):
-            if data.find(secret) != -1:
+            if any(data.find(secret) != -1 for secret in secrets):
                 path.unlink()
                 discarded = True
     if discarded:
         raise RuntimeError("Credential in trial payload; discarded affected files")
 
 
-async def stream_events(environment, directory, command, meta, api_key):
+async def stream_events(environment, directory, command, meta, credentials):
     """Write sanitized CLI events on the host as they arrive, including before cancellation."""
     state = meta["audit"]["events"] = {"records": 0, "malformed": 0}
     key = os.urandom(32)
@@ -90,7 +107,7 @@ async def stream_events(environment, directory, command, meta, api_key):
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise TypeError("Expected an event")
-                evidence = cli_event(row, key, api_key)
+                evidence = cli_event(row, key, credentials)
                 summary = events([row])
             except (TypeError, ValueError, RecursionError):
                 state["malformed"] += 1
@@ -106,10 +123,10 @@ async def stream_events(environment, directory, command, meta, api_key):
                 ):
                     state["calls"] = state.get("calls", 0) + 1
 
-        return await environment.run_sen(command, api_key, receive)
+        return await environment.run_sen(command, credentials, receive)
 
 
-async def collect_audit(environment, directory, summary, api_key):
+async def collect_audit(environment, directory, summary, credentials):
     state = summary["audit"]
     if thread := summary.get("thread"):
         find = f"find /tmp/sen/home/sessions -type f -name 'rollout-*-{thread}.jsonl'"
@@ -117,7 +134,7 @@ async def collect_audit(environment, directory, summary, api_key):
             find + f" -exec head -c {MAX_SOURCE_BYTES + 1} {{}} \\; -quit"
         )
         rows, state["tools"] = save_projection(
-            directory / "sen-tools.jsonl", rollout, api_key
+            directory / "sen-tools.jsonl", rollout, credentials
         )
         try:
             collect_trace(summary, rows)
@@ -150,7 +167,7 @@ def tail_records(result):
                 yield row
 
 
-def save_projection(path, result, api_key):
+def save_projection(path, result, credentials):
     key = os.urandom(32)
     raw = (result.stdout or "").encode("utf-8") if not result.return_code else b""
     lines = raw[:MAX_SOURCE_BYTES].split(b"\n")
@@ -171,7 +188,7 @@ def save_projection(path, result, api_key):
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise TypeError("Not a JSON object")
-                evidence = tool_event(row, key, api_key)
+                evidence = tool_event(row, key, credentials)
             except (TypeError, ValueError, RecursionError):
                 state["malformed"] += 1
                 continue
@@ -193,10 +210,11 @@ def fingerprint(value, key):
     return None
 
 
-def sanitized_text(value, api_key):
+def sanitized_text(value, credentials):
     if not isinstance(value, str):
         return None
-    value = value.replace(api_key, "[redacted]")
+    for secret in credentials.secrets:
+        value = value.replace(secret, "[redacted]")
     if CREDENTIAL_EXPRESSION.search(value):
         return "[redacted: credential expression]"
     value = URL_SECRET.sub(lambda match: (match[1] or match[2]) + "[redacted]", value)
@@ -207,7 +225,7 @@ def sanitized_text(value, api_key):
     return value
 
 
-def cli_event(row, key, api_key):
+def cli_event(row, key, credentials):
     kind = row.get("type")
     if kind in ("thread.started", "turn.started", "turn.failed", "error"):
         return {"event": kind}
@@ -230,7 +248,7 @@ def cli_event(row, key, api_key):
     if item_type == "command_execution":
         command = item.get("command")
         if isinstance(command, str):
-            event["command"] = sanitized_text(command, api_key)
+            event["command"] = sanitized_text(command, credentials)
             event["activity"] = command_kind(command)
         exit_code = item.get("exit_code")
         if type(exit_code) is int and -(2**31) <= exit_code < 2**31:
@@ -240,7 +258,7 @@ def cli_event(row, key, api_key):
     return event
 
 
-def tool_event(row, key, api_key):
+def tool_event(row, key, credentials):
     item = row.get("payload")
     if row.get("type") != "response_item" or not isinstance(item, dict):
         return None
@@ -254,5 +272,5 @@ def tool_event(row, key, api_key):
         args = item.get("arguments", item.get("input"))
         call["args_fingerprint"] = fingerprint(args, key)
         if name in TOOLS:
-            call["arguments"] = sanitized_text(args, api_key)
+            call["arguments"] = sanitized_text(args, credentials)
     return call

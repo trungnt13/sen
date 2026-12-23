@@ -13,12 +13,13 @@ import tomllib
 from itertools import product
 from pathlib import Path
 
-from audit import scrub_payloads
+from audit import Credentials, scrub_payloads
 from grades import verifier_checks
 from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
 from harbor.tasks.client import TaskClient
 from harbor.trial.hooks import TrialEvent
 from harbor.trial.trial import Trial
+from oauth import codex_login
 from report import report
 from sen import system1_enabled
 
@@ -40,11 +41,11 @@ def agents(args, parser):
             AgentConfig(name=name, override_timeout_sec=args.timeout)
             for name in ("nop", "oracle")
         ]
-    if LOCAL and (len(args.env) != 1 or os.getenv("SEN_EVAL_AUTH")):
-        parser.error(
-            "select one key with --env OPENAI_API_KEY or --env NAME; unset SEN_EVAL_AUTH"
-        )
-    if not (args.env or args.configs or os.getenv("SEN_EVAL_AUTH")):
+    if LOCAL:
+        expected_keys = 0 if args.oauth else 1
+        if os.getenv("SEN_EVAL_AUTH") or len(args.env) != expected_keys:
+            parser.error("select either --oauth or one --env NAME; unset SEN_EVAL_AUTH")
+    elif not (args.env or args.configs or os.getenv("SEN_EVAL_AUTH")):
         parser.error(
             "provide --env NAME, --configs or SEN_EVAL_AUTH; no ambient SEN login"
         )
@@ -56,12 +57,6 @@ def agents(args, parser):
     binaries = [args.candidate or shutil.which("codex")]
     if args.baseline:
         binaries.insert(0, args.baseline)
-    for name in args.env:
-        if not name.isidentifier() or not name.isascii() or name not in os.environ:
-            parser.error(f"invalid or missing environment variable: {name}")
-        value = os.environ[name]
-        if LOCAL and (not value.strip() or "\n" in value or "\r" in value):
-            parser.error("use a nonempty, single-line API key")
     builds = []
     for binary in binaries:
         if not binary:
@@ -85,15 +80,28 @@ def agents(args, parser):
             parser.error(
                 "System1 requires diagnostic_log_capture = true for evaluation"
             )
-        profiles.append((str(config.resolve()), hashlib.sha256(raw).hexdigest()))
+        env = args.env
+        hosts = SUITE.get("agent_hosts", [])
+        if LOCAL and args.oauth:
+            env = ["OPENAI_API_KEY"] if system1_enabled(cfg) else []
+            hosts = ["chatgpt.com", *hosts] if env else ["chatgpt.com"]
+        for name in env:
+            if not name.isidentifier() or not name.isascii() or name not in os.environ:
+                parser.error(f"invalid or missing environment variable: {name}")
+            value = os.environ[name]
+            if LOCAL and (not value.strip() or "\n" in value or "\r" in value):
+                parser.error("use a nonempty, single-line API key")
+        profiles.append(
+            (str(config.resolve()), hashlib.sha256(raw).hexdigest(), env, hosts)
+        )
     return [
         AgentConfig(
             import_path="sen:Sen",
             model_name=model,
             skip_model_parsing=True,
-            model_api_key_name=args.env[0] if LOCAL else None,
+            model_api_key_name=env[0] if LOCAL and env else None,
             exclude_logs=["*"] if LOCAL else [],
-            extra_allowed_hosts=SUITE.get("agent_hosts", []),
+            extra_allowed_hosts=hosts,
             # The in-container timer owns the deadline. Allow for shutdown and Docker I/O.
             override_timeout_sec=args.timeout + 5,
             kwargs={
@@ -103,11 +111,14 @@ def agents(args, parser):
                 "hashes": hashes,
                 "config": config,
                 "config_hash": config_hash,
-                "env_names": args.env,
-                "rates": args.rates or RATES.get(model),
+                "env_names": env,
+                "rates": None
+                if LOCAL and args.oauth
+                else args.rates or RATES.get(model),
+                **({"oauth": True} if LOCAL and args.oauth else {}),
             },
         )
-        for (cli, hashes), (config, config_hash), model in product(
+        for (cli, hashes), (config, config_hash, env, hosts), model in product(
             builds, profiles, args.models
         )
     ]
@@ -226,11 +237,20 @@ async def main():
     )
     if LOCAL:
         parser.add_argument("--prepare", action="store_true")
+        parser.add_argument(
+            "--oauth",
+            action="store_true",
+            help="Use the Codex ChatGPT login for inference and OPENAI_API_KEY only for System1",
+        )
     args = parser.parse_args()
     preparation = {}
     if LOCAL:
         from offline import prepared
 
+        if args.oauth and (args.check or args.prepare or args.rates):
+            parser.error(
+                "--oauth cannot be combined with --prepare, --check or --rates"
+            )
         if args.configs and args.check:
             parser.error("--check runs controls without SEN; omit --configs")
         if args.prepare and (args.check or args.configs):
@@ -246,6 +266,12 @@ async def main():
     if args.rates and len(args.models) > 1:
         parser.error("set per-model rates in infra/models.toml instead")
     variants = agents(args, parser)
+    login = expires = None
+    if LOCAL and args.oauth:
+        try:
+            login, expires = codex_login(args.timeout)
+        except ValueError as exc:
+            parser.error(str(exc))
     directory = ROOT / "results" / str(args.resume or time.time_ns())
     plan = directory / "plan.json"
     settings = json.dumps(
@@ -287,26 +313,40 @@ async def main():
         )
     )
 
+    expired = False
+
     async def execute(name, repeat, position, i):
+        nonlocal expired
         if (name, repeat, i) in completed:
             return
         async with limit:
+            if expires and expires <= time.time() + args.timeout:
+                expired = True
+                return
             config = TrialConfig(
                 task=tasks[name], trials_dir=directory, agent=variants[i]
             )
             if LOCAL:
                 config.environment.import_path = "offline:OfflineDocker"
-                config.environment.kwargs["image_ids"] = preparation["images"]
+                config.environment.kwargs.update(
+                    image_ids=preparation["images"],
+                    expected_hosts=variants[i].extra_allowed_hosts,
+                )
             checksum = None
             try:
                 trial = await Trial.create(config)
                 if not args.check:
+                    if LOCAL:
+                        key_name = variants[i].model_api_key_name
+                        trial.agent.credentials = Credentials(
+                            login, os.environ[key_name] if key_name else None
+                        )
                     trial.add_hook(TrialEvent.AGENT_END, trial.agent.collect)
                 try:
                     result = await trial.run()
                 finally:
                     if LOCAL and not args.check:
-                        scrub_payloads(trial.paths.trial_dir, os.environ[args.env[0]])
+                        scrub_payloads(trial.paths.trial_dir, trial.agent.credentials)
                 checksum = result.task_checksum
                 status, elapsed, cost, meta = outcome(result)
                 if result.reward_valid and (
@@ -350,6 +390,11 @@ async def main():
 
     trials = schedule(tasks, len(variants), args.repeats, directory.name)
     await asyncio.gather(*(execute(*trial) for trial in trials))
+    if expired:
+        db.close()
+        raise SystemExit(
+            f"Codex login is expiring. Sign in again and repeat with --resume {directory.name}"
+        )
     db.row_factory = sqlite3.Row
     rows = []
     checksums = {}

@@ -2,7 +2,7 @@
 name = "sen-evals"
 version = "0.1.0"
 requires-python = "==3.14.*"
-dependencies = ["harbor==0.28.0", "lizard>=1.17", "certifi"]
+dependencies = ["harbor==0.28.0", "lizard>=1.17", "certifi", "toml==0.10.2"]
 
 [tool.uv]
 environments = ["sys_platform == 'linux'"]

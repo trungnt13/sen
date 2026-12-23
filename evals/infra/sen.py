@@ -17,6 +17,7 @@ import certifi
 import lizard
 from audit import MAX_SOURCE_BYTES, collect_audit, stream_events
 from harbor.agents.base import BaseAgent
+from oauth import decision_config
 from steps import events, records
 
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -69,13 +70,14 @@ class Sen(BaseAgent):
         rates,
         timeout,
         audit=False,
+        oauth=False,
         model_api_key_name=None,
         **kwargs,
     ):
         # Register the key name for Harbor output scrubbing, but supply the
         # value ourselves via stdin, not an installed-agent connection.
-        if audit and (not model_api_key_name or env_names != [model_api_key_name]):
-            raise ValueError("Missing audit credential name")
+        if audit and env_names != ([model_api_key_name] if model_api_key_name else []):
+            raise ValueError("Unexpected audit credential name")
         super().__init__(**kwargs)
         self.binary = Path(binary)
         self.hashes = hashes
@@ -86,11 +88,14 @@ class Sen(BaseAgent):
         self.rates = rates
         self.timeout = timeout
         self.audit = audit
+        self.oauth = oauth
 
     async def setup(self, environment):
         # Keep credentials out of TrialConfig, Docker command arguments and logs.
         result = await environment.exec(
-            "umask 077; mkdir /tmp/sen && mkdir /tmp/sen/home"
+            "chmod 700 /tmp/sen /tmp/sen/home"
+            if self.oauth
+            else "umask 077; mkdir /tmp/sen && mkdir /tmp/sen/home"
         )
         if result.return_code:
             raise RuntimeError("Cannot create isolated SEN home")
@@ -112,12 +117,22 @@ class Sen(BaseAgent):
                 raw = Path(self.config).read_bytes()
                 if hashlib.sha256(raw).hexdigest() != self.config_hash:
                     raise ValueError("SEN config changed during evaluation")
-                config.write_bytes(raw)
-                await environment.upload_file(config, "/tmp/sen/home/config.toml")
                 cfg = tomllib.loads(raw.decode())
                 if system1_enabled(cfg) and cfg.get("diagnostic_log_capture"):
                     root = Path("/tmp/sen/home") / cfg.get("log_dir", "log")
                     self.decision_dir = root / "system1"
+                    if self.oauth:
+                        raw = decision_config(cfg)
+                config.write_bytes(raw)
+                # Docker cp can write beneath a tmpfs mount instead of into it.
+                await environment.upload_file(config, "/tmp/sen/config.toml")
+                expected = hashlib.sha256(raw).hexdigest()
+                installed = await environment.exec(
+                    "cd /tmp/sen && mv config.toml home/config.toml && "
+                    f"echo '{expected}  home/config.toml' | sha256sum -c -"
+                )
+                if installed.return_code:
+                    raise RuntimeError("Cannot install verified SEN config")
             # Minimal Ubuntu task images can lack a CA bundle. Supply it to SEN
             # without installing software or changing the task's system trust.
             bundle = await environment.exec(
@@ -186,7 +201,7 @@ class Sen(BaseAgent):
                 self.logs_dir,
                 command,
                 context.metadata,
-                os.environ[self.env_names[0]],
+                self.credentials,
             )
         else:
             result = await environment.exec(
@@ -219,7 +234,7 @@ class Sen(BaseAgent):
                         self.environment,
                         self.logs_dir,
                         meta,
-                        os.environ[self.env_names[0]],
+                        self.credentials,
                     )
                 else:
                     result = await self.environment.exec(COLLECT)

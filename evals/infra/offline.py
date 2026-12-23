@@ -157,12 +157,27 @@ def prepared(names, build):
 class OfflineDocker(DockerEnvironment):
     """Use Docker none except during inference. Never let Compose fetch or build."""
 
-    def __init__(self, *, network_policy, phase_network_policies, image_ids, **kwargs):
+    def __init__(
+        self,
+        *,
+        network_policy,
+        phase_network_policies,
+        image_ids,
+        expected_hosts=(),
+        **kwargs,
+    ):
         if network_policy.network_mode != NetworkMode.NO_NETWORK:
             raise ValueError("Expected offline baseline")
         self.live = any(
             p.network_mode != NetworkMode.NO_NETWORK for p in phase_network_policies
         )
+        self.expected_hosts = tuple(sorted(expected_hosts))
+        if self.live and self.expected_hosts not in (
+            ("api.openai.com",),
+            ("chatgpt.com",),
+            ("api.openai.com", "chatgpt.com"),
+        ):
+            raise ValueError("Unexpected model endpoints")
         self.role = kwargs["environment_dir"].name
         self.images = image_ids
         # Only the isolated verifier may bind its output directory. This also
@@ -180,6 +195,8 @@ class OfflineDocker(DockerEnvironment):
         main = {"pull_policy": "never", "cap_drop": ["NET_RAW", "NET_ADMIN"]}
         if not self.live:
             main["network_mode"] = "none"
+        elif "chatgpt.com" in self.expected_hosts:
+            main["tmpfs"] = ["/tmp/sen/home:mode=0700"]
         self.override.write_text(json.dumps({"services": {"main": main}}))
 
     def _requires_egress_control(self, **kwargs):
@@ -226,67 +243,84 @@ class OfflineDocker(DockerEnvironment):
             if image.strip() != self.images[tag]:
                 raise RuntimeError(f"Image changed: {tag}. {REPAIR}")
         if self.live:
-            await self.restrict(None)
+            await self.restrict(())
         else:
-            await self.probe(None)
+            await self.probe(())
 
-    async def run_sen(self, command, secret, receive):
-        # Do not put credentials in the Compose configuration, argv, or a file.
+    async def run_sen(self, command, credentials, receive):
         if not self.live or self.network_policy.network_mode != NetworkMode.ALLOWLIST:
             raise RuntimeError("Model endpoint isolation is not active")
-        # Standard OpenAI Decisions and SEN exec use different variable names.
-        script = (
-            'set -e; IFS= read -r OPENAI_API_KEY; export OPENAI_API_KEY CODEX_API_KEY="$OPENAI_API_KEY"; '
-            + command
-        )
+        if bool(credentials.login) != ("chatgpt.com" in self.expected_hosts) or bool(
+            credentials.api_key
+        ) != ("api.openai.com" in self.expected_hosts):
+            raise RuntimeError("Credentials do not match the endpoint policy")
+        # Never pass credentials in Compose configuration or command arguments.
+        script = "set -e; unset CODEX_API_KEY OPENAI_API_KEY SEN_EVAL_DECISIONS_KEY; "
+        lines = []
+        if credentials.login:
+            lines.append(json.dumps(credentials.login))
+            script += (
+                "umask 077; trap 'rm -f /tmp/sen/home/auth.json' EXIT; "
+                "IFS= read -r login; printf '%s' \"$login\" > /tmp/sen/home/auth.json; unset login; "
+            )
+            if credentials.api_key:
+                script += "IFS= read -r SEN_EVAL_DECISIONS_KEY; export SEN_EVAL_DECISIONS_KEY; "
+            script += f"( {command} )"
+        else:
+            script += (
+                'IFS= read -r OPENAI_API_KEY; export OPENAI_API_KEY CODEX_API_KEY="$OPENAI_API_KEY"; '
+                + command
+            )
+        if credentials.api_key:
+            lines.append(credentials.api_key)
         return await self._run_docker_compose_command(
             ["exec", "-T", "main", "bash", "-c", script],
             on_output=receive,
-            stdin_data=secret.encode() + b"\n",
+            stdin_data=("\n".join(lines) + "\n").encode(),
             check=False,
         )
 
-    async def probe(self, host):
+    async def probe(self, hosts):
         script = """
 import socket, ssl, sys
-host = sys.argv[1]
-if not host and len(socket.if_nameindex()) != 1:
+hosts = sys.argv[1:]
+if not hosts and len(socket.if_nameindex()) != 1:
     raise SystemExit('non-loopback interface')
 for ip in ('1.1.1.1','8.8.8.8'):
     with socket.socket() as s:
         s.settimeout(1)
         if s.connect_ex((ip,443)) == 0:
             raise SystemExit('external route open')
-if host:
+for host in hosts:
     with socket.create_connection((host,443),5) as s:
         ssl.create_default_context().wrap_socket(s,server_hostname=host).close()
 """
-        result = await self.exec(
-            shlex.join(["python3", "-I", "-c", script, host or ""])
-        )
+        result = await self.exec(shlex.join(["python3", "-I", "-c", script, *hosts]))
         with self.policy_file.open("a") as out:
             print(
                 json.dumps(
-                    {"phase": self.role, "https": host, "probe": result.return_code}
+                    {"phase": self.role, "https": hosts, "probe": result.return_code}
                 ),
                 file=out,
             )
         if result.return_code:
             raise RuntimeError(f"Network check failed: {result.stdout[:300]}")
 
-    async def restrict(self, host):
+    async def restrict(self, hosts):
         # Harbor filters hostnames, but allows DNS and ICMP. Gate packets before
         # DNS DNAT and Harbor's transparent proxy. Only the sidecar has NET_ADMIN.
         service = self._EGRESS_CONTROL_SERVICE_NAME
         command = ["exec", "-T", service]
-        allow = ""
-        if host:
-            ip = socket.gethostbyname(host)
-            allow = f"ip daddr {ip} tcp dport 443 accept"
-            entry = shlex.quote(f"{ip} {host}")
-            await self._run_docker_compose_command(
-                [*command, "sh", "-c", f"echo {entry} >> /etc/hosts"]
-            )
+        entries = []
+        permits = []
+        for host in hosts:
+            ip = await asyncio.to_thread(socket.gethostbyname, host)
+            entries.append(f"{ip} {host}")
+            permits.append(f"ip daddr {ip} tcp dport 443 accept")
+        if entries:
+            hosts_update = f"printf '%s\\n' {shlex.join(entries)} >> /etc/hosts"
+            await self._run_docker_compose_command([*command, "sh", "-c", hosts_update])
+        allow = "\n    ".join(permits)
         rules = f"""
 add table inet sen
 flush table inet sen
@@ -308,16 +342,20 @@ table inet sen {{
 
     async def _apply_network_policy(self, network_policy):
         if network_policy.network_mode == NetworkMode.NO_NETWORK:
-            await self.restrict(None)
+            await self.restrict(())
             await super()._apply_network_policy(network_policy)
             return
         if (
             not self.live
             or network_policy.network_mode != NetworkMode.ALLOWLIST
-            or network_policy.allowed_hosts != ["api.openai.com"]
+            or tuple(sorted(network_policy.allowed_hosts)) != self.expected_hosts
         ):
             raise ValueError("Unexpected model endpoint or network policy")
-        host = network_policy.allowed_hosts[0]
-        await super()._apply_network_policy(network_policy)
-        await self.restrict(host)
-        await self.probe(host)
+        try:
+            await super()._apply_network_policy(network_policy)
+            await self.restrict(self.expected_hosts)
+            await self.probe(self.expected_hosts)
+        except (Exception, asyncio.CancelledError):
+            # Harbor restores baseline only after entry into the agent phase succeeds.
+            await self.restrict(())
+            raise
