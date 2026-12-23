@@ -12,12 +12,53 @@ evals/harness/run --check
 evals/harness/run --env CODEX_API_KEY
 ```
 
-[Five tasks](tasks.toml) × Luna, Terra and Sol × two rounds = 30 attempts.
-[Fixed Medium](fixed-medium.toml), standard tier, System1 and delegation off.
-The 900-second agent deadline excludes provisioning and grading. To select a
-subset, use `--tasks terminal`, `science`, `deepswe` or individual names.
-Pin an installed release with `--candidate /path/to/codex`. For a paired binary
-comparison add `--baseline /other/codex --models gpt-6-luna`.
+## Choose a configuration
+
+Without `--configs`, the runner uses [Fixed Medium](fixed-medium.toml) for
+[five tasks](tasks.toml) × Luna, Terra and Sol × two rounds = 30 attempts.
+The 900-second agent deadline excludes provisioning and grading. Select a
+subset with `--tasks terminal`, `science`, `deepswe` or individual names.
+
+| Setting | Fixed Medium (default) | [SEN Optimized](sen-optimized.toml) (opt-in) |
+| --- | --- | --- |
+| Reasoning | Fixed Medium | System1 adaptive, Low–XHigh subject to model limits, Medium fallback |
+| Delegation | Off | Multi-agent V2, one direct child at a time, parent model by default |
+| Service tier | Standard | Standard |
+| Code Mode and tool search | SEN binary and model defaults | Same |
+
+Both run with Full Access **inside the task container**, a fresh SEN home,
+and web search, apps and memories off. Optimized names a configuration, not
+a measured speedup. It enables adaptation and delegation together; to isolate either
+effect, copy the file and disable just that feature.
+
+```sh
+# Paid: one optimized attempt.
+evals/harness/run --env CODEX_API_KEY --models gpt-6.2-sol --tasks deepswe \
+  --configs sen-optimized.toml --repeats 1
+
+# Paid: paired comparison, one task × two profiles × two rounds = four attempts.
+evals/harness/run --env CODEX_API_KEY --models gpt-6.2-sol --tasks deepswe \
+  --configs fixed-medium.toml sen-optimized.toml
+```
+
+- `--configs FILE [FILE ...]` **replaces** the default. Each file is a complete
+  SEN TOML, not an overlay. Use absolute paths or paths relative to
+  `evals/harness/`. The first file is the reference. Keep one model and one
+  binary when comparing configs. Pin a release with `--candidate /path/to/codex`.
+  To compare **binaries**, add `--baseline /other/codex --models gpt-6-luna`
+  and use one config.
+- Start custom profiles from either file. Tune `model_reasoning_effort`,
+  `service_tier`, `diagnostic_log_capture`, `[features]`, `[agents]` (no role
+  tables) or `[system1]`. Keep provider, credential store, shell exclusions,
+  web search, apps and memories as shipped. Do not include secrets.
+- For [System1](../../docs/porting-from-codex.md#system1), keep diagnostics,
+  step model switching and effort overrides enabled. Use a key with access
+  to both Responses and OpenAI Decisions. The selector uses Luna via
+  `CODEX_API_KEY` at the default endpoint. Choose Sol or Terra as root:
+  bundled Luna lacks live effort updates. Check **System1 · root thread**
+  in the report for accepted efforts. Missing or degraded decisions are
+  flagged, not proof of adaptation. Usage and cost estimates cover the root
+  only, not children or Decisions. Built-in rates assume the standard tier.
 
 ## Preparation and isolation
 
@@ -39,7 +80,7 @@ comparison add `--baseline /other/codex --models gpt-6-luna`.
   verifier logs for setup failures before interpreting results. Only oracles
   receive reference solutions. Hidden tests run in separate verifier images.
   DeepSWE grades committed patches, not the dirty working tree.
-- **Live runs.** Only the pinned OpenAI profile is supported. Harbor filters
+- **Live runs.** All profiles use only `api.openai.com`. Harbor filters
   hostnames; a second packet filter limits outbound traffic to the resolved
   IPv4 address on TCP 443, including blocking Docker DNS. The host resolves
   the endpoint. The runner probes unrelated destinations and validates

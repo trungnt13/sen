@@ -42,6 +42,7 @@ TOOLS = (
 )
 CLI_ITEMS = (
     "agent_message",
+    "collab_tool_call",
     "command_execution",
     "error",
     "file_change",
@@ -222,7 +223,7 @@ def cli_event(row, key):
         "item": item_type if item_type in CLI_ITEMS else "unknown",
         "id": fingerprint(item.get("id"), key),
     }
-    if item_type in ("tool_call", "mcp_tool_call"):
+    if item_type in ("tool_call", "mcp_tool_call", "collab_tool_call"):
         name = item.get("tool")
         event["tool"] = name if name in TOOLS else "other"
     if item_type == "command_execution":

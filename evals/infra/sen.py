@@ -15,7 +15,7 @@ from uuid import UUID
 
 import certifi
 import lizard
-from audit import collect_audit, stream_events
+from audit import MAX_SOURCE_BYTES, collect_audit, stream_events
 from harbor.agents.base import BaseAgent
 from steps import events, records
 
@@ -253,13 +253,16 @@ class Sen(BaseAgent):
 
     async def measure(self, meta):
         environment = self.environment
-        if self.decision_dir and not self.audit:
+        if self.decision_dir:
             thread = str(UUID(meta["thread"]))
             source = self.decision_dir / thread / "decision.jsonl"
-            with tempfile.TemporaryDirectory() as folder:
-                log = Path(folder) / "decision.jsonl"
-                await environment.download_file(str(source), log)
-                meta["system1"] = decision_summary(log, thread)
+            # Read inside the container: a task can replace logs with symlinks.
+            result = await environment.exec(
+                shlex.join(["head", "-c", str(MAX_SOURCE_BYTES + 1), str(source)])
+            )
+            if result.return_code or len(result.stdout.encode()) > MAX_SOURCE_BYTES:
+                raise ValueError("Missing or oversized System1 log")
+            meta["system1"] = decision_summary(result.stdout, thread)
         after = await snapshot(environment)
         if self.before is not None and after is not None and (self.before or after):
             meta.update(await asyncio.to_thread(code_delta, self.before, after))
@@ -298,7 +301,7 @@ def decision_summary(log, thread):
     selected = []
     missing = elapsed = escalations = reversals = requests = warmups = 0
     last_raise = None
-    for row in map(json.loads, log.read_bytes().splitlines()):
+    for row in map(json.loads, log.splitlines()):
         if row["thread_id"] != thread:
             continue
         if row["purpose"] == "warmup":
@@ -327,7 +330,20 @@ def decision_summary(log, thread):
             else:
                 missing += 1
         elif disposition not in ("applied", "unchanged"):
-            failures[row["api"] if row["api"] != "success" else disposition] += 1
+            reason = row["api"] if row["api"] != "success" else disposition
+            if reason not in (
+                "timeout",
+                "error",
+                "cancelled",
+                "rejected",
+                "superseded",
+                "target_unavailable",
+            ):
+                reason = "unknown"
+            status = row.get("http_status")
+            if reason == "error" and type(status) is int and 100 <= status <= 599:
+                reason = f"HTTP {status}"
+            failures[reason] += 1
         elif row["api"] != "success" or effort not in EFFORTS:
             missing += 1
         else:

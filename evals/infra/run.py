@@ -26,6 +26,7 @@ ROOT = Path.cwd()
 RATES = tomllib.loads(Path(__file__).with_name("models.toml").read_text())
 SUITE = tomllib.loads((ROOT / "tasks.toml").read_text())
 LOCAL = SUITE.get("local", [])
+DEFAULT_CONFIG = SUITE.get("config", "fixed-high.toml")
 
 
 def digest(path):
@@ -45,7 +46,7 @@ def agents(args, parser):
         )
     if args.baseline and not args.candidate:
         parser.error("--baseline needs --candidate")
-    configs = args.configs or [ROOT / SUITE.get("config", "fixed-high.toml")]
+    configs = args.configs or [ROOT / DEFAULT_CONFIG]
     if sum([bool(args.baseline), len(args.models) > 1, len(configs) > 1]) > 1:
         parser.error("vary one axis at a time: binary, model or config")
     binaries = [args.candidate or shutil.which("codex")]
@@ -61,10 +62,18 @@ def agents(args, parser):
         cli = Path(binary).resolve(strict=True)
         helper = cli.with_name(cli.name + "-code-mode-host")
         builds.append((str(cli), [digest(cli), digest(helper)]))
+    if LOCAL:
+        from offline import validate_profile
+
     profiles = []
     for config in configs:
-        raw = config.read_bytes()
-        cfg = tomllib.loads(raw.decode())
+        try:
+            raw = config.read_bytes()
+            cfg = tomllib.loads(raw.decode())
+            if LOCAL:
+                validate_profile(cfg)
+        except (OSError, ValueError) as exc:
+            parser.error(f"{config}: {exc}")
         if system1_enabled(cfg) and not cfg.get("diagnostic_log_capture"):
             parser.error(
                 "System1 requires diagnostic_log_capture = true for evaluation"
@@ -171,7 +180,14 @@ async def main():
     parser.add_argument(
         "--models", nargs="+", default=SUITE.get("models", ["gpt-6.1-terra"])
     )
-    parser.add_argument("--configs", nargs="+", type=Path)
+    parser.add_argument(
+        "--configs",
+        nargs="+",
+        type=Path,
+        help="SEN TOML paths relative to the suite directory; first is the reference "
+        f"(default: {DEFAULT_CONFIG}). "
+        "For multiple configs, select one model and one binary.",
+    )
     parser.add_argument(
         "--env",
         action="append",
@@ -206,9 +222,9 @@ async def main():
     if LOCAL:
         from offline import prepared
 
-        if args.configs:
-            parser.error("Harness uses only the pinned OpenAI profile")
-        if args.prepare and args.check:
+        if args.configs and args.check:
+            parser.error("--check runs controls without SEN; omit --configs")
+        if args.prepare and (args.check or args.configs):
             parser.error("--prepare must be used alone")
         preparation = prepared(LOCAL, args.prepare)
         if args.prepare:

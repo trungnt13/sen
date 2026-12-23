@@ -22,6 +22,58 @@ SIDECAR = "sen-eval-egress:locked"
 REPAIR = "Run evals/harness/run --prepare"
 
 
+def validate_profile(cfg):
+    """Allow SEN tuning, not alternate providers, credentials or command hooks."""
+    fixed = {
+        "model_provider": "openai",
+        "cli_auth_credentials_store": "file",
+        "web_search": "disabled",
+        "shell_environment_policy": {"exclude": ["CODEX_API_KEY", "OPENAI_API_KEY"]},
+    }
+    for key, value in fixed.items():
+        if cfg.get(key) != value:
+            raise ValueError(f"keep {key} as in fixed-medium.toml")
+    tuning = {
+        "model_reasoning_effort",
+        "service_tier",
+        "diagnostic_log_capture",
+        "features",
+        "agents",
+        "system1",
+    }
+    if extra := cfg.keys() - fixed.keys() - tuning:
+        raise ValueError(f"unsupported harness settings: {', '.join(sorted(extra))}")
+
+    features = cfg.get("features", {})
+    agents = cfg.get("agents", {})
+    policy = cfg.get("system1", {})
+    if not all(isinstance(t, dict) for t in (features, agents, policy)):
+        raise ValueError("features, agents and system1 must be tables")
+    if features.get("apps") is not False or features.get("memories") is not False:
+        raise ValueError("keep features.apps and features.memories disabled")
+    if any(isinstance(v, dict) for v in agents.values()):
+        raise ValueError("agent role files are not supported")
+    if policy.get("enabled"):
+        profiles = policy.get("profiles")
+        name = policy.get("profile")
+        if (
+            not isinstance(profiles, dict)
+            or not isinstance(name, str)
+            or name not in profiles
+        ):
+            raise ValueError("select an explicit OpenAI System1 profile")
+        profile = profiles[name]
+        if (
+            not isinstance(profile, dict)
+            or profile.get("protocol") != "openai"
+            or profile.get("api_key_env") != "CODEX_API_KEY"
+            or "endpoint" in profile
+        ):
+            raise ValueError(
+                "use OpenAI Decisions with CODEX_API_KEY and no endpoint override"
+            )
+
+
 def identity():
     files = [
         Path("tasks.toml"),

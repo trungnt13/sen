@@ -52,7 +52,9 @@ Before PR readiness, follow [sen-live-check](../.agents/skills/sen-live-check/SK
 
 Use the opt-in [Harbor runner](../evals/system1/README.md) to compare releases, models or System1 configurations, one variable at a time. Keep the five custom Python tasks in [evals/system1/tasks](../evals/system1/tasks/). The `private` group means SEN-authored. Keep credentials and results outside Git. Check graders with `--check` without model calls. Do not run live evaluation matrices in routine validation or CI.
 
-[Harness calibration](../evals/harness/README.md) shares [Harbor infrastructure](../evals/infra/) with System1. Keep the five pinned engineering tasks and fixed Medium baseline separate from System1’s short reasoning suite. Prepare harness images online with `--prepare`. Check controls and grade offline, restrict live agent networking to the model endpoint, and keep audit evidence private. [V8](../evals/v8/README.md) measures the host without providers or Harbor.
+[Harness calibration](../evals/harness/README.md) shares [Harbor infrastructure](../evals/infra/) with System1. Keep the five pinned engineering tasks separate from System1’s short reasoning suite. Both runners accept `--configs FILE [FILE ...]` (complete TOMLs relative to the suite directory or absolute paths). Compare multiple configs with one binary and one model; the first config is the reference.
+
+The harness defaults to [Fixed Medium](../evals/harness/fixed-medium.toml): standard tier, System1 and delegation off, SEN tool defaults, no web search, apps or memories. [SEN Optimized](../evals/harness/sen-optimized.toml) opts into adaptive effort and bounded delegation. See [profile selection and restrictions](../evals/harness/README.md#choose-a-configuration). The System1 suite defaults to [Fixed High](../evals/system1/fixed-high.toml). Prepare harness images online with `--prepare`. Check controls and grade offline, restrict live agent networking to the model endpoint, and keep audit evidence private. [V8](../evals/v8/README.md) measures the host without providers or Harbor.
 
 ### Shared config compatibility
 

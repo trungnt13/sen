@@ -1,0 +1,40 @@
+model_reasoning_effort = "medium"
+service_tier = "default"
+model_provider = "openai"
+cli_auth_credentials_store = "file"
+diagnostic_log_capture = true
+web_search = "disabled"
+
+[features]
+apps = false
+memories = false
+step_model_switching = true
+reasoning_effort_override = true
+
+[features.multi_agent_v2]
+enabled = true
+tool_namespace = "agents"
+max_concurrent_threads_per_session = 2 # Includes the root.
+expose_spawn_agent_model_overrides = false
+
+[agents]
+enabled = true
+max_depth = 1
+default_subagent_reasoning_effort = "medium"
+
+[system1]
+enabled = true
+profile = "harness"
+min_effort = "low"
+max_effort = "xhigh"
+decision_timeout_ms = 5000
+decision_every_n_steps = "adaptive"
+
+[system1.profiles.harness]
+protocol = "openai"
+model = "gpt-6-luna"
+api_key_env = "CODEX_API_KEY"
+include_images = false
+
+[shell_environment_policy]
+exclude = ["CODEX_API_KEY", "OPENAI_API_KEY"]
