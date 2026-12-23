@@ -570,7 +570,6 @@ async function prompt(frame, turn) {
     }
 
     let displayedText = false;
-    let lastRequestUsage;
     const run = await agent.send({ text: text.join("\n\n"), images }, {
       model: selection,
       local: { customTools },
@@ -586,14 +585,13 @@ async function prompt(frame, turn) {
         } else if (update.type === "tool-call-started") {
           emit({ type: "assistant_end" });
         } else if (update.type === "model-call-completed") {
-          lastRequestUsage = update.usage;
           // A tool callback can overtake stdout. Send the same numbered sample
           // on both transports so the bridge need not wait for the stream.
-          turn.sample = { index: (turn.sample?.index ?? 0) + 1, usage: lastRequestUsage };
+          turn.sample = { index: (turn.sample?.index ?? 0) + 1, modelCallId: update.modelCallId, usage: update.usage };
           emit({ type: "request_usage", sample: turn.sample });
         } else if (update.type === "turn-ended") {
           turn.ended = { type: "result", status: "finished", finalizing: true, usage: update.usage,
-            lastRequestUsage, receivedMailBatches: turn.receivedMailBatches };
+            sample: turn.sample, receivedMailBatches: turn.receivedMailBatches };
           if (turn.run) emit({ ...turn.ended, uuid: turn.run.id });
         }
       },
@@ -605,7 +603,7 @@ async function prompt(frame, turn) {
     const result = await run.wait();
     if (!turn.ended && !displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
-      lastRequestUsage, receivedMailBatches: turn.receivedMailBatches,
+      sample: turn.sample, receivedMailBatches: turn.receivedMailBatches,
       code: result.status === "error" ? errorCode(result.error) : undefined };
     if (durableSession && result.status === "finished") {
       try {

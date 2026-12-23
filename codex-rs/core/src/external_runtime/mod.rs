@@ -1290,12 +1290,13 @@ async fn run_conversation(
                         tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                         replay = None;
                     }
-                    if let Some(failure) = error.downcast_ref::<NativeRunFailed>() {
+                    let failure = error.downcast_ref::<NativeRunFailed>();
+                    if failure.is_some() || native_runtime == NativeRuntime::CursorAgent {
                         if let Err(usage_error) = completion::record_native_spending_usage(
                             session,
                             turn,
                             runtime,
-                            failure.result(),
+                            failure.map_or(&Value::Null, NativeRunFailed::result),
                             /*warn_if_missing*/ false,
                         )
                         .await

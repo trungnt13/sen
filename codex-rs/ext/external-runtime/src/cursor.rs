@@ -639,7 +639,8 @@ async fn read_result(
             Some("error") => return Err(anyhow!(response_error_message(&frame))),
             _ => bail!("Cursor SDK returned an unexpected turn event"),
         }
-        if let Some(events) = events.filter(|_| foreground) {
+        // Stop suppresses further text, not completed model calls.
+        if let Some(events) = events.filter(|_| foreground || frame["type"] == "request_usage") {
             events
                 .send(frame)
                 .await

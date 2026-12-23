@@ -5,10 +5,12 @@ use super::Linkage;
 use super::NativeMailbox;
 use super::RuntimeProcess;
 use super::SessionStart;
+use super::completion::record_spending_usage;
 use super::cursor_mail::Delivery;
 use super::events::MessageStream;
 use super::events::complete_message;
 use super::events::emit_message_started;
+use crate::session::TokenUsageContext;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use anyhow::Context;
@@ -27,6 +29,7 @@ use codex_protocol::protocol::StreamErrorEvent;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::WarningEvent;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -300,8 +303,15 @@ async fn complete_cursor_thinking(
         .await;
 }
 
-// SDK output and loopback callbacks arrive independently. Publish each sample
-// once, never replacing a newer observation with a delayed callback.
+// Scoped to one SDK run, including when a replay restarts numbering at one.
+// Callbacks can overtake stdout: count late samples without rewinding context.
+#[derive(Default)]
+pub(super) struct RequestUsage {
+    seen: BTreeSet<u64>,
+    pub(super) counted: TokenUsage,
+    pub(super) budget_error: Option<codex_protocol::error::CodexErr>,
+}
+
 #[tracing::instrument(skip_all)]
 pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample: &Value) {
     let Some(index) = sample["index"].as_u64() else {
@@ -310,34 +320,43 @@ pub(super) async fn publish_sample(session: &Session, turn: &TurnContext, sample
     let Some(run) = turn.extension_data.get::<NativeMailbox>() else {
         return;
     };
-    let mut latest = run.latest_request.lock().await;
-    if index > *latest {
-        *latest = index;
-        record_request_usage(session, turn, &sample["usage"]).await;
+    let Some(usage) = reported_usage(&sample["usage"]) else {
+        return;
+    };
+    let mut requests = run.requests.lock().await;
+    if !requests.seen.insert(index) {
+        return;
+    }
+    requests.counted.add_assign(&usage);
+    // Use the same response path as other native completions. It also supplies
+    // turn summaries and durable records, even if the SDK run never finishes.
+    let id = sample["modelCallId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if let Err(error) = record_spending_usage(
+        session,
+        turn,
+        Some(&id),
+        Some(&usage),
+        TokenUsageContext::AggregateSpending,
+    )
+    .await
+    {
+        requests.budget_error.get_or_insert(error);
+    }
+    if requests.seen.last() == Some(&index) {
+        let window = turn
+            .cursor_status_context_window()
+            .filter(|_| usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens);
         session
-            .send_token_count_event(turn, /*output_tokens_per_second*/ None)
+            .record_native_context_usage(turn, Some(&turn.model_info().slug), usage, window)
             .await;
     }
-}
-
-// A request sample replaces the context estimate, never the spending total.
-#[tracing::instrument(skip_all)]
-pub(super) async fn record_request_usage(session: &Session, turn: &TurnContext, sample: &Value) {
-    let latest = reported_usage(sample)
-        .filter(|usage| usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens);
-    if latest.is_some() || session.token_usage_info().await.is_some() {
-        let window = latest
-            .as_ref()
-            .and_then(|_| turn.cursor_status_context_window());
-        session
-            .record_native_context_usage(
-                turn,
-                Some(&turn.model_info().slug),
-                latest.unwrap_or_default(),
-                window,
-            )
-            .await;
-    }
+    session
+        .send_token_count_event(turn, /*output_tokens_per_second*/ None)
+        .await;
 }
 
 pub(super) fn reported_usage(usage: &Value) -> Option<TokenUsage> {

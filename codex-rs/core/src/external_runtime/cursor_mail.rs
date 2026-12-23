@@ -36,7 +36,7 @@ pub(crate) struct NativeMailbox {
     runtime: NativeRuntime,
     woken: AtomicBool,
     progress: Mutex<Progress>,
-    pub(super) latest_request: Mutex<u64>,
+    pub(super) requests: Mutex<super::cursor::RequestUsage>,
 }
 
 pub(super) enum Delivery<'a> {
@@ -65,7 +65,7 @@ impl NativeMailbox {
         Self {
             runtime,
             woken: AtomicBool::new(false),
-            latest_request: Mutex::default(),
+            requests: Mutex::default(),
             progress: Mutex::new(Progress {
                 input_count,
                 steer_uncertain: false,
