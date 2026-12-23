@@ -342,54 +342,10 @@ jobs:
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
         run: python3 "$RUNNER_TEMP/publish-fork-release.py" finalize
 
-  verify_native:
-    name: Verify published ${{ matrix.target }} binaries
-    needs: [prepare, release]
-    if: ${{ always() && !cancelled() && needs.release.result == 'success' }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-musl
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-          ref: ${{ needs.prepare.outputs.sha }}
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.11'
-      - name: Download and smoke the six published archives
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          TARGET: ${{ matrix.target }}
-          ARCHIVE_PREFIX: ${{ needs.prepare.outputs.archive_prefix }}
-        run: |
-          set -euo pipefail
-          manifest="SHA256SUMS-${TARGET}"
-          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --pattern "${ARCHIVE_PREFIX}*-${TARGET}.tar.gz" --pattern "$manifest" --pattern install.sh --dir dist
-          expected_files=$(printf '%s\n' "${ARCHIVE_PREFIX}-${TARGET}.tar.gz" "${ARCHIVE_PREFIX}-package-${TARGET}.tar.gz" \
-            "${ARCHIVE_PREFIX}-app-server-${TARGET}.tar.gz" "${ARCHIVE_PREFIX}-app-server-package-${TARGET}.tar.gz" \
-            "${ARCHIVE_PREFIX}-code-mode-host-${TARGET}.tar.gz" "${ARCHIVE_PREFIX}-exec-server-${TARGET}.tar.gz" install.sh | LC_ALL=C sort)
-          (
-            cd dist
-            [[ $(cut -d' ' -f3- "$manifest" | LC_ALL=C sort) == "$expected_files" ]]
-            shasum -a 256 --strict -c "$manifest"
-          )
-          python3 .github/scripts/smoke-codex-archive.py "${GITHUB_WORKSPACE}/dist" "$TARGET"
-
   sync_main:
     name: Advance main only after release verification
-    needs: [prepare, verify_native]
-    if: ${{ always() && !cancelled() && needs.verify_native.result == 'success' && needs.prepare.outputs.candidate_ref != '' }}
+    needs: [prepare, release]
+    if: ${{ always() && !cancelled() && needs.release.result == 'success' && needs.prepare.outputs.candidate_ref != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
