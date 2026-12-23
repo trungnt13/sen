@@ -2094,9 +2094,6 @@ impl Session {
             )
             .with_budget_policy(budget_policy.clone())
             .with_executed_tool_calls(executed_tool_calls.clone())
-            .with_spawn_restriction(
-                config.child_spawn_depth(&session_configuration.session_source).err(),
-            )
             .with_restored_history(matches!(
                 &initial_history,
                 InitialHistory::Resumed(_) | InitialHistory::Forked(_)
