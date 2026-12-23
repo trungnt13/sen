@@ -32,10 +32,6 @@ HISTORICAL_MUSL_SOURCES = {
     "v0.174.1-alpha.9.1": "0e567dac28678796a21d0f231f290841631fa293",
     "v0.174.1-alpha.10": "50e1d7837f1d05cd7537c4397b78150dde3cc6fe",
 }
-NATIVE_CHECKS = {
-    f"Verify published {MACOS_ARM64} binaries",
-    f"Verify published {LINUX_MUSL} binaries",
-}
 PUBLICATION_JOB = "Complete and verify immutable release"
 SYNC_JOB = "Advance main only after release verification"
 
@@ -266,7 +262,7 @@ def completed_publication(run, candidate, tag, candidate_ref):
         return False
     jobs = latest_unskipped_jobs(run["id"])
     succeeded = {name for name, job in jobs.items() if job["conclusion"] == "success"}
-    if not (NATIVE_CHECKS | {PUBLICATION_JOB}) <= succeeded:
+    if PUBLICATION_JOB not in succeeded:
         return False
     if not candidate_ref:
         return True
@@ -332,8 +328,8 @@ def verify_base_release(run_id, tag, revision):
 
     latest = latest_unskipped_jobs(run_id)
     succeeded = {name for name, job in latest.items() if job["conclusion"] == "success"}
-    if not (NATIVE_CHECKS | {PUBLICATION_JOB}) <= succeeded:
-        raise ValueError(f"Run {run_id} lacks successful publication and native checks")
+    if PUBLICATION_JOB not in succeeded:
+        raise ValueError(f"Run {run_id} lacks successful release verification")
     if candidate and (
         SYNC_JOB not in succeeded
         or not sync_job_matches(

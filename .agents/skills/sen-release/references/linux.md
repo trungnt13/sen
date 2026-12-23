@@ -161,7 +161,7 @@ installation directory before cutting it over to the new names.
 
 Upload v3 once the release workflow has initialized the pinned tag, release,
 and common installer for this candidate. The release can still be a draft.
-Do not wait for the other targets, native verification jobs, or `main` sync.
+Do not wait for the other targets or `main` sync.
 Use Docker and a `GH_TOKEN` with Contents write access. Run from the unchanged
 checkout of the exact release commit. Set `dispatch_checkout` to the absolute
 checkout of the workflow dispatch SHA, and `v3_archive` to the absolute path of
