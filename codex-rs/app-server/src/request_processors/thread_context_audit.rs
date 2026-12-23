@@ -133,7 +133,7 @@ impl ThreadRequestProcessor {
                     page.push("Recorded operations · current files follow the timeline");
                 }
                 if section == Section::Context {
-                    page.push("SEN transitions only · N counts confirmed note writes and appends. * excludes unclassified boundaries. Provider-internal changes are not counted.");
+                    page.push("SEN transitions only · N shows confirmed note writes and appends / nonempty reads. * excludes unclassified boundaries. Provider-internal changes are not counted.");
                 }
                 let store = self
                     .local_store()
@@ -170,8 +170,8 @@ impl ThreadRequestProcessor {
                                         .push("Incomplete coverage · unclassified records.");
                                 }
                                 history.page.push(&format!(
-                                    "\nConfirmed · note writes {} · resets {} · summaries {}",
-                                    counts.note_writes, counts.resets, counts.summaries
+                                    "\nConfirmed · note writes {} · note reads {} · resets {} · summaries {}",
+                                    counts.note_writes, counts.note_reads, counts.resets, counts.summaries
                                 ));
                             }
                             page = history.page;
@@ -215,6 +215,7 @@ impl ThreadRequestProcessor {
 fn set_counts(response: &mut Response, counts: ContextCounts) {
     if !counts.incomplete {
         response.note_writes = (!counts.ambiguous).then_some(counts.note_writes);
+        response.note_reads = (!counts.reads_unknown).then_some(counts.note_reads);
         if !counts.legacy || counts.has_activity() {
             response.resets = Some(counts.resets);
             response.summaries = Some(counts.summaries);

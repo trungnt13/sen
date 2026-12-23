@@ -37,10 +37,11 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
             else {
                 return None;
             };
-            if raw.memo_activity != Some(MemoActivity::NoteUpdated) {
-                return None;
+            match raw.memo_activity? {
+                MemoActivity::NoteUpdated => (id, NOTE_UPDATED_LABEL, Some(false)),
+                MemoActivity::NoteRead => (id, "✓ Note read", Some(true)),
+                MemoActivity::Requested => return None,
             }
-            (id, NOTE_UPDATED_LABEL, Some(false))
         }
         _ => return None,
     };

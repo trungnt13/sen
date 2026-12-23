@@ -15,11 +15,16 @@ use serde::Serialize;
 pub struct ContextCounts {
     #[serde(default)]
     pub note_writes: u64,
+    #[serde(default)]
+    pub note_reads: u64,
     pub resets: u64,
     pub summaries: u64,
     // Older totals counted only two filenames and omitted this flag when false.
     #[serde(default = "unknown_note_total")]
     pub ambiguous: bool,
+    // Totals saved before read tracking cannot establish a zero baseline.
+    #[serde(default = "unknown_note_total")]
+    pub reads_unknown: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub legacy: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -49,7 +54,7 @@ impl ResponseItemEnvelope {
 
 impl ContextCounts {
     pub fn has_activity(&self) -> bool {
-        self.note_writes != 0 || self.resets != 0 || self.summaries != 0
+        self.note_writes != 0 || self.note_reads != 0 || self.resets != 0 || self.summaries != 0
     }
 
     pub fn transition(&mut self, kind: ContextTransitionKind) {
@@ -64,7 +69,8 @@ impl ContextCounts {
     pub fn record(&mut self, owner: ThreadId, item: &ResponseItemEnvelope) {
         match item.memo_activity(owner) {
             Some(MemoActivity::NoteUpdated) => self.note_writes += 1,
-            Some(MemoActivity::Requested | MemoActivity::NoteRead) => {}
+            Some(MemoActivity::NoteRead) => self.note_reads += 1,
+            Some(MemoActivity::Requested) => {}
             None if item.is_memo_write_request()
                 && item.metadata.as_ref().is_none_or(|m| m.memo.is_none()) =>
             {

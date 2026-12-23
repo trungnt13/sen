@@ -295,6 +295,7 @@ fn prior_counts(
                     return None;
                 }
                 totals.note_writes += delta.note_writes;
+                totals.note_reads += delta.note_reads;
                 totals.ambiguous |= delta.ambiguous;
                 totals.legacy = true;
                 return Some((owner, totals));
@@ -304,8 +305,8 @@ fn prior_counts(
                 return (header.meta.id == owner
                     && header.meta.history_base.is_none()
                     && header.meta.forked_from_id.is_none()
-                    && delta.note_writes > 0)
-                    .then_some((owner, delta));
+                    && delta.has_activity())
+                .then_some((owner, delta));
             }
             _ => delta.restore(owner, &item),
         }
