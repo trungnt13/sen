@@ -16,11 +16,11 @@ pub(crate) struct Namespace {
 
 pub(crate) const HISTORY: Namespace = Namespace {
     name: "recall",
-    description: "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    description: "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
 };
 pub(crate) const NOTES: Namespace = Namespace {
     name: "memo",
-    description: "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    description: "Virtual notes survive resets. Relative paths and omitted prefixes use your notes directory. Same-session peer paths: absolute <agent_name>/notes[/<path>]. Read/list/search peers after shutdown. Write/append only to self or peers in active turns. No empty, '.' or '..' path components or shell expansion. Reads reflect writes immediately; list/search may lag. Split before 1,000,000 UTF-8 bytes/file. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
 };
 
 fn positive_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<usize>, D::Error> {
@@ -73,42 +73,32 @@ pub(crate) struct HistoryListWindows {
     /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Max windows.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
-    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// Newest first.
     pub(crate) recent_first: Option<bool>,
 }
 
-/// List filtered session history items.
+/// List history item previews.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryListItems {
     /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Max items.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
-    /// Newest first.
     pub(crate) recent_first: Option<bool>,
-    /// Filter by tool namespace.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_namespace: Option<String>,
-    /// Null/omitted: all roles.
     #[schemars(default, schema_with = "nullable::<HistoryRole>")]
     pub(crate) role: Option<HistoryRole>,
-    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// Filter by tool name.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_name: Option<String>,
-    /// Null/omitted: all windows.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) window_id: Option<String>,
     /// Max characters per item preview.
@@ -117,132 +107,114 @@ pub(crate) struct HistoryListItems {
     pub(crate) max_chars_per_item: Option<usize>,
 }
 
-/// Read part of a session history item.
+/// Read an item by its exact window_id and item_id from list_items or search_contents.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryReadItem {
-    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// ID from list_items or search_contents.
     pub(crate) item_id: String,
     /// Zero-based character offset.
     #[schemars(range(min = 0))]
     pub(crate) offset_chars: Option<usize>,
-    /// Max characters.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit_chars: Option<usize>,
-    /// Containing window ID.
     pub(crate) window_id: String,
 }
 
-/// Search session history. Zero-based character offsets: [match_start_chars, match_end_chars), preview_start_chars; n_chars is total length. Use read_item with offset_chars=match_start_chars.
+/// Search for a case-sensitive substring.
+/// Offsets count characters from zero.
+/// match_end_chars is exclusive.
+/// n_chars is the total item length.
+/// Read hits with read_item: offset_chars=match_start_chars.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistorySearchContents {
     /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Max non-overlapping hits, including repeats per item.
+    /// Non-overlapping hits, including repeats per item.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) limit: Option<usize>,
-    /// Preview characters per hit (default 320; 4000-byte response cap).
+    /// Preview chars per hit (default 320; 4,000-byte response cap).
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_chars_per_item: Option<usize>,
-    /// Case-sensitive literal substring.
     pub(crate) query: String,
-    /// Newest first.
     pub(crate) recent_first: Option<bool>,
-    /// Filter by tool namespace.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_namespace: Option<String>,
-    /// Null/omitted: all roles.
     #[schemars(default, schema_with = "nullable::<HistoryRole>")]
     pub(crate) role: Option<HistoryRole>,
-    /// Defaults to self.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) agent_name: Option<String>,
-    /// Filter by tool name.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) tool_name: Option<String>,
-    /// Null/omitted: all windows.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) window_id: Option<String>,
 }
 
-/// List session notes by prefix.
+/// List notes by path prefix.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesListFilesByPrefix {
     /// Previous next_cursor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Note path prefix.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) prefix: Option<String>,
-    /// Max files.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_results: Option<usize>,
-    /// Sort field.
     pub(crate) file_order_by: Option<FileOrderBy>,
-    /// Sort direction.
     pub(crate) file_order: Option<FileOrder>,
 }
 
-/// Read a session note by inclusive line range (1-based; negative from end). Resume with start_line=next_start_line and offset_chars=next_offset_chars; keep stop_line.
+/// Read inclusive note lines (1-based; negatives count from end).
+/// Resume at next_start_line and next_offset_chars with the same stop_line.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesReadFile {
-    /// For peers, use the absolute path, not agent_name.
+    /// Peer: absolute <agent_name>/notes/<path>.
     pub(crate) path: String,
-    /// First line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) start_line: Option<i64>,
-    /// Zero-based Unicode offset in first line (default 0).
+    /// Zero-based character offset in the first line.
     #[schemars(range(min = 0))]
     pub(crate) offset_chars: Option<usize>,
-    /// Last line.
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) stop_line: Option<i64>,
 }
 
-/// Search session note lines.
+/// Search note lines for a case-sensitive substring.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesSearchContents {
     /// Previous next_cursor; nested cursors resume one file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cursor: Option<String>,
-    /// Max matching lines per file.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_matches_per_file: Option<usize>,
-    /// Case-sensitive literal substring.
     pub(crate) query: String,
-    /// Newest files first by creation time.
+    /// Newest by creation time.
     pub(crate) recent_file_first: Option<bool>,
-    /// Max matching files.
     #[serde(default, deserialize_with = "positive_count")]
     #[schemars(range(min = 1))]
     pub(crate) max_files: Option<usize>,
-    /// Note path prefix.
     #[schemars(default, schema_with = "nullable::<String>")]
     pub(crate) path_prefix: Option<String>,
 }
 
-/// Append to a session note.
+/// Append text verbatim to a note.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesAppendToFile {
-    /// Append verbatim.
     pub(crate) text: String,
-    /// Note path.
+    /// Peer: absolute <agent_name>/notes/<path>.
     pub(crate) path: String,
 }
 
-/// Create or replace a session note.
+/// Create or replace a note.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesWriteFile {
-    /// Full contents.
     pub(crate) text: String,
-    /// Note path.
+    /// Peer: absolute <agent_name>/notes/<path>.
     pub(crate) path: String,
 }

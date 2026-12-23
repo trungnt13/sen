@@ -371,9 +371,9 @@ pub(super) fn shadows_index(turn: &TurnContext, key: &str, entry: &AdditionalCon
             ))
 }
 
-pub(super) fn index_fits(turn: &TurnContext, model: &ModelInfo, bytes: usize) -> bool {
-    // Check the actual escaped JSON, not the sum of key lengths. Named tool
-    // outputs also pass through the history budget, including on replay.
+pub(super) fn eager_value_fits(turn: &TurnContext, model: &ModelInfo, bytes: usize) -> bool {
+    // Include the complete escaped JSON for indexes. Named tool outputs also
+    // pass through the history budget, including on replay.
     bytes <= approx_bytes_for_tokens(MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS)
         && (!turn.config.features.enabled(Feature::UntrustedAsToolOutput)
             || bytes <= with_serialization_allowance(model.truncation_policy.into()).byte_budget())

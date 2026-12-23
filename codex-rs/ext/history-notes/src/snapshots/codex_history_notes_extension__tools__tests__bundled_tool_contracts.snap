@@ -6,7 +6,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
@@ -17,7 +17,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
           "type": "object",
           "properties": {
             "agent_name": {
-              "description": "Defaults to self.",
               "anyOf": [
                 {
                   "type": "string"
@@ -32,12 +31,10 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               "description": "Previous next_cursor."
             },
             "limit": {
-              "type": "integer",
-              "description": "Max windows."
+              "type": "integer"
             },
             "recent_first": {
-              "type": "boolean",
-              "description": "Newest first."
+              "type": "boolean"
             }
           }
         }
@@ -47,18 +44,17 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "list_items",
-        "description": "List filtered session history items.",
+        "description": "List history item previews.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "agent_name": {
-              "description": "Defaults to self.",
               "anyOf": [
                 {
                   "type": "string"
@@ -73,19 +69,16 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               "description": "Previous next_cursor."
             },
             "limit": {
-              "type": "integer",
-              "description": "Max items."
+              "type": "integer"
             },
             "max_chars_per_item": {
               "type": "integer",
               "description": "Max characters per item preview."
             },
             "recent_first": {
-              "type": "boolean",
-              "description": "Newest first."
+              "type": "boolean"
             },
             "role": {
-              "description": "Null/omitted: all roles.",
               "anyOf": [
                 {
                   "type": "string",
@@ -103,7 +96,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "tool_name": {
-              "description": "Filter by tool name.",
               "anyOf": [
                 {
                   "type": "string"
@@ -114,7 +106,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "tool_namespace": {
-              "description": "Filter by tool namespace.",
               "anyOf": [
                 {
                   "type": "string"
@@ -125,7 +116,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "window_id": {
-              "description": "Null/omitted: all windows.",
               "anyOf": [
                 {
                   "type": "string"
@@ -143,18 +133,17 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "read_item",
-        "description": "Read part of a session history item.",
+        "description": "Read an item by its exact window_id and item_id from list_items or search_contents.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "agent_name": {
-              "description": "Defaults to self.",
               "anyOf": [
                 {
                   "type": "string"
@@ -165,20 +154,17 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "item_id": {
-              "type": "string",
-              "description": "ID from list_items or search_contents."
+              "type": "string"
             },
             "limit_chars": {
-              "type": "integer",
-              "description": "Max characters."
+              "type": "integer"
             },
             "offset_chars": {
               "type": "integer",
               "description": "Zero-based character offset."
             },
             "window_id": {
-              "type": "string",
-              "description": "Containing window ID."
+              "type": "string"
             }
           },
           "required": [
@@ -192,18 +178,17 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Search session history. Zero-based character offsets: [match_start_chars, match_end_chars), preview_start_chars; n_chars is total length. Use read_item with offset_chars=match_start_chars.",
+        "description": "Search for a case-sensitive substring. Offsets count characters from zero. match_end_chars is exclusive. n_chars is the total item length. Read hits with read_item: offset_chars=match_start_chars.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "agent_name": {
-              "description": "Defaults to self.",
               "anyOf": [
                 {
                   "type": "string"
@@ -219,22 +204,19 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
             },
             "limit": {
               "type": "integer",
-              "description": "Max non-overlapping hits, including repeats per item."
+              "description": "Non-overlapping hits, including repeats per item."
             },
             "max_chars_per_item": {
               "type": "integer",
-              "description": "Preview characters per hit (default 320; 4000-byte response cap)."
+              "description": "Preview chars per hit (default 320; 4,000-byte response cap)."
             },
             "query": {
-              "type": "string",
-              "description": "Case-sensitive literal substring."
+              "type": "string"
             },
             "recent_first": {
-              "type": "boolean",
-              "description": "Newest first."
+              "type": "boolean"
             },
             "role": {
-              "description": "Null/omitted: all roles.",
               "anyOf": [
                 {
                   "type": "string",
@@ -252,7 +234,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "tool_name": {
-              "description": "Filter by tool name.",
               "anyOf": [
                 {
                   "type": "string"
@@ -263,7 +244,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "tool_namespace": {
-              "description": "Filter by tool namespace.",
               "anyOf": [
                 {
                   "type": "string"
@@ -274,7 +254,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "window_id": {
-              "description": "Null/omitted: all windows.",
               "anyOf": [
                 {
                   "type": "string"
@@ -295,12 +274,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Virtual notes survive resets. Relative paths and omitted prefixes use your notes directory. Same-session peer paths: absolute <agent_name>/notes[/<path>]. Read/list/search peers after shutdown. Write/append only to self or peers in active turns. No empty, '.' or '..' path components or shell expansion. Reads reflect writes immediately; list/search may lag. Split before 1,000,000 UTF-8 bytes/file. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "list_files_by_prefix",
-        "description": "List session notes by prefix.",
+        "description": "List notes by path prefix.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -311,7 +290,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
             },
             "file_order": {
               "type": "string",
-              "description": "Sort direction.",
               "enum": [
                 "ascending",
                 "descending"
@@ -319,7 +297,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
             },
             "file_order_by": {
               "type": "string",
-              "description": "Sort field.",
               "enum": [
                 "name",
                 "created_at",
@@ -327,11 +304,9 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "max_results": {
-              "type": "integer",
-              "description": "Max files."
+              "type": "integer"
             },
             "prefix": {
-              "description": "Note path prefix.",
               "anyOf": [
                 {
                   "type": "string"
@@ -349,26 +324,25 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Virtual notes survive resets. Relative paths and omitted prefixes use your notes directory. Same-session peer paths: absolute <agent_name>/notes[/<path>]. Read/list/search peers after shutdown. Write/append only to self or peers in active turns. No empty, '.' or '..' path components or shell expansion. Reads reflect writes immediately; list/search may lag. Split before 1,000,000 UTF-8 bytes/file. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "read_file",
-        "description": "Read a session note by inclusive line range (1-based; negative from end). Resume with start_line=next_start_line and offset_chars=next_offset_chars; keep stop_line.",
+        "description": "Read inclusive note lines (1-based; negatives count from end). Resume at next_start_line and next_offset_chars with the same stop_line.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "offset_chars": {
               "type": "integer",
-              "description": "Zero-based Unicode offset in first line (default 0)."
+              "description": "Zero-based character offset in the first line."
             },
             "path": {
               "type": "string",
-              "description": "For peers, use the absolute path, not agent_name."
+              "description": "Peer: absolute <agent_name>/notes/<path>."
             },
             "start_line": {
-              "description": "First line.",
               "anyOf": [
                 {
                   "type": "integer"
@@ -379,7 +353,6 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "stop_line": {
-              "description": "Last line.",
               "anyOf": [
                 {
                   "type": "integer"
@@ -400,12 +373,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Virtual notes survive resets. Relative paths and omitted prefixes use your notes directory. Same-session peer paths: absolute <agent_name>/notes[/<path>]. Read/list/search peers after shutdown. Write/append only to self or peers in active turns. No empty, '.' or '..' path components or shell expansion. Reads reflect writes immediately; list/search may lag. Split before 1,000,000 UTF-8 bytes/file. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Search session note lines.",
+        "description": "Search note lines for a case-sensitive substring.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -415,15 +388,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               "description": "Previous next_cursor; nested cursors resume one file."
             },
             "max_files": {
-              "type": "integer",
-              "description": "Max matching files."
+              "type": "integer"
             },
             "max_matches_per_file": {
-              "type": "integer",
-              "description": "Max matching lines per file."
+              "type": "integer"
             },
             "path_prefix": {
-              "description": "Note path prefix.",
               "anyOf": [
                 {
                   "type": "string"
@@ -434,12 +404,11 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
               ]
             },
             "query": {
-              "type": "string",
-              "description": "Case-sensitive literal substring."
+              "type": "string"
             },
             "recent_file_first": {
               "type": "boolean",
-              "description": "Newest files first by creation time."
+              "description": "Newest by creation time."
             }
           },
           "required": [
@@ -452,23 +421,22 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Virtual notes survive resets. Relative paths and omitted prefixes use your notes directory. Same-session peer paths: absolute <agent_name>/notes[/<path>]. Read/list/search peers after shutdown. Write/append only to self or peers in active turns. No empty, '.' or '..' path components or shell expansion. Reads reflect writes immediately; list/search may lag. Split before 1,000,000 UTF-8 bytes/file. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "append_to_file",
-        "description": "Append to a session note.",
+        "description": "Append text verbatim to a note.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "path": {
               "type": "string",
-              "description": "Note path."
+              "description": "Peer: absolute <agent_name>/notes/<path>."
             },
             "text": {
-              "type": "string",
-              "description": "Append verbatim."
+              "type": "string"
             }
           },
           "required": [
@@ -482,23 +450,22 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Virtual notes survive resets. Relative paths and omitted prefixes use your notes directory. Same-session peer paths: absolute <agent_name>/notes[/<path>]. Read/list/search peers after shutdown. Write/append only to self or peers in active turns. No empty, '.' or '..' path components or shell expansion. Reads reflect writes immediately; list/search may lag. Split before 1,000,000 UTF-8 bytes/file. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "write_file",
-        "description": "Create or replace a session note.",
+        "description": "Create or replace a note.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "path": {
               "type": "string",
-              "description": "Note path."
+              "description": "Peer: absolute <agent_name>/notes/<path>."
             },
             "text": {
-              "type": "string",
-              "description": "Full contents."
+              "type": "string"
             }
           },
           "required": [

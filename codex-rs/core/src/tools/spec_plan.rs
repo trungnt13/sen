@@ -1306,6 +1306,7 @@ fn register_code_mode_executors(
     let mut code_mode_tool_names = BTreeMap::new();
     let mut code_mode_nested_tool_specs = Vec::new();
     let mut exec_prompt_tool_specs = Vec::new();
+    let mut prompt_hints = HashMap::new();
     for (name, spec, tool) in code_mode_tools(turn_context, model_info, registry) {
         let tool_name = tool.runtime.tool_name();
         // The function wrapper is for direct provider calls, not the nested catalog.
@@ -1324,21 +1325,25 @@ fn register_code_mode_executors(
             _ => spec,
         };
         // Change only the prompt projection, never registration or the searchable spec.
-        if tool.exposure == ToolExposure::Deferred {
+        let deferred = tool.exposure == ToolExposure::Deferred;
+        if deferred || !compact_native && !is_directly_visible(turn_context, model_info, tool) {
             if compact_signatures
                 && tool.is_trusted
                 && tool.model_spec.is_none()
                 && !tool.runtime.is_third_party_tool()
-            {
-                exec_prompt_tool_specs.extend(deferred_builtins::prompt_spec(
+                && let Some(hint) = deferred_builtins::prompt_hint(
                     turn_context,
                     model_messages,
                     &tool_name,
                     &spec,
-                ));
+                    tool.exposure,
+                )
+            {
+                prompt_hints.insert(tool_name.clone(), hint);
+                exec_prompt_tool_specs.push(Arc::clone(&spec));
+            } else if !deferred {
+                exec_prompt_tool_specs.push(Arc::clone(&spec));
             }
-        } else if !compact_native && !is_directly_visible(turn_context, model_info, tool) {
-            exec_prompt_tool_specs.push(Arc::clone(&spec));
         }
         code_mode_tool_names.insert(name, tool_name);
         code_mode_nested_tool_specs.push((spec, tool.cached_runtime().cloned()));
@@ -1358,6 +1363,12 @@ fn register_code_mode_executors(
         exec_prompt_tool_specs.iter().map(Arc::as_ref),
         schema_options,
     );
+    for tool in &mut enabled_tools {
+        if let Some(hint) = prompt_hints.remove(&tool.tool_name) {
+            tool.description = hint;
+            tool.compact_prompt(schema_options.composition);
+        }
+    }
     if deferred_tool_discovery == codex_code_mode::DeferredToolDiscovery::RankedSearch
         && let Some(search) = enabled_tools
             .iter_mut()
@@ -1365,6 +1376,7 @@ fn register_code_mode_executors(
     {
         if compact_signatures {
             search.description = deferred_builtins::SEARCH_GUIDANCE.into();
+            search.compact_prompt(schema_options.composition);
         }
         for hint in discovery_hints {
             search.description.push('\n');

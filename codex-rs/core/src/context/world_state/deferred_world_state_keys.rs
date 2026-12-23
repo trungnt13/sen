@@ -119,7 +119,7 @@ impl WorldState {
             .is_some_and(|view| view.route.is_some());
         let mut usable = available && delivery != ContextDelivery::Superseded;
         let mut keys = BTreeSet::new();
-        let mut unchanged_index = previous;
+        let mut medium = None;
         for (key, entry) in input.entries.iter() {
             usable = usable && !additional_context::shadows_index(turn, key, entry);
             if entry.kind != AdditionalContextKind::Untrusted
@@ -140,25 +140,36 @@ impl WorldState {
             // Stable key order; include estimated framing, not just value bytes.
             let cost =
                 64 + 2 * key.len() + entry.name.as_ref().map_or(0, String::len) + entry.value.len();
-            if cost <= remaining.min(SMALL_ENTRY_BYTES) {
-                remaining -= cost;
-                continue;
-            }
-            // Keys and aliases already affect the rendered diff. Only a value
-            // change under a surviving key needs an explicit revision bump.
-            if let Some(prior) = unchanged_index
-                && prior.revision != input.revision
-                && prior
-                    .entries
-                    .get(key)
-                    .is_some_and(|old| old.value != entry.value)
+            if cost <= remaining
+                && additional_context::eager_value_fits(turn, model, entry.value.len())
             {
-                unchanged_index = None;
+                if cost <= SMALL_ENTRY_BYTES {
+                    remaining -= cost;
+                    continue;
+                }
+                // One stable candidate. Later small fields still get priority.
+                medium.get_or_insert((key, cost));
             }
             keys.insert(key.clone());
             volume.deferred_bytes += entry.value.len();
         }
-        if let Some(prior) = unchanged_index {
+        if let Some((key, cost)) = medium
+            && cost <= remaining
+        {
+            keys.remove(key);
+            volume.deferred_bytes -= input.entries[key].value.len();
+        }
+        // Only changed values in the final deferred view need a revision.
+        // Changes to the keys and aliases already affect the rendered diff.
+        if let Some(prior) = previous
+            && (prior.revision == input.revision
+                || !keys.iter().any(|key| {
+                    prior
+                        .entries
+                        .get(key)
+                        .is_some_and(|old| old.value != input.entries[key].value)
+                }))
+        {
             input.index_revision = Some(prior.index_revision());
         }
         let mut view = DeferredWorldState {
@@ -168,7 +179,7 @@ impl WorldState {
         };
         let index = (usable && !view.is_empty())
             .then(|| view.index(turn))
-            .filter(|entry| additional_context::index_fits(turn, model, entry.value.len()));
+            .filter(|entry| additional_context::eager_value_fits(turn, model, entry.value.len()));
         if index.is_none() {
             view.keys.clear();
             volume.deferred_bytes = 0;
