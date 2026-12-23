@@ -49,8 +49,10 @@ evals/harness/run --env CODEX_API_KEY --models gpt-6.2-sol --tasks deepswe \
   and use one config.
 - Start custom profiles from either file. Tune `model_reasoning_effort`,
   `service_tier`, `diagnostic_log_capture`, `[features]`, `[agents]` (no role
-  tables) or `[system1]`. Keep provider, credential store, shell exclusions,
-  web search, apps and memories as shipped. Do not include secrets.
+  tables) or `[system1]`. Keep shell exclusions, web search and apps as
+  shipped. SEN Optimized inherits SEN’s defaults for the OpenAI provider,
+  file credential store and disabled memories. Do not override these values
+  or include secrets.
 - For [System1](../../docs/porting-from-codex.md#system1), keep diagnostics,
   step model switching and effort overrides enabled. Use a key with access
   to both Responses and OpenAI Decisions. The selector uses Luna via

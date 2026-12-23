@@ -24,14 +24,14 @@ REPAIR = "Run evals/harness/run --prepare"
 
 def validate_profile(cfg):
     """Allow SEN tuning, not alternate providers, credentials or command hooks."""
+    defaults = {"model_provider": "openai", "cli_auth_credentials_store": "file"}
     fixed = {
-        "model_provider": "openai",
-        "cli_auth_credentials_store": "file",
+        **defaults,
         "web_search": "disabled",
         "shell_environment_policy": {"exclude": ["CODEX_API_KEY", "OPENAI_API_KEY"]},
     }
     for key, value in fixed.items():
-        if cfg.get(key) != value:
+        if cfg.get(key, defaults.get(key)) != value:
             raise ValueError(f"keep {key} as in fixed-medium.toml")
     tuning = {
         "model_reasoning_effort",
@@ -49,7 +49,10 @@ def validate_profile(cfg):
     policy = cfg.get("system1", {})
     if not all(isinstance(t, dict) for t in (features, agents, policy)):
         raise ValueError("features, agents and system1 must be tables")
-    if features.get("apps") is not False or features.get("memories") is not False:
+    if (
+        features.get("apps") is not False
+        or features.get("memories", False) is not False
+    ):
         raise ValueError("keep features.apps and features.memories disabled")
     if any(isinstance(v, dict) for v in agents.values()):
         raise ValueError("agent role files are not supported")
