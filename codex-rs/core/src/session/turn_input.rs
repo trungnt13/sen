@@ -869,7 +869,12 @@ async fn start_if_idle(
             .get_or_init(super::turn_recording::PendingToolContext::default)
             .lock()
             .await
-            .push(context);
+            .push(AdditionalContextState::new(
+                context.entries.iter(),
+                session.enabled(Feature::UntrustedAsToolOutput),
+                &turn_context.session_telemetry,
+                &session.context_ids,
+            ));
     }
     let mut task_input = Vec::new();
     let mut queued = None;
@@ -917,18 +922,17 @@ impl Session {
         else {
             return;
         };
-        let context = SubmittedAdditionalContext::from(BTreeMap::from([(
-            key.to_owned(),
-            AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
-        )]));
+        let section = AdditionalContextState::new(
+            &BTreeMap::from([(
+                key.to_owned(),
+                AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
+            )]),
+            self.enabled(Feature::UntrustedAsToolOutput),
+            &task.turn_context.session_telemetry,
+            &self.context_ids,
+        )
+        .extending();
         if crate::external_runtime::is_native_model(&task.turn_context.model_info().slug) {
-            let section = AdditionalContextState::new(
-                &context.entries,
-                self.enabled(Feature::UntrustedAsToolOutput),
-                &task.turn_context.session_telemetry,
-                &self.context_ids,
-            )
-            .extending();
             let input = self.render_native_additional_context(section);
             task.pending_input.extend(input);
             return;
@@ -939,7 +943,7 @@ impl Session {
             .get_or_init(super::turn_recording::PendingToolContext::default)
             .lock()
             .await
-            .push(context);
+            .push(section);
     }
 
     /// Called under the active-turn lock when registering a task (or a realtime transcript turn).

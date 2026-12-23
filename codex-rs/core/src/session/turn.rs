@@ -252,7 +252,13 @@ pub(crate) async fn run_turn(
         };
     }
     let auto_compaction_enabled = sess.allows_auto_compaction();
-    let has_initial_input = !input.is_empty();
+    // A context-only opener needs the same first-sample boundary as text:
+    // a queued replacement must not retire its getter before it can be read.
+    let has_initial_input = !input.is_empty()
+        || turn_context
+            .extension_data
+            .get::<SubmittedAdditionalContext>()
+            .is_some();
 
     let mut client = prewarmed_client_session.unwrap_or_else(|| {
         FirstTurnClient::Ready(Box::new(sess.services.model_client.new_session()))
@@ -401,7 +407,7 @@ pub(crate) async fn run_turn(
     .await??;
 
     sess.sync_deferred_context(&first_step_context).await;
-    let mut can_drain_pending_input = input.is_empty();
+    let mut can_drain_pending_input = !has_initial_input;
     record_input_entries(
         &sess,
         &turn_context,
@@ -412,12 +418,25 @@ pub(crate) async fn run_turn(
     )
     .await?;
 
-    let needs_recapture = async |step: &StepContext| {
+    // A same-turn reentry can have queued steering but no direct input. Decide
+    // after that input is drained below, rather than classifying stale evidence.
+    let first_step_context = if !has_initial_input {
+        first_step_context
+    } else {
+        let _ = sess
+            .adapt_reasoning(
+                &turn_context,
+                codex_config::System1Trigger::TurnStart,
+                /*pending_input*/ &[],
+                &cancellation_token,
+                /*native_efforts*/ None,
+            )
+            .await;
         // A settings update may have landed while recording input, before System1 ran.
-        let captured = step
+        let captured = first_step_context
             .settings_before_tier_inheritance
             .as_ref()
-            .unwrap_or(&step.settings);
+            .unwrap_or(&first_step_context.settings);
         let current = turn_context.next_step_settings.load_full();
         let mode = sess.system1_state(
             turn_context.config.system1.enabled,
@@ -436,24 +455,7 @@ pub(crate) async fn run_turn(
         } else {
             false
         };
-        !Arc::ptr_eq(captured, &current) || needs_fallback
-    };
-
-    // A same-turn reentry can have queued steering but no direct input. Decide
-    // after that input is drained below, rather than classifying stale evidence.
-    let first_step_context = if input.is_empty() {
-        first_step_context
-    } else {
-        let _ = sess
-            .adapt_reasoning(
-                &turn_context,
-                codex_config::System1Trigger::TurnStart,
-                /*pending_input*/ &[],
-                &cancellation_token,
-                /*native_efforts*/ None,
-            )
-            .await;
-        if needs_recapture(&first_step_context).await {
+        if !Arc::ptr_eq(captured, &current) || needs_fallback {
             sess.capture_step_context_with_required_mcp_servers(
                 Arc::clone(&turn_context),
                 &cancellation_token,
@@ -574,65 +576,16 @@ pub(crate) async fn run_turn(
             Vec::new()
         };
 
-        let mut capture_step = async |pending_input: &[super::InputQueueEntry]| {
-            if !pending_input.is_empty() {
-                let pending_user_input =
-                    input_for_extensions(pending_input.iter().map(|entry| &entry.input));
-                if allow_plugin_mentions {
-                    required_plugins.extend(crate::plugins::collect_explicit_plugin_ids(
-                        &pending_user_input,
-                    ));
-                }
-                let (pending_required_servers, _) = required_mcp_servers_for_input(
-                    &sess,
-                    turn_context.as_ref(),
-                    &pending_user_input,
-                )
-                .or_cancel(&cancellation_token)
-                .await?;
-                required_servers.extend(pending_required_servers);
-                required_servers.sort_unstable();
-                required_servers.dedup();
-            }
-            sess.capture_step_context_with_required_mcp_servers(
-                Arc::clone(&turn_context),
-                &cancellation_token,
-                required_servers,
-                required_plugins,
-            )
-            .await
-        };
-        // A steer can change both model and tool availability. Resolve the incoming
-        // route before selection, but persist drained input even on capture failure.
-        let input_step = if turn_context
-            .config
-            .features
-            .enabled(Feature::AdditionalContextGetter)
-            && pending_input
-                .iter()
-                .any(|entry| entry.additional_context.is_some())
-        {
-            let step = capture_step(&pending_input).await;
-            sess.prepare_deferred_submission(&turn_context, step.as_deref().ok());
-            Some(step)
-        } else {
-            None
-        };
-        let input_model = match &input_step {
-            Some(Ok(step)) => Arc::clone(&step.settings.model_info),
-            _ => turn_context.capture_current_model_info(),
-        };
+        // Preserve drained steers before any blocking tool discovery.
         record_input_entries(
             &sess,
             &turn_context,
-            &input_model,
+            &turn_context.capture_current_model_info(),
             /*initial_input*/ None,
             &pending_input,
             Recording::Live(PersistContext::SteeredUserInput),
         )
         .await?;
-
-        let input_step = input_step.transpose()?;
 
         // A continuation can sample without any input to carry instructions.
         sess.record_submission_context(
@@ -685,11 +638,9 @@ pub(crate) async fn run_turn(
                 .config
                 .features
                 .enabled(Feature::InstantInterrupt);
-        // A System1 decision or concurrent settings change may replace a prepared step.
-        let step_context = match (input_step, next_step_context.take()) {
-            (Some(step), _) if !needs_recapture(&step).await => step,
-            (None, Some(step)) if pending_input.is_empty() => step,
-            (None, None) if check_late_steer => {
+        let step_context = match next_step_context.take() {
+            Some(step_context) if pending_input.is_empty() => step_context,
+            None if check_late_steer => {
                 sess.capture_speculative_step_context_with_required_mcp_servers(
                     Arc::clone(&turn_context),
                     &cancellation_token,
@@ -698,8 +649,41 @@ pub(crate) async fn run_turn(
                 )
                 .await?
             }
-            (Some(_), _) => capture_step(/*pending_input*/ &[]).await?,
-            (None, _) => capture_step(&pending_input).await?,
+            None if pending_input.is_empty() => {
+                sess.capture_step_context_with_required_mcp_servers(
+                    Arc::clone(&turn_context),
+                    &cancellation_token,
+                    required_servers,
+                    required_plugins,
+                )
+                .await?
+            }
+            Some(_) | None => {
+                let pending_user_input =
+                    input_for_extensions(pending_input.iter().map(|entry| &entry.input));
+                if allow_plugin_mentions {
+                    required_plugins.extend(crate::plugins::collect_explicit_plugin_ids(
+                        &pending_user_input,
+                    ));
+                }
+                let (pending_required_servers, _) = required_mcp_servers_for_input(
+                    &sess,
+                    turn_context.as_ref(),
+                    &pending_user_input,
+                )
+                .or_cancel(&cancellation_token)
+                .await?;
+                required_servers.extend(pending_required_servers);
+                required_servers.sort_unstable();
+                required_servers.dedup();
+                sess.capture_step_context_with_required_mcp_servers(
+                    Arc::clone(&turn_context),
+                    &cancellation_token,
+                    required_servers,
+                    required_plugins,
+                )
+                .await?
+            }
         };
         let input_watch = if let Some(preempt) = &step_context.preempt {
             let watch = sess.watch_user_input(&turn_context, preempt.clone()).await;
@@ -732,6 +716,7 @@ pub(crate) async fn run_turn(
                 .record_step_world_state_if_changed(step_context.as_ref())
                 .await?;
 
+            // Reconcile the accepted view with the winning route before sampling.
             sess.sync_deferred_context(&step_context).await;
 
             // Isolated Guardian reviewers deliberately have no skill catalog.

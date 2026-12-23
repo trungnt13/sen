@@ -83,7 +83,7 @@ pub(super) fn apply(
 /// complete specs, including model choices and role descriptions.
 pub(super) fn prompt_spec(
     turn: &TurnContext,
-    model: &ModelInfo,
+    messages: ResolvedModelMessages<'_>,
     name: &ToolName,
     spec: &Arc<ToolSpec>,
 ) -> Option<Arc<ToolSpec>> {
@@ -109,7 +109,6 @@ pub(super) fn prompt_spec(
         _ => return None,
     };
     // A custom contract can carry constraints not expressible in a signature.
-    let messages = ResolvedModelMessages::from_model(model);
     if messages
         .multi_agent_tool_description_override(&name.name)
         .is_some()

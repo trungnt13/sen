@@ -125,10 +125,6 @@ impl WorldStateSection for AppsInstructionsState {
     type Snapshot = AppsInstructionsSnapshot;
     const NEEDS_LATEST_FRAGMENT: bool = true;
 
-    fn can_defer(&self) -> bool {
-        false
-    }
-
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer"
             && (AppsInstructions::matches_text(text) || CatalogAppsInstructions::matches_text(text))

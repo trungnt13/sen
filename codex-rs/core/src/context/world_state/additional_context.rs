@@ -142,14 +142,14 @@ pub(crate) struct AdditionalContextState {
 type Snapshot = BTreeMap<String, (WorldStateHash, ResponseItemId)>;
 
 impl AdditionalContextState {
-    pub(crate) fn new(
-        entries: &BTreeMap<String, AdditionalContextEntry>,
+    pub(crate) fn new<'a>(
+        entries: impl IntoIterator<Item = (&'a String, &'a AdditionalContextEntry)>,
         tool_outputs: bool,
         telemetry: &SessionTelemetry,
         ids: &ThreadContextIds,
     ) -> Self {
         let items = entries
-            .iter()
+            .into_iter()
             .map(|(key, entry)| {
                 let (value, original_tokens) = truncate_middle_with_token_budget(
                     &entry.value,

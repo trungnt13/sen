@@ -327,10 +327,6 @@ impl WorldStateSection for TopLevelToolsState {
     const ID: &'static str = "top_level_tools";
     type Snapshot = TopLevelToolsSnapshot;
 
-    fn can_defer(&self) -> bool {
-        false
-    }
-
     fn render_diff(
         &self,
         previous: PreviousSectionState<'_, Self::Snapshot>,

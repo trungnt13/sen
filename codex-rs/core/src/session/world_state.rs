@@ -18,7 +18,6 @@ use crate::context::world_state::ContextDelivery;
 use crate::context::world_state::ContextWindowGuidanceState;
 use crate::context::world_state::CurrentAgentState;
 use crate::context::world_state::DeferredWorldState;
-use crate::context::world_state::DeferredWorldStateKeys;
 use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
@@ -63,73 +62,38 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolName;
 
-/// Only changes in effective discovery or model selection require a new view.
-#[derive(PartialEq)]
-enum GetterRoute {
-    Unavailable,
-    Available {
-        truncation: codex_protocol::openai_models::TruncationPolicyConfig,
-        eager_keys: Option<Vec<String>>,
-    },
-}
-
 impl Session {
-    fn getter_available(&self, step: &StepContext) -> bool {
-        step.turn
+    /// The committed history checkpoint, not a second thread store, owns the map.
+    pub(crate) async fn active_client_context(&self) -> Option<SubmittedAdditionalContext> {
+        self.state
+            .lock()
+            .await
+            .history
+            .world_state_baseline()?
+            .client_values(self.thread_id())
+    }
+
+    pub(super) async fn sync_deferred_context(&self, step: &StepContext) {
+        let turn = &step.turn;
+        let model = &step.settings.model_info;
+        let available = turn
             .config
             .features
             .enabled(Feature::AdditionalContextGetter)
             && !self.preserve_parent_tool_declarations()
-            && step.tool_router.supports_additional_context()
-    }
-
-    // A failed capture makes this delivery eager. Never reuse the previous route.
-    pub(super) fn prepare_deferred_submission(
-        &self,
-        turn: &TurnContext,
-        step: Option<&StepContext>,
-    ) -> bool {
-        let route = if let Some(step) = step.filter(|step| self.getter_available(step)) {
-            let model = &step.settings.model_info;
-            GetterRoute::Available {
-                truncation: model.truncation_policy,
-                eager_keys: model.injected_additional_context_keys.clone(),
-            }
-        } else {
-            GetterRoute::Unavailable
-        };
-        if turn.extension_data.get::<GetterRoute>().as_deref() == Some(&route) {
-            return false;
-        }
-        if matches!(route, GetterRoute::Available { .. }) {
-            turn.extension_data.get_or_init(DeferredWorldState::default);
-        } else {
-            turn.extension_data.remove::<DeferredWorldState>();
-        }
-        turn.extension_data.insert(route);
-        true
-    }
-
-    /// A new turn, model change or route change reselects from the original client
-    /// submission. An incoming replacement owns selection when it is delivered.
-    pub(super) async fn sync_deferred_context(&self, step: &StepContext) {
-        let turn = &step.turn;
-        if self.prepare_deferred_submission(turn, Some(step))
+            && step.tool_router.supports_additional_context();
+        if DeferredWorldState::prepare(turn, available.then_some(model.as_ref()))
             && turn
                 .extension_data
                 .get::<SubmittedAdditionalContext>()
                 .is_none()
-            && let Some(client) = self
-                .services
-                .thread_extension_data
-                .get::<SubmittedAdditionalContext>()
+            && let Some(client) = self.active_client_context().await
         {
-            let model = &step.settings.model_info;
             let input = WorldState::input_state(
                 self.services.extensions.context_only_input_source(),
                 turn,
                 model,
-                client.as_ref().clone(),
+                client,
                 /*previous*/ None,
                 &self.context_ids,
                 ContextDelivery::Reselect,
@@ -174,6 +138,9 @@ impl Session {
                 .await;
         }
         self.commit_world_state(snapshot, patch).await;
+        if let Some(view) = input.delivery {
+            turn_context.extension_data.insert(view);
+        }
     }
 
     pub(crate) fn annotated_additional_context_updates(
@@ -844,10 +811,6 @@ impl Session {
             {
                 world_state.add_section(PersistentTurnBudgetState::default());
             }
-        }
-        world_state.add_section(DeferredWorldStateKeys::Unchanged);
-        if self.getter_available(step_context) {
-            world_state.defer_unlisted(turn_context, model_info).await;
         }
         Ok(world_state)
     }

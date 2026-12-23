@@ -678,8 +678,8 @@ impl ContextManager {
     ) {
         let (mut snapshot, updates) =
             state.render_input(self.world_state_baseline.as_ref(), self.raw_items());
-        if let Some(client) = &state.client {
-            snapshot.record_client_values(thread_id, client);
+        if let Some(view) = &state.delivery {
+            snapshot.record_client_values(thread_id, &view.source);
         }
         let rollout_item = self.world_state_item(&snapshot);
         (snapshot, updates, rollout_item)

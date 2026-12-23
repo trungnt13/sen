@@ -36,10 +36,6 @@ impl WorldStateSection for MultiAgentUsageHintState {
     const ID: &'static str = "multi_agent_usage_hint";
     type Snapshot = WorldStateHash;
 
-    fn can_defer(&self) -> bool {
-        false
-    }
-
     fn matches_current_legacy_fragment(&self, role: &str, text: &str) -> bool {
         role == self.instructions.role()
             && text == self.instructions.render().into_text().unwrap_or_default()
@@ -88,10 +84,6 @@ pub(crate) enum MultiAgentGuidanceSnapshot {
 impl WorldStateSection for MultiAgentGuidanceState {
     const ID: &'static str = "multi_agent_guidance";
     type Snapshot = MultiAgentGuidanceSnapshot;
-
-    fn can_defer(&self) -> bool {
-        false
-    }
 
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && text.starts_with("<multi_agent_guidance>")

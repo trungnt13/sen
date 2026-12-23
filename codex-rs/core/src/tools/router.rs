@@ -38,7 +38,6 @@ use codex_protocol::openai_models::ToolMode;
 use codex_tool_call_id::ToolCallId;
 use codex_tools::DiscoverableTool;
 use codex_tools::ResponsesApiNamespaceTool;
-use codex_tools::TOOL_SEARCH_TOOL_NAME;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use serde::Deserialize;
@@ -217,23 +216,17 @@ impl ToolRouter {
     /// Whether this plan provides a discoverable route to the built-in context getter.
     pub(crate) fn supports_additional_context(&self) -> bool {
         let nested = GetAdditionalContext::CodeMode.tool_name();
-        if self.registered_tool(&nested).is_some_and(|tool| tool.is_trusted)
-            && self.code_mode_tool_names.get(&nested.name) == Some(&nested)
+        let searched = GetAdditionalContext::ModelSearch.tool_name();
+        let trusted = |name| {
+            self.registered_tool(name)
+                .is_some_and(|tool| tool.is_trusted)
+        };
+        // Only the winning JavaScript binding can be reached through ALL_TOOLS.
+        (trusted(&nested) && self.code_mode_tool_names.get(&nested.name) == Some(&nested)
             && self.model_visible_specs.iter().any(|spec| {
                 matches!(spec, ToolSpec::Freeform(tool) if tool.name == codex_code_mode::PUBLIC_TOOL_NAME)
-            })
-        {
-            // The final binding also appears in exec's ALL_TOOLS without ranked search.
-            return true;
-        }
-
-        let native = GetAdditionalContext::NativeSearch.tool_name();
-        self.registered_tool(&native)
-            .is_some_and(|tool| tool.is_trusted && tool.exposure == ToolExposure::DeferredModelOnly)
-            && self
-                .registered_tool(&ToolName::plain(TOOL_SEARCH_TOOL_NAME))
-                .is_some_and(|tool| tool.is_trusted)
-            && self.exposes_tool(&native)
+            }))
+            || (trusted(&searched) && self.exposes_tool(&searched))
     }
 
     pub(crate) fn exposes_agent_model_lookup(&self) -> bool {

@@ -2553,7 +2553,7 @@ impl Session {
                 let client = self
                     .services
                     .thread_extension_data
-                    .get::<SubmittedAdditionalContext>();
+                    .remove::<SubmittedAdditionalContext>();
                 if let Some(client) = &client {
                     let mut state = self.state.lock().await;
                     let mut snapshot = state
@@ -2728,9 +2728,6 @@ impl Session {
             state.turn_attribution = turn_attribution;
             state.restored_turn_routing = restored_turn_routing;
             if let Some(mut world_state) = world_state_baseline {
-                if let Some(client) = world_state.client_values(self.thread_id()) {
-                    self.services.thread_extension_data.insert(client);
-                }
                 // Handles belong to this runtime; a saved checkpoint can also lag its fragment.
                 world_state.invalidate_section("command_sessions");
                 state.history.set_world_state_baseline(world_state);
@@ -5247,7 +5244,7 @@ impl Session {
 
         self.commit_world_state(world_state_snapshot, world_state_item)
             .await;
-        Ok(Self::share_step_context(step_context, world_state))
+        Ok(Arc::new(world_state))
     }
 
     async fn commit_world_state(
@@ -7014,7 +7011,7 @@ impl Session {
             .build_world_state_for_step(step_context, /*new_window*/ true)
             .await?;
         world_state.with_input = with_input;
-        let (updates, snapshot) = self
+        let (updates, mut snapshot) = self
             .build_initial_context_with_world_state(step_context, &world_state)
             .await;
         world_state.prepare_input_roster().await;
@@ -7028,8 +7025,15 @@ impl Session {
         }
         let mut items = crate::context_manager::updates::merge_world_state_updates(updates);
         // Recovery may need to append full instructions after a surviving prefix.
-        if self.state.lock().await.history.annotated_items().is_empty() {
-            self.context_ids.assign_prefix_ids(items.iter_mut());
+        {
+            let state = self.state.lock().await;
+            if state.history.annotated_items().is_empty() {
+                self.context_ids.assign_prefix_ids(items.iter_mut());
+            }
+            // Rejected or interrupted input can precede the first reference context.
+            if let Some(previous) = state.history.world_state_baseline() {
+                snapshot.retain_input_context(previous);
+            }
         }
         self.publish_step_context(
             step_context,
@@ -7047,9 +7051,6 @@ impl Session {
 
     fn share_step_context(step: &StepContext, mut state: WorldState) -> Arc<WorldState> {
         let with_input = std::mem::take(&mut state.with_input);
-        if let Some(deferred) = state.deferred.take() {
-            step.turn.extension_data.insert(deferred);
-        }
         let state = Arc::new(state);
         if with_input {
             step.turn.extension_data.insert_arc(Arc::clone(&state));

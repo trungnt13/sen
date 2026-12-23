@@ -10,7 +10,6 @@ use crate::session::TurnInput;
 use crate::session::TurnInputQueue;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use codex_features::Feature;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::FunctionCallOutputItem;
@@ -126,18 +125,9 @@ pub(crate) async fn record_input_entries(
     if (!interrupted || matches!(initial_input, Some([])))
         && let Some(pending) = turn_context.extension_data.get::<PendingToolContext>()
     {
-        let contexts = std::mem::take(&mut *pending.lock().await);
-        for context in contexts {
+        let sections = std::mem::take(&mut *pending.lock().await);
+        for section in sections {
             // Tool-produced updates are ordinary history, not active client IDs.
-            let section = AdditionalContextState::new(
-                &context.entries,
-                turn_context
-                    .config
-                    .features
-                    .enabled(Feature::UntrustedAsToolOutput),
-                &turn_context.session_telemetry,
-                &sess.context_ids,
-            );
             let (_, updates) = WorldState::render_section(section, /*previous*/ None, []);
             let items = sess.annotated_additional_context_updates(updates).collect();
             sess.record_annotated_conversation_items(turn_context, model_info, items)
@@ -355,30 +345,16 @@ pub(crate) async fn record_delivered_additional_context(
     context: &SubmittedAdditionalContext,
     delivery: ContextDelivery,
 ) {
-    let thread = &sess.services.thread_extension_data;
-    let mut client = context.clone();
-    let previous = thread.get::<SubmittedAdditionalContext>();
-    if let Some(previous) = &previous {
-        client.revision = previous
-            .revision
-            .saturating_add(u64::from(previous.entries != client.entries));
-    }
+    let previous = sess.active_client_context().await;
     let input = WorldState::input_state(
         sess.services.extensions.context_only_input_source(),
         turn_context,
         model_info,
-        client,
-        previous.as_deref(),
+        context.clone(),
+        previous.as_ref(),
         &sess.context_ids,
         delivery,
     );
-    if let Some(client) = &input.client
-        && !client.entries.is_empty()
-    {
-        thread.insert(client.clone());
-    } else {
-        thread.remove::<SubmittedAdditionalContext>();
-    }
     sess.record_submission_context(turn_context, model_info, Some(input))
         .await;
 }
@@ -407,7 +383,7 @@ pub(crate) async fn record_context_only_prompt(
     }
 }
 
-pub(super) type PendingToolContext = tokio::sync::Mutex<Vec<SubmittedAdditionalContext>>;
+pub(super) type PendingToolContext = tokio::sync::Mutex<Vec<AdditionalContextState>>;
 
 /// Yields usable input with its context in order, then reports unsupported audio after valid siblings can be recorded.
 fn recordable_inputs<'a>(

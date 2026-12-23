@@ -706,11 +706,7 @@ pub(super) async fn prepare_forked_history(
             .await
             .is_some()
     {
-        parent_thread
-            .thread_extension_data()
-            .get::<SubmittedAdditionalContext>()
-            .as_deref()
-            .cloned()
+        parent_thread.session.active_client_context().await
     } else {
         None
     };

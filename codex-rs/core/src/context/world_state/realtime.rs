@@ -71,10 +71,6 @@ impl WorldStateSection for RealtimeState {
     const ID: &'static str = "realtime";
     type Snapshot = RealtimeSnapshot;
 
-    fn can_defer(&self) -> bool {
-        false
-    }
-
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && RealtimeStartInstructions::matches_text(text)
     }

@@ -79,10 +79,6 @@ impl WorldStateSection for ModelInstructionsState {
     const ID: &'static str = "model";
     type Snapshot = ModelInstructionsSnapshot;
 
-    fn can_defer(&self) -> bool {
-        false
-    }
-
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
         role == "developer" && ModelSwitchInstructions::matches_text(text)
     }
@@ -190,10 +186,6 @@ impl CurrentAgentState {
 impl WorldStateSection for CurrentAgentState {
     const ID: &'static str = "current_agent";
     type Snapshot = String;
-
-    fn can_defer(&self) -> bool {
-        false
-    }
 
     fn render_diff(&self, previous: PreviousSectionState<'_, String>) -> SectionTransition<String> {
         if matches!(previous, PreviousSectionState::Known(text) if text == &self.0) {
