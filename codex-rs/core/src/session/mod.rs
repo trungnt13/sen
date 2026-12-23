@@ -6688,13 +6688,7 @@ impl Session {
             }
         }
         // This is full-context metadata. Steady-state context diffs should not re-emit it.
-        if turn_context.config.features.enabled(Feature::TokenBudget)
-            && turn_context
-                .config
-                .features
-                .enabled(Feature::ContextManagement)
-            && step_context.has_managed_context_window()
-        {
+        let window = if step_context.includes_window_metadata() {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.
             if !turn_context.config.history_notes_enabled()
@@ -6734,7 +6728,7 @@ impl Session {
                     ContentItemMetadata::tool(source_tool_namespace.map(Into::into)),
                 ));
             }
-            standalone_items.push(
+            Some(
                 crate::context::TokenBudgetContext::new(
                     session_source
                         .get_agent_path()
@@ -6743,9 +6737,12 @@ impl Session {
                     step_context.token_budget.as_ref(),
                 )
                 .render_with_hints(context_window_hints),
-            );
-        }
+            )
+        } else {
+            None
+        };
         let (mut prefix, context) = split_prefix_updates(updates);
+        let mut user_context = Vec::new();
         let mut items = Vec::with_capacity(4);
         let mut context = context.into_iter();
         // Keep the initial-context grouping within each fragment run, but never across an item.
@@ -6827,7 +6824,13 @@ impl Session {
                     &mut contextual_user_sections,
                 ))
             {
-                items.push(contextual_user_message);
+                // Keep AGENTS.md and environment after the developer instructions,
+                // as on an ordinary first turn, even when rebuilding a window.
+                if window.is_some() {
+                    user_context.push(contextual_user_message);
+                } else {
+                    items.push(contextual_user_message);
+                }
             }
             if let Some(managed_developer_instructions) = managed_developer_instructions
                 && let Some(message) =
@@ -6844,6 +6847,10 @@ impl Session {
                 break;
             }
         }
+        // Window IDs and recent notes change on every reset. Keep them after the
+        // reusable instructions in both the first window and replacement windows.
+        items.extend(user_context);
+        items.extend(window);
         // New context windows and compaction install these items directly into replacement history.
         for item in prefix.iter_mut().chain(&mut items) {
             item.set_turn_id_if_missing(&turn_context.sub_id);
@@ -7178,7 +7185,14 @@ impl Session {
         let mut world_state = self
             .build_world_state_for_step(step_context, /*new_window*/ true)
             .await?;
-        world_state.with_input = with_input;
+        // Match reset layout when there is no client context to put before AGENTS.md.
+        world_state.with_input = with_input
+            && (!step_context.includes_window_metadata()
+                || step_context
+                    .turn
+                    .extension_data
+                    .get::<SubmittedAdditionalContext>()
+                    .is_some());
         let (updates, mut snapshot) = self
             .build_initial_context_with_world_state(step_context, &world_state)
             .await;
