@@ -10384,7 +10384,11 @@ async fn build_initial_context_adds_multi_agent_v2_root_usage_hint_as_developer_
 
     assert_eq!(
         multi_agent_role_messages(&initial_context),
-        [["<multi_agent_role>Root guidance.</multi_agent_role>"]]
+        [[
+            "<current_agent role=\"root\" model=\"gpt-5.5\"/>",
+            "<multi_agent_role>Root guidance.</multi_agent_role>",
+            "<multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>",
+        ]]
     );
 }
 
@@ -10430,7 +10434,10 @@ async fn build_initial_context_adds_multi_agent_v2_subagent_usage_hint_as_develo
     );
     assert_eq!(
         multi_agent_role_messages(&initial_context),
-        [["<multi_agent_role>Subagent guidance.</multi_agent_role>"]]
+        [[
+            "<current_agent role=\"subagent\" model=\"gpt-5.5\"/>",
+            "<multi_agent_role>Subagent guidance.</multi_agent_role>",
+        ]]
     );
 }
 

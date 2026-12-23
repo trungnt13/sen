@@ -323,6 +323,7 @@ fn retain_forked_developer_message(item: &mut ResponseItem, usage_hint_texts: &[
     let Some(mut content) = to_annotated_content(item) else {
         return false;
     };
+    let original_len = content.len();
     content.retain(|content_item| {
         // Leave base instructions for the later context-baseline retention check.
         if content_item.kind().as_str() == BaseInstructionsFragment::KIND {
@@ -356,6 +357,10 @@ fn retain_forked_developer_message(item: &mut ResponseItem, usage_hint_texts: &[
                 .iter()
                 .any(|usage_hint_text| usage_hint_text == text))
     });
+    if content.len() != original_len {
+        // A trimmed message no longer has the original provider-visible content.
+        item.set_id(None);
+    }
     !content.is_empty() && set_annotated_content(item, content).is_some()
 }
 

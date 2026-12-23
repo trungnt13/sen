@@ -48,7 +48,6 @@ use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::WorldStateUpdate;
-use crate::context::world_state::WorldStateUpdateContent;
 use crate::context::world_state::split_prefix_updates;
 use crate::current_time::TimeProvider;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -6747,11 +6746,12 @@ impl Session {
         let (mut prefix, context) = split_prefix_updates(updates);
         let mut user_context = Vec::new();
         let mut items = Vec::with_capacity(4);
-        let mut context = context.into_iter().peekable();
+        let mut context = context.into_iter();
         // Keep the initial-context grouping within each fragment run, but never across an item.
         loop {
             let mut next_item = None;
             let mut agent_guidance = None;
+            let mut agent_sections = Vec::new();
             let mut managed_developer_instructions = None;
             for update in context.by_ref() {
                 let fragment = match update.content.into_fragment() {
@@ -6774,19 +6774,25 @@ impl Session {
                     {
                         managed_developer_instructions = Some(fragment);
                     }
+                    // Managed windows send everything about this agent and its team in one message.
+                    // We observed OpenAI stop reusing AGENTS.md on rebuilt requests with six or more
+                    // developer messages before the first user message. This is not a documented limit.
+                    "developer"
+                        if window.is_some()
+                            && (fragment.content_kind().as_str() == CurrentAgentState::KIND
+                                || fragment.markers()
+                                    == MultiAgentRoleInstructions::type_markers()
+                                || fragment.markers() == MultiAgentGuidanceState::MARKERS
+                                || fragment.markers() == ModelCatalogState::type_markers()) =>
+                    {
+                        agent_sections.push(fragment.render_fragment());
+                    }
                     "developer" if fragment.content_kind().as_str() == CurrentAgentState::KIND => {
-                        let identity = fragment.render_fragment();
-                        if window.is_none() {
-                            next_item = Some(identity.into());
-                            break;
-                        }
-                        // Sharing this message also keeps the following skills in it. We observed
-                        // OpenAI stop reusing AGENTS.md on rebuilt requests with six or more developer
-                        // messages before the first user message. This is not a documented limit.
-                        developer_sections.push(identity);
+                        next_item = Some(fragment.into_boxed_response_item());
+                        break;
                     }
                     "developer" if fragment.markers() == MultiAgentGuidanceState::MARKERS => {
-                        agent_guidance = Some(fragment.render_fragment());
+                        agent_guidance = Some(fragment.into_boxed_response_item());
                         break;
                     }
                     "developer"
@@ -6826,28 +6832,12 @@ impl Session {
                 items.push(developer_message);
             }
             items.append(&mut standalone_items);
-            // In managed windows the adjacent spawn instructions precede AGENTS.md.
-            // Share their message for prefix reuse, not their World State checkpoints.
+            items.extend(crate::context_manager::updates::build_rendered_message(
+                agent_sections,
+            ));
+            // Keep the multi-agent concurrency guidance ahead of user context.
             let has_guidance = agent_guidance.is_some();
-            if let Some(guidance) = agent_guidance {
-                let mut sections = vec![guidance];
-                if window.is_some() {
-                    sections.extend(context.next_if_map(|update| match update {
-                        WorldStateUpdate {
-                            placement: Placement::Mergeable,
-                            content: WorldStateUpdateContent::Fragment(fragment),
-                        } if fragment.role() == "developer"
-                            && fragment.markers() == ModelCatalogState::type_markers() =>
-                        {
-                            Ok(fragment.render_fragment())
-                        }
-                        other => Err(other),
-                    }));
-                }
-                items.extend(crate::context_manager::updates::build_rendered_message(
-                    sections,
-                ));
-            }
+            items.extend(agent_guidance);
             if let Some(contextual_user_message) =
                 crate::context_manager::updates::build_rendered_message(std::mem::take(
                     &mut contextual_user_sections,
