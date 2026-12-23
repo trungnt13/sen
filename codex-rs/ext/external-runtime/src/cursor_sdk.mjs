@@ -111,21 +111,21 @@ async function request(path, body, signal) {
 
 async function toolDefinitions(activeTurn) {
   const { tools } = await request("/tools", {}, AbortSignal.timeout(10000));
-  if (!Array.isArray(tools)) throw new Rejection("tool_boundary");
+  if (!Array.isArray(tools) || !tools.length) throw new Rejection("tool_boundary");
   const entries = tools.map(({ name, description, inputSchema }) => {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Rejection("tool_boundary");
     return [name, {
       description,
       inputSchema,
       async execute(args) {
-        if (active !== activeTurn || activeTurn.cancelled || activeTurn.ended) {
+        if (!activeTurn || active !== activeTurn || activeTurn.cancelled || activeTurn.ended) {
           throw new Error("No active ASM tool turn.");
         }
         if (durableSession?.storeFailed) {
           throw new Error("Cursor checkpoint could not be saved. Stop without running more tools.");
         }
         try {
-          const result = await request("/call", { name, arguments: args },
+          const result = await request("/call", { name, arguments: args, sample: activeTurn.sample },
             activeTurn.stop.signal);
           if (!Array.isArray(result.content)) throw new Rejection("tool_boundary");
           if (result.mailBatch === true) activeTurn.receivedMailBatches++;
@@ -356,6 +356,9 @@ async function init(frame) {
   bridge = JSON.parse(await readFile(join(frame.bridgeDirectory, "descriptor.json"), "utf8"));
   if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(bridge.url) ||
       typeof bridge.token !== "string") throw new Rejection("tool_boundary");
+  // Check authenticated discovery before accepting input. Bind fresh callbacks
+  // to each actual send; startup never gets tool execution authority.
+  await toolDefinitions(null);
   const resume = frame.resume;
   frame.storeDirectory ??= frame.bridgeDirectory;
   if (resume != null && (frame.storeDirectory == null || !isLocalAgentId(resume.agentId) ||
@@ -402,6 +405,11 @@ async function init(frame) {
     apiKey, model: selection, tools: ["mcp"], mcpServers: {},
     local: {
       cwd, fs: sdk.emptyFs(), settingSources: [], enableAgentRetries: true,
+      onConnectionStateChange({ state, attempt }) {
+        if (active && !active.cancelled && !active.ended) {
+          emit({ type: "connection", attempt: state === "reconnecting" ? attempt : undefined });
+        }
+      },
       store: durableSession?.store ?? new sdk.JsonlLocalAgentStore(join(frame.bridgeDirectory, "sdk-store")),
     },
   };
@@ -562,7 +570,6 @@ async function prompt(frame, turn) {
     }
 
     let displayedText = false;
-    let lastRequestUsage;
     const run = await agent.send({ text: text.join("\n\n"), images }, {
       model: selection,
       local: { customTools },
@@ -578,11 +585,13 @@ async function prompt(frame, turn) {
         } else if (update.type === "tool-call-started") {
           emit({ type: "assistant_end" });
         } else if (update.type === "model-call-completed") {
-          lastRequestUsage = update.usage;
+          // A tool callback can overtake stdout. Send the same numbered sample
+          // on both transports so the bridge need not wait for the stream.
+          turn.sample = { index: (turn.sample?.index ?? 0) + 1, modelCallId: update.modelCallId, usage: update.usage };
+          emit({ type: "request_usage", sample: turn.sample });
         } else if (update.type === "turn-ended") {
-          if (turn.steering) emit({ type: "steer_ack", outcome: "uncertain" });
           turn.ended = { type: "result", status: "finished", finalizing: true, usage: update.usage,
-            lastRequestUsage, receivedMailBatches: turn.receivedMailBatches };
+            sample: turn.sample, receivedMailBatches: turn.receivedMailBatches };
           if (turn.run) emit({ ...turn.ended, uuid: turn.run.id });
         }
       },
@@ -594,7 +603,7 @@ async function prompt(frame, turn) {
     const result = await run.wait();
     if (!turn.ended && !displayedText && result.result) emit({ type: "assistant_delta", text: result.result });
     const response = { type: "result", status: result.status, uuid: result.id, usage: result.usage,
-      lastRequestUsage, receivedMailBatches: turn.receivedMailBatches,
+      sample: turn.sample, receivedMailBatches: turn.receivedMailBatches,
       code: result.status === "error" ? errorCode(result.error) : undefined };
     if (durableSession && result.status === "finished") {
       try {
@@ -616,6 +625,22 @@ async function prompt(frame, turn) {
   }
 }
 
+async function steer(turn, { runId, steerId, text }) {
+  let outcome = "declined";
+  if (!turn.cancelled && typeof turn.run.steer === "function" && turn.run.status === "running") {
+    turn.steering = true;
+    // The SDK also returns revert_to_followup on an ACK timeout; it is not proof of rejection.
+    outcome = "uncertain";
+    try {
+      if (await turn.run.steer(text) === "complete_delivered") outcome = "delivered";
+    } catch {
+      // The SDK may have submitted the steer before failing.
+    }
+    turn.steering = false;
+  }
+  if (active === turn && !turn.ended) emit({ type: "steer_ack", runId, steerId, outcome });
+}
+
 try {
   for await (const line of input) {
     const frame = JSON.parse(line);
@@ -632,17 +657,9 @@ try {
       void prompt(frame, active);
     } else if (frame.type === "steer") {
       const turn = active;
-      if (turn?.run?.id === frame.runId && !turn.ended && !turn.cancelled) {
-        if (typeof turn.run.steer !== "function" || turn.run.status !== "running") {
-          emit({ type: "steer_ack", outcome: "declined" });
-        } else {
-          turn.steering = true;
-          void turn.run.steer(frame.text).catch(() => undefined).then(outcome => {
-            turn.steering = false;
-            // The SDK also returns revert_to_followup on an ACK timeout.
-            if (!turn.ended) emit({ type: "steer_ack", outcome: outcome === "complete_delivered" ? "delivered" : "uncertain" });
-          });
-        }
+      if (turn?.run && turn.run.id === frame.runId && !turn.ended) {
+        if (turn.steering || !Number.isSafeInteger(frame.steerId)) throw new Rejection("sdk_error");
+        void steer(turn, frame);
       }
     } else if (frame.type === "cancel" && active) {
       active.cancelled = true;
