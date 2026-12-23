@@ -175,6 +175,25 @@ pub(crate) async fn shutdown(session: &Session) {
     if let Some(mut runtime) = runtime {
         if let Err(error) = runtime.bridge.clear_turn().await {
             tracing::warn!(%error, "Native tool bridge drain failed");
+        } else if runtime.foreground_idle
+            && runtime.checkpoint.in_flight
+            && runtime.cursor_input_confirmed
+            && matches!(runtime.linkage, Linkage::Saved)
+            && matches!(runtime.runtime, RuntimeProcess::Cursor(_))
+        {
+            // Give an already finishing SDK write a short grace period under the
+            // ownership lock. Never reopen the agent or delay visible completion.
+            let cancel = CancellationToken::new();
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(/*millis*/ 250),
+                cursor::finalize(&mut runtime, &cancel),
+            )
+            .await
+            {
+                Ok(Ok(true)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "Could not save final Cursor checkpoint"),
+                Ok(Ok(false)) | Err(_) => tracing::debug!("Cursor checkpoint remains unconfirmed"),
+            }
         }
         if let Err(error) = runtime.runtime.shutdown().await {
             tracing::warn!(%error, "Native runtime shutdown failed");
@@ -365,7 +384,7 @@ async fn run_conversation(
     if turn.final_output_json_schema.is_some() {
         let error =
             anyhow::anyhow!("structured output is not supported; start a native-model chat");
-        return Err(if agy {
+        return Err(if native_runtime != NativeRuntime::ClaudeCode {
             NativePromptRejected(error).into()
         } else {
             error
@@ -380,11 +399,9 @@ async fn run_conversation(
         bail!("could not persist native turn settings");
     }
     session.flush_rollout().await?;
-    let effort = match native_runtime {
-        NativeRuntime::ClaudeCode | NativeRuntime::Agy => settings.effective_reasoning_effort(),
-        NativeRuntime::CursorAgent => settings.reasoning_effort().cloned(),
-    }
-    .map(|effort| effort.to_string());
+    let effort = settings
+        .effective_reasoning_effort()
+        .map(|effort| effort.to_string());
     if native_runtime == NativeRuntime::ClaudeCode
         && effort
             .as_deref()
@@ -513,14 +530,24 @@ async fn run_conversation(
             }
         };
         let prepared_context = if needs_binding {
-            context::capture(
+            let prepared = context::capture(
                 session,
                 Arc::clone(turn),
                 input,
                 /*restored_role*/ None,
                 cancellation,
             )
-            .await?
+            .await?;
+            if let Some(runtime) = &lease.runtime
+                && native_runtime == NativeRuntime::CursorAgent
+            {
+                runtime
+                    .bridge
+                    .publish_tools(&prepared.step)
+                    .await
+                    .map_err(input_rejection)?;
+            }
+            prepared
         } else {
             let mut initial_context = None;
             let restored_role = if thread_spawn_child
@@ -654,6 +681,21 @@ async fn run_conversation(
                     )
                 }
             };
+            // The finalizer can record deferred mail after the last callback.
+            // Only a contiguous mail suffix can be sent on clean native resume.
+            let mail_start = || {
+                let trailing_mail = original_history
+                    .raw_items()
+                    .rev()
+                    .take_while(|item| {
+                        matches!(item, ResponseItem::AgentMessage { .. })
+                            || input_messages(std::iter::once(*item))
+                                .is_ok_and(|items| items.is_empty())
+                    })
+                    .filter(|item| matches!(item, ResponseItem::AgentMessage { .. }))
+                    .count();
+                messages.len().saturating_sub(trailing_mail)
+            };
             if agy {
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
@@ -666,21 +708,8 @@ async fn run_conversation(
                     if checkpoint.in_flight {
                         checkpoint.input_count = messages.len();
                     } else {
-                        let trailing_mail = original_history
-                            .raw_items()
-                            .rev()
-                            .take_while(|item| {
-                                matches!(item, ResponseItem::AgentMessage { .. })
-                                    || input_messages(std::iter::once(*item))
-                                        .is_ok_and(|items| items.is_empty())
-                            })
-                            .filter(|item| matches!(item, ResponseItem::AgentMessage { .. }))
-                            .count();
-                        let min_mail_start = messages.len().saturating_sub(trailing_mail);
-                        checkpoint.input_count = checkpoint
-                            .input_count
-                            .max(min_mail_start)
-                            .min(messages.len());
+                        checkpoint.input_count =
+                            checkpoint.input_count.max(mail_start()).min(messages.len());
                     }
                 }
             } else {
@@ -701,7 +730,6 @@ async fn run_conversation(
                     &messages,
                 )?;
             }
-            drop(original_history);
             let cursor_retry = native_runtime == NativeRuntime::CursorAgent && checkpoint.in_flight;
             if cursor_retry {
                 // An older dirty checkpoint may represent an explicit stop, not a transport failure.
@@ -711,10 +739,12 @@ async fn run_conversation(
                 && matches!(session_start, SessionStart::Resume { .. })
             {
                 anyhow::ensure!(
-                    checkpoint.input_count == messages.len(),
+                    checkpoint.input_count == messages.len()
+                        || checkpoint.input_count >= mail_start(),
                     "Saved history extends beyond the native checkpoint; refusing to replay input. Start a new chat; saved history remains readable."
                 );
             }
+            drop(original_history);
             if input.is_empty()
                 && messages[checkpoint.input_count..]
                     .iter()
@@ -736,7 +766,7 @@ async fn run_conversation(
                     "Claude Code supplies inference and conversation state. SEN owns tools, instructions, skills, sandbox and approvals.",
                 ),
                 NativeRuntime::CursorAgent => Some(
-                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context fill and output speed are unavailable.",
+                    "Cursor SDK provides inference and conversation state using CURSOR_API_KEY from the SEN backend environment. SEN owns tools, skills, sandbox and approvals. Base instructions are supplied as labeled context, not as Cursor system instructions. Context estimates use the configured SEN window, not a Cursor limit. Output speed is unavailable.",
                 ),
                 NativeRuntime::Agy => None,
             };
@@ -795,7 +825,9 @@ async fn run_conversation(
                     native_runtime,
                 )
                 .await?;
-                if native_runtime == NativeRuntime::ClaudeCode {
+                if native_runtime == NativeRuntime::CursorAgent {
+                    bridge.publish_tools(&prepared.step).await?;
+                } else {
                     // Claude attests its tool inventory during startup, before prompt admission.
                     bridge
                         .set_turn(
@@ -1270,17 +1302,18 @@ async fn run_conversation(
                     let mut replay = error
                         .downcast_ref::<CursorReplay>()
                         .copied()
-                        .filter(|_| stream.submitted_steering_count == 0);
+                        .filter(|_| stream.submitted_steering_count == 0 && !turn.reset_pending());
                     if let Err(cleanup_error) = cleanup {
                         tracing::warn!(%cleanup_error, "Native bridge cleanup also failed");
                         replay = None;
                     }
-                    if let Some(failure) = error.downcast_ref::<NativeRunFailed>() {
+                    let failure = error.downcast_ref::<NativeRunFailed>();
+                    if failure.is_some() || native_runtime == NativeRuntime::CursorAgent {
                         if let Err(usage_error) = completion::record_native_spending_usage(
                             session,
                             turn,
                             runtime,
-                            failure.result(),
+                            failure.map_or(&Value::Null, NativeRunFailed::result),
                             /*warn_if_missing*/ false,
                         )
                         .await

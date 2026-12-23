@@ -42,6 +42,7 @@ TOOLS = (
 )
 CLI_ITEMS = (
     "agent_message",
+    "collab_tool_call",
     "command_execution",
     "error",
     "file_change",
@@ -59,37 +60,37 @@ TOOL_EVENTS = (
 )
 
 
-def scrub_payloads(directory):
-    """Harbor scrubs text. Also discard opaque artifacts containing the literal key."""
-    secret = os.environ["CODEX_API_KEY"].encode()
+def scrub_payloads(directory, secrets):
+    """Discard text or opaque artifacts that still contain credentials."""
+    secrets = [value.encode() for value in secrets]
     discarded = False
     for path in directory.rglob("*"):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size < len(secret):
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             continue
         with (
             path.open("rb") as source,
             mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data,
         ):
-            if data.find(secret) != -1:
+            if any(data.find(secret) != -1 for secret in secrets):
                 path.unlink()
                 discarded = True
     if discarded:
         raise RuntimeError("Credential in trial payload; discarded affected files")
 
 
-async def stream_events(environment, directory, command, meta):
+async def stream_events(environment, agent, command, meta):
     """Write sanitized CLI events on the host as they arrive, including before cancellation."""
     state = meta["audit"]["events"] = {"records": 0, "malformed": 0}
     key = os.urandom(32)
     meta["turns"] = 0
-    with (directory / "sen-events.jsonl").open("x", buffering=1) as log:
+    with (agent.logs_dir / "sen-events.jsonl").open("x", buffering=1) as log:
 
         async def receive(line, _stream):
             try:
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise TypeError("Expected an event")
-                evidence = cli_event(row, key)
+                evidence = cli_event(row, key, agent.secrets)
                 summary = events([row])
             except (TypeError, ValueError, RecursionError):
                 state["malformed"] += 1
@@ -105,17 +106,19 @@ async def stream_events(environment, directory, command, meta):
                 ):
                     state["calls"] = state.get("calls", 0) + 1
 
-        return await environment.run_sen(command, os.environ["CODEX_API_KEY"], receive)
+        return await environment.run_sen(command, agent, receive)
 
 
-async def collect_audit(environment, directory, summary):
+async def collect_audit(environment, agent, summary):
     state = summary["audit"]
     if thread := summary.get("thread"):
         find = f"find /tmp/sen/home/sessions -type f -name 'rollout-*-{thread}.jsonl'"
         rollout = await environment.exec(
             find + f" -exec head -c {MAX_SOURCE_BYTES + 1} {{}} \\; -quit"
         )
-        rows, state["tools"] = save_projection(directory / "sen-tools.jsonl", rollout)
+        rows, state["tools"] = save_projection(
+            agent.logs_dir / "sen-tools.jsonl", rollout, agent.secrets
+        )
         try:
             collect_trace(summary, rows)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -147,7 +150,7 @@ def tail_records(result):
                 yield row
 
 
-def save_projection(path, result):
+def save_projection(path, result, secrets):
     key = os.urandom(32)
     raw = (result.stdout or "").encode("utf-8") if not result.return_code else b""
     lines = raw[:MAX_SOURCE_BYTES].split(b"\n")
@@ -168,7 +171,7 @@ def save_projection(path, result):
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise TypeError("Not a JSON object")
-                evidence = tool_event(row, key)
+                evidence = tool_event(row, key, secrets)
             except (TypeError, ValueError, RecursionError):
                 state["malformed"] += 1
                 continue
@@ -190,10 +193,10 @@ def fingerprint(value, key):
     return None
 
 
-def sanitized_text(value):
+def sanitized_text(value, secrets):
     if not isinstance(value, str):
         return None
-    if secret := os.getenv("CODEX_API_KEY"):
+    for secret in secrets:
         value = value.replace(secret, "[redacted]")
     if CREDENTIAL_EXPRESSION.search(value):
         return "[redacted: credential expression]"
@@ -205,7 +208,7 @@ def sanitized_text(value):
     return value
 
 
-def cli_event(row, key):
+def cli_event(row, key, secrets):
     kind = row.get("type")
     if kind in ("thread.started", "turn.started", "turn.failed", "error"):
         return {"event": kind}
@@ -222,13 +225,13 @@ def cli_event(row, key):
         "item": item_type if item_type in CLI_ITEMS else "unknown",
         "id": fingerprint(item.get("id"), key),
     }
-    if item_type in ("tool_call", "mcp_tool_call"):
+    if item_type in ("tool_call", "mcp_tool_call", "collab_tool_call"):
         name = item.get("tool")
         event["tool"] = name if name in TOOLS else "other"
     if item_type == "command_execution":
         command = item.get("command")
         if isinstance(command, str):
-            event["command"] = sanitized_text(command)
+            event["command"] = sanitized_text(command, secrets)
             event["activity"] = command_kind(command)
         exit_code = item.get("exit_code")
         if type(exit_code) is int and -(2**31) <= exit_code < 2**31:
@@ -238,7 +241,7 @@ def cli_event(row, key):
     return event
 
 
-def tool_event(row, key):
+def tool_event(row, key, secrets):
     item = row.get("payload")
     if row.get("type") != "response_item" or not isinstance(item, dict):
         return None
@@ -252,5 +255,5 @@ def tool_event(row, key):
         args = item.get("arguments", item.get("input"))
         call["args_fingerprint"] = fingerprint(args, key)
         if name in TOOLS:
-            call["arguments"] = sanitized_text(args)
+            call["arguments"] = sanitized_text(args, secrets)
     return call

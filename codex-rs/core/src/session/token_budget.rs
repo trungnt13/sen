@@ -84,7 +84,7 @@ pub(super) fn resolve_token_budget(
         if budget.reminder_message_template
             == TokenBudgetConfig::default().reminder_message_template
         {
-            budget.reminder_message_template = "Only {n_remaining} tokens remain. Save progress with memo.write_file. Call new_context only after the write succeeds.".into();
+            budget.reminder_message_template = "Estimated remaining context: {n_remaining} tokens. Save progress with memo.write_file. Call new_context only after the write succeeds.".into();
         }
         if crate::external_runtime::is_native_model(&model_info.slug) {
             // Leave time for the checkpoint before the CLI's own automatic compaction.

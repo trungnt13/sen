@@ -657,10 +657,9 @@ pub struct McpToolCallError {
 #[serde(rename_all = "snake_case")]
 pub enum MemoActivity {
     Requested,
-    CheckpointSaved,
-    CheckpointAppended,
-    CheckpointRead,
+    #[serde(alias = "checkpoint_saved", alias = "checkpoint_appended")]
     NoteUpdated,
+    #[serde(alias = "checkpoint_read")]
     NoteRead,
 }
 

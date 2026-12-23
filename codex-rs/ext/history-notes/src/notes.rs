@@ -178,10 +178,6 @@ impl NotePath<'_> {
     fn display(&self, relative: &str) -> String {
         format!("{}/notes/{relative}", self.agent)
     }
-
-    fn is_checkpoint(&self) -> bool {
-        matches!(self.relative, "checkpoint" | "checkpoint.md")
-    }
 }
 
 pub(crate) type NoteResponse = (Value, Option<MemoRecord>);
@@ -307,16 +303,11 @@ impl LocalBackend {
             return Err(format!("Notes cannot exceed {MAX_FILE_BYTES} UTF-8 bytes."));
         }
         tx.commit().await.map_err(storage_error)?;
-        let activity = match (path.is_checkpoint(), append) {
-            (true, false) => MemoActivity::CheckpointSaved,
-            (true, true) => MemoActivity::CheckpointAppended,
-            (false, _) => MemoActivity::NoteUpdated,
-        };
         Ok((
             output,
             Some(MemoRecord {
                 thread_id: self.thread,
-                activity,
+                activity: MemoActivity::NoteUpdated,
             }),
         ))
     }
@@ -425,11 +416,7 @@ impl Handle<NotesReadFile> for LocalBackend {
         }
         let memo = (!text.is_empty()).then(|| MemoRecord {
             thread_id: self.thread,
-            activity: if path.is_checkpoint() {
-                MemoActivity::CheckpointRead
-            } else {
-                MemoActivity::NoteRead
-            },
+            activity: MemoActivity::NoteRead,
         });
         result["text"] = json!(text);
         Ok((fit(result, budget)?, memo))
