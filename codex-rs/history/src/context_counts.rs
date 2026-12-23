@@ -13,15 +13,21 @@ use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ContextCounts {
-    pub checkpoints: u64,
+    #[serde(default)]
+    pub note_writes: u64,
     pub resets: u64,
     pub summaries: u64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    // Older totals counted only two filenames and omitted this flag when false.
+    #[serde(default = "unknown_note_total")]
     pub ambiguous: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub legacy: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
+}
+
+fn unknown_note_total() -> bool {
+    true
 }
 
 impl ResponseItemEnvelope {
@@ -43,7 +49,7 @@ impl ResponseItemEnvelope {
 
 impl ContextCounts {
     pub fn has_activity(&self) -> bool {
-        self.checkpoints != 0 || self.resets != 0 || self.summaries != 0
+        self.note_writes != 0 || self.resets != 0 || self.summaries != 0
     }
 
     pub fn transition(&mut self, kind: ContextTransitionKind) {
@@ -57,15 +63,8 @@ impl ContextCounts {
 
     pub fn record(&mut self, owner: ThreadId, item: &ResponseItemEnvelope) {
         match item.memo_activity(owner) {
-            Some(MemoActivity::CheckpointSaved | MemoActivity::CheckpointAppended) => {
-                self.checkpoints += 1
-            }
-            Some(
-                MemoActivity::Requested
-                | MemoActivity::NoteUpdated
-                | MemoActivity::CheckpointRead
-                | MemoActivity::NoteRead,
-            ) => {}
+            Some(MemoActivity::NoteUpdated) => self.note_writes += 1,
+            Some(MemoActivity::Requested | MemoActivity::NoteRead) => {}
             None if item.is_memo_write_request()
                 && item.metadata.as_ref().is_none_or(|m| m.memo.is_none()) =>
             {

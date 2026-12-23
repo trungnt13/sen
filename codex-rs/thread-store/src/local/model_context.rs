@@ -294,7 +294,7 @@ fn prior_counts(
                 if id != owner || totals.incomplete {
                     return None;
                 }
-                totals.checkpoints += delta.checkpoints;
+                totals.note_writes += delta.note_writes;
                 totals.ambiguous |= delta.ambiguous;
                 totals.legacy = true;
                 return Some((owner, totals));
@@ -304,7 +304,7 @@ fn prior_counts(
                 return (header.meta.id == owner
                     && header.meta.history_base.is_none()
                     && header.meta.forked_from_id.is_none()
-                    && delta.checkpoints > 0)
+                    && delta.note_writes > 0)
                     .then_some((owner, delta));
             }
             _ => delta.restore(owner, &item),

@@ -41,7 +41,7 @@ impl ChatWidget {
         if fresh && audit_supported && !self.config.ephemeral {
             self.memento_status = memento_status::MementoStatus {
                 valid_for: Some(started.session.thread_id),
-                text: Some("C0·R0·S0".into()),
+                text: Some("N0·R0·S0".into()),
                 ..Default::default()
             };
         }

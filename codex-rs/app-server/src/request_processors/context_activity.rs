@@ -8,15 +8,7 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 
-pub(super) fn note_label(activity: MemoActivity) -> &'static str {
-    match activity {
-        MemoActivity::CheckpointSaved => "✓ Checkpoint saved",
-        MemoActivity::NoteUpdated | MemoActivity::CheckpointAppended => "✓ Notes updated",
-        MemoActivity::CheckpointRead => "✓ Checkpoint read",
-        MemoActivity::NoteRead => "Note read",
-        MemoActivity::Requested => "Request",
-    }
-}
+pub(super) const NOTE_UPDATED_LABEL: &str = "✓ Notes updated";
 
 pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
     let (id, label, read_only) = match event {
@@ -45,15 +37,10 @@ pub(super) fn observe(event: &EventMsg) -> Option<ThreadItemPayload> {
             else {
                 return None;
             };
-            let activity = raw.memo_activity?;
-            if matches!(activity, MemoActivity::NoteRead | MemoActivity::Requested) {
+            if raw.memo_activity != Some(MemoActivity::NoteUpdated) {
                 return None;
             }
-            (
-                id,
-                note_label(activity),
-                Some(activity == MemoActivity::CheckpointRead),
-            )
+            (id, NOTE_UPDATED_LABEL, Some(false))
         }
         _ => return None,
     };

@@ -31,7 +31,7 @@ impl ChatWidget {
         {
             if self.config.ephemeral {
                 self.memento_status.valid_for = Some(thread);
-                self.memento_status.text = Some("C?·R?·S?".into());
+                self.memento_status.text = Some("N?·R?·S?".into());
                 return;
             }
             let (cancel, dismissed) = watch::channel(());
@@ -47,8 +47,8 @@ impl ChatWidget {
         self.memento_status.valid_for = self.thread_id;
         self.memento_status.request = None;
         self.memento_status.text = Some(format!(
-            "C{}·R{}·S{}{partial}",
-            value(counts.checkpoints),
+            "N{}·R{}·S{}{partial}",
+            value(counts.note_writes),
             value(counts.resets),
             value(counts.summaries)
         ));

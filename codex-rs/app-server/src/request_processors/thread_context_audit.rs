@@ -1,7 +1,7 @@
 //! Owner inspection of a loaded thread. Read applied state and original records,
 //! never reconstruct prompts from today's files or feed inspection back to the model.
 
-use super::context_activity::note_label;
+use super::context_activity::NOTE_UPDATED_LABEL;
 use super::*;
 use codex_app_server_protocol::ContextAuditSection as Section;
 use codex_app_server_protocol::ThreadContextAuditParams;
@@ -12,7 +12,7 @@ use codex_rollout::ContextTransitionKind;
 use codex_rollout::RolloutLine;
 use codex_thread_store::MementoHistoryRecord as Record;
 use codex_thread_store::MementoScan;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -133,7 +133,7 @@ impl ThreadRequestProcessor {
                     page.push("Recorded operations · current files follow the timeline");
                 }
                 if section == Section::Context {
-                    page.push("SEN transitions only · C counts writes and appends to checkpoint or checkpoint.md. * excludes unclassified boundaries. Provider-internal changes are not counted.");
+                    page.push("SEN transitions only · N counts confirmed note writes and appends. * excludes unclassified boundaries. Provider-internal changes are not counted.");
                 }
                 let store = self
                     .local_store()
@@ -161,7 +161,7 @@ impl ThreadRequestProcessor {
                                 let counts = history.counts;
                                 if counts.ambiguous {
                                     history.page.push(
-                                        "Checkpoint total unknown · older unverified writes.",
+                                        "Note write total unknown · older unverified writes.",
                                     );
                                 }
                                 if counts.legacy {
@@ -170,8 +170,8 @@ impl ThreadRequestProcessor {
                                         .push("Incomplete coverage · unclassified records.");
                                 }
                                 history.page.push(&format!(
-                                    "\nConfirmed · named writes {} · resets {} · summaries {}",
-                                    counts.checkpoints, counts.resets, counts.summaries
+                                    "\nConfirmed · note writes {} · resets {} · summaries {}",
+                                    counts.note_writes, counts.resets, counts.summaries
                                 ));
                             }
                             page = history.page;
@@ -214,7 +214,7 @@ impl ThreadRequestProcessor {
 
 fn set_counts(response: &mut Response, counts: ContextCounts) {
     if !counts.incomplete {
-        response.checkpoints = (!counts.ambiguous).then_some(counts.checkpoints);
+        response.note_writes = (!counts.ambiguous).then_some(counts.note_writes);
         if !counts.legacy || counts.has_activity() {
             response.resets = Some(counts.resets);
             response.summaries = Some(counts.summaries);
@@ -229,15 +229,15 @@ struct History {
     page: Page,
     counts: ContextCounts,
     pending: HashMap<String, String>,
-    saved: BTreeMap<String, &'static str>,
-    unread: BTreeMap<String, &'static str>,
+    saved: BTreeSet<String>,
+    unread: BTreeSet<String>,
 }
 
 impl History {
     fn report_unread(&mut self) {
-        for (path, kind) in std::mem::take(&mut self.unread) {
+        for path in std::mem::take(&mut self.unread) {
             self.page
-                .push(&format!("{kind} · no matching read after reset · {path}"));
+                .push(&format!("Note · no matching read after reset · {path}"));
         }
     }
 
@@ -353,25 +353,18 @@ impl History {
                 .push(&format!("{time} · {activity:?} · path unavailable"));
             return;
         };
-        let pending = self.unread.remove(&path).is_some();
+        let pending = self.unread.remove(&path);
         let label = match activity {
-            MemoActivity::CheckpointRead | MemoActivity::NoteRead if pending => "Read after reset",
-            MemoActivity::CheckpointRead | MemoActivity::NoteRead => "Note read",
+            MemoActivity::NoteRead if pending => "Read after reset",
+            MemoActivity::NoteRead => "Note read",
             MemoActivity::Requested => return,
-            MemoActivity::CheckpointSaved
-            | MemoActivity::CheckpointAppended
-            | MemoActivity::NoteUpdated => {
+            MemoActivity::NoteUpdated => {
                 if pending {
                     self.page
                         .push(&format!("Updated before a matching read · {path}"));
                 }
-                let kind = if activity == MemoActivity::NoteUpdated {
-                    "Note"
-                } else {
-                    "Checkpoint"
-                };
-                self.saved.insert(path.clone(), kind);
-                note_label(activity)
+                self.saved.insert(path.clone());
+                NOTE_UPDATED_LABEL
             }
         };
         self.page.push(&format!("{time} · {label} · {path}"));
