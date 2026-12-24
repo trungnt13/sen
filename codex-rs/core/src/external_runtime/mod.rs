@@ -29,6 +29,7 @@ use events::record_assistant_frame;
 pub(crate) use handoff::prepare_handoff;
 pub(crate) use input::context_item;
 use messages::input_messages;
+use messages::input_messages_after;
 use messages::prompt_content;
 use messages::validate_pending_prompt;
 pub(crate) use portable::reference_message;
@@ -119,9 +120,12 @@ pub(crate) fn has_prior_native_input<'a>(
                     }))
             })))
     });
-    Ok(!input_messages(previous_input)?.is_empty()
-        || items
-            .any(|item| matches!(item, ResponseItem::Message { role, .. } if role == "assistant")))
+    Ok(
+        input_messages_after(previous_input, /*delivered*/ usize::MAX)?.0 != 0
+            || items.any(
+                |item| matches!(item, ResponseItem::Message { role, .. } if role == "assistant"),
+            ),
+    )
 }
 
 pub fn native_runtime_directory(codex_home: &Path) -> PathBuf {
@@ -593,7 +597,11 @@ async fn run_conversation(
                 warn_shared_session(session, turn).await;
             }
             let original_history = session.clone_history().await;
-            let messages = input_messages(original_history.raw_items())?;
+            // Only a context-only start must inspect the projected backlog for blank input.
+            let (history_input_count, messages) = input_messages_after(
+                original_history.raw_items(),
+                if input.is_empty() { 0 } else { usize::MAX },
+            )?;
             let current_window = session.current_window().await.2;
             let previous_window = session.previous_window_id().await;
             let mut saved = Checkpoint::read(&checkpoint_path)?
@@ -705,12 +713,12 @@ async fn run_conversation(
                     .rev()
                     .take_while(|item| {
                         matches!(item, ResponseItem::AgentMessage { .. })
-                            || input_messages(std::iter::once(*item))
-                                .is_ok_and(|items| items.is_empty())
+                            || input_messages_after([*item], /*delivered*/ usize::MAX)
+                                .is_ok_and(|(count, _)| count == 0)
                     })
                     .filter(|item| matches!(item, ResponseItem::AgentMessage { .. }))
                     .count();
-                messages.len().saturating_sub(trailing_mail)
+                history_input_count.saturating_sub(trailing_mail)
             };
             checkpoint.cwd.clone_from(&cwd);
             if agy {
@@ -725,10 +733,10 @@ async fn run_conversation(
                 checkpoint.validate_model(&settings.model_info.slug)?;
             }
             let unconfirmed = checkpoint.in_flight;
-            checkpoint.input_count = checkpoint.input_count.min(messages.len());
+            checkpoint.input_count = checkpoint.input_count.min(history_input_count);
             if unconfirmed {
                 // The runtime owns its transcript. Never replay input with an unknown outcome.
-                checkpoint.input_count = messages.len();
+                checkpoint.input_count = history_input_count;
             } else if matches!(session_start, SessionStart::Resume { .. }) {
                 match native_runtime {
                     // Deliver unread worker mail saved to history after a clean turn.
@@ -948,7 +956,6 @@ async fn run_conversation(
             let admit = move |context_items: &[ResponseItem], injections: &[ResponseItem]| {
                 let generated = input_messages(context_items.iter().chain(injections));
                 async move {
-                    let mut messages = input_messages(session.clone_history().await.raw_items())?;
                     let (checkpoint, boundary, process) = match &mut launch_agy {
                         Some((checkpoint, boundary, _)) => (checkpoint, boundary.as_ref(), None),
                         None => {
@@ -960,22 +967,19 @@ async fn run_conversation(
                             )
                         }
                     };
-                    if agy && first_prompt && needs_binding {
-                        checkpoint.input_count = messages.len();
+                    let delivered = if agy && first_prompt && needs_binding {
+                        usize::MAX
                     } else {
-                        checkpoint.input_count = checkpoint.input_count.min(messages.len());
-                    }
+                        checkpoint.input_count
+                    };
+                    let (total, mut messages) = session.native_input_after(delivered).await?;
+                    checkpoint.input_count = delivered.min(total);
                     if !agy {
                         checkpoint.validate_model(model)?;
                     }
-                    let start = checkpoint.input_count;
                     messages.extend(generated?);
-                    validate_pending_prompt(
-                        session,
-                        &messages[start..],
-                        input,
-                        boundary,
-                        |prompt| match process {
+                    validate_pending_prompt(session, &messages, input, boundary, |prompt| {
+                        match process {
                             Some(RuntimeProcess::Claude(_)) => {
                                 codex_external_runtime::validate_claude_prompt(prompt)
                             }
@@ -985,8 +989,8 @@ async fn run_conversation(
                             Some(RuntimeProcess::Agy(_)) | None => {
                                 codex_external_runtime::AgyRuntime::validate_prompt(prompt)
                             }
-                        },
-                    )
+                        }
+                    })
                     .map_err(input_rejection)?;
                     drop(messages);
 
@@ -1153,25 +1157,25 @@ async fn run_conversation(
             )
             .await?;
         }
-        let history = session.clone_history().await;
-        let messages = input_messages(history.raw_items())?;
-        drop(history);
         let prompt_start = runtime.checkpoint.input_count;
-        let mut pending_messages = messages[prompt_start..].to_vec();
+        let (input_count, mut pending_messages) = session.native_input_after(prompt_start).await?;
+        anyhow::ensure!(
+            prompt_start <= input_count,
+            "native input history was truncated"
+        );
         if !pending_messages.is_empty()
             && let Some(reminder) = session.native_reminder(&prepared_step).await
         {
             pending_messages.push(Value::String(reminder));
         }
-        let mut prompt = prompt_content(&pending_messages)?;
-        if matches!(&prompt, codex_external_runtime::Prompt::Text(text) if text.trim().is_empty()) {
+        if pending_messages
+            .iter()
+            .all(|message| message.as_str().is_some_and(|text| text.trim().is_empty()))
+        {
             return Ok(last_message);
         }
         let prompt_boundary = runtime.initial_context.take();
-        if let Some(boundary) = &prompt_boundary {
-            pending_messages.insert(/*index*/ 0, boundary.clone());
-            prompt = prompt_content(&pending_messages)?;
-        }
+        let mut prompt = prompt_content(prompt_boundary.iter().chain(&pending_messages))?;
         drop(pending_messages);
         if needs_binding || native_runtime != NativeRuntime::ClaudeCode {
             runtime
@@ -1199,8 +1203,7 @@ async fn run_conversation(
             }
             first_prompt = false;
         }
-        runtime.checkpoint.input_count = messages.len();
-        drop(messages);
+        runtime.checkpoint.input_count = input_count;
         let warn_agy = agy
             && match runtime.linkage {
                 Linkage::Saved if !needs_binding => {
@@ -1259,8 +1262,10 @@ async fn run_conversation(
                 .await;
             let result = {
                 let (steering, receiver) = SteeringSender::channel();
-                let (batches, mut batch_rx) = tokio::sync::mpsc::channel(/*buffer*/ 1);
-                let batches = decision_eligible.then_some(batches);
+                let (batches, mut batch_rx) = (native_runtime == NativeRuntime::ClaudeCode
+                    && decision_eligible)
+                    .then(|| tokio::sync::mpsc::channel(/*buffer*/ 1))
+                    .unzip();
                 let cancel = cancellation.clone();
                 let mut run = Box::pin(async {
                     match &mut runtime.runtime {
@@ -1320,7 +1325,7 @@ async fn run_conversation(
                                 pending_activity = Some(crate::session::InputQueueActivity::Steer);
                             }
                         }
-                        Some(batch) = batch_rx.recv() => {
+                        Some(batch) = async { batch_rx.as_mut()?.recv().await }, if batch_rx.is_some() => {
                             context::after_claude_tools(
                                 session, &prepared_step, &mut runtime.checkpoint, &mut runtime.reconfirm_effort,
                                 batch, cancellation,
@@ -1404,15 +1409,21 @@ async fn run_conversation(
                         (replay_delay * 2).min(std::time::Duration::from_secs(/*secs*/ 30));
                     // Include anything already pulled from the mailbox without recording a
                     // second user message or adding the recovery note to conversation history.
-                    let messages = input_messages(session.clone_history().await.raw_items())?;
-                    let mut pending_messages = messages[prompt_start..].to_vec();
-                    if let Some(boundary) = &prompt_boundary {
-                        pending_messages.insert(/*index*/ 0, boundary.clone());
-                    }
-                    pending_messages.push(Value::String(cursor::RECOVERY_CONTEXT.to_owned()));
-                    prompt = prompt_content(&pending_messages)?;
-                    if messages.len() > runtime.checkpoint.input_count {
-                        runtime.checkpoint.input_count = messages.len();
+                    let (input_count, pending_messages) =
+                        session.native_input_after(prompt_start).await?;
+                    anyhow::ensure!(
+                        prompt_start <= input_count,
+                        "native input history was truncated"
+                    );
+                    let recovery = Value::String(cursor::RECOVERY_CONTEXT.to_owned());
+                    prompt = prompt_content(
+                        prompt_boundary
+                            .iter()
+                            .chain(&pending_messages)
+                            .chain([&recovery]),
+                    )?;
+                    if input_count > runtime.checkpoint.input_count {
+                        runtime.checkpoint.input_count = input_count;
                         runtime
                             .linkage
                             .save(&runtime.checkpoint, &runtime.checkpoint_path)?;

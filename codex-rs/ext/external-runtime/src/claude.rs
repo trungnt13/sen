@@ -6,6 +6,7 @@ use crate::Prompt;
 use crate::claude_batch::BATCH_HOOK;
 use crate::claude_batch::BatchHook;
 use crate::claude_batch::BatchStage;
+use crate::claude_batch::EffortChange;
 use crate::claude_batch::post_tool_batch;
 use crate::claude_batch::release_batch_hook;
 use crate::frames;
@@ -438,7 +439,7 @@ impl ClaudeDriver {
 
     /// Change effort without replacing the native process or conversation.
     #[tracing::instrument(skip_all)]
-    pub async fn set_effort(&mut self, effort: Option<&str>) -> Result<()> {
+    pub async fn set_effort(&mut self, effort: Option<String>) -> Result<()> {
         anyhow::ensure!(
             self.usable && !self.background_work,
             "Claude effort can change only after a clean idle turn"
@@ -451,58 +452,41 @@ impl ClaudeDriver {
             birth: self.process.birth,
         };
         let result = timeout(Duration::from_secs(/*secs*/ 15), async {
-            for request in [
-                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
-                json!({"subtype": "get_settings"}),
-            ] {
-                let confirm = request["subtype"] == "get_settings";
-                let id = Uuid::new_v4().to_string();
-                self.process
-                    .write_frame(json!({
-                        "type": "control_request", "request_id": id, "request": request,
-                    }))
-                    .await?;
-                let frame = loop {
-                    let frame = self
-                        .process
-                        .frames
-                        .recv()
-                        .await
-                        .context("Claude closed during effort change")??;
-                    self.observe_session_frame(&frame)?;
-                    if frame["type"] == "control_response" && frame["response"]["request_id"] == id
-                    {
-                        break frame;
+            let mut change = EffortChange::new(effort);
+            self.process.write_frame(change.request()).await?;
+            loop {
+                let frame = self
+                    .process
+                    .frames
+                    .recv()
+                    .await
+                    .context("Claude closed during effort change")??;
+                self.observe_session_frame(&frame)?;
+                let frame = self.failure_result.insert(frame);
+                if frame["type"] == "control_response"
+                    && frame["response"]["request_id"] == change.id
+                {
+                    if change.confirmed(&frame["response"])? {
+                        break;
                     }
-                    self.failure_result = Some(frame.clone());
-                    anyhow::ensure!(
-                        frame["type"] == "control_response"
-                            || frame["type"] == "command_lifecycle"
-                            || is_session_writes_lost(&frame)
-                            || (frame["type"] == "system"
-                                && matches!(
-                                    frame["subtype"].as_str(),
-                                    Some("per_turn_effort_changed" | "background_tasks_changed")
-                                )),
-                        "Claude emitted unexpected activity during effort change"
-                    );
-                    anyhow::ensure!(
-                        !self.background_work && !self.transcript_uncertain,
-                        "Claude left the clean idle boundary during its effort change"
-                    );
-                };
-                self.failure_result = Some(frame.clone());
-                anyhow::ensure!(
-                    frame["response"]["subtype"] == "success",
-                    "Claude rejected effort change: {}",
-                    frame["response"]["error"]
-                );
-                if confirm && let Some(effort) = effort {
-                    anyhow::ensure!(
-                        frame["response"]["response"]["applied"]["effort"] == effort,
-                        "Claude did not confirm requested effort `{effort}`"
-                    );
+                    self.process.write_frame(change.request()).await?;
+                    continue;
                 }
+                anyhow::ensure!(
+                    frame["type"] == "control_response"
+                        || frame["type"] == "command_lifecycle"
+                        || is_session_writes_lost(frame)
+                        || (frame["type"] == "system"
+                            && matches!(
+                                frame["subtype"].as_str(),
+                                Some("per_turn_effort_changed" | "background_tasks_changed")
+                            )),
+                    "Claude emitted unexpected activity during effort change"
+                );
+                anyhow::ensure!(
+                    !self.background_work && !self.transcript_uncertain,
+                    "Claude left the clean idle boundary during its effort change"
+                );
             }
             Ok::<(), anyhow::Error>(())
         })
@@ -601,8 +585,8 @@ impl ClaudeDriver {
         let mut failure_deadline = None;
         let mut idle = false;
         let mut batch_hook: Option<BatchHook> = None;
-        let mut status_ids = HashSet::new();
-        let mut queued_status = HashSet::new();
+        // Keep UUIDs for echo suppression after a notice leaves the native queue.
+        let mut status_queued = HashMap::<String, bool>::new();
 
         loop {
             if idle
@@ -652,7 +636,7 @@ impl ClaudeDriver {
                     // Withdraw our unread inputs without dropping unnumbered native task
                     // notifications. All writes share the Stop deadline.
                     for id in steering_order.iter().rev().filter(|id| queued_steering.contains(*id))
-                        .chain(queued_status.iter())
+                        .chain(status_queued.iter().filter_map(|(id, queued)| queued.then_some(id)))
                     {
                         let withdraw = Uuid::new_v4().to_string();
                         tokio::time::timeout_at(deadline, self.process.write_frame(json!({
@@ -734,8 +718,8 @@ impl ClaudeDriver {
                 } => {
                     let hook = batch_hook.as_mut().context("missing Claude tool-batch hook")?;
                     if let Some(effort) = effort && self.can_change_step_effort() {
-                        let id = Uuid::new_v4().to_string();
-                        hook.send(&mut self.process, BatchStage::Apply { id, effort }).await?;
+                        hook.stage = BatchStage::Change(EffortChange::new(Some(effort)));
+                        hook.send(&mut self.process).await?;
                     } else {
                         release_batch_hook(&mut self.process, &hook.id).await?;
                         batch_hook = None;
@@ -788,31 +772,21 @@ impl ClaudeDriver {
                 // The CLI can emit settings or task updates between the callback's receipts.
                 if frame["type"] == "control_response" {
                     let receipt = &frame["response"];
-                    let stage = match &hook.stage {
-                        BatchStage::Apply { id, effort } if receipt["request_id"] == *id => {
-                            BatchStage::Confirm {
-                                id: Uuid::new_v4().to_string(),
-                                effort: effort.clone(),
-                            }
-                        }
-                        BatchStage::Confirm { id, effort } if receipt["request_id"] == *id => {
-                            anyhow::ensure!(
-                                receipt["response"]["applied"]["effort"] == *effort,
-                                "Claude did not confirm the requested step effort"
-                            );
+                    if let BatchStage::Change(change) = &mut hook.stage
+                        && receipt["request_id"] == change.id
+                    {
+                        anyhow::ensure!(
+                            self.can_change_step_effort(),
+                            "Claude left the eligible step boundary during the effort change"
+                        );
+                        if change.confirmed(receipt)? {
                             let id = Uuid::new_v4().to_string();
-                            status_ids.insert(id.clone());
-                            queued_status.insert(id.clone());
+                            status_queued.insert(id.clone(), /*v*/ true);
                             commands.insert(id.clone());
-                            BatchStage::Queue(id)
+                            hook.stage = BatchStage::Queue(id);
                         }
-                        _ => continue,
-                    };
-                    anyhow::ensure!(
-                        receipt["subtype"] == "success" && self.can_change_step_effort(),
-                        "Claude did not accept the effort change at an eligible boundary"
-                    );
-                    hook.send(&mut self.process, stage).await?;
+                        hook.send(&mut self.process).await?;
+                    }
                     continue;
                 }
                 if frame["type"] == "control_cancel_request" && frame["request_id"] == hook.id {
@@ -848,7 +822,7 @@ impl ClaudeDriver {
             if frame["type"] == "user"
                 && frame["uuid"]
                     .as_str()
-                    .is_some_and(|id| status_ids.contains(id))
+                    .is_some_and(|id| status_queued.contains_key(id))
             {
                 continue;
             }
@@ -885,11 +859,13 @@ impl ClaudeDriver {
             tool_work_observed |= tool_work;
             if frame.get("type").and_then(Value::as_str) == Some("command_lifecycle")
                 && let Some(id) = frame.get("command_uuid").and_then(Value::as_str)
-                && (submitted_commands.contains(id) || status_ids.contains(id))
+                && (submitted_commands.contains(id) || status_queued.contains_key(id))
             {
                 let state = frame.get("state").and_then(Value::as_str);
-                if matches!(state, Some("started" | "cancelled" | "completed")) {
-                    queued_status.remove(id);
+                if matches!(state, Some("started" | "cancelled" | "completed"))
+                    && let Some(queued) = status_queued.get_mut(id)
+                {
+                    *queued = false;
                 }
                 match state {
                     Some("cancelled") => {
@@ -903,7 +879,7 @@ impl ClaudeDriver {
                         }
                     }
                     Some("discarded" | "refused") => {
-                        if status_ids.contains(id) {
+                        if status_queued.contains_key(id) {
                             bail!("Claude did not accept the step effort wake input");
                         }
                         self.failure_result = Some(frame);
@@ -944,7 +920,7 @@ impl ClaudeDriver {
                         && receipt["cancelled"].is_boolean(),
                     "Claude did not confirm the disposition of queued input"
                 );
-                if receipt["cancelled"] == true && !status_ids.contains(&id) {
+                if receipt["cancelled"] == true && !status_queued.contains_key(&id) {
                     withdrawn.insert(id);
                 }
                 continue;
@@ -1047,21 +1023,20 @@ impl ClaudeDriver {
                         frame.get("uuid").and_then(Value::as_str).map(str::to_owned);
                 }
             }
-            let send = async {
-                if self.step_effort_enabled && frame["type"] == "control_response" {
-                    return Ok(());
+            // Only a result is needed after delivery. Move stream and image frames into the channel.
+            let result = is_result.then(|| frame.clone());
+            if !(self.step_effort_enabled && frame["type"] == "control_response") {
+                let send = events.send(frame);
+                if let Some(deadline) = deadline {
+                    tokio::time::timeout_at(deadline, send)
+                        .await
+                        .context("Claude bounded cleanup event delivery timed out")?
+                        .context("Claude event consumer closed")?;
+                } else {
+                    send.await.context("Claude event consumer closed")?;
                 }
-                events.send(frame.clone()).await
-            };
-            if let Some(deadline) = deadline {
-                tokio::time::timeout_at(deadline, send)
-                    .await
-                    .context("Claude bounded cleanup event delivery timed out")?
-                    .context("Claude event consumer closed")?;
-            } else {
-                send.await.context("Claude event consumer closed")?;
             }
-            if is_result {
+            if let Some(frame) = result {
                 let abort_reason = execution_abort_reason(&frame);
                 let result_commands = result_user_uuids(&frame)?;
                 for id in &result_commands {
@@ -1159,7 +1134,7 @@ impl ClaudeDriver {
                                 && latest_command_succeeded
                                 && commands.is_empty())))
                 {
-                    pending_result = Some(frame.clone());
+                    pending_result = Some(frame);
                 }
             }
             // A result ends one generation, not necessarily the native agent's run.

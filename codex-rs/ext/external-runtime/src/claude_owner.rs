@@ -290,7 +290,7 @@ impl ClaudeRuntime {
                             let _ = reply.send(Err(error));
                             break;
                         }
-                        let result = driver.set_effort(effort.as_deref()).await.map(|()| true);
+                        let result = driver.set_effort(effort).await.map(|()| true);
                         let failed = result.is_err();
                         let _ = reply.send(result);
                         if failed {
