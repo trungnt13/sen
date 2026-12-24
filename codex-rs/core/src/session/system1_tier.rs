@@ -10,19 +10,17 @@ pub(super) enum Tier {
 }
 
 impl Tier {
-    pub(super) fn for_model(slug: &str) -> Option<Self> {
+    pub(super) fn for_model(slug: &str) -> Self {
         let id = System1Config::policy_model_id(slug);
-        match id.split_once('-')? {
-            ("gpt", version) if version.ends_with("-astra") => Some(Self::Frontier),
-            ("gpt", version) if version.ends_with("-sol") => Some(Self::Workhorse),
-            ("gpt", version) if version.ends_with("-terra") || version.ends_with("-luna") => {
-                Some(Self::CostEffective)
+        match id.split_once('-') {
+            Some(("gpt", version)) if version.ends_with("-astra") => Self::Frontier,
+            Some(("gpt", version)) if version.ends_with("-terra") || version.ends_with("-luna") => {
+                Self::CostEffective
             }
-            ("gemini", version) if version.ends_with("-neon") => Some(Self::Frontier),
-            ("opus" | "fable", _) => Some(Self::Frontier),
-            ("sonnet", _) => Some(Self::Workhorse),
-            ("haiku", _) => Some(Self::CostEffective),
-            _ => None,
+            Some(("gemini", version)) if version.ends_with("-neon") => Self::Frontier,
+            Some(("opus" | "fable", _)) => Self::Frontier,
+            Some(("haiku", _)) => Self::CostEffective,
+            _ => Self::Workhorse,
         }
     }
 

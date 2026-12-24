@@ -334,29 +334,43 @@ Built-in profiles need no profile table:
 
 ### Effort selection
 
-1. Match the executing canonical ID, not an alias or the Decisions model. For each field prefer an exact routed ID, then an exact shared ID, then one family matching either ID. For policy only, remove the native runtime prefix and an optional `claude-` prefix. Thus `[system1.models."opus-*"]` covers Claude Code and Cursor, and `gpt-*-astra` covers OpenAI and Cursor. Keep the routed ID for execution, history and selector metadata. A single `*` matches zero or more characters, case-sensitive across the whole ID. Prefer the longest literal UTF-8 length, breaking ties lexically. Never combine families. Reject empty keys, whitespace, controls and multiple stars. Catalog membership is not required.
-2. Missing ceilings and rubrics use global defaults. Resolve the minimum from model/family policy first, then the [capability tier](#capability-tiers), then the global minimum. A tier floor replaces even an explicit global minimum. Validate configured ranges before applying tier floors. A floor above a valid ceiling can leave no choices.
-3. Explicit role bounds replace the corresponding global fallback and intersect model, family or built-in bounds. Use the effective role rubric before model guidance. Resolve each child’s own role, not ancestor overrides. Re-evaluate the executing model each eligible step; map reloads affect future turns, not active decisions, cadence or connection.
-4. For Astra and Sol offer Max only on the first ordinary request of a user-initiated root turn, not steering, heartbeats or child assignments. After raising to Max, reassess at the next eligible step even on a quiet wait or fixed interval. This limits choices, not persistence of previously captured effort. Other models can offer Max whenever supported.
+Check the executing model at each eligible step. Keep its full ID for execution, history and selector input.
+
+1. For the shared ID, remove the runtime prefix and the optional `claude-` prefix.
+2. For each setting, use the first match: full ID, shared ID, then one family.
+3. Check configured ranges. Use the [tier minimum](#capability-tiers) instead of the global minimum unless a model or family sets one.
+4. Use the global maximum and rubric unless overridden. Apply each agent’s role limits and rubric last. Role limits replace global limits but cannot widen other limits.
+5. Offer only supported levels. Skip the decision if fewer than two remain.
+
+Match either ID exactly, including case. One `*` matches zero or more characters. For example, `opus-*` covers Claude Code and Cursor. Select the pattern with the most literal UTF-8 bytes. Break ties in lexical order. Reject empty keys, whitespace, controls and multiple wildcards. Allow IDs outside the catalog.
+
+Apply policy changes next turn. Keep the connection and decision interval.
+
+For Astra and Sol, offer Max only at the start of a user-initiated root turn. Exclude steering, heartbeats and child tasks. After an increase to Max, check the next eligible step regardless of the interval or quiet waits.
 
 #### Capability tiers
 
-Use [one family table](../codex-rs/core/src/session/system1_tier.rs) for every provider and runtime. Classify the executing model on each eligible step, never the Decisions service. Match stable families on the shared ID so a new version keeps its tier without a release-specific entry. A new family keeps global settings and generic descriptions until explicitly classified. Do not infer capability from pricing, catalog defaults, supported effort levels or provider identity.
+Use [one family table](../codex-rs/core/src/session/system1_tier.rs) for all providers and runtimes. New versions keep their family tier.
 
-| Tier | Shared families | Default floor | How to interpret the effort choices |
-| --- | --- | --- | --- |
-| Frontier | `gpt-*-astra`, `opus-*`, `fable-*`, `gemini-*-neon` | Low | Low includes straightforward implementation, code comprehension and bounded debugging. Medium covers independent engineering; High covers difficult debugging and architecture. |
-| Workhorse | `gpt-*-sol`, `sonnet-*` | Medium | Medium covers routine and bounded changes. High covers independent investigation and implementation; XHigh covers difficult interactions. |
-| Cost-effective | `gpt-*-terra`, `haiku-*`, `gpt-*-luna` | High | High covers routine through substantive work. XHigh covers difficult multi-component problems. |
+| Tier | Families | Minimum |
+| --- | --- | --- |
+| Frontier | Astra, Opus, Fable, Neon | Low |
+| Workhorse | Sol, Sonnet, **all unlisted families** | Medium |
+| Cost-effective | Terra, Haiku, Luna | High |
 
-Keep one shared rubric. Tier descriptions guide the selector, not a fixed task-to-effort assignment. Reserve Max for exceptional judgment when offered. Keep the existing Astra/Sol opening restriction on every route. Non-default effort descriptions override tier wording individually. Explicitly enabled levels below the tier floor retain generic descriptions unless customized. Filter by actual runtime support. Floors never change catalog defaults or clamp manual effort or failure recovery.
+Use one rubric with tier-specific effort descriptions. Keep catalog defaults, manual effort and recovery settings unchanged.
 
-These are policy choices, not measured equivalences between models. Verify the descriptions and choices sent to Decisions and the effort actually applied separately from task quality. To compare quality, use repeated, independently graded engineering tasks on the same model and runtime. Keep the binary, tools, delegation and task inputs fixed. Report correctness and regressions alongside latency and cost.
+Use custom descriptions before tier descriptions. Below the tier minimum, use general descriptions unless customized. Keep `none` and `minimal` fixed. If set, use `rubric_instructions` as written instead of the built-in rubric.
 
-Apply configured `rubric_instructions` verbatim in place of the built-in rubric. Keep separate effort descriptions, including fixed `none` and `minimal` guidance. Judge the work enabled by current evidence, not completed or future work. Use steering-specific guidance without adding a trigger or request.
+Give the selector these inputs:
 
-- Prefix the rubric with trusted `task_baseline_effort`, `last_effort` (previous ordinary step this turn) and JSON-quoted model name and description. When no explicit task effort is set, use the executing model’s resolved catalog default as the baseline, not its last adaptive selection. This is a starting point, not a floor. Use `unspecified` for absent efforts and `unavailable` for missing, blank or fallback model metadata. Trim the model description at 1,024 UTF-8 bytes.
-- Offer only allowed choices with their own descriptions, not catalog effort text. Enforce limits in code. Keep Decisions instructions and results out of the main conversation.
+- Model ID and description as JSON strings. Limit the description to 1,024 UTF-8 bytes. Use `unavailable` for missing, blank or fallback metadata.
+- `task_baseline_effort`: the task setting or catalog default.
+- `last_effort`: the previous ordinary step in this turn. Never use it as the baseline.
+
+Use `unspecified` for missing efforts. Select effort for the next response. Steering needs no extra decision. Keep selector instructions and results out of the conversation.
+
+Verify the offered and applied efforts separately. To compare quality, repeat independently graded tasks. Keep the model, runtime, binary, tools, delegation and inputs fixed. Report correctness, regressions, time and cost.
 
 ### Evidence and privacy
 

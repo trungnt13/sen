@@ -880,12 +880,7 @@ impl Session {
                             },
                             choices: allowed
                                 .map(|effort| {
-                                    let guidance = match tier {
-                                        Some(tier) => tier.description(config, effort),
-                                        None => config
-                                            .effort_description(effort)
-                                            .expect("ordinary effort"),
-                                    };
+                                    let guidance = tier.description(config, effort);
                                     (effort.to_string(), guidance.to_owned())
                                 })
                                 .collect(),
@@ -980,9 +975,7 @@ pub(super) fn allowed_efforts(
     let (min, max, _) = config.model_policy(&model.slug);
     // These are choice defaults, not config constraints. An existing lower ceiling
     // can leave no choices without invalidating the config or clamping manual effort.
-    let mut min = min
-        .or_else(|| Tier::for_model(&model.slug).map(Tier::floor))
-        .unwrap_or(&config.min_effort);
+    let mut min = min.unwrap_or_else(|| Tier::for_model(&model.slug).floor());
     let mut max = max.unwrap_or(&config.max_effort);
     let rank =
         |effort: &&ReasoningEffort| ORDINARY_EFFORTS.iter().position(|level| level == *effort);
