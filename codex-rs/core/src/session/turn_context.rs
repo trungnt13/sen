@@ -46,6 +46,7 @@ use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::ErrorEvent;
@@ -1045,11 +1046,20 @@ impl TurnContext {
                 .or(Some(self.multi_agent_version)),
             realtime_active: Some(self.realtime_active),
             cyber_access_program: self.cyber_access_program,
-            effort: self.reasoning_effort().cloned(),
+            effort: self
+                .extension_data
+                .get::<NativeSystem1Effort>()
+                .map_or_else(
+                    || self.reasoning_effort().cloned(),
+                    |applied| Some(applied.0.clone()),
+                ),
             summary: Some(ReasoningSummaryConfig::None),
         }
     }
 }
+
+/// System1's choice for this turn, after the native runtime confirmed it.
+pub(crate) struct NativeSystem1Effort(pub(crate) ReasoningEffort);
 
 /// Grants and their review requirement share a lock so readers cannot see a new grant before
 /// its strict-review requirement.
