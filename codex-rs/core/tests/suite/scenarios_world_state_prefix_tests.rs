@@ -152,9 +152,15 @@ async fn extension_window_prefix_survives_compaction(compaction: &str) -> Result
     let prefix_texts = |items: &[serde_json::Value]| {
         items
             .iter()
-            .flat_map(|item| item["content"].as_array().into_iter().flatten())
-            .filter_map(|content| content["text"].as_str())
-            .filter(|text| text.starts_with("<scenario_instructions>"))
+            .flat_map(|item| {
+                item["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|content| content["text"].as_str())
+                    .filter(|text| text.starts_with("<scenario_instructions>"))
+                    .inspect(move |_| assert_eq!(item["role"], "developer"))
+            })
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
@@ -163,20 +169,30 @@ async fn extension_window_prefix_survives_compaction(compaction: &str) -> Result
     let prefix_c = "<scenario_instructions>scenario_prefix: C</scenario_instructions>".to_string();
     assert_eq!(prefix_texts(&requests[0].input()), vec![prefix_a.clone()]);
     assert_eq!(prefix_texts(&requests[1].input()), vec![prefix_a.clone()]);
-    assert_eq!(prefix_texts(&requests[2].input()), vec![prefix_a, prefix_b]);
-    assert_eq!(prefix_texts(&replacement), vec![prefix_c.clone()]);
-    assert_eq!(prefix_texts(&requests[4].input()), vec![prefix_c]);
+    let active = [prefix_a, prefix_b];
+    for request in &requests[2..=3] {
+        assert_eq!(prefix_texts(&request.input()), active);
+    }
+    let continued = requests[4].input();
+    let summary = format!(
+        "{}\nThe user is planning a release.",
+        codex_core::compact::SUMMARY_PREFIX
+    );
+    for items in [&replacement, &continued] {
+        assert_eq!(prefix_texts(items), std::slice::from_ref(&prefix_c));
+        assert!(items.iter().any(|item| if local_compaction {
+            item["role"] == "user" && item["content"][0]["text"] == summary
+        } else {
+            item["type"] == "compaction" && item["encrypted_content"] == "PREFIX_CHECKPOINT"
+        }));
+    }
     // Updating the policy preserves the entire old request prefix byte-for-byte.
     let unchanged_input = requests[1].input();
     assert_eq!(
         &requests[2].input()[..unchanged_input.len()],
         unchanged_input
     );
-    for items in [
-        requests[0].input(),
-        replacement.clone(),
-        requests[4].input(),
-    ] {
+    for items in [requests[0].input(), replacement, continued] {
         let prefix_index = items
             .iter()
             .position(|item| !prefix_texts(std::slice::from_ref(item)).is_empty())
@@ -193,22 +209,5 @@ async fn extension_window_prefix_survives_compaction(compaction: &str) -> Result
         assert!(!body.contains("rejected_assistant_prefix"));
     }
 
-    insta::assert_snapshot!(
-        format!("extension_window_prefix_{compaction}"),
-        context_snapshot::format_context_snapshot(
-            "An extension supplies A, stays unchanged, appends B, then supplies C during compaction. Only C starts the new window. Non-developer prefix fragments are never rendered.",
-            &[
-                SnapshotEntry::captured(&requests[0]).labeled("Initial policy A"),
-                SnapshotEntry::captured(&requests[1]).labeled("Unchanged policy A"),
-                SnapshotEntry::captured(&requests[2])
-                    .labeled("Policy B appends to existing history"),
-                SnapshotEntry::captured(&requests[3]).labeled("Compaction request"),
-                SnapshotEntry::items(&replacement).labeled("Stored replacement before next turn"),
-                SnapshotEntry::captured(&requests[4])
-                    .labeled("Unchanged policy C after compaction"),
-            ],
-            &ContextSnapshotOptions::default().include_request_settings(),
-        )
-    );
     Ok(())
 }

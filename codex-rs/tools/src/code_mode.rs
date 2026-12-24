@@ -153,13 +153,20 @@ pub fn collect_code_mode_tool_definitions<'a>(
     tool_definitions
 }
 
-pub fn collect_code_mode_exec_prompt_tool_definitions<'a>(
-    specs: impl IntoIterator<Item = &'a ToolSpec>,
+pub fn collect_code_mode_exec_prompt_tool_definitions(
+    specs: impl IntoIterator<Item = (std::sync::Arc<ToolSpec>, Option<String>)>,
     schema_options: CodeModeSchemaOptions,
 ) -> Vec<CodeModeToolDefinition> {
     let mut tool_definitions = specs
         .into_iter()
-        .flat_map(|spec| code_mode_tool_definitions_for_spec(spec, schema_options))
+        .flat_map(|(spec, hint)| {
+            let mut tools = code_mode_tool_definitions_for_spec(&spec, schema_options);
+            if let (Some(hint), [tool]) = (hint, tools.as_mut_slice()) {
+                tool.description = hint;
+                tool.compact_prompt(schema_options.composition);
+            }
+            tools
+        })
         .filter(|definition| codex_code_mode::is_code_mode_nested_tool(&definition.name))
         .collect::<Vec<_>>();
     tool_definitions.sort_by(|left, right| left.name.cmp(&right.name));

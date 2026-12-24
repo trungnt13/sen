@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::suite::agent_control::HostRuntime;
+use assert_matches::assert_matches;
 use codex_core::AgentRuntimeOwnership;
 use codex_core::AgentTurnAdmission;
 use codex_core::InheritedSessionId;

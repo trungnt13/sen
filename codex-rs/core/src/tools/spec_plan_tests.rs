@@ -2794,7 +2794,9 @@ async fn tool_search_cache_rebuilds_when_deferred_world_state_changes() {
     for world_state_enabled in [false, true, false] {
         let (_session, mut turn) = make_session_and_context().await;
         update_turn_settings_for_test(&mut turn, |settings| {
-            Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+            let model = Arc::make_mut(&mut settings.model_info);
+            model.tool_mode = Some(ToolMode::Direct);
+            model.supports_search_tool = true;
         });
         set_feature(
             &mut turn,

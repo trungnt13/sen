@@ -16,11 +16,12 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=8be08484284a30eb):
-        - namespace/functions; hash=4648dbb716cd5372
+00:additional_tools/developer (2; hash=a993801aa9275af9):
+        - namespace/functions; hash=070a450518b5fd24
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -29,26 +30,17 @@ Settings:
     [01] Explain the reasoning behind your findings.
     [02] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-        # Escalation Requests
-
-        Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
-
-        - Pipes: |
-        - Logical operators: &&, ||
-        <OMITTED 44 LINES; ~790 TOKENS; hash=3a8900343e968d61>
-        NEVER provide a prefix_rule if your command uses a heredoc or herestring.
-
-        ### Examples
-        Good examples of prefixes:
-        - ["npm", "run", "dev"]
-        - ["gh", "pr", "check"]
-        - ["cargo", "test"]
+        Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
     [03] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[2]:
+    [01] <current_agent role="root" model="gpt-6-astra"/>
+    [02] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -56,10 +48,14 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-04:message/developer:
-    <current_agent role="root" model="gpt-6-astra"/>
-05:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
 06:message/user:
     Prepare a worker with my instructions.
 07:configuration_update:reasoning={"effort":"low"}
@@ -73,36 +69,28 @@ Settings: relative to window 1
   prompt_cache_key: "<PROMPT_CACHE_KEY 2>"
   reasoning: {"context":"all_turns","effort":"medium"}
 -- request 3 (turn) --
-00:additional_tools/developer (1; hash=5f1565eb1f4d908c):
-        - namespace/functions; hash=09f4b0082d6461f2
+00:additional_tools/developer (1; hash=0bc600fbd17a694c):
+        - namespace/functions; hash=0fe965cbd7486dd2
           - custom/exec
           - function/wait
+          - function/summarize_context
 01:message/developer:
     Keep the custom base instructions.
 02:message/developer[3]:
     [01] Report worker findings concisely.
     [02] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-        # Escalation Requests
-
-        Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
-
-        - Pipes: |
-        - Logical operators: &&, ||
-        <OMITTED 44 LINES; ~790 TOKENS; hash=3a8900343e968d61>
-        NEVER provide a prefix_rule if your command uses a heredoc or herestring.
-
-        ### Examples
-        Good examples of prefixes:
-        - ["npm", "run", "dev"]
-        - ["gh", "pr", "check"]
-        - ["cargo", "test"]
+        Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
         </permissions instructions>
     [03] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[2]:
+    [01] <current_agent role="subagent" model="gpt-5.6-terra"/>
+    [02] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -110,9 +98,13 @@ Settings: relative to window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
-04:message/developer:
-    <current_agent role="subagent" model="gpt-5.6-terra"/>
-05:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 2>
+        Current context window id: <UUID 2>
+
+    [03] </context_window>
 06:message/user:
     Report your findings.

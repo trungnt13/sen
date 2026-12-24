@@ -854,6 +854,11 @@ fn missing_item_id_prefix(item: &ResponseItem) -> Option<&'static str> {
     }
 }
 
+/// History persists the default tool-output allowance in whole tokens.
+pub(crate) fn history_output_token_limit(model: &ModelInfo) -> usize {
+    with_serialization_allowance(model.truncation_policy.into()).token_budget()
+}
+
 impl Session {
     pub(crate) async fn validate_agy_turn(
         &self,
@@ -4981,7 +4986,7 @@ impl Session {
                 self.services.image_store.as_ref(),
                 &self.thread_id.to_string(),
                 turn_context.config.ephemeral,
-                with_serialization_allowance(model_info.truncation_policy.into()).token_budget(),
+                history_output_token_limit(model_info),
             ))
             .await;
             self.services
@@ -5103,7 +5108,7 @@ impl Session {
                     .metadata
                     .get_or_insert_default()
                     .history_truncation_token_limit
-                    .get_or_insert_with(|| with_serialization_allowance(policy).token_budget());
+                    .get_or_insert_with(|| history_output_token_limit(model_info));
             }
         }
         let has_user_turn_boundary = items

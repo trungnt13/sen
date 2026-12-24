@@ -1324,21 +1324,24 @@ fn register_code_mode_executors(
             _ => spec,
         };
         // Change only the prompt projection, never registration or the searchable spec.
-        if tool.exposure == ToolExposure::Deferred {
+        let deferred = tool.exposure == ToolExposure::Deferred;
+        if deferred || !compact_native && !is_directly_visible(turn_context, model_info, tool) {
             if compact_signatures
                 && tool.is_trusted
                 && tool.model_spec.is_none()
                 && !tool.runtime.is_third_party_tool()
-            {
-                exec_prompt_tool_specs.extend(deferred_builtins::prompt_spec(
+                && let Some(hint) = deferred_builtins::prompt_hint(
                     turn_context,
                     model_messages,
                     &tool_name,
                     &spec,
-                ));
+                    tool.exposure,
+                )
+            {
+                exec_prompt_tool_specs.push((Arc::clone(&spec), Some(hint)));
+            } else if !deferred {
+                exec_prompt_tool_specs.push((Arc::clone(&spec), None));
             }
-        } else if !compact_native && !is_directly_visible(turn_context, model_info, tool) {
-            exec_prompt_tool_specs.push(Arc::clone(&spec));
         }
         code_mode_tool_names.insert(name, tool_name);
         code_mode_nested_tool_specs.push((spec, tool.cached_runtime().cloned()));
@@ -1352,10 +1355,12 @@ fn register_code_mode_executors(
     } else {
         codex_code_mode::DeferredToolDiscovery::Catalog
     };
-    let mut namespace_descriptions = code_mode_namespace_descriptions(&exec_prompt_tool_specs);
+    let mut namespace_descriptions = code_mode_namespace_descriptions(
+        exec_prompt_tool_specs.iter().map(|(spec, _)| spec.as_ref()),
+    );
     let schema_options = code_mode_schema_options(&turn_context.config);
     let mut enabled_tools = collect_code_mode_exec_prompt_tool_definitions(
-        exec_prompt_tool_specs.iter().map(Arc::as_ref),
+        exec_prompt_tool_specs.into_iter(),
         schema_options,
     );
     if deferred_tool_discovery == codex_code_mode::DeferredToolDiscovery::RankedSearch
@@ -1365,6 +1370,7 @@ fn register_code_mode_executors(
     {
         if compact_signatures {
             search.description = deferred_builtins::SEARCH_GUIDANCE.into();
+            search.compact_prompt(schema_options.composition);
         }
         for hint in discovery_hints {
             search.description.push('\n');
@@ -1519,12 +1525,12 @@ pub(super) fn merge_into_namespaces(
     merged_specs
 }
 
-fn code_mode_namespace_descriptions(
-    specs: &[Arc<ToolSpec>],
+fn code_mode_namespace_descriptions<'a>(
+    specs: impl Iterator<Item = &'a ToolSpec>,
 ) -> BTreeMap<String, codex_code_mode::ToolNamespaceDescription> {
     let mut namespace_descriptions = BTreeMap::new();
     for spec in specs {
-        let ToolSpec::Namespace(namespace) = spec.as_ref() else {
+        let ToolSpec::Namespace(namespace) = spec else {
             continue;
         };
 
