@@ -55,29 +55,33 @@ pub(crate) fn project_native_side(
 }
 
 /// Rebuilds a Side for another provider or runtime. Its own messages take priority over the
-/// parent reference, and the boundary keeps the two apart.
+/// parent reference, and the boundary keeps the two apart. `images` is whether the
+/// destination accepts them.
 pub(crate) fn project_side_switch(
     history: &[ResponseItemEnvelope],
     history_mode: ThreadHistoryMode,
     max_history_bytes: usize,
     native: bool,
+    images: bool,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
     let boundary = history
         .iter()
         .enumerate()
         .rev()
         .find_map(|(index, item)| side_boundary_text(&item.item).map(|text| (index, text)));
-    // Without a boundary, for example after compaction, treat everything as reference.
+    // Older Sides could lose their boundary in compaction. Treat all of their messages as
+    // reference, because parent requests must not become active.
     let (parent, own, text) = match boundary {
         Some((index, text)) => (&history[..index], &history[index + 1..], Some(text)),
         None => (history, &history[..0], None),
     };
     let project = |items: &[ResponseItemEnvelope], limit| {
         let items = items.iter().cloned().map(RolloutItem::ResponseItem);
-        project(
+        project_side(
             &InitialHistory::Forked(items.collect()),
             history_mode,
             limit,
+            images,
         )
     };
     let own = project(own, max_history_bytes)?;
@@ -85,13 +89,18 @@ pub(crate) fn project_side_switch(
     for envelope in &own {
         remaining = remaining.saturating_sub(serialized_json_bytes(envelope.item.as_ref())?);
     }
-    let reference_limit = NATIVE_SIDE_REFERENCE_MAX_KIB * 1024;
     if native {
-        remaining = remaining.min(reference_limit);
+        remaining = remaining.min(NATIVE_SIDE_REFERENCE_MAX_KIB * 1024);
     }
-    let text = text
-        .filter(|text| text.len() <= reference_limit)
-        .map_or_else(side_conversation_boundary_text, str::to_owned);
+    let mut boundary_text = side_conversation_boundary_text();
+    // Desktop puts its own parent reference after the fixed text.
+    if let Some(reference) = text.and_then(|text| text.strip_prefix(boundary_text.as_str())) {
+        let cost = serialized_json_bytes(reference)?;
+        if cost <= remaining {
+            remaining -= cost;
+            boundary_text.push_str(reference);
+        }
+    }
     let boundary = ResponseItemEnvelope {
         item: ResponseItem::Message {
             id: None,
@@ -105,12 +114,17 @@ pub(crate) fn project_side_switch(
                     ..Default::default()
                 },
             ),
-            content: vec![ContentItem::InputText { text }].into(),
+            content: vec![ContentItem::InputText {
+                text: boundary_text,
+            }]
+            .into(),
         }
         .into(),
         metadata: Some(CodexHarnessMetadata {
             inherited_user_message: true,
             portable_handoff: true,
+            retain_across_windows: Some(true),
+            retain_in_children: Some(false),
             ..Default::default()
         }),
     };
@@ -148,16 +162,41 @@ pub(crate) fn omit_images(item: &mut ResponseItemEnvelope) {
     {
         for part in Arc::make_mut(content) {
             if matches!(part, ContentItem::InputImage { .. }) {
-                *part = ContentItem::InputText {
-                    text: "[Image omitted: this model accepts text only]".to_owned(),
-                };
+                *part = omitted_media();
             }
         }
     }
 }
 
+fn omitted_media() -> ContentItem {
+    ContentItem::InputText {
+        text: "[Attachment omitted: too large or not supported by this model]".to_owned(),
+    }
+}
+
+/// Like [`project`], but keeps a message whose media cannot be sent and notes the omission.
+pub(crate) fn project_side(
+    history: &InitialHistory,
+    history_mode: ThreadHistoryMode,
+    max_history_bytes: usize,
+    images: bool,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    project_history(
+        history,
+        history_mode,
+        Selection::SideHandoff {
+            max_history_bytes,
+            images,
+        },
+    )
+}
+
 enum Selection {
     Handoff(usize),
+    SideHandoff {
+        max_history_bytes: usize,
+        images: bool,
+    },
     NativeSide,
 }
 
@@ -166,10 +205,16 @@ fn project_history(
     history_mode: ThreadHistoryMode,
     selection: Selection,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
-    let (side, max_history_bytes) = match selection {
-        Selection::Handoff(bytes) => (false, bytes),
-        Selection::NativeSide => (true, NATIVE_SIDE_REFERENCE_MAX_KIB * 1024),
+    // The third value is set when unsendable media becomes a note instead of an error.
+    let (side, max_history_bytes, side_images) = match selection {
+        Selection::Handoff(bytes) => (false, bytes, None),
+        Selection::SideHandoff {
+            max_history_bytes,
+            images,
+        } => (false, max_history_bytes, Some(images)),
+        Selection::NativeSide => (true, NATIVE_SIDE_REFERENCE_MAX_KIB * 1024, None),
     };
+    let omitted = omitted_media();
     let completed = if side {
         history
             .get_rollout_items()
@@ -238,15 +283,31 @@ fn project_history(
         {
             continue;
         }
+        let omit_images = side_images.is_some_and(|images| {
+            let bytes = content.iter().fold(0usize, |bytes, part| {
+                bytes.saturating_add(match part {
+                    ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                        text.len()
+                    }
+                    ContentItem::InputImage {
+                        image: ImageReference::Inline { image_url },
+                        ..
+                    } => image_url.len(),
+                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => 0,
+                })
+            });
+            !images || bytes > max_history_bytes
+        });
         let mut portable = Vec::new();
         let mut payload_bytes = 0usize;
         for (index, part) in crate::event_mapping::user_input_parts(content) {
+            let mut part = part;
             let payload_len = match (role.as_str(), part) {
                 (
                     "assistant",
                     ContentItem::InputText { text } | ContentItem::OutputText { text, .. },
                 ) if has_text(text) => text.len(),
-                ("user", part) if is_authored(metadata.as_ref(), index) => match part {
+                ("user", _) if is_authored(metadata.as_ref(), index) => match part {
                     ContentItem::InputText { text }
                         if has_text(text) && !is_legacy_realtime_wrapper(text) =>
                     {
@@ -254,6 +315,10 @@ fn project_history(
                     }
                     ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } if side => {
                         continue;
+                    }
+                    ContentItem::InputImage { .. } if omit_images => {
+                        part = &omitted;
+                        0
                     }
                     ContentItem::InputImage {
                         image: ImageReference::Inline { image_url },
@@ -271,6 +336,12 @@ fn project_history(
                     {
                         image_url.len()
                     }
+                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. }
+                        if side_images.is_some() =>
+                    {
+                        part = &omitted;
+                        0
+                    }
                     ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => {
                         return Err(CodexErr::InvalidRequest(
                             "handoff supports only inline PNG, JPEG, GIF, and WebP media"
@@ -280,6 +351,10 @@ fn project_history(
                     ContentItem::InputText { .. } | ContentItem::OutputText { .. } => continue,
                 },
                 _ => continue,
+            };
+            let payload_len = match part {
+                ContentItem::InputText { text } if payload_len == 0 => text.len(),
+                _ => payload_len,
             };
             payload_bytes = payload_bytes.saturating_add(payload_len);
             if payload_bytes <= max_history_bytes {

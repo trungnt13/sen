@@ -265,9 +265,8 @@ impl App {
         let side_chat = self.chat_widget.side_conversation_active();
         if side_chat {
             let Some(preset) = self
-                .model_catalog
-                .models()
-                .iter()
+                .chat_widget
+                .model_picker_presets()
                 .find(|preset| preset.model == model)
             else {
                 self.chat_widget.add_error_message(format!(

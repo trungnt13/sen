@@ -96,6 +96,12 @@ impl ChatWidget {
             });
         current_provider != target_provider
             || NativeRuntime::model_change_requires_new_thread(current_model, model)
+            // A temporary Antigravity process cannot reopen with another model.
+            || (self.active_side_conversation
+                && self.current_rollout_path.is_none()
+                && [current_model, model].iter().all(|id| {
+                    matches!(NativeRuntime::for_model(id), Some((NativeRuntime::Agy, _)))
+                }))
     }
 
     fn has_bound_picker_catalog(&self, provider: &str) -> bool {
@@ -106,44 +112,55 @@ impl ChatWidget {
                     .provider_has_model_bindings(provider))
     }
 
-    pub(super) fn model_picker_presets(&self) -> impl Iterator<Item = &ModelPreset> {
+    pub(crate) fn model_picker_presets(&self) -> impl Iterator<Item = &ModelPreset> {
         let active = self.model_catalog.models();
         // Bound catalogs hide the global picker. Keep known destinations selectable
         // without applying their metadata to the active provider's status and controls.
-        let base = if !self.has_bound_picker_catalog(&self.config.model_provider_id) {
-            &[]
-        } else if self.default_picker_catalog_is_bound() {
-            self.model_catalog.server_default_models()
-        } else {
-            self.model_catalog.default_models()
-        };
+        let base = self
+            .switch_catalog()
+            .map_or(&[][..], |provider| self.model_catalog.models_for(&provider));
         active.iter().chain(
             base.iter()
                 .filter(move |model| !active.iter().any(|entry| entry.model == model.model)),
         )
     }
 
-    fn default_picker_catalog_is_bound(&self) -> bool {
-        self.model_catalog
-            .default_provider()
-            .is_some_and(|provider| self.has_bound_picker_catalog(provider))
+    /// The catalog that lists other providers' models, if the active one does not.
+    /// `None` inside is the server's unfiltered list, needed when the default is also bound.
+    fn switch_catalog(&self) -> Option<Option<String>> {
+        if self.thread_params_mode == crate::ThreadParamsMode::Cloud
+            || !self.has_bound_picker_catalog(&self.config.model_provider_id)
+        {
+            return None;
+        }
+        Some(
+            self.model_catalog
+                .default_provider()
+                .filter(|provider| !self.has_bound_picker_catalog(provider))
+                .map(str::to_owned),
+        )
     }
 
-    /// A chat that started on a bound provider has not loaded any other provider's models.
-    pub(crate) fn needs_server_default_models(&self) -> bool {
-        self.thread_params_mode != crate::ThreadParamsMode::Cloud
-            && self.has_bound_picker_catalog(&self.config.model_provider_id)
-            && self.default_picker_catalog_is_bound()
-            && self.model_catalog.server_default_models().is_empty()
+    /// Starts one load of the missing list. Clearing account models invalidates it.
+    pub(crate) fn request_switch_models(&mut self) -> Option<(uuid::Uuid, Option<String>)> {
+        let provider = self.switch_catalog()?;
+        if !self.model_catalog.models_for(&provider).is_empty() {
+            return None;
+        }
+        let request_id = uuid::Uuid::new_v4();
+        self.switch_models_request_id = Some(request_id);
+        Some((request_id, provider))
     }
 
-    pub(crate) fn on_server_default_models_loaded(
+    pub(crate) fn on_switch_models_loaded(
         &mut self,
-        backend: crate::backend_id::BackendId,
+        request_id: uuid::Uuid,
+        provider: Option<String>,
         models: Vec<ModelPreset>,
     ) {
-        if self.model_catalog.backend == Some(backend) && self.needs_server_default_models() {
-            Arc::make_mut(&mut self.model_catalog).set_server_default_models(models);
+        if self.switch_models_request_id == Some(request_id) {
+            self.switch_models_request_id = None;
+            Arc::make_mut(&mut self.model_catalog).set_models_for(provider, models);
             self.refresh_open_model_picker();
         }
     }

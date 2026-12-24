@@ -2289,6 +2289,14 @@ impl ThreadManager {
                 options.dynamic_tools =
                     crate::handoff::native_side_reader(&options.initial_history);
                 crate::handoff::project_native_side(&options.initial_history, source_history_mode)?
+            } else if is_side_source(options.thread_source.as_ref()) {
+                // Session startup omits the remaining images if the model accepts only text.
+                crate::handoff::project_side(
+                    &options.initial_history,
+                    source_history_mode,
+                    options.config.handoff.max_history_bytes.get(),
+                    /*images*/ true,
+                )?
             } else {
                 crate::handoff::project(
                     &options.initial_history,

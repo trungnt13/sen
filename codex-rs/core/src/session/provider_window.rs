@@ -39,16 +39,8 @@ impl Session {
             .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
         let change_provider = provider != source.model_provider_id;
         let change_runtime = NativeRuntime::model_change_requires_new_thread(current, model);
-        let model_only = *request
-            == (ThreadSettingsOverrides {
-                model: request.model.clone(),
-                effort: request.effort.clone(),
-                service_tier: request.service_tier.clone(),
-                ..Default::default()
-            });
         // A temporary Antigravity process has no saved conversation to reopen with another model.
         let restart_agy = source.ephemeral
-            && model_only
             && [current, model].iter().all(|model| {
                 matches!(
                     NativeRuntime::for_model(model),
@@ -67,7 +59,14 @@ impl Session {
                 "This runtime change requires a separate saved chat".into(),
             ));
         }
-        if !model_only {
+        if *request
+            != (ThreadSettingsOverrides {
+                model: request.model.clone(),
+                effort: request.effort.clone(),
+                service_tier: request.service_tier.clone(),
+                ..Default::default()
+            })
+        {
             return Err(CodexErr::InvalidRequest(
                 "Change only model, effort and service tier during a provider handoff".into(),
             ));
@@ -206,20 +205,15 @@ impl Session {
         self.flush_rollout().await?;
         // A Side cannot rely on its own notes to recover the parent reference or its boundary.
         let items = if side {
-            let mut items = crate::handoff::project_side_switch(
+            crate::handoff::project_side_switch(
                 self.clone_history().await.annotated_items(),
                 configuration.history_mode,
                 config.handoff.max_history_bytes.get(),
                 native.is_some(),
-            )?;
-            if !turn
-                .model_info()
-                .input_modalities
-                .contains(&InputModality::Image)
-            {
-                items.iter_mut().for_each(crate::handoff::omit_images);
-            }
-            items
+                turn.model_info()
+                    .input_modalities
+                    .contains(&InputModality::Image),
+            )?
         } else {
             let store = self
                 .services

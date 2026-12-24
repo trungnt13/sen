@@ -1469,7 +1469,11 @@ impl ModelsManager for StaticModelsManager {
                 StaticCatalogSource::Supplied { models, .. } => {
                     models.iter().find(|entry| entry.slug == model)
                 }
-                StaticCatalogSource::BoundProvider { .. } => None,
+                // A native model keeps the chat's HTTP provider but never runs on it.
+                StaticCatalogSource::BoundProvider { .. } => {
+                    crate::external_models::bundled_model(model)
+                        .filter(|_| codex_protocol::openai_models::is_native_runtime_model(model))
+                }
             };
             let remote = exact
                 .cloned()

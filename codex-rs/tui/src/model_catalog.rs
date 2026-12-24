@@ -178,17 +178,9 @@ impl ModelCatalog {
         self.default_provider.as_deref()
     }
 
-    pub(crate) fn default_models(&self) -> &[ModelPreset] {
-        self.models_for(&self.default_provider)
-    }
-
-    /// The server's list without a provider filter, used only to offer other destinations.
-    pub(crate) fn server_default_models(&self) -> &[ModelPreset] {
-        self.models_for(&None)
-    }
-
-    pub(crate) fn set_server_default_models(&mut self, models: Vec<ModelPreset>) {
-        self.models_by_provider.insert(None, models.into());
+    /// Caches a list that only offers other destinations, without selecting its provider.
+    pub(crate) fn set_models_for(&mut self, provider: Option<String>, models: Vec<ModelPreset>) {
+        self.models_by_provider.insert(provider, models.into());
     }
 
     pub(crate) fn models_for(&self, provider: &Option<String>) -> &[ModelPreset] {

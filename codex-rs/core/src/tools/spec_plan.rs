@@ -245,11 +245,22 @@ pub(crate) fn build_tool_router(
         &mut registry,
     );
     let suppress_native = suppress_native_search(turn_context, apps_enabled);
+    // A Side opened on Claude has no board. One that switched keeps its binding for the return.
+    let claude_side = matches!(
+        NativeRuntime::for_model(&model_info.slug),
+        Some((NativeRuntime::ClaudeCode, _))
+    ) && session
+        .services
+        .thread_extension_data
+        .get::<crate::external_runtime::SideAgentToolsDisabled>()
+        .is_some();
     let standalone_web_search_tool = append_extension_tool_executors(
         turn_context,
         model_info,
         suppress_native,
-        extension_tool_executors(session, step_store),
+        extension_tool_executors(session, step_store).filter(|tool| {
+            !(claude_side && is_message_board_tool(turn_context, &tool.tool_name()))
+        }),
         &mut registry,
     );
     append_dynamic_tool_runtimes(turn_context, model_info, dynamic_tools, &mut registry);
@@ -2307,6 +2318,13 @@ fn append_tool_search_executor(
     } else {
         registry.register_trusted_with_exposure(handler, exposure);
     }
+}
+
+fn is_message_board_tool(turn_context: &TurnContext, tool: &ToolName) -> bool {
+    tool.namespace == turn_context.config.multi_agent_v2.tool_namespace
+        && codex_message_board::MessageBoardTool::DISCUSSION
+            .iter()
+            .any(|board| board.name() == tool.name)
 }
 
 fn append_extension_tool_executors(

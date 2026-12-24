@@ -299,25 +299,32 @@ impl AppServerSession {
         });
     }
 
-    pub(crate) fn fetch_server_default_models(&self, app_event_tx: AppEventSender) {
-        let backend = self.backend_id();
+    pub(crate) fn fetch_switch_models(
+        &self,
+        id: Uuid,
+        provider: Option<String>,
+        app_event_tx: AppEventSender,
+    ) {
         let handle = self.request_handle();
         tokio::spawn(async move {
-            let request_id = RequestId::String(format!("model-list-{}", Uuid::new_v4()));
             match list_models(
                 &handle,
-                request_id,
-                /*model_provider*/ None,
+                RequestId::String(format!("model-list-{id}")),
+                provider.clone(),
                 ModelQuery::Refresh,
                 Some(Duration::from_secs(/*secs*/ 10)),
             )
             .await
             {
                 Ok(models) => {
-                    app_event_tx.send(AppEvent::ServerDefaultModelsLoaded { backend, models });
+                    app_event_tx.send(AppEvent::SwitchModelsLoaded {
+                        request_id: id,
+                        provider,
+                        models,
+                    });
                 }
                 // The next /model tries again. The bound provider's models remain usable.
-                Err(error) => tracing::warn!(%error, "failed to load the server's default models"),
+                Err(error) => tracing::warn!(%error, "failed to load models from other providers"),
             }
         });
     }
