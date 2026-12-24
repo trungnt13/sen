@@ -42,6 +42,7 @@ use codex_protocol::mcp::McpResourceOriginCheckpoint;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -84,6 +85,17 @@ pub struct GuardianMcpHandoff {
     pub recipient: Option<codex_protocol::AgentPath>,
 }
 
+/// Request-only effort that established the cached prefix, not a saved user preference.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct RequestEffort {
+    /// Last explicit thread effort edit observed when the step captured its settings.
+    #[serde(default)]
+    pub effort_revision: u64,
+    pub model: String,
+    pub baseline: Option<ReasoningEffort>,
+    pub effort: Option<ReasoningEffort>,
+}
+
 /// Metadata owned by the Codex harness and persisted with a response item.
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -114,6 +126,10 @@ pub struct CodexHarnessMetadata {
     /// Compaction carries this checkpoint without advancing it. Never model-visible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampled_through_sequence: Option<u64>,
+
+    /// Restore the effort of the surviving request without adding model-visible history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_effort: Option<Arc<RequestEffort>>,
 
     /// Original inline images to sanitize again on resume or fork.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -584,6 +600,8 @@ impl RolloutItem {
 /// Host-only data for rollout persistence and recovery.
 #[derive(Debug, Clone, Default)]
 pub struct RolloutEventMetadata {
+    /// An explicit settings edit supersedes an earlier automatic request effort.
+    pub effort_revision: Option<u64>,
     /// Write-time policy only. This flag is never serialized.
     pub persist_full_mcp_arguments: bool,
     /// Exact audio file identities rejected by the provider for the failed turn.

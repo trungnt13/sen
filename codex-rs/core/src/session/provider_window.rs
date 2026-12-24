@@ -10,7 +10,10 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::NativeRuntime;
+use codex_protocol::protocol::Event;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::WarningEvent;
 use std::sync::Arc;
 
 impl Session {
@@ -219,6 +222,7 @@ impl Session {
             &self.state.lock().await.session_configuration,
         ));
         let mut commit = SessionSettingsCommit {
+            effort_revision: None,
             snapshot: configuration.thread_settings_snapshot(&configuration.environments),
             configuration,
             host_acceptance: None,
@@ -258,6 +262,23 @@ impl Session {
         self.invalidate_system1();
         if let Some(native) = native {
             native.commit();
+        }
+        // A handoff keeps the live System1 mode; startup checks will not run again.
+        if let Some(reason) = commit.configuration.system1_provider_block_reason()
+            && self.system1_enabled(source.system1.enabled)
+        {
+            self.publish_system1_enabled(/*enabled*/ false, "provider_handoff")
+                .await;
+            self.send_event_raw_without_materializing_rollout(
+                Event {
+                    id: super::new_submission_id(),
+                    msg: EventMsg::Warning(WarningEvent {
+                        message: reason.to_owned(),
+                    }),
+                },
+                /*metadata*/ None,
+            )
+            .await;
         }
         drop(active);
         commit.host_acceptance = crate::agent::host::propagate_config_update(

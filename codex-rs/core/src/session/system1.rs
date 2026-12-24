@@ -43,6 +43,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+#[path = "system1_tier.rs"]
+mod tier;
+use tier::Tier;
+
 const ORDINARY_EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::None,
     ReasoningEffort::Minimal,
@@ -107,8 +111,7 @@ struct ResolvedSystem1Profile {
 pub(super) struct System1ModelStepStarted(Option<ReasoningEffort>);
 
 fn opening_max_only(model: &ModelInfo) -> bool {
-    model
-        .slug
+    System1Config::policy_model_id(&model.slug)
         .strip_prefix("gpt-")
         .is_some_and(|id| id.ends_with("-astra") || id.ends_with("-sol"))
 }
@@ -342,7 +345,7 @@ impl Session {
         .await;
     }
 
-    fn system1_model_eligible(
+    pub(super) fn system1_model_eligible(
         &self,
         config: &System1Config,
         model: &ModelInfo,
@@ -353,24 +356,20 @@ impl Session {
     }
 
     fn system1_model_supported(&self, config: &System1Config, model: &ModelInfo) -> bool {
-        if let Some((runtime, _)) = NativeRuntime::for_model(&model.slug) {
-            (config.update_on.contains(&System1Trigger::TurnStart)
-                || (runtime == NativeRuntime::ClaudeCode
-                    && config.update_on.contains(&System1Trigger::ToolResult)))
-                && self
-                    .features
-                    .enabled(codex_features::Feature::StepModelSwitching)
-                && self
-                    .features
-                    .enabled(codex_features::Feature::ReasoningEffortOverride)
-        } else {
-            !config.update_on.is_empty()
-                && self
-                    .services
-                    .inference()
-                    .client
-                    .reasoning_effort_override_enabled(model)
-        }
+        self.system1_features_enabled()
+            && !config.update_on.is_empty()
+            && match NativeRuntime::for_model(&model.slug) {
+                Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _)) => {
+                    config.update_on.contains(&System1Trigger::TurnStart)
+                }
+                Some((NativeRuntime::ClaudeCode, _)) | None => true,
+            }
+    }
+
+    fn system1_features_enabled(&self) -> bool {
+        use codex_features::Feature;
+        self.features.enabled(Feature::StepModelSwitching)
+            && self.features.enabled(Feature::ReasoningEffortOverride)
     }
 
     pub(crate) fn native_system1_eligible(
@@ -399,24 +398,13 @@ impl Session {
         let Some(model) = self.services.thread_extension_data.get::<ModelInfo>() else {
             return false;
         };
-        if !self
-            .services
-            .inference()
-            .client
-            .reasoning_effort_override_enabled(&model)
-            || source
+        self.system1_model_eligible(&config.system1, &model, &source.session_source)
+            && source
                 .step_settings
                 .collaboration_mode
                 .reasoning_effort()
                 .or_else(|| model.default_reasoning_level.clone())
-                .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
-            || allowed_efforts(&config.system1, &model, &source.session_source)
-                .nth(1)
-                .is_none()
-        {
-            return false;
-        }
-        true
+                .is_none_or(|effort| ORDINARY_EFFORTS.contains(&effort))
     }
 
     pub(super) fn start_system1_warmup(
@@ -611,12 +599,7 @@ impl Session {
             .extension_data
             .get::<StdMutex<System1Cadence>>()
             .is_none()
-            || !self
-                .features
-                .enabled(codex_features::Feature::StepModelSwitching)
-            || !self
-                .features
-                .enabled(codex_features::Feature::ReasoningEffortOverride)
+            || !self.system1_features_enabled()
         {
             return;
         }
@@ -716,6 +699,28 @@ impl Session {
             let Ok(evidence) = evidence.try_lock() else {
                 return None;
             };
+            let Ok(state) = self.state.try_lock() else {
+                return None;
+            };
+            if self.shutting_down.is_cancelled()
+                || !ordinary_agent_session(
+                    &turn.session_source,
+                    state.session_configuration.thread_source.as_ref(),
+                )
+            {
+                return None;
+            }
+            // Do not pay for a decision we cannot apply without changing the
+            // cached prefix. Successful compaction clears the request pin.
+            if native_efforts.is_none()
+                && state
+                    .reasoning_effort_pin
+                    .request_for(&expected.model_info.slug)
+                    .is_some()
+                && !self.request_supports_updates(&expected)
+            {
+                return None;
+            }
             let last_step = turn.extension_data.get::<System1ModelStepStarted>();
             let allow_max = !opening_max_only(&expected.model_info)
                 || (trigger == System1Trigger::TurnStart
@@ -727,17 +732,6 @@ impl Session {
                         && native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
                 });
             if allowed.clone().nth(1).is_none() {
-                return None;
-            }
-            let Ok(state) = self.state.try_lock() else {
-                return None;
-            };
-            if self.shutting_down.is_cancelled()
-                || !ordinary_agent_session(
-                    &turn.session_source,
-                    state.session_configuration.thread_source.as_ref(),
-                )
-            {
                 return None;
             }
             if !cadence_due() {
@@ -793,6 +787,7 @@ impl Session {
                 return None;
             }
             drop(state);
+            let tier = Tier::for_model(&expected.model_info.slug);
             let attempt = self.system1_decision_log(&turn.config).map(|log| {
                 log.start(
                     Some(&turn.sub_id),
@@ -824,6 +819,7 @@ impl Session {
                                         || turn.reasoning_effort().cloned(),
                                         |value| value.0.clone(),
                                     )
+                                    .or_else(|| expected.model_info.default_reasoning_level.clone())
                                     .map(|effort| effort.to_string())
                                     .unwrap_or_else(|| "unspecified".to_string());
                                 let last_effort = last_step
@@ -873,9 +869,7 @@ impl Session {
                             },
                             choices: allowed
                                 .map(|effort| {
-                                    let guidance = config
-                                        .effort_description(effort)
-                                        .expect("System1 choices are ordinary efforts");
+                                    let guidance = tier.description(config, effort);
                                     (effort.to_string(), guidance.to_owned())
                                 })
                                 .collect(),
@@ -962,7 +956,7 @@ impl TurnContext {
     }
 }
 
-fn allowed_efforts(
+pub(super) fn allowed_efforts(
     config: &System1Config,
     model: &ModelInfo,
     source: &SessionSource,
@@ -970,12 +964,7 @@ fn allowed_efforts(
     let (min, max, _) = config.model_policy(&model.slug);
     // These are choice defaults, not config constraints. An existing lower ceiling
     // can leave no choices without invalidating the config or clamping manual effort.
-    let mut min = min.unwrap_or_else(|| match model.slug.strip_prefix("gpt-") {
-        Some(id) if id.ends_with("-astra") => &ReasoningEffort::Low,
-        Some(id) if id.ends_with("-sol") => &ReasoningEffort::Medium,
-        Some(id) if id.ends_with("-terra") => &ReasoningEffort::High,
-        _ => &config.min_effort,
-    });
+    let mut min = min.unwrap_or_else(|| Tier::for_model(&model.slug).floor());
     let mut max = max.unwrap_or(&config.max_effort);
     let rank =
         |effort: &&ReasoningEffort| ORDINARY_EFFORTS.iter().position(|level| level == *effort);

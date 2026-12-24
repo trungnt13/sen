@@ -62,6 +62,8 @@ pub(crate) struct StepSettings {
 /// snapshot does not change steps or actions that have already captured it.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedStepSettings {
+    /// The sampled setting and its manual baseline travel together across tool steps.
+    pub(crate) request_effort: Option<Arc<codex_history::RequestEffort>>,
     /// Inputs for later sparse patches. Unset defaults and unsupported requested
     /// tiers must not be reconstructed from the effective values below.
     selected: Arc<StepSettings>,
@@ -96,6 +98,7 @@ impl ResolvedStepSettings {
         let service_tier =
             super::get_service_tier(selected.service_tier.clone(), features, &model_info);
         Self {
+            request_effort: None,
             selected,
             model_info,
             reasoning_summary,
@@ -121,6 +124,7 @@ impl ResolvedStepSettings {
     /// Effort alone changes no derived settings or pinned model metadata.
     pub(super) fn with_effort(&self, effort: &ReasoningEffort) -> Self {
         let mut next = self.clone();
+        next.request_effort = None;
         let selected = Arc::make_mut(&mut next.selected);
         selected.collaboration_mode.settings.reasoning_effort = Some(effort.clone());
         next
@@ -184,6 +188,9 @@ impl ResolvedStepSettings {
                 Arc::new(selected.resolve_model_info(models_manager, overrides).await)
             };
         let mut next = Self::new(Arc::new(selected), model_info, features);
+        if update.model.is_none() && update.effort.is_none() {
+            next.request_effort.clone_from(&self.request_effort);
+        }
         next.mcp_approvals_reviewer_override = update
             .approvals_reviewer
             .or(self.mcp_approvals_reviewer_override);

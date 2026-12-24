@@ -279,6 +279,16 @@ System1 selects reasoning effort for the next eligible request, not the model, s
 
 Accept former `[adaptive_reasoning]` config, including deny-only roles, and former rollout fields on resume. Emit only canonical names. Preserve layer precedence across spellings. Reject both tables in one layer. Before canonical writes, rename any old table. Reject conflicting writes without changing the file.
 
+### Preserve the cached prefix
+
+Do not rewrite the prompt or restart a session to change effort. A settings receipt does not prove cache reuse.
+
+- **OpenAI Responses**, including the public API: if the model supports [configuration updates](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation), keep request effort fixed. Append trusted changes at eligible steps.
+- **Fireworks and Together:** disable System1. Changing effort alone caused full cache misses on both. Warn at startup and handoff. Reject activation. Keep manual settings available. Check the active HTTP route, not an unused default.
+- **Other HTTP routes:** select once per context window. Keep this effort through turns, resume and compaction. Select again after successful compaction. Do not let speculative warmup select before the task arrives.
+
+Save the sampled effort and baseline separately from preferences. A manual selection takes precedence, even if the user reselects the same value before restart. Compact the old prefix at its original effort.
+
 ### Profiles and limits
 
 | Setting | Default | Validation |
@@ -309,15 +319,25 @@ Built-in profiles need no profile table:
 
 ### Effort selection
 
-1. Match the executing canonical ID, not an alias or the Decisions model. For each field use exact `[system1.models."<id>"]`, then one matching family. A single `*` matches zero or more characters, case-sensitive across the whole ID. Prefer the longest literal UTF-8 length, breaking ties lexically. Never combine families. Reject empty keys, whitespace, controls and multiple stars. Catalog membership is not required.
-2. Missing ceilings and rubrics use global defaults. Without a configured model/family floor, `gpt-*-astra` uses low, `gpt-*-sol` medium and `gpt-*-terra` high, **even over an explicit global minimum**. Others use the global minimum. Validate configured ranges before applying built-in floors. A floor above a valid ceiling can leave no choices.
-3. Explicit role bounds replace the corresponding global fallback and intersect model, family or built-in bounds. Use the effective role rubric before model guidance. Resolve each child’s own role, not ancestor overrides. Re-evaluate the executing model each eligible step; map reloads affect future turns, not active decisions, cadence or connection.
-4. For Astra and Sol offer Max only on the first ordinary request of a user-initiated root turn, not steering, heartbeats or child assignments. After raising to Max, reassess at the next eligible step even on a quiet wait or fixed interval. This limits choices, not persistence of previously captured effort. Other models can offer Max whenever supported.
+Use the executing model ID for execution, history and selector input. For shared policy, remove the runtime prefix and optional `claude-` prefix.
 
-Apply configured `rubric_instructions` verbatim in place of the built-in rubric. Keep separate effort descriptions, including fixed `none` and `minimal` guidance. Judge the work enabled by current evidence, not completed or future work. Use steering-specific guidance without adding a trigger or request.
+1. For each field, use the full ID, then the shared ID, then one family. Match either ID, case-sensitive. One `*` matches zero or more characters. Prefer the most literal UTF-8 bytes, then lexical order. Example: `opus-*` covers Claude Code and Cursor. Reject empty keys, whitespace, controls and multiple wildcards.
+2. Check configured bounds first. A model or family minimum replaces the tier minimum. The tier minimum replaces the global minimum. Role limits replace global bounds but cannot widen model or tier limits. Apply the role rubric last.
+3. Filter unsupported levels. For Astra and Sol, offer Max only on the first step of a user-initiated root turn. After an increase to Max, check the next eligible step regardless of the interval or quiet waits. Apply policy edits next turn.
 
-- Prefix the rubric with trusted `task_baseline_effort`, `last_effort` (previous ordinary step this turn) and JSON-quoted model name and description. Use `unspecified` for absent efforts and `unavailable` for missing, blank or fallback model metadata. Trim the model description at 1,024 UTF-8 bytes.
-- Offer only allowed choices with their own descriptions, not catalog effort text. Enforce limits in code. Keep Decisions instructions and results out of the main conversation.
+#### Capability tiers
+
+Use [one family table](../codex-rs/core/src/session/system1_tier.rs) across versions and routes. These limits do not change manual effort or catalog defaults.
+
+| Tier | Families | Minimum |
+| --- | --- | --- |
+| Frontier | Astra, Opus, Fable, Neon | Low |
+| Workhorse | Sol, Sonnet, all unlisted families | Medium |
+| Cost-effective | Terra, Haiku, Luna | High |
+
+Use one rubric with tier-specific effort descriptions. Use custom descriptions first and general descriptions below the tier minimum. Keep `none` and `minimal` fixed. Use `rubric_instructions` verbatim instead of the built-in rubric if set.
+
+Give the selector the JSON-quoted model ID and description (up to 1,024 UTF-8 bytes, or `unavailable`), `task_baseline_effort` (task setting or catalog default) and `last_effort` (previous ordinary step this turn). Use `unspecified` for missing efforts. Judge the next response only. Steering needs no extra decision. Keep selector instructions and results out of the conversation.
 
 ### Evidence and privacy
 

@@ -1067,7 +1067,11 @@ pub(super) async fn submission_loop(
                                 (None, _) => {}
                             }
                             if let Some(commit) = commit {
-                                thread_settings::emit_applied(&sess, sub.id.clone(), commit.snapshot).await;
+                                let metadata = commit.effort_revision.map(|revision| codex_history::RolloutEventMetadata {
+                                    effort_revision: Some(revision),
+                                    ..Default::default()
+                                });
+                                thread_settings::emit_applied_with_metadata(&sess, sub.id.clone(), commit.snapshot, metadata).await;
                             }
                             if provider_window {
                                 // The checkpoint already saved this reset. Only live clients need it.

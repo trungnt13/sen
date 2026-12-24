@@ -170,8 +170,7 @@ pub(super) async fn update(
     updates.persist_effort = updates.step_settings.effort.is_some()
         || updates.step_settings.collaboration_mode.is_some();
     updates.host_acceptance_in_reply = reply_requested;
-    let updates_effort = updates.step_settings.effort.is_some()
-        || updates.step_settings.collaboration_mode.is_some();
+    let updates_effort = updates.persist_effort;
     let updates_model =
         updates.step_settings.model.is_some() || updates.step_settings.collaboration_mode.is_some();
     let commit = session.update_settings(updates).await?;
@@ -295,15 +294,27 @@ pub(super) async fn emit_applied(
     submission_id: String,
     snapshot: ThreadSettingsSnapshot,
 ) {
+    emit_applied_with_metadata(session, submission_id, snapshot, /*metadata*/ None).await;
+}
+
+pub(super) async fn emit_applied_with_metadata(
+    session: &Session,
+    submission_id: String,
+    snapshot: ThreadSettingsSnapshot,
+    metadata: Option<codex_history::RolloutEventMetadata>,
+) {
     let msg = EventMsg::ThreadSettingsApplied(ThreadSettingsAppliedEvent {
         thread_id: Some(session.thread_id()),
         thread_settings: snapshot,
     });
     session
-        .send_event_raw_without_materializing_rollout(Event {
-            id: submission_id,
-            msg,
-        })
+        .send_event_raw_without_materializing_rollout(
+            Event {
+                id: submission_id,
+                msg,
+            },
+            metadata,
+        )
         .await;
 }
 
