@@ -366,6 +366,7 @@ use self::turn::RealtimeEventText;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
 use self::turn::realtime_text_for_event;
+use self::turn_context::AppliedEffort;
 use self::turn_context::TurnContext;
 #[cfg(test)]
 mod rollout_reconstruction_tests;
@@ -6500,6 +6501,8 @@ impl Session {
                     state.last_started_turn_id = None;
                     state.set_previous_turn_settings(None);
                     state.set_token_info(usage);
+                    // These limits belong to the previous provider; the next one may report none.
+                    state.latest_rate_limits = None;
                 }
                 seal.disarm();
             }
@@ -7293,6 +7296,8 @@ impl Session {
             );
         }
         admit(&context_items).await?;
+        // Native System1 chooses the turn's effort during admission.
+        let turn_context_item = step_context.to_turn_context_item();
         self.state
             .lock()
             .await
@@ -7328,7 +7333,8 @@ impl Session {
                 .initial_settings
                 .selected()
                 .effort_before_override
-                .is_some();
+                .is_some()
+            || turn_context.extension_data.get::<AppliedEffort>().is_some();
         let _settings_guard = if checkpoint {
             Some(thread_settings::acquire_persistence_lock(self).await)
         } else {

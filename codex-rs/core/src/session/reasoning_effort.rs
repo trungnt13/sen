@@ -10,9 +10,12 @@
 use super::session::Session;
 use super::step_context::StepContext;
 use super::step_settings::ResolvedStepSettings;
+use super::thread_settings;
+use super::turn_context::AppliedEffort;
 use crate::state::ReasoningEffortPin;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
+use codex_history::RolloutItem;
 use codex_protocol::models::ConfigurationReasoning;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelOrigin;
@@ -41,6 +44,7 @@ impl Session {
         let Some(effort) = self.effort_for_configuration_update(settings) else {
             return;
         };
+        self.record_applied_effort(step_context, &effort).await;
         let should_skip = {
             let mut state = self.state.lock().await;
             if matches!(
@@ -103,6 +107,30 @@ impl Session {
             }],
         )
         .await;
+    }
+
+    /// An update is omitted when the first request of a window already carries the effort,
+    /// so the turn record must state it. The saved settings follow to keep resume unchanged.
+    async fn record_applied_effort(&self, step_context: &StepContext, effort: &ReasoningEffort) {
+        let recorded = self.reference_context_item().await;
+        if recorded.is_none_or(|item| item.effort.as_ref() == Some(effort)) {
+            return;
+        }
+        step_context
+            .turn
+            .extension_data
+            .insert(AppliedEffort(effort.clone()));
+        let item = step_context.to_turn_context_item();
+        let _settings_guard = thread_settings::acquire_persistence_lock(self).await;
+        self.persist_rollout_items(&[
+            RolloutItem::TurnContext(item.clone()),
+            RolloutItem::EventMsg(thread_settings::applied_event(self).await),
+        ])
+        .await;
+        self.state
+            .lock()
+            .await
+            .set_reference_context_item(Some(item));
     }
 
     /// Sampling and compaction share the original request effort for this context window.

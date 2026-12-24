@@ -72,6 +72,7 @@ use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::session::Session;
+use crate::session::turn_context::AppliedEffort;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_recording::record_pending_input;
 use crate::tasks::SessionTaskResult;
@@ -1031,6 +1032,9 @@ async fn run_conversation(
                             session.record_native_system1_effort_change();
                         }
                         tracing::debug!(runtime_name, effort = ?requested, "Native effort confirmed");
+                        if let Some(effort) = decision_effort.clone() {
+                            turn.extension_data.insert(AppliedEffort(effort));
+                        }
                         runtime.checkpoint.effort = requested;
                         // Claude's owner already invalidated linkage; the pre-prompt save
                         // below records its new effort. An unsent handoff has no saved state.
