@@ -6,7 +6,8 @@ use crate::tools::history_notes_tools;
 use codex_core::HistoryNotesAvailable;
 use codex_core::ThreadManager;
 use codex_core::config::Config;
-use codex_extension_api::ConfigContributor;
+use codex_core::config::HistoryNotesConfig;
+use codex_core::config::RecentNotes;
 use codex_extension_api::ContentItemKind;
 use codex_extension_api::ContextContributor;
 use codex_extension_api::ExtensionData;
@@ -32,18 +33,20 @@ struct HistoryNotesExtension {
     ephemeral: Mutex<HashMap<SessionId, Weak<Notes>>>,
 }
 
+/// Reads the choices captured by one step, so a config change cannot affect a running step.
+fn selection(step: &ExtensionData) -> HistoryNotesConfig {
+    step.get::<HistoryNotesConfig>()
+        .map(|selection| *selection)
+        .unwrap_or_default()
+}
+
 impl ThreadLifecycleContributor<Config> for HistoryNotesExtension {
     fn on_thread_start<'a>(
         &'a self,
         input: ThreadStartInput<'a, Config>,
     ) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {
-            if !input
-                .config
-                .token_budget
-                .as_ref()
-                .is_some_and(|budget| budget.use_history_notes_extension)
-            {
+            if !input.config.history_notes().enabled() {
                 return;
             }
             let (Ok(session), Ok(thread)) = (
@@ -106,44 +109,35 @@ impl ThreadLifecycleContributor<Config> for HistoryNotesExtension {
     }
 }
 
-impl ConfigContributor<Config> for HistoryNotesExtension {
-    fn on_config_changed(
-        &self,
-        _session: &ExtensionData,
-        thread: &ExtensionData,
-        _previous: &Config,
-        config: &Config,
-    ) {
-        if !config
-            .token_budget
-            .as_ref()
-            .is_some_and(|budget| budget.use_history_notes_extension)
-        {
-            thread.remove::<HistoryNotesAvailable>();
-            thread.remove::<LocalBackend>();
-        }
-    }
-}
-
 impl ContextContributor for HistoryNotesExtension {
     fn contribute_thread_context<'a>(
         &'a self,
         _session_store: &'a ExtensionData,
         thread_store: &'a ExtensionData,
-        _step_store: &'a ExtensionData,
+        step_store: &'a ExtensionData,
     ) -> ExtensionFuture<'a, Vec<PromptFragment>> {
         Box::pin(async move {
             let Some(backend) = thread_store.get::<LocalBackend>() else {
                 return Vec::new();
             };
+            let include_text = match selection(step_store).recent_notes {
+                RecentNotes::None => return Vec::new(),
+                RecentNotes::Names => false,
+                RecentNotes::Content => true,
+            };
             let Ok(text) = backend
                 .notes
-                .hint(backend.session, backend.thread, &backend.agent)
+                .hint(
+                    backend.session,
+                    backend.thread,
+                    &backend.agent,
+                    include_text,
+                )
                 .await
             else {
                 return Vec::new();
             };
-            if text.is_empty() || text.len() > 4000 {
+            if text.is_empty() {
                 return Vec::new();
             }
             vec![PromptFragment::tool(
@@ -157,16 +151,16 @@ impl ContextContributor for HistoryNotesExtension {
 }
 
 impl ToolContributor for HistoryNotesExtension {
-    fn tools(&self, _session: &ExtensionData, thread: &ExtensionData) -> Vec<Executor> {
-        history_notes_tools(thread.get::<LocalBackend>().as_deref(), /*step*/ None)
-    }
     fn tools_for_step(
         &self,
         _session: &ExtensionData,
         thread: &ExtensionData,
         step: &ExtensionData,
     ) -> Vec<Executor> {
-        history_notes_tools(thread.get::<LocalBackend>().as_deref(), Some(step))
+        let Some(backend) = thread.get::<LocalBackend>() else {
+            return Vec::new();
+        };
+        history_notes_tools(backend.as_ref(), selection(step), step)
     }
 }
 
@@ -183,7 +177,6 @@ pub fn install(
         ephemeral: Mutex::default(),
     });
     registry.thread_lifecycle_contributor(contributor.clone());
-    registry.config_contributor(contributor.clone());
     registry.prompt_contributor(contributor.clone());
     registry.tool_contributor(contributor);
 }
