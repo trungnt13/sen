@@ -412,7 +412,7 @@ When `code_mode_tool_search` provides nested ranked search in Code Mode Only, de
 
 For SEN-managed Code Mode Only, project winning standard nested tools into inline callable signatures: the context getter, deferred agent list/spawn/follow-up, patch, shell, stdin, headroom and ranked search. Use the existing schema renderer and effective bindings; keep required arguments, constraints, configured waits and platform guidance. Preserve custom contracts and rich permission schemas. Keep complete nested definitions in `ALL_TOOLS` and full deferred results in search. Use the same entry for initial and incremental delivery. Read needed indexed keys together with independent work in one cell; reuse reads only while the same index remains current.
 
-Keep Memento direct-only for recovery. Put shared path, peer and pagination rules at namespace scope; preserve types, field names, limits, offset semantics and model overrides. Do not duplicate its schemas inside Code Mode.
+Keep Memento direct-only for recovery. Keep shared path, peer and pagination rules at namespace scope and concise defaults on operations for flattened providers; preserve types, field names, limits, offset semantics and model overrides. Do not duplicate its schemas inside Code Mode.
 
 Measure the serialized tools array (including Responses Lite `additional_tools`), not registry objects. Use these o200k review budgets on the read-only Linux Terra 6.1 CLI fixture with agents, Memento and no connectors. Count nested entries as decoded text, direct tools and namespaces as compact wire JSON. Budgets overlap. Never truncate contracts to fit. Compare complete tool cost, successful work and retrieval-only rounds separately.
 

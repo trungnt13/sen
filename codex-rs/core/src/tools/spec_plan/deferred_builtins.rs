@@ -155,12 +155,27 @@ pub(super) fn prompt_hint(
         return None;
     }
     let mut hint = match name.name.as_str() {
-        "spawn_agent" => "task_name: [a-z0-9_]+. fork_turns: all inherits; none is self-contained (required across providers/native; roles may force it). Check roles/models before overriding.",
+        "spawn_agent" => "task_name: [a-z0-9_]+. fork_turns: all inherits; none requires all context and references (mandatory across providers/native; roles may force none).",
         "list_agents" => "No trailing slash.",
         "followup_task" => "Non-root ID or canonical name; wakes idle workers.",
         _ => return None,
     }.to_owned();
     if let Some(fields) = &function.parameters.properties {
+        if fields.contains_key("agent_type") {
+            hint.push_str(" Omit agent_type unless requested; check role constraints first.");
+        }
+        if fields.contains_key("model") {
+            if function
+                .parameters
+                .required
+                .as_deref()
+                .is_some_and(|required| required.iter().any(|key| key == "model"))
+            {
+                hint.push_str(" Use the latest model catalog or search for options.");
+            } else {
+                hint.push_str(" Omit model unless explicitly asked to override.");
+            }
+        }
         for name in ["environment_ids", "service_tier"] {
             if let Some(text) = fields
                 .get(name)

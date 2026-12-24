@@ -6,12 +6,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
+    "description": "Read-only history survives resets; updates may lag. Use absolute or relative agent names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "list_windows",
-        "description": "List context window IDs and item counts.",
+        "description": "List context window IDs and item counts (self, newest first).",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -44,12 +44,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
+    "description": "Read-only history survives resets; updates may lag. Use absolute or relative agent names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "list_items",
-        "description": "List history item previews.",
+        "description": "List history previews (self, newest first; null/omitted role or window_id: all).",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -133,12 +133,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
+    "description": "Read-only history survives resets; updates may lag. Use absolute or relative agent names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "read_item",
-        "description": "Read an item by its exact window_id and item_id from list_items or search_contents.",
+        "description": "Read by exact window_id and item_id from list_items or search_contents (default: self).",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -178,12 +178,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
+    "description": "Read-only history survives resets; updates may lag. Use absolute or relative agent names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
     "tools": [
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Search for a case-sensitive substring. Offsets count characters from zero. match_end_chars is exclusive. n_chars is the total item length. Read hits with read_item: offset_chars=match_start_chars.",
+        "description": "Case-sensitive substring (self, newest first; null/omitted role or window_id: all). Offsets count characters from zero. preview_start_chars locates the preview; match_end_chars is exclusive. n_chars is the total item length. Read hits with read_item: offset_chars=match_start_chars.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -279,7 +279,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "list_files_by_prefix",
-        "description": "List notes by path prefix.",
+        "description": "List notes by path prefix (default: self).",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -329,18 +329,17 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "read_file",
-        "description": "Read inclusive note lines (1-based; negatives count from end). Resume at next_start_line and next_offset_chars with the same stop_line.",
+        "description": "Read inclusive note lines (1-based; negatives count from end). Peer: absolute <agent_name>/notes/<path>. Resume at next_start_line and next_offset_chars with the same stop_line.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "offset_chars": {
               "type": "integer",
-              "description": "Zero-based character offset in the first line."
+              "description": "Character offset in the first line (default 0)."
             },
             "path": {
-              "type": "string",
-              "description": "Peer: absolute <agent_name>/notes/<path>."
+              "type": "string"
             },
             "start_line": {
               "anyOf": [
@@ -378,7 +377,7 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Search note lines for a case-sensitive substring.",
+        "description": "Search note lines for a case-sensitive substring (default: self).",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -426,14 +425,13 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "append_to_file",
-        "description": "Append text verbatim to a note.",
+        "description": "Append text verbatim. Peer: absolute <agent_name>/notes/<path>.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "path": {
-              "type": "string",
-              "description": "Peer: absolute <agent_name>/notes/<path>."
+              "type": "string"
             },
             "text": {
               "type": "string"
@@ -455,14 +453,13 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
       {
         "type": "function",
         "name": "write_file",
-        "description": "Create or replace a note.",
+        "description": "Create or replace a note. Peer: absolute <agent_name>/notes/<path>.",
         "strict": false,
         "parameters": {
           "type": "object",
           "properties": {
             "path": {
-              "type": "string",
-              "description": "Peer: absolute <agent_name>/notes/<path>."
+              "type": "string"
             },
             "text": {
               "type": "string"

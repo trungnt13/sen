@@ -172,6 +172,8 @@ impl ToolDefinition {
     /// Only for the prompt copy of a built-in. Keep the searchable definition intact.
     pub fn compact_prompt(&mut self, composition: SchemaComposition) {
         self.signature = Some(render_signature(self, composition, SchemaDetail::Compact));
+        self.input_schema = None;
+        self.output_schema = None;
     }
 }
 

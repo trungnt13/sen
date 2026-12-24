@@ -16,7 +16,7 @@ pub(crate) struct Namespace {
 
 pub(crate) const HISTORY: Namespace = Namespace {
     name: "recall",
-    description: "Read-only history survives resets; updates may lag. agent_name defaults to self; use absolute or relative names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
+    description: "Read-only history survives resets; updates may lag. Use absolute or relative agent names for same-session peers, even after shutdown. Reuse window IDs from list_windows unchanged. Tool filters match only tool items. Use next_cursor as cursor; keep other args unchanged. Stop at null/missing.",
 };
 pub(crate) const NOTES: Namespace = Namespace {
     name: "memo",
@@ -67,7 +67,7 @@ pub(crate) enum FileOrder {
     Descending,
 }
 
-/// List context window IDs and item counts.
+/// List context window IDs and item counts (self, newest first).
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryListWindows {
     /// Previous next_cursor.
@@ -81,7 +81,7 @@ pub(crate) struct HistoryListWindows {
     pub(crate) recent_first: Option<bool>,
 }
 
-/// List history item previews.
+/// List history previews (self, newest first; null/omitted role or window_id: all).
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryListItems {
     /// Previous next_cursor.
@@ -107,7 +107,7 @@ pub(crate) struct HistoryListItems {
     pub(crate) max_chars_per_item: Option<usize>,
 }
 
-/// Read an item by its exact window_id and item_id from list_items or search_contents.
+/// Read by exact window_id and item_id from list_items or search_contents (default: self).
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct HistoryReadItem {
     #[schemars(default, schema_with = "nullable::<String>")]
@@ -122,9 +122,9 @@ pub(crate) struct HistoryReadItem {
     pub(crate) window_id: String,
 }
 
-/// Search for a case-sensitive substring.
+/// Case-sensitive substring (self, newest first; null/omitted role or window_id: all).
 /// Offsets count characters from zero.
-/// match_end_chars is exclusive.
+/// preview_start_chars locates the preview; match_end_chars is exclusive.
 /// n_chars is the total item length.
 /// Read hits with read_item: offset_chars=match_start_chars.
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -154,7 +154,7 @@ pub(crate) struct HistorySearchContents {
     pub(crate) window_id: Option<String>,
 }
 
-/// List notes by path prefix.
+/// List notes by path prefix (default: self).
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesListFilesByPrefix {
     /// Previous next_cursor.
@@ -169,22 +169,21 @@ pub(crate) struct NotesListFilesByPrefix {
     pub(crate) file_order: Option<FileOrder>,
 }
 
-/// Read inclusive note lines (1-based; negatives count from end).
+/// Read inclusive note lines (1-based; negatives count from end). Peer: absolute <agent_name>/notes/<path>.
 /// Resume at next_start_line and next_offset_chars with the same stop_line.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesReadFile {
-    /// Peer: absolute <agent_name>/notes/<path>.
     pub(crate) path: String,
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) start_line: Option<i64>,
-    /// Zero-based character offset in the first line.
+    /// Character offset in the first line (default 0).
     #[schemars(range(min = 0))]
     pub(crate) offset_chars: Option<usize>,
     #[schemars(default, schema_with = "nullable::<i64>")]
     pub(crate) stop_line: Option<i64>,
 }
 
-/// Search note lines for a case-sensitive substring.
+/// Search note lines for a case-sensitive substring (default: self).
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesSearchContents {
     /// Previous next_cursor; nested cursors resume one file.
@@ -203,18 +202,16 @@ pub(crate) struct NotesSearchContents {
     pub(crate) path_prefix: Option<String>,
 }
 
-/// Append text verbatim to a note.
+/// Append text verbatim. Peer: absolute <agent_name>/notes/<path>.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesAppendToFile {
     pub(crate) text: String,
-    /// Peer: absolute <agent_name>/notes/<path>.
     pub(crate) path: String,
 }
 
-/// Create or replace a note.
+/// Create or replace a note. Peer: absolute <agent_name>/notes/<path>.
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct NotesWriteFile {
     pub(crate) text: String,
-    /// Peer: absolute <agent_name>/notes/<path>.
     pub(crate) path: String,
 }

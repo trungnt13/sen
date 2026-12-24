@@ -1306,7 +1306,6 @@ fn register_code_mode_executors(
     let mut code_mode_tool_names = BTreeMap::new();
     let mut code_mode_nested_tool_specs = Vec::new();
     let mut exec_prompt_tool_specs = Vec::new();
-    let mut prompt_hints = HashMap::new();
     for (name, spec, tool) in code_mode_tools(turn_context, model_info, registry) {
         let tool_name = tool.runtime.tool_name();
         // The function wrapper is for direct provider calls, not the nested catalog.
@@ -1339,10 +1338,9 @@ fn register_code_mode_executors(
                     tool.exposure,
                 )
             {
-                prompt_hints.insert(tool_name.clone(), hint);
-                exec_prompt_tool_specs.push(Arc::clone(&spec));
+                exec_prompt_tool_specs.push((Arc::clone(&spec), Some(hint)));
             } else if !deferred {
-                exec_prompt_tool_specs.push(Arc::clone(&spec));
+                exec_prompt_tool_specs.push((Arc::clone(&spec), None));
             }
         }
         code_mode_tool_names.insert(name, tool_name);
@@ -1357,18 +1355,14 @@ fn register_code_mode_executors(
     } else {
         codex_code_mode::DeferredToolDiscovery::Catalog
     };
-    let mut namespace_descriptions = code_mode_namespace_descriptions(&exec_prompt_tool_specs);
+    let mut namespace_descriptions = code_mode_namespace_descriptions(
+        exec_prompt_tool_specs.iter().map(|(spec, _)| spec.as_ref()),
+    );
     let schema_options = code_mode_schema_options(&turn_context.config);
     let mut enabled_tools = collect_code_mode_exec_prompt_tool_definitions(
-        exec_prompt_tool_specs.iter().map(Arc::as_ref),
+        exec_prompt_tool_specs.into_iter(),
         schema_options,
     );
-    for tool in &mut enabled_tools {
-        if let Some(hint) = prompt_hints.remove(&tool.tool_name) {
-            tool.description = hint;
-            tool.compact_prompt(schema_options.composition);
-        }
-    }
     if deferred_tool_discovery == codex_code_mode::DeferredToolDiscovery::RankedSearch
         && let Some(search) = enabled_tools
             .iter_mut()
@@ -1531,12 +1525,12 @@ pub(super) fn merge_into_namespaces(
     merged_specs
 }
 
-fn code_mode_namespace_descriptions(
-    specs: &[Arc<ToolSpec>],
+fn code_mode_namespace_descriptions<'a>(
+    specs: impl Iterator<Item = &'a ToolSpec>,
 ) -> BTreeMap<String, codex_code_mode::ToolNamespaceDescription> {
     let mut namespace_descriptions = BTreeMap::new();
     for spec in specs {
-        let ToolSpec::Namespace(namespace) = spec.as_ref() else {
+        let ToolSpec::Namespace(namespace) = spec else {
             continue;
         };
 

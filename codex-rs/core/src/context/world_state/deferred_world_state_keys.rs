@@ -18,7 +18,6 @@ use codex_protocol::protocol::AdditionalContextKind;
 use codex_thread_context_ids::ThreadContextIds;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 /// Only the model settings that affect selection and safe rendering matter.
 #[derive(PartialEq)]
@@ -65,10 +64,8 @@ impl DeferredWorldState {
         self.route.is_some() && self.keys.is_empty()
     }
 
-    pub(crate) fn get(&self, key: &str) -> Option<Arc<str>> {
-        self.keys
-            .get(key)
-            .map(|key| Arc::from(self.source.entries[key].value.as_str()))
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.keys.contains(key)
     }
 
     fn index(&self, turn: &TurnContext) -> AdditionalContextEntry {
@@ -118,7 +115,7 @@ impl WorldState {
         let limit = additional_context::eager_byte_limit(turn, model);
         let mut view = DeferredWorldState {
             keys: BTreeSet::new(),
-            source: input.clone(),
+            source: input,
             route: available.then(|| GetterRoute::from(model)),
         };
         let mut protect_small = true;
@@ -127,7 +124,7 @@ impl WorldState {
             let mut volume = AdditionalContextVolume::default();
             let mut remaining = EAGER_BUDGET_BYTES;
             let mut displaced = false;
-            for (key, entry) in input.entries.iter() {
+            for (key, entry) in view.source.entries.iter() {
                 usable = usable && !additional_context::shadows_index(turn, key, entry);
                 if entry.kind != AdditionalContextKind::Untrusted
                     || Some(key.as_str()) == task_source
@@ -162,12 +159,12 @@ impl WorldState {
             if usable && !view.keys.is_empty() {
                 // Only changed values in the final deferred view need a revision.
                 if let Some(prior) = previous {
-                    let changed = prior.revision != input.revision
+                    let changed = prior.revision != view.source.revision
                         && view.keys.iter().any(|key| {
                             prior
                                 .entries
                                 .get(key)
-                                .is_some_and(|old| old.value != input.entries[key].value)
+                                .is_some_and(|old| old.value != view.source.entries[key].value)
                         });
                     view.source.index_revision = (!changed).then(|| prior.index_revision());
                 }
@@ -194,7 +191,7 @@ impl WorldState {
         let mut state = Self::default();
         if delivery != ContextDelivery::Reselect {
             volume.record();
-            state.note_client_transition(previous, &input);
+            state.note_client_transition(previous, &view.source);
         }
         let outputs = turn.config.features.enabled(Feature::UntrustedAsToolOutput);
         let index_key = DeferredWorldStateKeys::ID.to_owned();
@@ -205,7 +202,7 @@ impl WorldState {
             ids,
         )));
         state.add_section(AdditionalContextState::new(
-            input
+            view.source
                 .entries
                 .iter()
                 .filter(|(key, _)| !view.keys.contains(*key)),
