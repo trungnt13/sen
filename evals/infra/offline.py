@@ -38,7 +38,7 @@ def validate_profile(cfg, parser):
         ):
             parser.error("use the Decisions settings from sen-optimized.toml")
     if (
-        cfg.keys() - baseline.keys() - {"diagnostic_log_capture", "system1"}
+        cfg.keys() - baseline.keys() - {"diagnostic_log_capture"}
         or cfg.get("model_provider", "openai") != "openai"
         or cfg.get("cli_auth_credentials_store", "file") != "file"
         or cfg.get("web_search") != "disabled"
