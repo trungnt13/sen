@@ -21,7 +21,6 @@ codex-utils-audio = { workspace = true }
 codex-utils-json-equality = { workspace = true }
 codex-utils-output-truncation = { workspace = true }
 codex-utils-string = { workspace = true }
-deno_core_icudata = { workspace = true }
 futures = { workspace = true, features = ["executor", "std"] }
 opentelemetry = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -33,6 +32,12 @@ tracing = { workspace = true }
 tree-sitter = { workspace = true }
 tree-sitter-javascript = { workspace = true }
 v8 = { workspace = true, features = ["v8_enable_sandbox"] }
+zstd = { workspace = true }
+
+[build-dependencies]
+cc = "1"
+deno_core_icudata = { workspace = true }
+zstd = { workspace = true }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["async-await"] }

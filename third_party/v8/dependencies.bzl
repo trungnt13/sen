@@ -29,8 +29,10 @@ def _dependencies_impl(module_ctx):
         name = "v8_icu",
         build_file = Label("//third_party/v8:icu.BUILD.bazel"),
         commit = "d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738",
+        patch_args = ["-p1"],
         patch_cmds = ["find source -name BUILD.bazel | xargs rm"],
         patch_cmds_win = ["Get-ChildItem -Path source -File -Include BUILD.bazel -Recurse | Remove-Item"],
+        patches = [Label("//patches:v8_icu_missing_data_callback.patch")],
         remote = "https://chromium.googlesource.com/chromium/deps/icu.git",
     )
 

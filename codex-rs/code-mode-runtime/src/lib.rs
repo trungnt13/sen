@@ -1,4 +1,6 @@
 mod cell_actor;
+mod icu_chunk;
+mod icu_data;
 mod output;
 mod runtime;
 mod service;

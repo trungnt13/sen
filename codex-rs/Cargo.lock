@@ -2076,6 +2076,7 @@ name = "codex-code-mode-runtime"
 version = "0.181.1-alpha.20"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "codex-code-mode-protocol",
  "codex-plugin-host",
  "codex-protocol",
@@ -2096,6 +2097,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-javascript",
  "v8",
+ "zstd",
 ]
 
 [[package]]

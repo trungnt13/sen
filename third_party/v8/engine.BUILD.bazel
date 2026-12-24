@@ -128,7 +128,8 @@ selects.config_setting_group(
     ],
 )
 
-# Fixed V8 15.2 Codex feature contract: TurboFan and WebAssembly enabled;
+# Fixed V8 15.2 Codex feature contract: TurboFan and WebAssembly enabled, but
+# patches/v8_maglev_top_tier.patch keeps TurboFan out of JavaScript;
 # experiments, VTune and profiling disabled. Do not hard-code ABI-sensitive
 # values such as sandbox, pointer compression or target CPU into this baseline.
 v8_config(

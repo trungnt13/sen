@@ -16,6 +16,12 @@ Local Cargo builds still use upstream prebuilt `rusty_v8` archives by default.
 Selected Cargo CI, release, and package builds override
 `RUSTY_V8_ARCHIVE`/`RUSTY_V8_SRC_BINDING_PATH` with Codex release assets.
 
+Code Mode uses Maglev as the top tier for JavaScript. TurboFan remains only for
+WebAssembly, which scripts cannot reach yet. The host maps only English ICU data
+and unpacks other languages when a script first needs them, through
+`patches/v8_icu_missing_data_callback.patch`. Older archives still link, but then
+all languages load at startup.
+
 Source targets enforce the workspace runtime and sandbox/pointer-compression
 ABI. Release-pair targets enforce either the legacy or sandbox ABI plus
 Chromium's pinned runtime. Target CPU follows the named artifact. These V8
