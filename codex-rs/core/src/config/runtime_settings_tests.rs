@@ -379,6 +379,7 @@ async fn load_config_resolves_experimental_request_user_input_enabled() -> std::
                 }),
                 update_plan: None,
                 image_generation: None,
+                ..Default::default()
             }),
             ..ConfigToml::default()
         },

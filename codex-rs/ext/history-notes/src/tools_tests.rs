@@ -157,9 +157,17 @@ async fn bundled_tool_contracts() {
         thread,
         agent: codex_protocol::AgentPath::root(),
     };
-    let specs: Vec<_> = history_notes_tools(Some(&backend), /*step*/ None)
-        .iter()
-        .map(|tool| tool.spec())
-        .collect();
+    let specs: Vec<_> = history_notes_tools(
+        &backend,
+        codex_core::config::HistoryNotesConfig {
+            history: true,
+            notes: true,
+            ..Default::default()
+        },
+        &codex_extension_api::ExtensionData::new("step"),
+    )
+    .iter()
+    .map(|tool| tool.spec())
+    .collect();
     insta::assert_snapshot!(serde_json::to_string_pretty(&specs).unwrap());
 }

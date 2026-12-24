@@ -45,6 +45,8 @@ pub struct MementoCheckpoint {
     seen: bool,
     paginated: bool,
     plain: Option<(u64, [u8; 32])>,
+    /// Required so indexes saved without it are rebuilt.
+    may_name_source_window: bool,
 }
 
 /// Recovery can reuse a validated index. Inspection reads the original evidence
@@ -304,6 +306,9 @@ impl LocalThreadStore {
                 });
             let leaf = std::iter::once(Ok::<_, io::Error>((leaf_rollout, source, None)));
             let mut active_window = None;
+            // Root forks once continued the source's window, so their first checkpoint
+            // names it instead of the window in their own header.
+            let mut may_name_source_window = false;
             let mut seen = false;
             let mut expected_base = None;
             for segment in ancestors.chain(leaf) {
@@ -326,6 +331,7 @@ impl LocalThreadStore {
                 let (paginated, mut next, start) = if let Some(old) = resume {
                     active_window = Some(old.window.clone());
                     seen = old.seen;
+                    may_name_source_window = old.may_name_source_window;
                     visit(&mut output, MementoHistoryRecord::Resume);
                     // The previous scan reached the child's owned boundary.
                     (old.paginated, old.next, None)
@@ -400,6 +406,7 @@ impl LocalThreadStore {
                                 |id| id.to_string(),
                             );
                         active_window = Some(id.clone());
+                        may_name_source_window = meta.meta.forked_from_id.is_some();
                         visit(&mut output, MementoHistoryRecord::Window(id));
                     }
                     (paginated, next, meta.meta.subagent_history_start_ordinal)
@@ -451,6 +458,7 @@ impl LocalThreadStore {
                                 );
                             if active_window.as_ref() != Some(&id) {
                                 if paginated
+                                    && !std::mem::take(&mut may_name_source_window)
                                     && let Some(previous) = checkpoint
                                         .previous_window_id
                                         .as_ref()
@@ -528,6 +536,7 @@ impl LocalThreadStore {
                             .prefix
                             .as_ref()
                             .map(|prefix| (leaf_end, prefix.digest())),
+                        may_name_source_window,
                     }),
                     _ => None,
                 };

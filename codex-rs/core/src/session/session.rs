@@ -992,9 +992,8 @@ impl Session {
         let new_thread_ids = (!matches!(initial_history, InitialHistory::Resumed(_)))
             .then(|| prepare_ids(&initial_history));
         let reset_fork_window = config.features.enabled(Feature::TokenBudget);
-        let restore_child_window = matches!(&initial_history, InitialHistory::Forked(_))
-            && session_configuration.session_source.is_non_root_agent()
-            && reset_fork_window;
+        let restore_fork_window =
+            matches!(&initial_history, InitialHistory::Forked(_)) && reset_fork_window;
         if let (InitialHistory::Forked(records), Some(ids)) =
             (&mut initial_history, &new_thread_ids)
         {
@@ -1014,7 +1013,7 @@ impl Session {
                     RolloutItem::ResponseItem(item) => {
                         super::assign_missing_shared_item_id(&mut item.item, &ids.context_ids)
                     }
-                    RolloutItem::Compacted(checkpoint) if restore_child_window => {
+                    RolloutItem::Compacted(checkpoint) if restore_fork_window => {
                         checkpoint.window_number = Some(0);
                         checkpoint.first_window_id = Some(ids.initial_window_id.clone());
                         checkpoint.previous_window_id = None;
@@ -1511,6 +1510,7 @@ impl Session {
             let codex_history::InitialContextIds {
                 context_ids,
                 initial_window_id,
+                inherited_checkpoint,
             } = new_thread_ids.unwrap_or_else(|| prepare_ids(&initial_history));
             let initial_auto_compact_window_ids = crate::state::AutoCompactWindowIds::new_initial(initial_window_id);
             let rollout_path = if let Some(live_thread) = live_thread.as_ref() {
@@ -2419,7 +2419,7 @@ impl Session {
             // record_initial_history can emit events. We record only after the SessionConfiguredEvent is emitted.
             Box::pin(sess.record_initial_history(initial_history)).await;
             Box::pin(sess.record_inherited_items(inherited_items)).await?;
-            if restore_child_window {
+            if restore_fork_window || (reset_fork_window && inherited_checkpoint) {
                 sess.state.lock().await.restore_auto_compact_window(
                     /*window_number*/ 0,
                     initial_auto_compact_window_ids,

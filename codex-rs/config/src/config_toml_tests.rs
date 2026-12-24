@@ -55,6 +55,7 @@ web_search = true
             experimental_request_user_input: None,
             update_plan: None,
             image_generation: None,
+            ..Default::default()
         })
     );
 }
@@ -76,6 +77,7 @@ web_search = false
             experimental_request_user_input: None,
             update_plan: None,
             image_generation: None,
+            ..Default::default()
         })
     );
 }
@@ -96,6 +98,7 @@ fn tools_experimental_request_user_input_defaults_to_enabled() {
             experimental_request_user_input: Some(ExperimentalRequestUserInput { enabled: true }),
             update_plan: None,
             image_generation: None,
+            ..Default::default()
         })
     );
 }
@@ -117,6 +120,7 @@ enabled = false
             experimental_request_user_input: Some(ExperimentalRequestUserInput { enabled: false }),
             update_plan: None,
             image_generation: None,
+            ..Default::default()
         })
     );
 }
