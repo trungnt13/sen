@@ -3,7 +3,7 @@ use super::System1Session;
 use super::System1State;
 use super::ordinary_agent_session;
 use crate::session::session::Session;
-use codex_features::Feature;
+use crate::session::session::SessionConfiguration;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::Event;
@@ -11,6 +11,23 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::System1UpdatedEvent;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+
+impl SessionConfiguration {
+    pub(in crate::session) fn system1_provider_block_reason(&self) -> Option<&'static str> {
+        // Native runtimes do not use the thread's configured HTTP provider.
+        if matches!(
+            self.original_config_do_not_use.model_provider_id.as_str(),
+            "fireworks" | "together"
+        ) && !crate::external_runtime::is_native_model(
+            self.step_settings.collaboration_mode.model(),
+        ) {
+            return Some(
+                "System1 is disabled on Fireworks and Together because changing reasoning effort can invalidate the prompt cache. You can still set effort manually.",
+            );
+        }
+        None
+    }
+}
 
 impl Session {
     pub(crate) fn system1_enabled(&self, initial_enabled: bool) -> bool {
@@ -75,6 +92,9 @@ impl Session {
                         "thread is shutting down".to_string(),
                     ));
                 }
+                if let Some(reason) = configuration.system1_provider_block_reason() {
+                    return Err(CodexErr::InvalidRequest(reason.to_string()));
+                }
                 (
                     configuration.original_config_do_not_use.clone(),
                     configuration.session_source.clone(),
@@ -95,9 +115,7 @@ impl Session {
                     "System1 is unavailable for internal worker sessions".to_string(),
                 ));
             }
-            if !config.features.enabled(Feature::StepModelSwitching)
-                || !config.features.enabled(Feature::ReasoningEffortOverride)
-            {
+            if !self.system1_features_enabled() {
                 return Err(CodexErr::InvalidRequest(
                     "System1 requires step_model_switching and reasoning_effort_override"
                         .to_string(),
@@ -155,7 +173,11 @@ impl Session {
     }
 
     #[tracing::instrument(skip_all)]
-    async fn publish_system1_enabled(&self, enabled: bool, reason: &'static str) {
+    pub(in crate::session) async fn publish_system1_enabled(
+        &self,
+        enabled: bool,
+        reason: &'static str,
+    ) {
         let state = self
             .services
             .thread_extension_data
@@ -195,16 +217,19 @@ impl Session {
         if let Some(updated) = updated {
             self.invalidate_system1();
             tracing::info!(thread_id = %self.thread_id(), enabled, revision = updated.revision, reason, "System1 mode changed");
-            self.send_event_raw_without_materializing_rollout(Event {
-                id: super::super::new_submission_id(),
-                msg: EventMsg::System1Updated(System1UpdatedEvent {
-                    enabled,
-                    system1_revision: updated.revision,
-                    error: updated.error,
-                    failure_episode: updated.failure_episode,
-                    warning: None,
-                }),
-            })
+            self.send_event_raw_without_materializing_rollout(
+                Event {
+                    id: super::super::new_submission_id(),
+                    msg: EventMsg::System1Updated(System1UpdatedEvent {
+                        enabled,
+                        system1_revision: updated.revision,
+                        error: updated.error,
+                        failure_episode: updated.failure_episode,
+                        warning: None,
+                    }),
+                },
+                /*metadata*/ None,
+            )
             .await;
         }
     }
