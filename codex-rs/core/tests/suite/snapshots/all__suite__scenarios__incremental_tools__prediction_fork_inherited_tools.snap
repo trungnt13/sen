@@ -16,54 +16,84 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=3b1e7ea00a24f3dd):
-        - namespace/functions; hash=c3f4938c36db0929
+00:additional_tools/developer (1; hash=c38de26518744eb4):
+        - namespace/functions; hash=d1233e05f2ecb5aa
           - custom/exec
           - function/wait
+          - function/summarize_context
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - mcp__deferred_echo: Use these tools to exercise the rmcp test server.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.4"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="root" model="gpt-5.4"/>
-05:message/user:
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+06:message/user:
     Start with the echo service.
 -- request 2 (turn) --
-06:message/developer:
+07:message/developer:
     <mcp_tools>
     MCP tools are unavailable for this request.
     </mcp_tools>
-07:message/user:
+08:message/developer:
+    <context_window>
+    Agent name: /root
+    First context window id: <UUID 2>
+    Current context window id: <UUID 2>
+    </context_window>
+09:message/user:
     Predict the next message.
 
-## Window 2 (after request 2: input diverged at item 06)
+## Window 2 (after request 2: input diverged at item 07)
 Settings: same as window 1
 -- request 3 (turn) --
-00:additional_tools/developer (1; hash=3b1e7ea00a24f3dd):
-        - namespace/functions; hash=c3f4938c36db0929
+00:additional_tools/developer (1; hash=c38de26518744eb4):
+        - namespace/functions; hash=d1233e05f2ecb5aa
           - custom/exec
           - function/wait
+          - function/summarize_context
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - mcp__deferred_echo: Use these tools to exercise the rmcp test server.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.4"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="root" model="gpt-5.4"/>
-05:message/user:
-    Start with the echo service.
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
 06:message/user:
+    Start with the echo service.
+07:message/user:
     Continue using the echo service.

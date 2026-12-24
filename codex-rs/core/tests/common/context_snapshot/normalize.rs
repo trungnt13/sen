@@ -62,6 +62,9 @@ impl Normalizer {
             _ => text,
         };
         let mut text = self.normalize_values(&text);
+        if matches!(source, TextSource::Message("developer")) {
+            normalize_compact_shell(&mut text);
+        }
         if let Some(id) = &options.environment_id {
             text = text
                 .replace(&format!("\"{id}\""), "\"<ENVIRONMENT>\"")
@@ -462,17 +465,47 @@ fn normalize_json(value: &mut Value, normalize: &mut impl FnMut(&str) -> String)
     }
 }
 
+const BASE: &str =
+    "Runs a command in a PTY, returning output or a session ID for ongoing interaction.";
+// Exact current Windows-only suffix. A change to its wording must be reviewed explicitly.
+const WINDOWS_SAFETY_SUFFIX_HASH: u64 = 0x6de3_23e4_7060_6128;
+const UNIX_LOGIN: &str = "Request login-shell startup. Omit to inherit.";
+const POWERSHELL_LOGIN: &str = "Login-shell startup. In PowerShell, false skips profiles. Keep them enabled for profile-defined commands, even unattended. Omit to inherit.";
+const UNIX_WAIT: &str = "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact.";
+const WINDOWS_WAIT: &str = "Maximum wait; returns early on exit. Default 10000 ms, range 10000-30000 ms on Windows. Launch independent commands together. Use short yields only to do other work or interact.";
+
+fn normalize_compact_shell(text: &mut String) {
+    let Some((_, section)) = text.split_once("tools.exec_command(args:") else {
+        return;
+    };
+    let Some((_, rest)) = section.split_once(&format!("; // {BASE}")) else {
+        return;
+    };
+    if rest.starts_with("\n// \n// Windows safety rules:")
+        && let Some(end) = [" environment_id:", " justification:", " login:"]
+            .iter()
+            .filter_map(|field| rest.find(field))
+            .min()
+        && fnv1a(rest[..end].replace("\n// ", "\n").as_bytes()) == WINDOWS_SAFETY_SUFFIX_HASH
+    {
+        let start = text.len() - rest.len();
+        text.replace_range(start..start + end, "");
+    }
+    *text = text.replace(
+        &format!(" login: {POWERSHELL_LOGIN}"),
+        &format!(" login: {UNIX_LOGIN}"),
+    );
+    for wait in [UNIX_WAIT, WINDOWS_WAIT] {
+        *text = text.replace(
+            &format!(" yield_time_ms: {wait}"),
+            " yield_time_ms: <PLATFORM_WAIT_GUIDANCE>",
+        );
+    }
+}
+
 // Shell guidance and its yield-time wording intentionally differ on Windows. Compare all other
 // tool schema fields, while keeping the context snapshots identical across operating systems.
 pub(super) fn portable_tool_schema(tool: &Value) -> Value {
-    const BASE: &str =
-        "Runs a command in a PTY, returning output or a session ID for ongoing interaction.";
-    // Exact current Windows-only suffix. A change to its wording must be reviewed explicitly.
-    const WINDOWS_SAFETY_SUFFIX_HASH: u64 = 0x6de3_23e4_7060_6128;
-    const UNIX_LOGIN: &str = "Request login-shell startup. Omit to inherit.";
-    const POWERSHELL_LOGIN: &str = "Login-shell startup. In PowerShell, false skips profiles. Keep them enabled for profile-defined commands, even unattended. Omit to inherit.";
-    const UNIX_WAIT: &str = "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact.";
-    const WINDOWS_WAIT: &str = "Maximum wait; returns early on exit. Default 10000 ms, range 10000-30000 ms on Windows. Launch independent commands together. Use short yields only to do other work or interact.";
     let mut stable = tool.clone();
     if let Some(Value::Array(members)) = stable.get_mut("tools") {
         for member in members {
@@ -488,6 +521,7 @@ pub(super) fn portable_tool_schema(tool: &Value) -> Value {
     };
     if definition.get("name").and_then(Value::as_str) == Some("exec") {
         if let Some(Value::String(description)) = definition.get_mut("description") {
+            normalize_compact_shell(description);
             // Code mode embeds the exec_command description and its TypeScript declaration
             // inside the exec tool. Apply the same narrow platform normalization there.
             if let Some((start, section)) = description.split_once("### `exec_command`\n")

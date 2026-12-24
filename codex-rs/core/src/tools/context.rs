@@ -380,7 +380,13 @@ impl ToolOutput for FunctionToolOutput {
     }
 
     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        function_tool_response(call_id, payload, self.body.clone(), self.success)
+        let body = match self.body.as_slice() {
+            [FunctionCallOutputContentItem::InputText { text }] => {
+                FunctionCallOutputBody::Text(text.clone())
+            }
+            _ => FunctionCallOutputBody::ContentItems(self.body.clone()),
+        };
+        function_tool_response(call_id, payload, body, self.success)
     }
 }
 
@@ -407,9 +413,7 @@ impl ToolOutput for ApplyPatchToolOutput {
         function_tool_response(
             call_id,
             payload,
-            vec![FunctionCallOutputContentItem::InputText {
-                text: self.text.clone(),
-            }],
+            FunctionCallOutputBody::Text(self.text.clone()),
             Some(true),
         )
     }
@@ -468,9 +472,7 @@ impl ToolOutput for AbortedToolOutput {
             _ => function_tool_response(
                 call_id,
                 payload,
-                vec![FunctionCallOutputContentItem::InputText {
-                    text: self.message.clone(),
-                }],
+                FunctionCallOutputBody::Text(self.message.clone()),
                 /*success*/ None,
             ),
         }
@@ -513,9 +515,7 @@ impl ToolOutput for ExecCommandToolOutput {
         function_tool_response(
             call_id,
             payload,
-            vec![FunctionCallOutputContentItem::InputText {
-                text: self.response_text(),
-            }],
+            FunctionCallOutputBody::Text(self.response_text()),
             Some(true),
         )
     }
@@ -640,19 +640,12 @@ impl ExecCommandToolOutput {
     }
 }
 
-fn function_tool_response(
+pub(super) fn function_tool_response(
     call_id: &str,
     payload: &ToolPayload,
-    body: Vec<FunctionCallOutputContentItem>,
+    body: FunctionCallOutputBody,
     success: Option<bool>,
 ) -> ResponseInputItem {
-    let body = match body.as_slice() {
-        [FunctionCallOutputContentItem::InputText { text }] => {
-            FunctionCallOutputBody::Text(text.clone())
-        }
-        _ => FunctionCallOutputBody::ContentItems(body),
-    };
-
     if matches!(payload, ToolPayload::Custom { .. }) {
         return ResponseInputItem::CustomToolCallOutput {
             call_id: call_id.to_string(),

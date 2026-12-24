@@ -29,7 +29,6 @@ use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_thread_context_ids::ThreadContextIds;
-use codex_utils_output_truncation::with_serialization_allowance;
 use codex_utils_string::approx_bytes_for_tokens;
 use codex_utils_string::truncate_middle_with_token_budget;
 use serde::Deserialize;
@@ -371,10 +370,10 @@ pub(super) fn shadows_index(turn: &TurnContext, key: &str, entry: &AdditionalCon
             ))
 }
 
-pub(super) fn index_fits(turn: &TurnContext, model: &ModelInfo, bytes: usize) -> bool {
-    // Check the actual escaped JSON, not the sum of key lengths. Named tool
-    // outputs also pass through the history budget, including on replay.
-    bytes <= approx_bytes_for_tokens(MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS)
-        && (!turn.config.features.enabled(Feature::UntrustedAsToolOutput)
-            || bytes <= with_serialization_allowance(model.truncation_policy.into()).byte_budget())
+pub(super) fn eager_byte_limit(turn: &TurnContext, model: &ModelInfo) -> usize {
+    let mut limit = MAX_ADDITIONAL_CONTEXT_VALUE_TOKENS;
+    if turn.config.features.enabled(Feature::UntrustedAsToolOutput) {
+        limit = limit.min(crate::session::history_output_token_limit(model));
+    }
+    approx_bytes_for_tokens(limit)
 }
