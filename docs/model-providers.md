@@ -264,7 +264,7 @@ Delete all thread-private runtime files (linkage, diagnostics, login markers) on
 
 See the fork guide for shared [System1 settings and cadence](porting-from-codex.md#system1).
 
-- Native Claude Code and Cursor use the same opt-in mode, but only `turn_start`, without warmup or mid-turn adaptation. Native Decisions uses validated input without SEN `UserPromptSubmit` filtering of text or enabled images. Intersect configured bounds and pinned model choices with native control support. Cursor must advertise choices on the active session. Keep configured effort without a decision. An accepted decision is not a settings receipt. Confirm effort on the same native session before submitting input or reporting it active. Abort before submission if confirmation fails.
+- Native Claude Code and Cursor use the same opt-in mode, but only `turn_start`, without warmup or mid-turn adaptation. Native Decisions uses validated input without SEN `UserPromptSubmit` filtering of text or enabled images. Intersect configured bounds and pinned model choices with native control support. Cursor must advertise choices on the active session. Keep configured effort without a decision. An accepted decision is not a settings receipt. Confirm effort on the same native session before submitting input or reporting it active. Save the confirmed effort in the turn record, then the chosen settings, so resume keeps the user’s effort. Abort before submission if confirmation fails.
 
 ### Claude Code thread runtime
 
