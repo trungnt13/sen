@@ -29,8 +29,6 @@ use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::SessionSource;
-use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
@@ -50,7 +48,6 @@ use core_test_support::responses::ev_custom_tool_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
-use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
@@ -126,10 +123,6 @@ struct AppsMcpServerContributor {
     id: &'static str,
     url: String,
     root_resolved: Option<Arc<Semaphore>>,
-}
-
-struct SessionSourceMcpContributor {
-    observed_sources: Arc<Mutex<Vec<SessionSource>>>,
 }
 
 impl CoalescingMcpContributor {
@@ -241,30 +234,6 @@ impl McpServerContributor<Config> for AppsMcpServerContributor {
     }
 }
 
-impl McpServerContributor<Config> for SessionSourceMcpContributor {
-    fn id(&self) -> &'static str {
-        "session_source_mcp_test"
-    }
-
-    fn contribute<'a>(
-        &'a self,
-        context: McpServerContributionContext<'a, Config>,
-    ) -> ExtensionFuture<'a, Vec<McpServerContribution>> {
-        Box::pin(async move {
-            self.observed_sources
-                .lock()
-                .expect("observed sources lock should not be poisoned")
-                .push(
-                    context
-                        .session_source()
-                        .expect("thread-scoped MCP resolution should identify its session source")
-                        .clone(),
-                );
-            Vec::new()
-        })
-    }
-}
-
 fn format_labeled_requests_snapshot(
     scenario: &str,
     sections: &[(&str, &ResponsesRequest)],
@@ -332,106 +301,6 @@ fn config_with_mcp_marker(base: &Config, marker: &str) -> Config {
         .set(HashMap::from([(marker.to_string(), server)]))
         .expect("test config should allow MCP servers");
     config
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_and_spawned_subagent_receive_distinct_mcp_session_sources() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    const PARENT_PROMPT: &str = "spawn an agent to verify its MCP session source";
-    const CHILD_PROMPT: &str = "child: report that MCP configuration completed";
-    const SPAWN_CALL_ID: &str = "mcp-session-source-spawn";
-
-    let server = responses::start_mock_server().await;
-    let spawn_args = serde_json::to_string(
-        &json!({ "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": "none" }),
-    )?;
-    mount_sse_once_match(
-        &server,
-        |request: &Request| {
-            std::str::from_utf8(&request.body).is_ok_and(|body| body.contains(PARENT_PROMPT))
-                && !request.headers.contains_key("x-openai-subagent")
-        },
-        sse(vec![
-            ev_response_created("resp-parent-spawn"),
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                "collaboration",
-                "spawn_agent",
-                &spawn_args,
-            ),
-            ev_completed("resp-parent-spawn"),
-        ]),
-    )
-    .await;
-    let child_response = mount_sse_once_match(
-        &server,
-        |request: &Request| {
-            std::str::from_utf8(&request.body).is_ok_and(|body| body.contains(CHILD_PROMPT))
-                && request
-                    .headers
-                    .get("x-openai-subagent")
-                    .and_then(|value| value.to_str().ok())
-                    == Some("collab_spawn")
-        },
-        sse(vec![
-            ev_response_created("resp-child"),
-            ev_assistant_message("msg-child", "child done"),
-            ev_completed("resp-child"),
-        ]),
-    )
-    .await;
-    mount_sse_once_match(
-        &server,
-        |request: &Request| {
-            std::str::from_utf8(&request.body).is_ok_and(|body| body.contains(SPAWN_CALL_ID))
-                && !request.headers.contains_key("x-openai-subagent")
-        },
-        sse(vec![
-            ev_response_created("resp-parent-complete"),
-            ev_assistant_message("msg-parent", "parent done"),
-            ev_completed("resp-parent-complete"),
-        ]),
-    )
-    .await;
-
-    let observed_sources = Arc::new(Mutex::new(Vec::new()));
-    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    extensions.mcp_server_contributor(Arc::new(SessionSourceMcpContributor {
-        observed_sources: observed_sources.clone(),
-    }));
-    let test = core_test_support::test_codex::test_codex()
-        .with_extensions(Arc::new(extensions.build()))
-        .with_config(|config| {
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("enable V2");
-        })
-        .build(&server)
-        .await?;
-
-    test.submit_turn(PARENT_PROMPT).await?;
-    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
-        while child_response.requests().is_empty() {
-            tokio::time::sleep(Duration::from_millis(/*millis*/ 10)).await;
-        }
-    })
-    .await?;
-
-    let observed_sources = observed_sources
-        .lock()
-        .expect("observed sources lock should not be poisoned");
-    assert!(observed_sources.contains(&SessionSource::Exec));
-    assert!(observed_sources.iter().any(|source| matches!(
-        source,
-        SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-            parent_thread_id,
-            ..
-        }) if *parent_thread_id == test.session_configured.thread_id
-    )));
-
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

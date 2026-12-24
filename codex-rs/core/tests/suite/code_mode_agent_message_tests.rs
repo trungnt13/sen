@@ -10,6 +10,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::user_input::UserInput;
 use core_test_support::ThreadIdle;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_custom_tool_call;
@@ -38,6 +39,7 @@ async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_extensions(Arc::new(extensions.build()))
         .with_model("gpt-5.6-sol")
         .with_model_info_override("gpt-5.6-sol", |model| {
@@ -76,7 +78,7 @@ async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()
                 "exec",
                 &format!(r#"yield_control();
 {start_barrier}
-text(await tools.collaboration__spawn_agent({{task_name: "worker", message: "Summarize the three stories.", fork_turns: "all"}}));"#),
+text(await tools.agents__spawn_agent({{task_name: "worker", message: "Summarize the three stories.", fork_turns: "all"}}));"#),
             ),
             ev_completed("spawn"),
         ]),

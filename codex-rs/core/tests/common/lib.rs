@@ -268,6 +268,13 @@ pub async fn load_default_config_for_test_with_cloud_config_bundle(
     config
 }
 
+/// Enables agent tools and inherited-model spawns that are off in the default config.
+pub fn enable_optional_agent_tools(config: &mut Config) {
+    config.multi_agent_v2.require_spawn_agent_model = false;
+    config.multi_agent_v2.wait_agent_enabled = true;
+    config.multi_agent_v2.disable_direct_message = false;
+}
+
 pub fn managed_network_requirements_loader() -> CloudConfigBundleLoader {
     CloudConfigBundleFixture::loader_with_enterprise_requirement(
         r#"

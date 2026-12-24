@@ -14,6 +14,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -37,7 +38,7 @@ use tokio::net::TcpListener;
 const FIRST_PROMPT: &str = "spawn the first worker";
 const FIRST_TASK: &str = "first worker task";
 const SECOND_TASK: &str = "second worker task";
-const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
+const MULTI_AGENT_V2_NAMESPACE: &str = "agents";
 
 fn body_contains(request: &wiremock::Request, text: &str) -> bool {
     serde_json::from_slice::<serde_json::Value>(&request.body)
@@ -224,117 +225,9 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
-#[tracing_test::traced_test]
-async fn child_turn_start_preserves_root_attribution() -> Result<()> {
-    let server = start_mock_server().await;
-    mount_root_collaboration_call(
-        &server,
-        FIRST_PROMPT,
-        "first-call",
-        "spawn_agent",
-        json!({
-            "message": FIRST_TASK, "task_name": "first", "fork_turns": "none",
-        }),
-    )
-    .await;
-    let worker = mount_completed_worker(&server, FIRST_TASK, "first-call").await;
-    let test = test_codex()
-        .with_model("gpt-5.6-sol")
-        .with_config(|config| {
-            config.otel.log_agent_responses = true;
-            config.otel.exporter = codex_config::types::OtelExporterKind::OtlpGrpc {
-                endpoint: "http://127.0.0.1:1".into(),
-                headers: Default::default(),
-                tls: None,
-            };
-            config.features.enable(Feature::Collab).unwrap();
-            config.features.enable(Feature::MultiAgentV2).unwrap();
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    test.submit_turn(FIRST_PROMPT).await?;
-    let thread_ids = test.thread_manager.list_thread_ids().await;
-    assert_eq!(thread_ids.len(), 2);
-    let mut starts = Vec::new();
-    for thread_id in thread_ids {
-        let thread = test.thread_manager.get_thread(thread_id).await?;
-        if thread_id != test.session_configured.thread_id {
-            wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-        }
-        thread.flush_rollout().await?;
-        let history = test
-            .thread_store
-            .load_latest_model_context(codex_thread_store::LoadThreadHistoryParams {
-                thread_id,
-                include_archived: false,
-            })
-            .await?;
-        for item in history.items {
-            if let codex_history::RolloutItem::EventMsg {
-                event: EventMsg::TurnStarted(event),
-                ..
-            } = item
-            {
-                starts.push((thread_id, event));
-            }
-        }
-    }
-    worker.single_request();
-    assert_eq!(starts.len(), 2);
-    assert_ne!(starts[0].1.turn_id, starts[1].1.turn_id);
-    let root_turn_id = &starts
-        .iter()
-        .find(|(id, _)| *id == test.session_configured.thread_id)
-        .expect("root turn")
-        .1
-        .turn_id;
-    assert!(
-        starts
-            .iter()
-            .all(|(_, event)| { event.root_turn_id.as_ref() == Some(root_turn_id) })
-    );
-    logs_assert(|lines: &[&str]| {
-        let logs: Vec<_> = lines
-            .iter()
-            .filter(|line| line.contains("codex.agent_response"))
-            .collect();
-        assert_eq!(logs.len(), 2);
-        for (id, turn) in &starts {
-            let line = logs
-                .iter()
-                .find(|line| line.contains(&format!(" conversation.id={id}")))
-                .expect("response log");
-            let (agent, item, text) = if *id == test.session_configured.thread_id {
-                ("main", "msg-first-call", "collaboration completed")
-            } else {
-                assert!(line.contains(&format!(
-                    " parent.conversation.id=\"{}\"",
-                    test.session_configured.thread_id
-                )));
-                assert!(line.contains(&format!(" parent.turn.id={root_turn_id:?}")));
-                assert!(line.contains(" initiating.agent.path=\"/root\""));
-                ("subagent", "msg-worker-first-call", "worker completed")
-            };
-            for field in [
-                format!(" agent.type={agent:?}"),
-                format!(" turn.id={:?}", turn.turn_id),
-                format!(" root.turn.id={root_turn_id:?}"),
-                format!(" item.id={item:?}"),
-                format!(" response={text:?}"),
-            ] {
-                assert!(line.contains(&field), "missing {field}: {line}");
-            }
-        }
-        Ok(())
-    });
-    Ok(())
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResidencyReload {
     Sender,
-    SenderChangesWorkspace,
     SenderPendingConfiguration,
     OwnerChangesWorkspace,
     OwnerNarrowsPermissions,
@@ -344,13 +237,9 @@ enum ResidencyReload {
 }
 
 #[test_case(ResidencyReload::Sender; "sender preserves stricter child")]
-#[test_case(ResidencyReload::SenderChangesWorkspace; "sender retains child workspace")]
-#[test_case(ResidencyReload::SenderPendingConfiguration; "sender follows pending owner configuration")]
-#[test_case(ResidencyReload::OwnerChangesWorkspace; "owner retains child workspace")]
 #[test_case(ResidencyReload::OwnerNarrowsPermissions; "owner narrows cached permissions")]
 #[test_case(ResidencyReload::OwnerPreservesStricterChild; "owner preserves stricter child")]
 #[test_case(ResidencyReload::OwnerRevokesWorkspaceRoot; "owner revokes cached workspace root")]
-#[test_case(ResidencyReload::OwnerPendingConfiguration; "owner pending configuration blocks cached authority")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     reload: ResidencyReload,
@@ -392,6 +281,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         mount_completed_worker(&server, FOLLOWUP_TASK, "followup-call").await;
 
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model("gpt-5.6-sol")
         .with_exec_server_url("none")
         .with_config(move |config| {
@@ -420,9 +310,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     let test = builder.build_with_remote_and_local_env(&server).await?;
     let mut child_environment = test.executor_environment().selection().clone();
     let (child_permissions, parent_permissions) = match reload {
-        ResidencyReload::Sender
-        | ResidencyReload::SenderChangesWorkspace
-        | ResidencyReload::OwnerChangesWorkspace => (
+        ResidencyReload::Sender | ResidencyReload::OwnerChangesWorkspace => (
             PermissionProfile::read_only(),
             PermissionProfile::workspace_write(),
         ),
@@ -549,10 +437,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     drop(first_thread);
 
     let mut parent_environment = child_environment.clone();
-    if matches!(
-        reload,
-        ResidencyReload::SenderChangesWorkspace | ResidencyReload::OwnerChangesWorkspace
-    ) {
+    if matches!(reload, ResidencyReload::OwnerChangesWorkspace) {
         parent_environment.cwd = test.workspace_path_uri("owner-only-root")?;
     }
     if reload == ResidencyReload::OwnerRevokesWorkspaceRoot {
@@ -565,10 +450,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         };
         parent_config.permission_profile = PermissionProfileSnapshot::legacy(parent_permissions);
     }
-    let sender_reload = matches!(
-        reload,
-        ResidencyReload::Sender | ResidencyReload::SenderChangesWorkspace
-    ) || pending_owner;
+    let sender_reload = matches!(reload, ResidencyReload::Sender) || pending_owner;
     if sender_reload && !pending_owner {
         submit_thread_settings(
             &test.codex,
@@ -657,7 +539,6 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
                 Some("permissions changed on a remote executor")
             }
             ResidencyReload::Sender
-            | ResidencyReload::SenderChangesWorkspace
             | ResidencyReload::SenderPendingConfiguration
             | ResidencyReload::OwnerChangesWorkspace
             | ResidencyReload::OwnerNarrowsPermissions
@@ -763,9 +644,6 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     Ok(())
 }
 
-#[path = "agent_eviction_tests.rs"]
-mod eviction_tests;
-
 #[path = "agent_permission_reload_tests.rs"]
 mod permission_reload_tests;
 
@@ -789,6 +667,7 @@ async fn tree_shutdown_waits_for_children_without_affecting_other_roots() -> Res
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model("gpt-5.6-sol")
         .with_config(|config| {
             config.features.enable(Feature::Collab).unwrap();

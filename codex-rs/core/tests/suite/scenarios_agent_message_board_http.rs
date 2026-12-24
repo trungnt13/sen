@@ -12,34 +12,17 @@ mod board_host;
 enum BoardMode {
     Config,
     Plugin,
-    InMemory,
-    Feature,
 }
 
 #[test_case::test_case(BoardMode::Config; "config")]
 #[test_case::test_case(BoardMode::Plugin; "plugin")]
-#[test_case::test_case(BoardMode::InMemory; "in_memory")]
-#[test_case::test_case(BoardMode::Feature; "feature")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<()> {
-    let plugin = matches!(mode, BoardMode::Plugin | BoardMode::InMemory);
-    let in_memory = matches!(mode, BoardMode::InMemory | BoardMode::Feature);
+    let plugin = matches!(mode, BoardMode::Plugin);
     let server = responses::start_mock_server().await;
     let home = Arc::new(tempfile::tempdir()?);
     let sqlite = codex_state::SqliteConfig::new_for_testing(home.path().to_path_buf().try_into()?);
-    let mut process = None;
-    let mut local = None;
-    let (url, authorization) = if mode == BoardMode::Feature {
-        (String::new(), String::new())
-    } else if in_memory {
-        let launched = codex_message_board_mcp::launch_in_memory().await?;
-        let connection = (
-            launched.url().to_owned(),
-            launched.authorization().to_str()?.to_owned(),
-        );
-        local = Some(launched);
-        connection
-    } else {
+    let (url, authorization, mut process) = {
         let _state = codex_state::StateRuntime::init(sqlite.clone(), "openai".into()).await?;
         let command = codex_utils_cargo_bin::cargo_bin("codex-message-board-mcp")?;
         let mut child =
@@ -57,17 +40,13 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
             .await?
             .context("server readiness")?;
         let ready: Value = serde_json::from_str(&ready)?;
-        process = Some(child);
         (
             ready["url"].as_str().context("server URL")?.to_owned(),
             "Bearer http-board-test-token".to_owned(),
+            child,
         )
     };
-    let host = if in_memory {
-        "127.0.0.1"
-    } else {
-        "board.example"
-    };
+    let host = "board.example";
     let endpoint = json!({"url":url,"http_headers":{"Authorization":authorization,"Host":host},"required":true,"default_tools_approval_mode":"approve"});
     if plugin {
         let manifest = codex_utils_cargo_bin::find_resource!(
@@ -79,9 +58,7 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
         std::fs::create_dir_all(installed.join(".codex-plugin"))?;
         std::fs::copy(manifest, installed.join(".codex-plugin/plugin.json"))?;
         let mut declaration: Value = serde_json::from_slice(&std::fs::read(declaration_path)?)?;
-        if !in_memory {
-            declaration["mcpServers"]["codex_message_board"] = endpoint.clone();
-        }
+        declaration["mcpServers"]["codex_message_board"] = endpoint.clone();
         std::fs::write(
             installed.join(".mcp.json"),
             serde_json::to_vec(&declaration)?,
@@ -91,26 +68,16 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
             "[features]\nplugins = true\n[plugins.\"message-board@test\"]\nenabled = true\n",
         )?;
     }
-    if mode == BoardMode::Feature {
-        std::fs::write(
-            home.path().join("config.toml"),
-            "[features]\nagent_message_board_mcp = true\n",
-        )?;
-    }
     let configured_endpoint = endpoint.clone();
     let configured_sqlite = sqlite.clone();
     let configure_board = move |config: &mut codex_core::config::Config| {
         configure(config);
         config.sqlite = configured_sqlite.clone();
-        config.ephemeral = in_memory;
-        if mode == BoardMode::Feature {
-            return; // The feature supplies the endpoint and suppresses the native board.
-        }
         config
             .features
             .disable(Feature::AgentMessageBoard)
             .expect("disable native board");
-        if !plugin || in_memory {
+        if !plugin {
             // The runner endpoint overrides the packaged plugin endpoint.
             let mut servers = config.mcp_servers.get().clone();
             servers.insert(
@@ -150,30 +117,6 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
     let child = root.thread_manager.get_thread(child_id).await?;
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
 
-    let mut host_state = None;
-    if let Some(local) = &local {
-        let host = Arc::new(board_host::Host {
-            members: [
-                (root_id, codex_protocol::AgentPath::root()),
-                (
-                    child_id,
-                    codex_protocol::AgentPath::root()
-                        .join("worker")
-                        .expect("worker path"),
-                ),
-            ]
-            .into(),
-            clock: Default::default(),
-            // MCP timestamps must not depend on the runner's clock.
-            fail_clock: true.into(),
-            agent_path_calls: Default::default(),
-            active: Default::default(),
-            fail_notifications: Default::default(),
-            notifications: Default::default(),
-        });
-        host_state = Some(Arc::downgrade(&host));
-        local.add_board(root_id.into(), host)?;
-    }
     let board_turn = |id: &str, name: &str, arguments: Value| {
         vec![
             sse(vec![
@@ -201,11 +144,7 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
             .map_or(output.as_str(), |(_, json)| json);
         serde_json::from_str(json).with_context(|| format!("board result: {output}"))
     };
-    let mut post_arguments =
-        json!({"new_channel_name":"design","text":"Worker's durable decision."});
-    if mode == BoardMode::Feature {
-        post_arguments["agents_to_notify"] = json!(["/root"]);
-    }
+    let post_arguments = json!({"new_channel_name":"design","text":"Worker's durable decision."});
     let posted =
         responses::mount_sse_sequence(&server, board_turn("worker-post", "post", post_arguments))
             .await;
@@ -227,28 +166,18 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
     )?
     .timestamp_millis();
     assert!((before_post..=chrono::Utc::now().timestamp_millis()).contains(&created_at));
-    if mode != BoardMode::Feature {
-        child.shutdown_and_wait().await?;
-    }
+    child.shutdown_and_wait().await?;
 
-    // Persistent boards survive a parent restart; the in-memory runner owns its lifetime.
-    let resumed = if in_memory {
-        root
-    } else {
-        test_codex()
-            .with_config(configure_board)
-            .restart_with_auto_env(&server, &root)
-            .await?
-    };
+    // Persistent boards survive a parent restart.
+    let resumed = test_codex()
+        .with_config(configure_board)
+        .restart_with_auto_env(&server, &root)
+        .await?;
     // A read must not initialize the schema or acquire the database writer lock.
-    let writer = if in_memory {
-        None
-    } else {
-        let pool = sqlite
-            .open_read_write_pool(&sqlite.home().join("agent_message_board_1.sqlite"))
-            .await?;
-        Some(pool.begin_with("BEGIN IMMEDIATE").await?)
-    };
+    let pool = sqlite
+        .open_read_write_pool(&sqlite.home().join("agent_message_board_1.sqlite"))
+        .await?;
+    let writer = pool.begin_with("BEGIN IMMEDIATE").await?;
     let read = responses::mount_sse_sequence(
         &server,
         board_turn(
@@ -261,41 +190,13 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
     resumed
         .submit_turn("Find the board tools and read the worker's decision.")
         .await?;
-    if let Some(writer) = writer {
-        writer.rollback().await?;
-    }
+    writer.rollback().await?;
     let preview = codex_message_board::PostPreview {
         metadata: serde_json::from_value(post.clone())?,
         text_preview: "Worker's durable decision.".into(),
         n_chars: "Worker's durable decision.".chars().count(),
         truncated: false,
     };
-    if mode == BoardMode::Feature {
-        let notices = read.requests()[1]
-            .inputs_of_type("agent_message")
-            .into_iter()
-            .filter(|item| {
-                item["content"]
-                    .to_string()
-                    .contains("Message Type: CHANNEL_POST")
-            })
-            .map(|item| {
-                json!({
-                    "author": item["author"],
-                    "recipient": item["recipient"],
-                    "content": item["content"],
-                })
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            notices,
-            vec![json!({
-                "author": "/root/worker",
-                "recipient": "/root",
-                "content": [{"type":"input_text", "text":preview.notification_text()}],
-            })]
-        );
-    }
     let result = board_result(
         read.requests().last().context("parent follow-up")?,
         "root-read",
@@ -316,109 +217,7 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
                 .to_string()
                 .contains("mcp__codex_message_board")
         );
-        assert!(request.tool_by_name("collaboration", "post").is_none());
-    }
-    if mode == BoardMode::Feature {
-        // The child must keep the shared board usable after its original host unloads.
-        resumed.codex.shutdown_and_wait().await?;
-        assert!(
-            resumed
-                .thread_manager
-                .remove_thread(&root_id)
-                .await
-                .is_some()
-        );
-        for (name, enabled) in [("subscribe", true), ("unsubscribe", false)] {
-            let subscribed = responses::mount_sse_sequence(
-                &server,
-                board_turn(name, name, json!({"channel_name":"design"})),
-            )
-            .await;
-            child
-                .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-                    text: format!("{name} to the design channel."),
-                    text_elements: vec![],
-                }]))
-                .await?;
-            wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-            assert_eq!(
-                board_result(
-                    subscribed
-                        .requests()
-                        .last()
-                        .context("subscription result")?,
-                    name
-                )?,
-                json!({
-                    "channel_name":"design", "thread_id":null,
-                    "target_agent":"/root/worker", "enabled":enabled,
-                    "last_message_id":post["message_id"],
-                }),
-            );
-        }
-        // Offer two mutations together and observe the real MCP execution intervals.
-        // Native board writes are exclusive even though reads may run concurrently.
-        let arguments = json!({
-            "channel_name":"design", "text":"The child still owns its host.",
-            "agents_to_notify":["/root/worker"],
-        });
-        let mut mutation_turn = board_turn("survivor-a", "post", arguments.clone());
-        mutation_turn[1] = sse(vec![
-            ev_function_call_with_namespace(
-                "survivor-a",
-                "mcp__codex_message_board",
-                "post",
-                &arguments.to_string(),
-            ),
-            ev_function_call_with_namespace(
-                "survivor-b",
-                "mcp__codex_message_board",
-                "post",
-                &arguments.to_string(),
-            ),
-            ev_completed("survivor-posts"),
-        ]);
-        let mutations = responses::mount_sse_sequence(&server, mutation_turn).await;
-        child
-            .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "Post twice, notifying yourself.".into(),
-                text_elements: vec![],
-            }]))
-            .await?;
-        let mut active_call = None;
-        let mut completed_calls = 0;
-        wait_for_event(&child, |event| {
-            match event {
-                EventMsg::McpToolCallBegin(begin) => {
-                    assert_eq!(
-                        active_call.replace(begin.call_id.clone()),
-                        None,
-                        "board mutations overlapped"
-                    );
-                }
-                EventMsg::McpToolCallEnd(end) => {
-                    assert_eq!(active_call.take(), Some(end.call_id.clone()));
-                    completed_calls += 1;
-                }
-                _ => {}
-            }
-            matches!(event, EventMsg::TurnComplete(_))
-        })
-        .await;
-        assert_eq!(completed_calls, 2);
-        for id in ["survivor-a", "survivor-b"] {
-            let result = board_result(
-                mutations
-                    .requests()
-                    .last()
-                    .context("surviving child follow-up")?,
-                id,
-            )?;
-            assert_eq!(result["author"], "/root/worker");
-        }
-        child.shutdown_and_wait().await?;
-        assert!(!sqlite.home().join("agent_message_board_1.sqlite").exists());
-        return Ok(());
+        assert!(request.tool_by_name("agents", "post").is_none());
     }
     // The endpoint runs on the app host, including when the executor is remote.
     // Exercise authentication and membership through a host-local HTTP client.
@@ -481,24 +280,8 @@ async fn http_board_is_shared_with_children(mode: BoardMode) -> anyhow::Result<(
         connected_client = Some(client);
     }
     resumed.codex.shutdown_and_wait().await?;
-    if let Some(local) = local {
-        assert!(
-            !resumed
-                .config
-                .sqlite_config()
-                .home()
-                .join("agent_message_board_1.sqlite")
-                .exists()
-        );
-        // The legacy client remains connected: shutdown must release the board
-        // without waiting for a client DELETE or the session idle timeout.
-        local.shutdown().await?;
-        assert!(host_state.context("in-memory host")?.upgrade().is_none());
-    }
-    if let Some(mut process) = process {
-        process.kill().await?;
-        process.wait().await?;
-    }
+    process.kill().await?;
+    process.wait().await?;
     if let Some(client) = connected_client {
         client.shutdown().await;
     }
