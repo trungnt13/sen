@@ -15,7 +15,6 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use anyhow::Context;
 use codex_async_utils::OrCancelExt;
-use codex_external_runtime::ClaudeSessionKind;
 use codex_external_runtime::CursorReplay;
 use codex_protocol::ResponseItemId;
 use codex_protocol::items::ReasoningItem;
@@ -91,8 +90,8 @@ pub(super) async fn prepare_prompt(
     runtime.runtime = ExternalSession::spawn_runtime(
         &runtime.bridge,
         session.get_prompt_base_instructions().await.text,
-        ClaudeSessionKind::Chat,
-        Arc::clone(&session.external_runtime.queued_input_count),
+        session,
+        turn,
         &runtime.checkpoint,
         SessionStart::Resume {
             id: runtime.checkpoint.session_id.clone(),

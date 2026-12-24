@@ -25,6 +25,7 @@ use codex_http_client::ClientRouteClass;
 use codex_http_client::RouteAwareClientPool;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::System1Error;
@@ -357,8 +358,12 @@ impl Session {
     fn system1_model_supported(&self, config: &System1Config, model: &ModelInfo) -> bool {
         self.system1_features_enabled()
             && !config.update_on.is_empty()
-            && (!crate::external_runtime::is_native_model(&model.slug)
-                || config.update_on.contains(&System1Trigger::TurnStart))
+            && match NativeRuntime::for_model(&model.slug) {
+                Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _)) => {
+                    config.update_on.contains(&System1Trigger::TurnStart)
+                }
+                Some((NativeRuntime::ClaudeCode, _)) | None => true,
+            }
     }
 
     fn system1_features_enabled(&self) -> bool {
@@ -536,7 +541,7 @@ impl Session {
     }
 
     // Advance once per ordinary main-model request, outside transport retries.
-    pub(super) fn record_system1_model_step(
+    pub(crate) fn record_system1_model_step(
         &self,
         turn: &TurnContext,
         effort: Option<ReasoningEffort>,
@@ -648,7 +653,6 @@ impl Session {
                 && cadence_state.stable > 0
                 && trigger == System1Trigger::ToolResult
                 && pending_input.is_empty()
-                && native_efforts.is_none()
             {
                 return false;
             }
@@ -934,7 +938,7 @@ impl TurnContext {
         }
     }
 
-    pub(super) fn finish_system1_tool_batch(&self, count: usize) {
+    pub(crate) fn finish_system1_tool_batch(&self, count: usize) {
         // A quiet poll cannot hide an earlier batch skipped by adaptive spacing.
         self.update_adaptive_cadence(|c| c.pending_results |= c.quiet_waits != count);
     }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use codex_async_utils::OrCancelExt;
+use codex_external_runtime::ClaudeToolBatch;
 use codex_features::Feature;
 use codex_protocol::models::ResponseItem;
 use tokio_util::sync::CancellationToken;
@@ -17,6 +18,8 @@ use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn;
 use crate::session::turn_context::TurnContext;
+
+pub(super) const NATIVE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 impl Session {
     pub(crate) fn render_native_additional_context(
@@ -142,6 +145,77 @@ where
             .await;
     }
     Ok(())
+}
+
+/// A resumed Claude process can advertise step support only after its first input.
+/// Keep the admitted task even if we cannot select effort at turn start.
+pub(super) fn record_system1_inputs(session: &Session, turn: &TurnContext, input: &[TurnInput]) {
+    for item in input {
+        if matches!(
+            item,
+            TurnInput::UserInput { .. } | TurnInput::InterAgentCommunication(_)
+        ) {
+            session.record_system1_input(turn, item);
+        }
+    }
+}
+
+/// Claude pauses once for the whole tool batch. The SEN bridge has already
+/// recorded the results, so use normal history, never the hook's duplicate payload.
+#[tracing::instrument(skip_all)]
+pub(super) async fn after_claude_tools(
+    session: &Arc<Session>,
+    step: &StepContext,
+    checkpoint: &mut super::Checkpoint,
+    reconfirm_effort: &mut bool,
+    batch: ClaudeToolBatch,
+    cancellation: &CancellationToken,
+) {
+    let turn = &step.turn;
+    turn.finish_system1_tool_batch(batch.tool_count);
+    let selected = session
+        .adapt_reasoning(
+            turn,
+            codex_config::System1Trigger::ToolResult,
+            /*pending_input*/ &[],
+            cancellation,
+            Some(NATIVE_EFFORTS),
+        )
+        .await;
+    let mode = session.system1_state(turn.config.system1.enabled, /*initial_revision*/ 0);
+    let requested = if !mode.enabled || mode.error.is_some() {
+        checkpoint.effort.clone()
+    } else {
+        selected.as_ref().map(ToString::to_string)
+    };
+    let change = requested.filter(|level| Some(level.as_str()) != checkpoint.native_effort());
+    if batch.reply.send(change.clone()).is_err() {
+        return;
+    }
+    if let Some(level) = change
+        && batch.applied.await.is_ok()
+    {
+        if selected.is_some() {
+            session.record_native_system1_effort_change();
+        }
+        checkpoint.adaptive_effort =
+            Some(level).filter(|level| Some(level) != checkpoint.effort.as_ref());
+    } else if cancellation.is_cancelled() {
+        // Stop may have raced a native settings write. Let the owner finish
+        // reconciling the interrupt, then confirm the next prompt's setting.
+        *reconfirm_effort = true;
+        return;
+    }
+    let applied = checkpoint
+        .native_effort()
+        .and_then(|level| level.parse().ok());
+    if let Some(level) = &applied {
+        session.record_applied_effort(step, level).await;
+    }
+    session
+        .report_system1_effort(turn, applied.clone(), /*eligible*/ true)
+        .await;
+    session.record_system1_model_step(turn, applied);
 }
 
 /// Retire the vendor conversation only at a drained and accounted native boundary.

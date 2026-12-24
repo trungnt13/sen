@@ -232,17 +232,10 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
     };
     let context = match original {
         ResponseItem::Message { role, content, .. } => {
-            let mut texts = Vec::new();
-            for part in content.iter() {
-                match part {
-                    ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
-                        texts.push(text.as_str())
-                    }
-                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => {
-                        bail!("only plaintext injected context is supported by the native runtime")
-                    }
-                }
-            }
+            let texts = content
+                .iter()
+                .map(context_text)
+                .collect::<anyhow::Result<Vec<_>>>()?;
             serde_json::json!({"source": "ASM context", "role": role, "text": texts.join("\n")})
         }
         ResponseItem::FunctionCallOutput {
@@ -275,6 +268,15 @@ pub(crate) fn context_item(original: &ResponseItem) -> anyhow::Result<ResponseIt
             ..Default::default()
         }),
     })
+}
+
+pub(super) fn context_text(part: &ContentItem) -> anyhow::Result<&str> {
+    match part {
+        ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => Ok(text),
+        ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => {
+            bail!("only plaintext injected context is supported by the native runtime")
+        }
+    }
 }
 
 fn encrypted_parts(item: &ResponseItem) -> bool {

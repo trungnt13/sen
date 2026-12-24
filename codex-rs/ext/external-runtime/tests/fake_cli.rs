@@ -55,6 +55,7 @@ async fn claude(mut rules: Value) -> anyhow::Result<(TempDir, ClaudeRuntime)> {
         cwd: directory.path().to_owned(),
         model: "fake".to_owned(),
         effort: None,
+        enable_step_effort: false,
         auto_compact_window: None,
         system_prompt: "Use ASM tools.".to_owned(),
         session_kind: ClaudeSessionKind::Chat,
@@ -85,7 +86,13 @@ async fn drive(
 
 async fn turn(runtime: &mut ClaudeRuntime, interrupt: bool) -> Outcome {
     let prompt = Prompt::Text("hello".to_owned());
-    let run = async |events, cancel| runtime.run_turn(&prompt, events, cancel, None).await;
+    let run = async |events, cancel| {
+        runtime
+            .run_turn(
+                &prompt, events, cancel, /*steering*/ None, /*batches*/ None,
+            )
+            .await
+    };
     drive(run, interrupt).await
 }
 
@@ -149,7 +156,13 @@ async fn claude_submits_input_queued_while_the_idle_frame_is_forwarded() -> anyh
     let (events, mut received) = mpsc::channel(/*buffer*/ 1);
     let (queue, steering) = SteeringSender::channel();
 
-    let turn = runtime.run_turn(&prompt, events, CancellationToken::new(), Some(steering));
+    let turn = runtime.run_turn(
+        &prompt,
+        events,
+        CancellationToken::new(),
+        Some(steering),
+        /*batches*/ None,
+    );
     let (outcome, ()) = tokio::join!(turn, async {
         received.recv().await;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;

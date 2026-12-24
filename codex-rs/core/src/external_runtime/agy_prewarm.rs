@@ -53,19 +53,26 @@ async fn prepare(session: Arc<Session>) -> anyhow::Result<(PrintSession, File)> 
     let path = Checkpoint::path(&session, &turn);
     let lock = Checkpoint::lock(&path)?.context("native session is in use")?;
     let current_window = session.current_window().await.2;
-    let id = Checkpoint::read(&path)?
-        .filter(|saved| {
-            saved.reset_from.is_none()
-                && !saved.is_retired(&current_window)
-                && NativeRuntime::for_model(&saved.model)
-                    .is_some_and(|(runtime, _)| runtime == NativeRuntime::Agy)
-        })
-        .map(|saved| saved.session_id);
+    let checkpoint = Checkpoint::read(&path)?.filter(|saved| {
+        saved.reset_from.is_none()
+            && !saved.is_retired(&current_window)
+            && NativeRuntime::for_model(&saved.model)
+                .is_some_and(|(runtime, _)| runtime == NativeRuntime::Agy)
+    });
     let step = session
         .capture_speculative_step_context(turn, &CancellationToken::new())
         .await?;
+    let id = checkpoint.as_ref().map(|saved| saved.session_id.clone());
     let instructions = session.get_prompt_base_instructions().await.text;
-    let print = PrintSession::start(&step, Some(&path), id, instructions, /*warm*/ None).await?;
+    let print = PrintSession::start(
+        &step,
+        Some(&path),
+        id,
+        instructions,
+        checkpoint.as_ref(),
+        /*warm*/ None,
+    )
+    .await?;
     Ok((print, lock))
 }
 
@@ -76,6 +83,7 @@ impl PrintSession {
         path: Option<&Path>,
         conversation_id: Option<String>,
         system_instructions: String,
+        checkpoint: Option<&Checkpoint>,
         warm: Option<Self>,
     ) -> anyhow::Result<Self> {
         let settings = &step.turn.initial_settings;
@@ -83,15 +91,19 @@ impl PrintSession {
         else {
             bail!("not an Antigravity model");
         };
+        let baseline = settings
+            .effective_reasoning_effort()
+            .map(|effort| effort.to_string());
+        let effort = checkpoint
+            .and_then(|saved| saved.retained_effort(&settings.model_info.slug, &baseline))
+            .or(baseline);
         let options = |bridge: &ExternalMessageBridge| AgyOptions {
             workspace: path.map_or_else(
                 || bridge.directory().join("agy-workspace"),
                 |p| p.with_extension("agy-workspace"),
             ),
             model: model.to_owned(),
-            effort: settings
-                .effective_reasoning_effort()
-                .map(|effort| effort.to_string()),
+            effort: effort.clone(),
             auto_compact_window: settings.model_info.resolved_context_window(),
             conversation_id: conversation_id.clone(),
             system_instructions: system_instructions.clone(),
