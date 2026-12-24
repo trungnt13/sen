@@ -775,6 +775,12 @@ impl ConfigLayerStack {
         Ok(self)
     }
 
+    /// Update the model and its provider together without accumulating session layers.
+    pub fn with_session_model_route(self, model: &str, provider: &str) -> std::io::Result<Self> {
+        self.with_session_section("model", TomlValue::String(model.to_owned()))?
+            .with_session_section("model_provider", TomlValue::String(provider.to_owned()))
+    }
+
     pub fn with_session_plugins(self, plugins: TomlValue) -> std::io::Result<Self> {
         self.with_session_section("plugins", plugins)
     }

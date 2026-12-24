@@ -16,6 +16,7 @@ pub(crate) use active_turn::fixtures::leave_finishing;
 pub(crate) use auto_compact_window::AutoCompactWindowIds;
 #[cfg(test)]
 pub(crate) use auto_compact_window::AutoCompactWindowSnapshot;
+pub(crate) use service::Inference;
 pub(crate) use service::SessionServices;
 pub(crate) use session::ReasoningEffortPin;
 pub(crate) use session::SessionState;

@@ -240,13 +240,19 @@ pub(super) async fn record_native_spending_usage(
     warn_if_missing: bool,
 ) -> CodexResult<()> {
     let mut budget_result = Ok(());
+    // AGY reports a conversation ID, not a response ID. Give each print result
+    // a local receipt as Claude does, so turn and thread ledgers see the same delta.
+    let receipt;
     let (response_id, usage, context, missing) = match &runtime.runtime {
-        RuntimeProcess::Agy(_) => (
-            None,
-            agy_usage_delta(&mut runtime.checkpoint.agy_usage, result),
-            TokenUsageContext::AggregateSpending,
-            "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.",
-        ),
+        RuntimeProcess::Agy(_) => {
+            receipt = format!("agy-{}", uuid::Uuid::new_v4());
+            (
+                Some(receipt.as_str()),
+                agy_usage_delta(&mut runtime.checkpoint.agy_usage, result),
+                TokenUsageContext::AggregateSpending,
+                "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.",
+            )
+        }
         RuntimeProcess::Cursor(_) => {
             // Stop can interrupt forwarding a frame. The result carries the
             // same numbered sample, so it can fill that gap without a second charge.

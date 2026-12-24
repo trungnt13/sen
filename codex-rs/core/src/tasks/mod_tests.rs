@@ -393,7 +393,10 @@ async fn turn_completion_metrics_follow_model_switch(scenario: UsageScenario) {
     let previous_context = turn_context;
     let turn_context = Arc::new(
         previous_context
-            .with_model(next_model.to_string(), &session.services.models_manager)
+            .with_model(
+                next_model.to_string(),
+                &session.services.inference().catalog,
+            )
             .await,
     );
     // Earlier session usage must not leak into this turn's per-model samples.

@@ -521,7 +521,8 @@ async fn file_image_model_downshift_uses_the_incoming_turn_gate() {
         .unwrap();
     let session = Arc::new(session);
     let turn = Arc::new(turn);
-    let mut client = FirstTurnClient::Ready(Box::new(session.services.model_client.new_session()));
+    let mut client =
+        FirstTurnClient::Ready(Box::new(session.services.inference().client.new_session()));
     assert!(
         !maybe_run_previous_model_inline_compact(
             &session,

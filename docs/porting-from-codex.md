@@ -480,7 +480,7 @@ Discover persistent user sessions across clients. Keep the creation client as me
 
 ### Multi-agent V2 depth
 
-Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Reject deeper creation before child preparation, including requests outside the model tool path.
+Use `[agents] max_depth` for V2 creation. Root is 0. Default 1 allows direct children. At or above the limit, omit spawn and model lookup tools, concurrency guidance and the spawn model catalog. Keep role and communication instructions, existing agents and their controls. Full forks keep the parent's guidance and catalog in requests: never filter an inherited prefix, append the child's restrictions after it. Reject deeper creation before child preparation, including requests outside the model tool path.
 
 ### Agent identity and instructions
 
@@ -573,6 +573,11 @@ Use upstream one-time naming from the first user message, manual `/rename` sugge
 The TUI suppresses optional Daybreak setup reminders even on refresh or reconnect. Keep the explicit account-security RPC, authentication, security enforcement, approvals, email and usage banners.
 
 ### Saved forks and upstream sides
+
+- For an idle saved local root with readable Memento, use a fresh window in the same thread when changing HTTP providers or moving between native and HTTP runtimes, between native runtimes, or between Claude or Cursor models. Preserve same-route model changes that already work in place. Confirm in the picker. Use standalone `thread/settings/update` with the catalog model and optional effort and service tier. Never switch runtimes through steering, turn overrides or resume. Require existing permissions. An unconfirmed native turn does not block the switch.
+- Keep the session, agent tree, Board, notes, recall and cumulative spending. Close the old native process before committing the window. Start with destination instructions, not a summary, transcript replay or old provider conversation. No implicit model call writes a checkpoint: save important work before switching, or recover it with recall. Use a separate portable fork when explicitly requested or when the picker cannot offer an in-place switch.
+- Build the initial prefix, `new_context` and provider windows with the same layout. Put changing window IDs and note hints after reusable instructions. Preserve client context ordering when a submission includes extra context. Handoff starts without the old provider’s client map; resubmit any values needed at the destination. Preserve session cache routing, not a guarantee of cache hits.
+- Resolve explicitly selected models as for child agents: use native execution, the catalog binding, or the configured base HTTP provider when leaving a bound catalog. Publish the destination client and catalog together. Do not reuse the previous provider’s transport or credentials. Persist the selected route with the empty window; cold resume keeps that route after a binding edit, including before the first destination turn.
 
 - Ordinary same-provider root forks retain the effective parent prompt-cache routing key; shared routing does not guarantee a cache hit. Portable handoffs use new keys and destination instructions and permissions. Never execute inherited tools.
 - For portable manual forks and model handoffs, use retained, attributable user and assistant messages after compaction and rollback. Preserve role, order and supported inline images. Reject unsupported authored attachments. Exclude private runtime state, encryption, reasoning, tool calls/results and source instructions.

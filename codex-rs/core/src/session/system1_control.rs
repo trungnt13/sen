@@ -142,7 +142,8 @@ impl Session {
             }
             let model_info = self
                 .services
-                .models_manager
+                .inference()
+                .catalog
                 .get_model_info(&model, &config.to_models_manager_config())
                 .await;
             if !self.system1_model_eligible(&config.system1, &model_info, &source) {

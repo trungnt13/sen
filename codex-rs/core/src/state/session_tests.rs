@@ -37,7 +37,7 @@ async fn record_token_usage_continues_restored_totals() {
     let compaction = turn
         .with_model(
             "compaction-model".to_string(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
     let after_resume = restored.record_token_usage(

@@ -291,7 +291,8 @@ async fn run_remote_compaction_request_v2(
             let trace = InferenceTraceContext::disabled();
             // Replay the routing token without letting this request change foreground routing.
             let mut turn_state = ResponsesTurnState::new(auth_owner.clone(), turn_state.clone());
-            let http_executor = ResponsesHttpExecutor::new(&sess.services.model_client);
+            let inference = sess.services.inference();
+            let http_executor = ResponsesHttpExecutor::new(&inference.client);
             let send = http_executor.stream_responses_http(
                 &mut turn_state,
                 auth_owner.clone(),

@@ -31,16 +31,7 @@ impl ChatWidget {
             return;
         }
 
-        let presets: Vec<ModelPreset> = match self.model_catalog.try_list_models() {
-            Ok(models) => models,
-            Err(_) => {
-                self.add_info_message(
-                    "Models are being updated; please try /model again in a moment.".to_string(),
-                    /*hint*/ None,
-                );
-                return;
-            }
-        };
+        let presets: Vec<_> = self.model_picker_presets().cloned().collect();
         let request_id = uuid::Uuid::new_v4();
         self.model_popup_request_id = Some(request_id);
         if presets.is_empty() {
@@ -283,15 +274,13 @@ impl ChatWidget {
             return;
         }
         let presets = self
-            .model_catalog
-            .try_list_models()
-            .unwrap_or_default()
-            .into_iter()
+            .model_picker_presets()
             .filter(|preset| {
                 preset.show_in_picker
                     && !Self::is_auto_model(&preset.model)
                     && self.side_model_selection_error(preset).is_none()
             })
+            .cloned()
             .collect();
         self.open_all_models_popup_with_view_id(presets, ALL_MODELS_SELECTION_VIEW_ID);
     }

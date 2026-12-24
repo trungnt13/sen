@@ -104,7 +104,8 @@ pub(crate) async fn run_codex_thread_interactive(
     thread_extension_init.insert(isolation);
     parent_session
         .services
-        .model_client
+        .inference()
+        .client
         .inherit_websocket_settings(&mut config.model_provider, &mut thread_extension_init);
     let spawn_result = Session::spawn(SessionSpawnArgs {
         child_service_tier: None,
@@ -114,7 +115,8 @@ pub(crate) async fn run_codex_thread_interactive(
         request_country: parent_ctx.request_country().clone(),
         prompt_cache_key: parent_session
             .services
-            .model_client
+            .inference()
+            .client
             .prompt_cache_key_policy(),
         allow_provider_model_fallback: false,
         instructions,

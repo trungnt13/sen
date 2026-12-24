@@ -19,6 +19,8 @@ use codex_protocol::protocol::WarningEvent;
 #[derive(Debug, Default)]
 pub(super) struct Billing {
     mode: OpenaiBillingMode,
+    // Preserve the user's explicit choice across other providers, not the credentials.
+    selected: Option<OpenaiBillingMode>,
     api: Option<Arc<ModelClientState>>,
     owner: Option<AuthOwner>,
     blocked_until: Option<i64>,
@@ -69,7 +71,8 @@ impl Billing {
 impl CodexThread {
     /// A verified account refresh can restore ChatGPT before the reported reset.
     pub fn chatgpt_usage_recovered(&self) {
-        let mut billing = self.session.services.model_client.billing();
+        let inference = self.session.services.inference();
+        let mut billing = inference.client.billing();
         billing.blocked_turn = None;
         billing.blocked_until = None;
     }
@@ -84,7 +87,7 @@ impl CodexThread {
         if mode.is_some() && active.is_some() {
             return Err("Wait for the turn to finish before changing billing.".into());
         }
-        let client = &self.session.services.model_client;
+        let client = &self.session.services.inference().client;
         let (_, model) = self.config_and_model().await;
         let mut billing = client.billing();
         let api_available = billing.api_for(client, &model).is_some();
@@ -92,6 +95,7 @@ impl CodexThread {
             if mode != OpenaiBillingMode::Subscription && !api_available {
                 return Err("API billing requires a ChatGPT thread on the default OpenAI endpoint with OPENAI_API_KEY.".into());
             }
+            billing.selected = Some(mode);
             billing.mode = mode;
             billing.using_api = billing.needs_api(None);
         }
@@ -134,6 +138,17 @@ impl ModelClient {
         billing.mode = OpenaiBillingMode::Auto;
     }
 
+    pub(crate) fn inherit_billing_choice(&self, source: &Self) {
+        let choice = source.billing().selected;
+        let mut billing = self.billing();
+        billing.selected = choice;
+        if let Some(mode) = choice
+            && self.state.provider.info().is_openai()
+        {
+            billing.mode = mode;
+        }
+    }
+
     pub(super) fn billing(&self) -> std::sync::MutexGuard<'_, Billing> {
         self.billing.lock().expect("billing lock")
     }
@@ -165,7 +180,7 @@ impl Session {
         if !provider.supports_codex_backend_routes() {
             return None;
         }
-        let client = &self.services.model_client;
+        let client = &self.services.inference().client;
         let login = client.auth_manager()?.auth_mode()?;
         let billing = client.billing();
         let route = match login {
@@ -185,7 +200,7 @@ impl Session {
 
     // Text summaries remain readable across organizations.
     pub(crate) fn remote_compaction(&self, turn: &TurnContext) -> RemoteCompactionSupport {
-        let client = &self.services.model_client;
+        let client = &self.services.inference().client;
         let mut billing = client.billing();
         if billing.mode != OpenaiBillingMode::Subscription
             && billing.api_for(client, &turn.model_info().slug).is_some()
@@ -205,7 +220,7 @@ impl Session {
         session: &mut ModelClientSession,
         rejection: Option<&UsageLimitReachedError>,
     ) -> Result<bool> {
-        let client = &self.services.model_client;
+        let client = &self.services.inference().client;
         let warn = {
             let mut billing = client.billing();
             let Some(api) = billing.api_for(client, &turn.model_info().slug) else {
