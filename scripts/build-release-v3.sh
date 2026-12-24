@@ -101,6 +101,7 @@ build_env=(
   "CARGO_HOME=$cargo_home" "CARGO_TARGET_DIR=$cache/target" CARGO_NET_GIT_FETCH_WITH_CLI=true
   CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_BUILD_JOBS=1
   CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
+  "CARGO_PROFILE_RELEASE_STRIP=${SEN_V3_STRIP:-true}"
   "RUSTFLAGS=-Ctarget-cpu=x86-64-v3 -Clink-arg=-Wl,--no-dynamic-linker -Cforce-unwind-tables=no"
   "STABLE_GIT_COMMIT=$sha"
   "CODEX_BWRAP_SOURCE_DIR=$root/codex-rs/vendor/bubblewrap"
@@ -129,7 +130,7 @@ cache_digest() {
     "${build_env[@]}" tar -C "$sysroot" --sort=name --format=gnu -cf - bin lib
     sha256sum codex-rs/{rust-toolchain.toml,.cargo/config.toml} \
       scripts/{build-release-v3.sh,v3-rustc.sh,local-cargo.py,local-rustc-workspace.sh} \
-      scripts/pgo/{setup.py,agent-linux-musl.json,code-mode-v3.order.gz,link-code-mode-v3.py,link-code-mode-v3.sh} \
+      scripts/pgo/{setup.py,agent-linux-musl.json,link-v3.py,link-v3.sh,discard-unwind-v3.lds,*-v3.order.gz} \
       .github/scripts/install-musl-build-tools.sh
     cat "$v8_dir/rusty_v8_ptrcomp_sandbox_release_${target}.sha256"
     "${build_env[@]}" tar -C "$cache" --sort=name --format=gnu -cf - cargo-home target tools pgo
@@ -163,6 +164,16 @@ while IFS= read -r setting; do
   esac
   build_env+=("$setting")
 done < "$musl_settings"
+# SEN compresses at zstd level 3 or lower and never sees the pre-2016 formats. Its
+# databases do not use SQLite's full-text search, R-tree or dbstat modules.
+zstd_flags=-DZSTD_LEGACY_SUPPORT=0
+for strategy in GREEDY LAZY LAZY2 BTLAZY2 BTOPT BTULTRA; do
+  zstd_flags+=" -DZSTD_EXCLUDE_${strategy}_BLOCK_COMPRESSOR"
+done
+build_env+=(
+  "CFLAGS_${target//-/_}=$zstd_flags"
+  "LIBSQLITE3_FLAGS=-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB"
+)
 
 cd codex-rs
 echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO, $jobs Cargo jobs"
@@ -172,13 +183,41 @@ echo "Building $tag at $sha: $target, x86-64-v3, Fat LTO, 1 codegen unit, PGO, $
 release_dir="$cache/target/$target/release"
 digest=$(sha256sum "$release_dir/bwrap")
 mapfile -t pgo_env < "$output/pgo.env"
-"${build_env[@]}" "${pgo_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}" \
-  CARGO_PROFILE_RELEASE_OPT_LEVEL=s "SEN_V3_PYTHON=$python" \
-  "$python" ../scripts/local-cargo.py build --locked --release --target "$target" \
-  --bin codex --bin codex-app-server --bin codex-code-mode-host --bin codex-exec-server --timings 2>&1 | tee "$output/build.log"
+v3_env=("${build_env[@]}" "RUSTC_WRAPPER=$root/scripts/v3-rustc.sh" "SEN_V3_PYTHON=$python")
+sen_env=("${v3_env[@]}" "${pgo_env[@]}" ASM_BUILD_VARIANT=x86-64-v3-pgo "CODEX_BWRAP_SHA256=${digest%% *}")
+# The CLI and executor use the smallest code, except on the paths that dominate turns and history.
+opt_levels=(--config 'profile.release.opt-level="z"')
+for package in serde_json serde_core serde memchr hashbrown regex-automata; do
+  opt_levels+=(--config "profile.release.package.$package.opt-level=2")
+done
+for package in tokio libsqlite3-sys toml \
+  codex-history codex-protocol codex-thread-store codex-rollout codex-app-server-protocol codex-config; do
+  opt_levels+=(--config "profile.release.package.$package.opt-level=\"s\"")
+done
+# Separate builds keep one executable's dependency features out of the others.
+build_sen() {
+  local package=$1 binary=$2
+  shift 2
+  "${sen_env[@]}" "$python" ../scripts/local-cargo.py build "$@" --locked --release --target "$target" \
+    --package "$package" --bin "$binary" --timings 2>&1 | tee "$output/build-$binary.log"
+}
+build_sen codex-cli codex "${opt_levels[@]}"
+build_sen codex-exec-server-cli codex-exec-server "${opt_levels[@]}"
+build_sen codex-app-server codex-app-server --config 'profile.release.opt-level="s"'
+build_sen codex-code-mode-host codex-code-mode-host --config 'profile.release.opt-level="s"'
+# ripgrep 16.0.0, matching scripts/codex_package/rg.
+search_levels=()
+for package in pcre2-sys regex-automata memchr aho-corasick grep-searcher; do
+  search_levels+=(--config "profile.release.package.$package.opt-level=3")
+done
+"${v3_env[@]}" CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_PANIC=abort CARGO_PROFILE_RELEASE_STRIP=true \
+  PCRE2_SYS_STATIC=1 RIPGREP_BUILD_GIT_HASH=669cb4c755 cargo install \
+  "${search_levels[@]}" --git https://github.com/BurntSushi/ripgrep --rev 669cb4c755db20b26c3af3d923c042ae224c7496 \
+  --locked --target "$target" --features pcre2 --no-track --force --root "$output/ripgrep" ripgrep 2>&1 | tee "$output/ripgrep.log"
+install -m 755 "$output/ripgrep/bin/rg" "$release_dir/rg"
 
-sha256sum "$cache/target/code-mode-v3.order" | tee "$output/code-mode-v3.order.sha256"
-for executable in codex codex-app-server codex-code-mode-host codex-exec-server bwrap; do
+sha256sum "$cache"/target/*-v3.order | tee "$output/v3-orders.sha256"
+for executable in codex codex-app-server codex-code-mode-host codex-exec-server bwrap rg; do
   elf=$(LC_ALL=C readelf -hlWd "$release_dir/$executable")
   if [[ "$elf" != *'(Position-Independent Executable file)'* || "$elf" != *GNU_RELRO* ||
     "$elf" == *' INTERP '* || "$elf" == *'(NEEDED)'* || "$elf" != *'(RELRSZ)'* ]]; then
@@ -198,6 +237,8 @@ if [[ $cache != "$output" ]]; then
   mkdir -p "$output/pgo"
   cp "$cache/pgo/"{validation.json,agent.profdata} "$output/pgo/"
   (cd codex-rs && "${build_env[@]}" cargo clean --workspace --release --target "$target" --frozen)
+  # Bitcode and objects that v3-rustc.sh kept for the linker wrapper.
+  find "$release_dir/deps" -type f \( -name '*.bc' -o -name '*.o' -o -name '*.hot.csv' \) -delete
   cache_digest > "$cache/pending.sha256"
   mv -- "$cache/pending.sha256" "$cache/verified.sha256"
 fi

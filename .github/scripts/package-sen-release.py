@@ -52,6 +52,8 @@ def main():
     ]
     if base_target == LINUX_MUSL:
         common.extend(("--bwrap-bin", str(release_dir / "bwrap")))
+    if args.target.endswith("-v3"):
+        common.extend(("--rg-bin", str(release_dir / "rg")))
     with tempfile.TemporaryDirectory(prefix="sen-release-") as stage:
         packages = {}
         for variant in PACKAGE_PREFIXES:
@@ -68,7 +70,7 @@ def main():
                     ]
                 )
             )
-            if variant == "codex":
+            if variant == "codex" and "--rg-bin" not in common:
                 common.extend(("--rg-bin", str(packages[variant] / "codex-path/rg")))
         for variant, prefix in PACKAGE_PREFIXES.items():
             write_archive(packages[variant], outputs[prefix], force=False)
