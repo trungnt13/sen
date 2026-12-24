@@ -2819,6 +2819,29 @@ impl Session {
         file_audio::resolve(self, file_audio::file_ids(&history).cloned().collect()).await;
         {
             let mut state = self.state.lock().await;
+            state.effort_revision = rollout_items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    RolloutItem::EventMsg {
+                        metadata: Some(meta),
+                        ..
+                    } => meta.effort_revision,
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if !matches!(
+                state.reasoning_effort_pin,
+                ReasoningEffortPin::Active { .. }
+            ) && let Some(pin) = history
+                .iter()
+                .rev()
+                .find_map(|item| item.metadata.as_ref()?.request_effort.as_ref())
+            {
+                // An edit before the first prompt need not have materialized a rollout.
+                state.effort_revision = state.effort_revision.max(pin.effort_revision);
+                state.reasoning_effort_pin = ReasoningEffortPin::Request(Arc::clone(pin));
+            }
             state.replace_annotated_history(
                 history,
                 reference_context_item,
@@ -3092,6 +3115,11 @@ impl Session {
                     .update_configured_selections(&updated.environments);
             }
             state.session_configuration = updated;
+            let effort_revision =
+                (updates.persist_effort && updates.step_settings.effort.is_some()).then(|| {
+                    state.effort_revision = state.effort_revision.saturating_add(/*rhs*/ 1);
+                    state.effort_revision
+                });
             let explicit_service_tier = updates.step_settings.service_tier.is_some();
             let retry_failed_handoff = updates.host_acceptance_in_reply
                 && explicit_service_tier
@@ -3122,6 +3150,7 @@ impl Session {
             let new_config = notify_config_contributors
                 .then(|| Self::build_effective_session_config(&state.session_configuration));
             let commit = SessionSettingsCommit {
+                effort_revision,
                 configuration: state.session_configuration.clone(),
                 snapshot: state
                     .session_configuration
@@ -3941,7 +3970,11 @@ impl Session {
     }
 
     /// Delivers an event without creating a local rollout for a thread that has not materialized.
-    pub(crate) async fn send_event_raw_without_materializing_rollout(&self, event: Event) {
+    pub(crate) async fn send_event_raw_without_materializing_rollout(
+        &self,
+        event: Event,
+        metadata: Option<RolloutEventMetadata>,
+    ) {
         let persist = match self.current_rollout_path().await {
             Ok(Some(path)) => codex_rollout::existing_rollout_path(&path).await.is_some(),
             Ok(None) => true,
@@ -3950,7 +3983,7 @@ impl Session {
                 true
             }
         };
-        self.send_event_raw_with_persistence(event, persist, /*metadata*/ None, || ())
+        self.send_event_raw_with_persistence(event, persist, metadata, || ())
             .await;
     }
 
@@ -5577,6 +5610,7 @@ impl Session {
                 &state.session_configuration,
                 &turn_context,
             );
+            let settings = self.request_step_settings(settings, &turn_context, &state);
             if !Arc::ptr_eq(&current, &settings) {
                 turn_context.next_step_settings.store(Arc::clone(&settings));
             }
@@ -5613,6 +5647,9 @@ impl Session {
                     Arc::clone(&settings.model_info),
                     &self.features,
                 );
+                inherited_settings
+                    .request_effort
+                    .clone_from(&settings.request_effort);
                 inherited_settings.mcp_approvals_reviewer_override =
                     settings.mcp_approvals_reviewer_override;
                 settings_before_tier_inheritance = Some(std::mem::replace(
@@ -6385,6 +6422,10 @@ impl Session {
                 .assign_prefix_ids(fresh.map(|entry| Arc::make_mut(&mut entry.item)));
             for envelope in &mut items {
                 assign_missing_shared_item_id(&mut envelope.item, &self.context_ids);
+                // Retained output belongs to the old prefix, including on cold replay.
+                if let Some(metadata) = &mut envelope.metadata {
+                    metadata.request_effort = None;
+                }
             }
             // Goal edits are published outside the running task. Keep edits accepted after
             // the compaction input snapshot, in their original order, after its replacement.

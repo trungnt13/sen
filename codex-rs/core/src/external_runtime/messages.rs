@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use anyhow::Context;
 use anyhow::bail;
 use codex_protocol::models::AgentMessageInputContent;
@@ -15,6 +17,30 @@ use crate::session::session::Session;
 pub(super) fn input_messages<'a>(
     items: impl IntoIterator<Item = &'a ResponseItem>,
 ) -> anyhow::Result<Vec<Value>> {
+    Ok(input_messages_after(items, /*delivered*/ 0)?.1)
+}
+
+impl Session {
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub(super) async fn native_input_after(
+        &self,
+        delivered: usize,
+    ) -> anyhow::Result<(usize, Vec<Value>)> {
+        let items = self.shared_history_items().await;
+        input_messages_after(items.iter().map(|item| item.item.as_ref()), delivered)
+    }
+}
+
+/// Validate the history and count native messages, but materialize only the unread suffix.
+pub(super) fn input_messages_after<'a>(
+    items: impl IntoIterator<Item = &'a ResponseItem>,
+    delivered: usize,
+) -> anyhow::Result<(usize, Vec<Value>)> {
+    let mut total = 0;
+    let mut unread = || {
+        total += 1;
+        total > delivered
+    };
     let mut messages = Vec::new();
     for item in items {
         match item {
@@ -31,7 +57,9 @@ pub(super) fn input_messages<'a>(
             }) =>
             {
                 for part in content.iter() {
-                    if let ContentItem::InputText { text } = part {
+                    if let ContentItem::InputText { text } = part
+                        && unread()
+                    {
                         messages.push(Value::String(text.clone()));
                     }
                 }
@@ -52,10 +80,14 @@ pub(super) fn input_messages<'a>(
                                 .all(|part| part.provenance == ContentItemProvenance::User)
                     }) =>
             {
+                let include = unread();
                 if content
                     .iter()
                     .all(|part| matches!(part, ContentItem::InputText { .. }))
                 {
+                    if !include {
+                        continue;
+                    }
                     let texts = content
                         .iter()
                         .filter_map(|part| match part {
@@ -65,28 +97,56 @@ pub(super) fn input_messages<'a>(
                         .collect::<Vec<_>>();
                     messages.push(Value::String(texts.join("\n")));
                 } else {
-                    let mut blocks = Vec::with_capacity(content.len());
+                    let mut blocks = Vec::new();
                     for part in content.iter() {
-                        blocks.push(match part {
-                            ContentItem::InputText { text } if text.is_empty() => continue,
-                            ContentItem::InputText { text } => json!({"type":"text","text":text}),
-                            ContentItem::InputImage { image: ImageReference::Inline { image_url }, .. } => {
-                                let (metadata, data) = image_url.split_once(',')
-                                    .context("native image requires a base64 data URL")?;
-                                let media_type = metadata.strip_prefix("data:")
-                                    .and_then(|metadata| metadata.strip_suffix(";base64"))
-                                    .filter(|media_type| matches!(*media_type,
-                                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"))
-                                    .context("native image requires PNG, JPEG, GIF, or WebP base64 data")?;
-                                json!({"type":"image","source":{"type":"base64","media_type":media_type,"data":data}})
+                        match part {
+                            ContentItem::InputText { text } => {
+                                if include && !text.is_empty() {
+                                    blocks.push(json!({"type":"text","text":text}));
+                                }
                             }
-                            _ => bail!("unsupported user history cannot be delivered to the native runtime"),
-                        });
+                            ContentItem::InputImage {
+                                image: ImageReference::Inline { image_url },
+                                ..
+                            } => {
+                                let (metadata, data) = image_url
+                                    .split_once(',')
+                                    .context("native image requires a base64 data URL")?;
+                                let media_type = metadata
+                                    .strip_prefix("data:")
+                                    .and_then(|metadata| metadata.strip_suffix(";base64"))
+                                    .filter(|media_type| {
+                                        matches!(
+                                            *media_type,
+                                            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                                        )
+                                    })
+                                    .context(
+                                        "native image requires PNG, JPEG, GIF, or WebP base64 data",
+                                    )?;
+                                if include {
+                                    blocks.push(json!({"type":"image","source":{"type":"base64","media_type":media_type,"data":data}}));
+                                }
+                            }
+                            _ => bail!(
+                                "unsupported user history cannot be delivered to the native runtime"
+                            ),
+                        }
                     }
-                    messages.push(Value::Array(blocks));
+                    if include {
+                        messages.push(Value::Array(blocks));
+                    }
                 }
             }
-            ResponseItem::Message { role, .. } if matches!(role.as_str(), "developer" | "user") => {
+            ResponseItem::Message { role, content, .. }
+                if matches!(role.as_str(), "developer" | "user") =>
+            {
+                if !unread() {
+                    for part in content.iter() {
+                        input::context_text(part)?;
+                    }
+                    continue;
+                }
                 let ResponseItem::Message { content, .. } = input::context_item(item)? else {
                     unreachable!("native context is a labeled plaintext message");
                 };
@@ -103,38 +163,45 @@ pub(super) fn input_messages<'a>(
                 content,
                 ..
             } => {
+                let include = unread();
                 let mut texts = Vec::new();
                 for part in content {
                     let AgentMessageInputContent::InputText { text } = part else {
                         bail!("encrypted agent history cannot be delivered to the native runtime");
                     };
-                    texts.push(text.as_str());
+                    if include {
+                        texts.push(text.as_str());
+                    }
                 }
-                messages.push(Value::String(format!(
-                    "Message from {author} to {recipient}:\n{}",
-                    texts.join("\n")
-                )));
+                if include {
+                    messages.push(Value::String(format!(
+                        "Message from {author} to {recipient}:\n{}",
+                        texts.join("\n")
+                    )));
+                }
             }
             _ => {}
         }
     }
-    Ok(messages)
+    Ok((total, messages))
 }
 
-pub(super) fn prompt_content(messages: &[Value]) -> anyhow::Result<codex_external_runtime::Prompt> {
+pub(super) fn prompt_content<'a>(
+    messages: impl IntoIterator<Item = &'a Value, IntoIter: Clone>,
+) -> anyhow::Result<codex_external_runtime::Prompt> {
     use codex_external_runtime::InputBlock;
     use codex_external_runtime::Prompt;
-    if messages.iter().all(Value::is_string) {
+    let messages = messages.into_iter();
+    if messages.clone().all(Value::is_string) {
         return Ok(Prompt::Text(
             messages
-                .iter()
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join("\n\n"),
         ));
     }
     let mut blocks = Vec::new();
-    for (index, message) in messages.iter().enumerate() {
+    for (index, message) in messages.enumerate() {
         if index > 0 {
             blocks.push(InputBlock::Text {
                 text: "\n\n".to_owned(),
@@ -183,18 +250,20 @@ pub(super) fn validate_pending_prompt(
     let items = pending
         .iter()
         .map(|item| match item {
-            TurnInput::UserInput { content, .. } => session.response_item_from_user_input(content),
+            TurnInput::UserInput { content, .. } => {
+                Cow::Owned(session.response_item_from_user_input(content))
+            }
             TurnInput::ResponseItem(envelope)
             | TurnInput::FunctionCallOutput { item: envelope, .. } => {
-                envelope.item.as_ref().clone()
+                Cow::Borrowed(envelope.item.as_ref())
             }
-            TurnInput::InterAgentCommunication(message) => message.to_model_input_item(),
+            TurnInput::InterAgentCommunication(message) => {
+                Cow::Owned(message.to_model_input_item())
+            }
         })
         .collect::<Vec<_>>();
-    let mut messages = messages.to_vec();
-    messages.extend(input_messages(&items)?);
-    if let Some(boundary) = boundary {
-        messages.insert(/*index*/ 0, boundary.clone());
-    }
-    validate(&prompt_content(&messages)?)
+    let pending = input_messages(items.iter().map(Cow::as_ref))?;
+    validate(&prompt_content(
+        boundary.into_iter().chain(messages).chain(&pending),
+    )?)
 }

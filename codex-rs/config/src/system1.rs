@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ReasoningEffort;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -213,6 +214,13 @@ impl System1Config {
             .ok_or_else(|| format!("system1.profile references unknown profile {name:?}"))
     }
 
+    /// Share effort policy across routes without changing the model used for execution.
+    pub fn policy_model_id(id: &str) -> &str {
+        let model = NativeRuntime::for_model(id).map_or(id, |(_, model)| model);
+        // Claude Code uses opus-… while Cursor uses claude-opus-….
+        model.strip_prefix("claude-").unwrap_or(model)
+    }
+
     /// Return only explicit model limits; the caller applies role and global settings.
     pub fn model_policy(
         &self,
@@ -225,6 +233,7 @@ impl System1Config {
         if self.models.is_empty() {
             return (None, None, None);
         }
+        let shared = Self::policy_model_id(id);
         // BTreeMap order breaks equal-length ties lexically. A wildcard key
         // matches itself most specifically when validating the family alone.
         let family = self
@@ -232,23 +241,20 @@ impl System1Config {
             .iter()
             .filter(|(key, _)| {
                 key.split_once('*').is_some_and(|(prefix, suffix)| {
-                    id.strip_prefix(prefix)
-                        .is_some_and(|tail| tail.ends_with(suffix))
+                    [id, shared].into_iter().any(|name| {
+                        name.strip_prefix(prefix)
+                            .is_some_and(|tail| tail.ends_with(suffix))
+                    })
                 })
             })
             .min_by_key(|(key, _)| std::cmp::Reverse(key.len()))
             .map(|(_, policy)| policy);
-        let exact = self.models.get(id);
+        let policies = [self.models.get(id), self.models.get(shared), family];
+        let mut policies = policies.into_iter().flatten();
         (
-            exact
-                .and_then(|p| p.min_effort.as_ref())
-                .or_else(|| family?.min_effort.as_ref()),
-            exact
-                .and_then(|p| p.max_effort.as_ref())
-                .or_else(|| family?.max_effort.as_ref()),
-            exact
-                .and_then(|p| p.rubric_instructions.as_deref())
-                .or_else(|| family?.rubric_instructions.as_deref()),
+            policies.clone().find_map(|p| p.min_effort.as_ref()),
+            policies.clone().find_map(|p| p.max_effort.as_ref()),
+            policies.find_map(|p| p.rubric_instructions.as_deref()),
         )
     }
 
