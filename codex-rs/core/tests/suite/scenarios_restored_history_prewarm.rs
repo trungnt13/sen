@@ -185,16 +185,20 @@ async fn base_continuation_sends_interrupted_and_injected_images() -> anyhow::Re
                     .is_some_and(|parts| parts.iter().any(|part| part["text"] == "continue"))
         })
         .expect("current user message");
-    assert!(image_position("file_prior") < image_position("file_interrupted"));
-    assert!(image_position("file_interrupted") < image_position("file_injected"));
-    assert!(image_position("file_injected") < submit);
+    let interrupted = image_position("file_interrupted");
+    let injected = image_position("file_injected");
+    assert!(
+        items[interrupted + 1..injected]
+            .iter()
+            .any(|item| item["role"] == "developer"
+                && item["content"].to_string().contains("<turn_aborted>"))
+    );
+    assert!(image_position("file_prior") < interrupted && injected < submit);
 
     assert_eq!(
         connections.iter().map(Vec::len).collect::<Vec<_>>(),
         [2, 1, 2]
     );
-    assert!(items.iter().any(|item| item["role"] == "developer"
-        && item["content"].to_string().contains("<turn_aborted>")));
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())

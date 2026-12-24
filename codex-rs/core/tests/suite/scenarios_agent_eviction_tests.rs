@@ -56,7 +56,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         .build_with_auto_env(&server)
         .await?;
     // Reuse the client-tool flow to hold each worker result until the parent is idle.
-    // Otherwise completion mail can race the parent's next model request in the snapshot.
+    // Otherwise completion mail can race the parent's next model request.
     test.codex.shutdown_and_wait().await?;
     let root = test
         .thread_manager
@@ -112,6 +112,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
             "Continue the migration with the queued note.",
         )
     };
+    let first_answer = "Mira owns the API migration.";
     for (tool, arguments, answer) in [
         (
             "spawn_agent",
@@ -119,7 +120,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
                 "task_name": "worker", "fork_turns": "none",
                 "message": "Check who owns the API migration."
             }),
-            "Mira owns the API migration.",
+            first_answer,
         ),
         (idle_tool, idle_arguments, ""),
         (
@@ -280,6 +281,18 @@ async fn idle_eviction_preserves_worker_context_for_followup(
             false, false, false, false, false, false, false, true, false, true
         ]
     );
+    // The first request after reload must already contain the earlier tool exchange.
+    let reloaded = &requests[8];
+    let echo = "worker-echo-spawn_agent";
+    assert!(reloaded.inputs_of_type("function_call").iter().any(|call| {
+        call["call_id"] == echo
+            && call["name"] == "client_echo"
+            && call["arguments"] == json!({"message": first_answer}).to_string()
+    }));
+    assert_eq!(
+        reloaded.function_call_output_content_and_success(echo),
+        Some((Some(first_answer.to_string()), None))
+    );
     let resumed = requests.last().expect("worker continuation");
     let replies = resumed
         .inputs_of_type("message")
@@ -289,7 +302,7 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         .collect::<Vec<_>>();
     assert_eq!(
         replies,
-        [json!([{"type":"output_text","text":"Mira owns the API migration."}])]
+        [json!([{"type":"output_text","text":first_answer}])]
     );
     let mailbox =
         responses::strip_metadata_from_json(responses::strip_response_item_ids_from_json(
