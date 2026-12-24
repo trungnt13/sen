@@ -244,10 +244,6 @@ async fn startup_fixture() -> (tempfile::TempDir, Config, ThreadManager) {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "hold startup before registration while the submission loop applies settings"
-)]
 async fn shared_service_tier_is_published_by_registered_startup() {
     let (_home, mut config, manager) = startup_fixture().await;
     config.ephemeral = true;
@@ -271,7 +267,7 @@ async fn shared_service_tier_is_published_by_registered_startup() {
         config.service_tier = Some(initial_tier.into());
         let startup = Arc::new(SessionStartup::default());
         // An ephemeral startup skips persistence until the submission loop is live.
-        let persistence = startup.persistence.lock().await;
+        let persistence = startup.begin_persistence();
         let mut start = std::pin::pin!(manager.start_thread_inner(
             StartThreadOptions {
                 reserved_thread_id: Some(thread_id),
@@ -2287,6 +2283,7 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
                 ),
             },
             /*ready_selected_capability_roots*/ Vec::new(),
+            /*resolved_roots*/ &[],
             /*executor_capability_discovery*/ None,
             /*executor_capability_discovery_v2*/ None,
         )
@@ -2441,6 +2438,7 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
                     ),
                 },
                 /*ready_selected_capability_roots*/ Vec::new(),
+                /*resolved_roots*/ &[],
                 /*executor_capability_discovery*/ None,
                 /*executor_capability_discovery_v2*/ None,
             )

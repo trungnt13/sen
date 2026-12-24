@@ -3060,6 +3060,13 @@ class ModelAvailabilityNux(BaseModel):
     message: str
 
 
+class ModelListChangedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    model_provider: Annotated[str, Field(alias="modelProvider")]
+
+
 class ModelListParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -5080,6 +5087,23 @@ class McpServerEventStreamNotificationServerNotification(BaseModel):
         Field(title="McpServer/event/stream/notificationNotificationMethod"),
     ]
     params: McpServerEventStreamNotification
+
+
+class ModelListChangedServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["model/list/changed"], Field(title="Model/list/changedNotificationMethod")
+    ]
+    params: ModelListChangedNotification
 
 
 class RemoteControlStatusChangedServerNotification(BaseModel):
@@ -15625,6 +15649,7 @@ class ServerNotification(
         | AccountGatewayOAuthChangedServerNotification
         | AccountRateLimitsUpdatedServerNotification
         | AppListUpdatedServerNotification
+        | ModelListChangedServerNotification
         | RemoteControlStatusChangedServerNotification
         | FsChangedServerNotification
         | ItemReasoningSummaryTextDeltaServerNotification
@@ -15716,6 +15741,7 @@ class ServerNotification(
         | AccountGatewayOAuthChangedServerNotification
         | AccountRateLimitsUpdatedServerNotification
         | AppListUpdatedServerNotification
+        | ModelListChangedServerNotification
         | RemoteControlStatusChangedServerNotification
         | FsChangedServerNotification
         | ItemReasoningSummaryTextDeltaServerNotification
