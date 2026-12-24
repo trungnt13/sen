@@ -89,6 +89,15 @@ fn set_agent_control(
     session.services.agent_control = Arc::new(control);
 }
 
+fn bind_session_to_thread(
+    session: &mut crate::session::session::Session,
+    thread: &crate::CodexThread,
+) {
+    session.services.local_agent_runtime = thread.session.services.local_agent_runtime.clone();
+    session.services.agent_control = Arc::clone(&thread.session.services.agent_control);
+    session.thread_id = thread.session.thread_id;
+}
+
 fn invocation(
     session: Arc<crate::session::session::Session>,
     turn: Arc<TurnContext>,
