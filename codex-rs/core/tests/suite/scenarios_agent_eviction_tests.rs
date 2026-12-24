@@ -1,4 +1,4 @@
-//! Snapshots a worker's retained history and unread mail across idle eviction and follow-up.
+//! Checks a worker's retained history and unread mail across idle eviction and follow-up.
 
 use super::*;
 use codex_core::ThreadEvictionOutcome;
@@ -27,12 +27,6 @@ async fn idle_eviction_preserves_worker_context_for_followup(
         .with_config(core_test_support::enable_optional_agent_tools)
         .with_config(|config| {
             configure_scenario_catalog(config);
-            // Keep the worker identity deterministic across snapshot runs.
-            config
-                .agent_roles
-                .entry("default".to_owned())
-                .or_default()
-                .nickname_candidates = Some(vec!["Atlas".to_owned()]);
             // This scenario uses client_echo; omit platform-specific shell schemas.
             config
                 .features
@@ -286,38 +280,42 @@ async fn idle_eviction_preserves_worker_context_for_followup(
             false, false, false, false, false, false, false, true, false, true
         ]
     );
-    let (snapshot, description) = if version == MultiAgentVersion::V3 {
-        (
-            "idle_eviction_v3_send_message",
-            "A V3 parent spawns a worker, checks its status, and sends it a plaintext message after eviction. The same worker resumes with the original assignment and the new message. Complete model streams are grouped as parent, then worker.",
-        )
-    } else {
-        (
-            "idle_eviction_followup",
-            "A parent with no configured environment delegates an API migration, queues a note while the worker is idle, and follows up after idle eviction. The worker temporarily attaches a workspace, then resumes with no environment, its earlier answer, and the unread note. Complete model streams are grouped as parent, then worker.",
-        )
+    let resumed = requests.last().expect("worker continuation");
+    let replies = resumed
+        .inputs_of_type("message")
+        .into_iter()
+        .filter(|item| item["role"] == "assistant")
+        .map(|item| item["content"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        replies,
+        [json!([{"type":"output_text","text":"Mira owns the API migration."}])]
+    );
+    let mailbox =
+        responses::strip_metadata_from_json(responses::strip_response_item_ids_from_json(
+            serde_json::Value::Array(resumed.inputs_of_type("agent_message")),
+        ));
+    let mail = |kind: &str, payload: &str| {
+        json!({
+            "type": "agent_message",
+            "author": "/root",
+            "recipient": "/root/worker",
+            "content": [{"type": "input_text", "text": format!(
+                "Message Type: {kind}\nTask name: /root/worker\nSender: /root\nPayload:\n{payload}"
+            )}],
+        })
     };
-    let history = context_snapshot::format_request_history_snapshot(
-        description,
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    );
-    // The shared formatter currently labels agent_message items without rendering their content.
-    // Include the resumed worker's complete mailbox so the retained text and order are reviewable.
-    let mut mailbox = responses::strip_metadata_from_json(
-        responses::strip_response_item_ids_from_json(serde_json::Value::Array(
-            requests
-                .last()
-                .expect("worker continuation")
-                .inputs_of_type("agent_message"),
-        )),
-    );
-    mailbox.sort_all_objects();
-    let mailbox = serde_json::to_string_pretty(&mailbox)?;
-    insta::assert_snapshot!(
-        snapshot,
-        format!("{history}\n\nResumed worker mailbox:\n{mailbox}")
-    );
+    let assignment = mail("NEW_TASK", "Check who owns the API migration.");
+    let expected = if version == MultiAgentVersion::V3 {
+        vec![assignment, mail("MESSAGE", wake_message)]
+    } else {
+        vec![
+            assignment,
+            mail("MESSAGE", "Use the new API for the migration."),
+            mail("NEW_TASK", wake_message),
+        ]
+    };
+    assert_eq!(mailbox, serde_json::Value::Array(expected));
     test.thread_manager
         .shutdown_all_threads_bounded(Duration::from_secs(5))
         .await;

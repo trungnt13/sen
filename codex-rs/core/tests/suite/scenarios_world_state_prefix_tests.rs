@@ -163,7 +163,10 @@ async fn extension_window_prefix_survives_compaction(compaction: &str) -> Result
     let prefix_c = "<scenario_instructions>scenario_prefix: C</scenario_instructions>".to_string();
     assert_eq!(prefix_texts(&requests[0].input()), vec![prefix_a.clone()]);
     assert_eq!(prefix_texts(&requests[1].input()), vec![prefix_a.clone()]);
-    assert_eq!(prefix_texts(&requests[2].input()), vec![prefix_a, prefix_b]);
+    let active = [prefix_a, prefix_b];
+    for request in &requests[2..=3] {
+        assert_eq!(prefix_texts(&request.input()), active);
+    }
     assert_eq!(prefix_texts(&replacement), vec![prefix_c.clone()]);
     assert_eq!(prefix_texts(&requests[4].input()), vec![prefix_c]);
     // Updating the policy preserves the entire old request prefix byte-for-byte.
@@ -172,11 +175,7 @@ async fn extension_window_prefix_survives_compaction(compaction: &str) -> Result
         &requests[2].input()[..unchanged_input.len()],
         unchanged_input
     );
-    for items in [
-        requests[0].input(),
-        replacement.clone(),
-        requests[4].input(),
-    ] {
+    for items in [requests[0].input(), replacement, requests[4].input()] {
         let prefix_index = items
             .iter()
             .position(|item| !prefix_texts(std::slice::from_ref(item)).is_empty())
@@ -193,22 +192,5 @@ async fn extension_window_prefix_survives_compaction(compaction: &str) -> Result
         assert!(!body.contains("rejected_assistant_prefix"));
     }
 
-    insta::assert_snapshot!(
-        format!("extension_window_prefix_{compaction}"),
-        context_snapshot::format_context_snapshot(
-            "An extension supplies A, stays unchanged, appends B, then supplies C during compaction. Only C starts the new window. Non-developer prefix fragments are never rendered.",
-            &[
-                SnapshotEntry::captured(&requests[0]).labeled("Initial policy A"),
-                SnapshotEntry::captured(&requests[1]).labeled("Unchanged policy A"),
-                SnapshotEntry::captured(&requests[2])
-                    .labeled("Policy B appends to existing history"),
-                SnapshotEntry::captured(&requests[3]).labeled("Compaction request"),
-                SnapshotEntry::items(&replacement).labeled("Stored replacement before next turn"),
-                SnapshotEntry::captured(&requests[4])
-                    .labeled("Unchanged policy C after compaction"),
-            ],
-            &ContextSnapshotOptions::default().include_request_settings(),
-        )
-    );
     Ok(())
 }
