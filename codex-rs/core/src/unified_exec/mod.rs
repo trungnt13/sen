@@ -79,6 +79,14 @@ pub(crate) struct BackgroundTerminalTimeoutBounds {
     pub(crate) max_ms: u64,
 }
 
+impl BackgroundTerminalTimeoutBounds {
+    /// Longest wait a native Code Mode script can request from exec_command. The
+    /// outer exec limit returns control to the model, so match the poll ceiling.
+    pub(crate) fn native_exec_max_ms(self) -> u64 {
+        self.max_ms.max(MAX_YIELD_TIME_MS)
+    }
+}
+
 impl Default for BackgroundTerminalTimeoutBounds {
     fn default() -> Self {
         Self {
@@ -108,7 +116,7 @@ pub(crate) struct UnifiedExecContext {
 }
 
 impl UnifiedExecContext {
-    fn track_terminal_wait(&self) -> Option<tokio_util::sync::DropGuard> {
+    fn track_terminal_wait(&self, process_id: i32) -> Option<tokio_util::sync::DropGuard> {
         let waits = self
             .session
             .services
@@ -118,7 +126,7 @@ impl UnifiedExecContext {
             waits
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .track_terminal(),
+                .track_terminal(process_id),
         )
     }
 

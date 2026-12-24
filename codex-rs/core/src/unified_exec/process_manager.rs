@@ -719,7 +719,16 @@ impl UnifiedExecProcessManager {
             }
         }
 
-        let yield_time_ms = clamp_yield_time(prepared.yield_time_ms);
+        let mut yield_time_ms = clamp_yield_time(prepared.yield_time_ms);
+        // Set only for explicit non-TTY waits inside a Code Mode cell.
+        if context.terminal_wait_cell.is_some()
+            && crate::external_runtime::is_native_model(
+                &context.step_context.settings.model_info.slug,
+            )
+        {
+            let max_ms = self.background_terminal_timeout_bounds.native_exec_max_ms();
+            yield_time_ms = yield_time_ms.max(prepared.yield_time_ms.min(max_ms));
+        }
         // For the initial exec_command call, we both stream output to events
         // (via start_streaming_output above) and collect a snapshot here for
         // the tool response body.
@@ -732,7 +741,7 @@ impl UnifiedExecProcessManager {
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;
         let elicitations = &context.session.services.elicitations;
         let delivery = (!attribution_interrupted).then(|| elicitations.tool_results.subscribe());
-        let terminal_wait = context.track_terminal_wait();
+        let terminal_wait = context.track_terminal_wait(process_id);
         let collected_output = if let Some(completion) = completion.as_mut() {
             let output = Self::collect_one_shot_output(
                 &process,
@@ -1115,7 +1124,7 @@ impl UnifiedExecProcessManager {
         };
         let start = Instant::now();
         let deadline = start + Duration::from_millis(yield_time_ms);
-        let terminal_wait = context.track_terminal_wait();
+        let terminal_wait = context.track_terminal_wait(process_id);
         let preempt = if request.input.is_empty() {
             context.step_context.preempt.as_ref()
         } else {
