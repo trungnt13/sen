@@ -1,3 +1,4 @@
+use self::calibration::calibration;
 use super::decision_log::DecisionApiOutcome;
 use super::decision_log::DecisionDisposition;
 use super::decision_log::DecisionLog;
@@ -106,13 +107,6 @@ struct ResolvedSystem1Profile {
 }
 
 pub(super) struct System1ModelStepStarted(Option<ReasoningEffort>);
-
-fn opening_max_only(model: &ModelInfo) -> bool {
-    model
-        .slug
-        .strip_prefix("gpt-")
-        .is_some_and(|id| id.ends_with("-astra") || id.ends_with("-sol"))
-}
 
 // Turn-local counters never follow a parent's counters or survive into another turn.
 struct System1Cadence {
@@ -253,6 +247,8 @@ impl System1Session {
     }
 }
 
+#[path = "system1_calibration.rs"]
+mod calibration;
 #[path = "system1_control.rs"]
 mod control;
 
@@ -571,7 +567,7 @@ impl Session {
             let reassess = !unchanged && {
                 let settings = turn.next_step_settings.load();
                 settings.reasoning_effort() == Some(&ReasoningEffort::Max)
-                    && opening_max_only(&settings.model_info)
+                    && calibration(&settings.model_info.slug).opening_max_only
             };
             cadence.last_success_step = (!reassess).then_some(cadence.step_index);
             let prior = if unchanged { cadence.stable } else { 0 };
@@ -706,7 +702,8 @@ impl Session {
                 return None;
             };
             let last_step = turn.extension_data.get::<System1ModelStepStarted>();
-            let allow_max = !opening_max_only(&expected.model_info)
+            let policy = calibration(&expected.model_info.slug);
+            let allow_max = !policy.opening_max_only
                 || (trigger == System1Trigger::TurnStart
                     && last_step.is_none()
                     && evidence.user_started_turn());
@@ -857,6 +854,7 @@ impl Session {
                                     instructions.push_str(rubric);
                                 } else {
                                     instructions.push_str(RUBRIC_START);
+                                    instructions.push_str(policy.guidance);
                                     instructions.push_str(match trigger {
                                         System1Trigger::TurnStart => TURN_START_GUIDANCE,
                                         System1Trigger::ToolResult
@@ -972,12 +970,8 @@ pub(super) fn allowed_efforts(
     let (min, max, _) = config.model_policy(&model.slug);
     // These are choice defaults, not config constraints. An existing lower ceiling
     // can leave no choices without invalidating the config or clamping manual effort.
-    let mut min = min.unwrap_or_else(|| match model.slug.strip_prefix("gpt-") {
-        Some(id) if id.ends_with("-astra") => &ReasoningEffort::Low,
-        Some(id) if id.ends_with("-sol") => &ReasoningEffort::Medium,
-        Some(id) if id.ends_with("-terra") => &ReasoningEffort::High,
-        _ => &config.min_effort,
-    });
+    let policy = calibration(&model.slug);
+    let mut min = min.or(policy.floor).unwrap_or(&config.min_effort);
     let mut max = max.unwrap_or(&config.max_effort);
     let rank =
         |effort: &&ReasoningEffort| ORDINARY_EFFORTS.iter().position(|level| level == *effort);
@@ -988,7 +982,7 @@ pub(super) fn allowed_efforts(
         max = std::cmp::min_by_key(max, &config.max_effort, rank);
     }
     if *max == ReasoningEffort::Max
-        && opening_max_only(model)
+        && policy.opening_max_only
         && (matches!(source, SessionSource::SubAgent(_))
             || !config.update_on.contains(&System1Trigger::TurnStart))
     {
