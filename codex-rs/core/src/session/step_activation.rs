@@ -456,9 +456,13 @@ impl Session {
             {
                 source.invalidate_for_model_switch(&task.turn_context.sub_id);
             }
-            task.turn_context
-                .next_step_settings
-                .store(Arc::new(settings));
+            let settings = Arc::new(settings);
+            let settings = if system1_guard.is_some() {
+                self.request_step_settings(settings, turn_context, &state)
+            } else {
+                settings
+            };
+            task.turn_context.next_step_settings.store(settings);
         }
         if environments.is_some() {
             self.services.turn_environments.update_selections(proposed);
