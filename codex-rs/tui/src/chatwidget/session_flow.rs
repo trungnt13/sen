@@ -347,13 +347,16 @@ impl ChatWidget {
         // Emit notices after replacing or removing the placeholder header.
         if previous_thread_id != self.thread_id
             && !matches!(display, SessionConfiguredDisplay::SideConversation)
-            && self.daybreak_enabled_for_model(self.current_model())
         {
-            let notice = history_cell::new_info_event(
-                "Daybreak is on for new turns.".into(),
-                /*hint*/ None,
-            );
-            self.add_to_history(history_cell::SessionNoticeCell(notice));
+            if self.daybreak_enabled_for_model(self.current_model()) {
+                let notice = history_cell::new_info_event(
+                    "Daybreak is on for new turns.".into(),
+                    /*hint*/ None,
+                );
+                self.add_to_history(history_cell::SessionNoticeCell(notice));
+            } else {
+                self.notify_daybreak_change(/*was_paused*/ false);
+            }
         }
         self.transcript.committed_turn_response = None;
         self.refresh_skills_for_current_cwd(/*force_reload*/ true);

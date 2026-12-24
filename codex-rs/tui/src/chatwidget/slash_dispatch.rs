@@ -53,7 +53,7 @@ impl ChatWidget {
     ) {
         self.bottom_pane.show_selection_view(SelectionViewParams {
             title: Some("Archive this session?".to_string()),
-            view_id: Some(crate::bottom_pane::ARCHIVE_CONFIRMATION_VIEW_ID),
+            view_id: Some(crate::bottom_pane::SESSION_CONFIRMATION_VIEW_ID),
             require_full_confirmation: true,
             subtitle: Some(warning),
             footer_hint: Some(standard_popup_hint_line()),
@@ -238,7 +238,7 @@ impl ChatWidget {
         cmd: SlashCommand,
         source: SlashCommandDispatchSource,
     ) -> bool {
-        if matches!(cmd, SlashCommand::New | SlashCommand::Resume) {
+        if cmd.switches_session() {
             // Only a started turn stays subscribed when navigating away.
             let busy = self.turn_lifecycle.is_running_or_admitted() || self.review.is_review_mode;
             let resumable =
@@ -248,10 +248,23 @@ impl ChatWidget {
                 || (busy && !self.read_only_history && !resumable);
         }
 
-        if source == SlashCommandDispatchSource::Live && cmd.requires_dispatch_validation() {
-            return self.is_user_turn_pending_or_running()
-                || (cmd == SlashCommand::Review
-                    && self.input_queue.has_queued_follow_up_messages());
+        if source == SlashCommandDispatchSource::Live && cmd == SlashCommand::Refresh {
+            return self.is_user_turn_pending_or_running();
+        }
+        if source == SlashCommandDispatchSource::Live && cmd.queues_during_task() {
+            if self.blocks_direct_input || self.turn_lifecycle.is_persistent_turn() {
+                return true;
+            }
+            if cmd == SlashCommand::Review {
+                return if self.is_user_turn_pending_or_running() {
+                    // Review instructions have no image field. Keep the draft intact.
+                    !self.bottom_pane.composer_local_images().is_empty()
+                        || !self.bottom_pane.remote_image_urls().is_empty()
+                } else {
+                    self.input_queue.has_queued_follow_up_messages()
+                };
+            }
+            return false;
         }
 
         (!cmd.available_during_task()
@@ -296,19 +309,29 @@ impl ChatWidget {
             return;
         }
 
-        // Bare /cd delegates to the inline argument dispatcher.
-        if cmd != SlashCommand::Cd {
-            self.picker_usage_mut().record_command(cmd.command());
-        }
         if source == SlashCommandDispatchSource::Live && cmd.requires_dispatch_validation() {
             self.bottom_pane
                 .set_composer_text(String::new(), Vec::new(), Vec::new());
-            self.bottom_pane.drain_pending_submission_state();
-            if matches!(cmd, SlashCommand::New | SlashCommand::Resume)
-                && self.composer_is_vim_enabled()
+            if cmd.switches_session() || matches!(cmd, SlashCommand::Review | SlashCommand::Refresh)
             {
+                self.bottom_pane.drain_pending_submission_state();
+            }
+            if cmd != SlashCommand::Refresh && self.composer_is_vim_enabled() {
                 self.bottom_pane.enable_vim_in_insert_mode();
             }
+            if cmd.queues_during_task() && self.is_user_turn_pending_or_running() {
+                let input = format!("/{}", cmd.command()).into();
+                self.queue_user_message_with_options(
+                    input,
+                    QueuedInputAction::ParseSlash,
+                    Vec::new(),
+                );
+                return;
+            }
+        }
+        // Bare /cd delegates to the inline argument dispatcher.
+        if cmd != SlashCommand::Cd {
+            self.picker_usage_mut().record_command(cmd.command());
         }
 
         match cmd {
@@ -373,26 +396,55 @@ impl ChatWidget {
                 };
                 self.show_archive_confirmation(/*side_thread_id*/ None, warning.to_string());
             }
-            SlashCommand::Delete => {
+            SlashCommand::Logout if !self.is_user_turn_pending_or_running() => {
+                self.app_event_tx.send(AppEvent::Logout);
+            }
+            SlashCommand::Delete | SlashCommand::Logout => {
+                let logout = cmd == SlashCommand::Logout;
+                let running = self.is_user_turn_pending_or_running();
+                let (title, warning, cancel, confirm, description) = if logout {
+                    (
+                        "Log out of SEN?",
+                        "This will exit SEN and may stop the current turn.",
+                        "No, stay signed in",
+                        "Yes, log out",
+                        "Sign out and exit SEN",
+                    )
+                } else {
+                    (
+                        "Delete this session?",
+                        if running {
+                            "Stops the current turn and deletes this session, subagents and saved side chats. Cannot be undone."
+                        } else {
+                            "Also deletes subagents and saved side chats. Cannot be undone."
+                        },
+                        "No, keep this session",
+                        "Yes, delete and return to command center",
+                        "Permanently delete this session now",
+                    )
+                };
                 self.bottom_pane.show_selection_view(SelectionViewParams {
-                    title: Some("Delete this session?".to_string()),
-                    subtitle: Some(
-                        "Also deletes subagents and saved side chats. Cannot be undone."
-                            .to_string(),
-                    ),
+                    title: Some(title.to_string()),
+                    subtitle: Some(warning.to_string()),
+                    view_id: Some(crate::bottom_pane::SESSION_CONFIRMATION_VIEW_ID),
+                    require_full_confirmation: true,
                     footer_hint: Some(standard_popup_hint_line()),
                     items: vec![
                         SelectionItem {
-                            name: "No, keep this session".to_string(),
+                            name: cancel.to_string(),
                             description: Some("Return to the current session".to_string()),
                             dismiss_on_select: true,
                             ..Default::default()
                         },
                         SelectionItem {
-                            name: "Yes, delete and return to command center".to_string(),
-                            description: Some("Permanently delete this session now".to_string()),
-                            actions: vec![Box::new(|tx| {
-                                tx.send(AppEvent::DeleteCurrentThread);
+                            name: confirm.to_string(),
+                            description: Some(description.to_string()),
+                            actions: vec![Box::new(move |tx| {
+                                tx.send(if logout {
+                                    AppEvent::Logout
+                                } else {
+                                    AppEvent::DeleteCurrentThread
+                                });
                             })],
                             dismiss_on_select: true,
                             ..Default::default()
@@ -400,6 +452,7 @@ impl ChatWidget {
                     ],
                     ..SelectionViewParams::confirmation()
                 });
+                self.input_queue.wait_for_picker = running;
                 self.request_redraw();
             }
             SlashCommand::Clear => {
@@ -466,9 +519,7 @@ impl ChatWidget {
             }
             SlashCommand::Review => {
                 self.open_review_popup();
-                if self.mcp_startup_status.is_some() {
-                    self.defer_input_until_settings_applied();
-                }
+                self.input_queue.wait_for_picker = true;
             }
             SlashCommand::Rename => {
                 self.session_telemetry
@@ -593,9 +644,6 @@ impl ChatWidget {
             }
             SlashCommand::Quit | SlashCommand::Exit => {
                 self.request_quit_without_confirmation();
-            }
-            SlashCommand::Logout => {
-                self.app_event_tx.send(AppEvent::Logout);
             }
             SlashCommand::Copy => {
                 self.show_copy_picker();
@@ -830,6 +878,14 @@ impl ChatWidget {
         else {
             return;
         };
+        if (cmd.queues_during_task() && self.is_user_turn_pending_or_running())
+            || (cmd == SlashCommand::Plan && !self.is_session_configured())
+        {
+            let mut input = self.user_message_from_submission(prepared_args, prepared_elements);
+            input.prepend_prefix(&format!("/{} ", cmd.command()));
+            self.queue_user_message_with_options(input, QueuedInputAction::ParseSlash, Vec::new());
+            return;
+        }
         self.dispatch_prepared_command_with_args(
             cmd,
             PreparedSlashCommandArgs {
@@ -942,6 +998,7 @@ impl ChatWidget {
             SlashCommand::Export => {
                 self.set_queue_autosend_suppressed(/*suppressed*/ true);
                 self.app_event_tx.send(AppEvent::ExportTranscript {
+                    loaded_only: self.is_user_turn_pending_or_running(),
                     destination: crate::app_event::TranscriptExportDestination::File(
                         PathBuf::from(trimmed),
                     ),
@@ -1098,7 +1155,6 @@ impl ChatWidget {
                 );
             }
             SlashCommand::Plan if !trimmed.is_empty() => {
-                let plan_available = self.apply_plan_slash_command();
                 let mut user_message = self.prepared_inline_user_message(
                     args,
                     text_elements,
@@ -1107,39 +1163,24 @@ impl ChatWidget {
                     mention_bindings,
                     source,
                 );
-                if !plan_available
-                    || !self.is_session_configured()
-                    || self.current_model().trim().is_empty()
-                    || (!self.current_model_supports_images()
-                        && (!user_message.local_images.is_empty()
-                            || !user_message.remote_image_urls.is_empty()))
-                {
-                    const PLAN_PREFIX: &str = "/plan ";
-                    user_message.text.insert_str(0, PLAN_PREFIX);
-                    for element in &mut user_message.text_elements {
-                        element.byte_range.start += PLAN_PREFIX.len();
-                        element.byte_range.end += PLAN_PREFIX.len();
-                    }
-                }
-                if !plan_available {
+                if !self.apply_plan_slash_command() {
+                    user_message.prepend_prefix("/plan ");
                     self.restore_user_message_to_composer(user_message);
                     return;
                 }
-                if self.is_session_configured() {
-                    self.reasoning_buffer.clear();
-                    self.reasoning_header = None;
-                    self.reasoning_summary_parts.clear();
-                    self.set_status_header(String::from("Working"));
-                    self.submit_user_message_with_shell_escape_policy(
-                        user_message,
-                        ShellEscapePolicy::Disallow,
-                    );
-                } else {
-                    self.queue_user_message_with_options(
-                        user_message,
-                        QueuedInputAction::ParseSlash,
-                        Vec::new(),
-                    );
+                self.reasoning_buffer.clear();
+                self.reasoning_header = None;
+                self.reasoning_summary_parts.clear();
+                self.set_status_header(String::from("Working"));
+                let (accepted, _) = self.submit_user_message_with_history_and_shell_escape_policy(
+                    user_message,
+                    UserMessageHistoryRecord::UserMessageText,
+                    ShellEscapePolicy::Disallow,
+                    UserMessageSource::InlinePlan,
+                );
+                if !accepted {
+                    // Leave the recovered draft's bindings and attachments intact.
+                    return;
                 }
             }
             SlashCommand::Goal if !trimmed.is_empty() => {
@@ -1274,13 +1315,6 @@ impl ChatWidget {
             SlashCommand::Resume if !trimmed.is_empty() => {
                 self.app_event_tx
                     .send(AppEvent::ResumeSessionByIdOrName(args));
-                // A canceled switch leaves the following inputs on the original view.
-                if source == SlashCommandDispatchSource::Queued
-                    && self.has_queued_follow_up_messages()
-                {
-                    let hold = self.pause_input_for_resume_handoff();
-                    self.app_event_tx.send(AppEvent::ResumeQueuedInput(hold));
-                }
             }
             _ => self.dispatch_command_from_source(cmd, source),
         }
@@ -1356,7 +1390,13 @@ impl ChatWidget {
             return match command {
                 SlashCommandItem::Builtin(cmd) => {
                     self.dispatch_command_from_source(cmd, source);
-                    self.queued_command_drain_result(cmd)
+                    match cmd {
+                        SlashCommand::Resume => QueueDrain::Stop, // The picker resumes the queue.
+                        SlashCommand::Plan if self.active_mode_kind() == ModeKind::Plan => {
+                            QueueDrain::Continue
+                        }
+                        _ => self.queued_command_drain_result(cmd),
+                    }
                 }
                 SlashCommandItem::ServiceTier(command) => {
                     self.handle_service_tier_command_dispatch(command);
@@ -1446,7 +1486,14 @@ impl ChatWidget {
         false
     }
 
-    fn queued_command_drain_result(&self, cmd: SlashCommand) -> QueueDrain {
+    fn queued_command_drain_result(&mut self, cmd: SlashCommand) -> QueueDrain {
+        // A rejected /plan must keep the next prompt paused even after a picker closes.
+        if cmd == SlashCommand::Plan && !self.is_user_turn_pending_or_running() {
+            self.input_queue.recovered_queue |= self.input_queue.has_queued_follow_up_messages();
+        }
+        if cmd.switches_session() && self.has_queued_follow_up_messages() {
+            self.resume_queue_after_dispatch();
+        }
         if self.is_user_turn_pending_or_running()
             || (!self.bottom_pane.no_modal_or_popup_active()
                 && self.bottom_pane.active_view_id() != Some(crate::bottom_pane::STATUS_VIEW_ID))

@@ -85,6 +85,8 @@ pub(crate) enum AppCommand {
     UserTurn {
         turn_trigger: &'static str,
         cloud_submission: CloudSubmissionIntent,
+        /// A faster-model retry must preserve Standard access across the fork.
+        daybreak_paused: bool,
         client_user_message_id: String,
         items: Vec<UserInput>,
         cwd: PathBuf,
@@ -216,6 +218,7 @@ impl AppCommand {
         Self::UserTurn {
             turn_trigger,
             cloud_submission,
+            daybreak_paused: false,
             client_user_message_id,
             items,
             cwd,

@@ -27,7 +27,7 @@ use ratatui::style::Stylize as _;
 use ratatui::text::Line;
 
 /// Preserve status and output when replay cannot reconstruct a rich completed tool cell.
-/// Declined commands never ran, and historical terminal interactions do not carry stdin details.
+/// Historical terminal interactions do not carry stdin details.
 /// Pending items retain their last known state without starting a running clock.
 pub(crate) fn historical_tool_fallback(
     item: &ThreadItemPayload,
@@ -40,10 +40,8 @@ pub(crate) fn historical_tool_fallback(
             aggregated_output,
             exit_code,
             ..
-        } if matches!(
-            status,
-            CommandExecutionStatus::InProgress | CommandExecutionStatus::Declined
-        ) || *source == CommandExecutionSource::UnifiedExecInteraction
+        } if *status == CommandExecutionStatus::InProgress
+            || *source == CommandExecutionSource::UnifiedExecInteraction
             || replay_command_args(command).is_none() =>
         {
             let status_label = match status {
@@ -160,13 +158,9 @@ impl CommandHistory {
             return None;
         };
         // Thread snapshots omit stdin, so `None` would falsely classify these as waits.
-        if source == CommandExecutionSource::UnifiedExecInteraction {
-            return None;
-        }
-        if matches!(
-            status,
-            CommandExecutionStatus::InProgress | CommandExecutionStatus::Declined
-        ) {
+        if source == CommandExecutionSource::UnifiedExecInteraction
+            || status == CommandExecutionStatus::InProgress
+        {
             return None;
         }
         Some(Self {

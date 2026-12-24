@@ -235,6 +235,8 @@ pub enum Feature {
     ShellSnapshotV2,
     /// Allow turns to start while selected executors are still starting.
     DeferredExecutor,
+    /// Report live environment readiness when tools use it, keeping the prompt stable.
+    TruthfulEnvironmentStatus,
     /// Describe each selected environment's filesystem and permissions separately.
     PerEnvironmentContext,
     /// Removed compatibility flag. Environment context deferral is controlled by the model catalog.
@@ -467,6 +469,8 @@ pub enum Feature {
     OmitAppServerNotificationMedia,
     /// Allow this host's attachment store to prepare fresh tool audio before persistence.
     FileBackedToolAudio,
+    /// Trim older audio proactively before sending a request.
+    ProactiveAudioHistoryTrimming,
     /// Tell the model when a prompt image was resized and include its dimensions.
     ImageResizeNotice,
     /// Normalize prompt images with the reviewed image sanitizer.
@@ -1427,6 +1431,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
+        id: Feature::TruthfulEnvironmentStatus,
+        key: "truthful_environment_status",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
         id: Feature::PerEnvironmentContext,
         key: "per_environment_context",
         stage: Stage::UnderDevelopment,
@@ -2357,6 +2367,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "file_backed_tool_audio",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ProactiveAudioHistoryTrimming,
+        key: "proactive_audio_history_trimming",
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ImageResizeNotice,

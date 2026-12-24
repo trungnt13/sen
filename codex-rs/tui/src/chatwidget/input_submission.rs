@@ -247,7 +247,7 @@ impl ChatWidget {
                 local_images,
                 mention_bindings,
                 remote_image_urls,
-            } = user_message_for_restore(user_message, &history_record);
+            } = user_message.for_retry(&history_record, source);
             self.restore_blocked_image_submission(
                 text,
                 text_elements,
@@ -318,7 +318,9 @@ impl ChatWidget {
                 CloudSubmissionIntent::StartOrSteer,
                 UserMessageSource::Prompt,
             ),
-            UserMessageSource::Prompt => (CloudSubmissionIntent::StartIfIdle, source),
+            UserMessageSource::Prompt | UserMessageSource::InlinePlan => {
+                (CloudSubmissionIntent::StartIfIdle, source)
+            }
             UserMessageSource::QuestionAnswer => (
                 CloudSubmissionIntent::QuestionAnswer {
                     during_turn: !render_in_history,
@@ -442,16 +444,16 @@ impl ChatWidget {
             self.add_error_message(
                 "Thread model is unavailable. Wait for the thread to finish syncing or choose a model before sending input.".to_string(),
             );
-            self.restore_user_message_to_composer(user_message_for_restore(
+            self.restore_user_message_to_composer(
                 UserMessage {
                     text,
                     local_images,
                     remote_image_urls,
                     text_elements,
                     mention_bindings,
-                },
-                &history_record,
-            ));
+                }
+                .for_retry(&history_record, source),
+            );
             return (false, None);
         }
 

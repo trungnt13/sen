@@ -78,6 +78,8 @@ pub(crate) enum ApprovalRequest {
 #[derive(Clone, Debug)]
 pub(crate) struct ExecApprovalRequest {
     pub kind: CommandExecutionApprovalKind,
+    /// An initial command prompt can report a refusal on the pending command itself.
+    pub has_command_row: bool,
     pub thread_id: ThreadId,
     pub thread_label: Option<String>,
     pub id: String,
@@ -380,7 +382,7 @@ impl ApprovalOverlay {
         if let Some(request) = self.current_request.as_ref() {
             match (request, &option.decision) {
                 (ApprovalRequest::Exec(request), ApprovalDecision::Command(decision)) => {
-                    self.handle_exec_decision(&request.id, &request.command, decision.clone());
+                    self.handle_exec_decision(request, decision.clone());
                 }
                 (
                     ApprovalRequest::Permissions(request),
@@ -410,21 +412,19 @@ impl ApprovalOverlay {
 
     fn handle_exec_decision(
         &self,
-        id: &str,
-        command: &[String],
+        request: &ExecApprovalRequest,
         decision: CommandExecutionApprovalDecision,
     ) {
-        let Some(request) = self.current_request.as_ref() else {
-            return;
-        };
-        if request.thread_label().is_none() {
-            let network_approval_context = match request {
-                ApprovalRequest::Exec(request) => request.network_approval_context.as_ref(),
-                ApprovalRequest::Permissions(_)
-                | ApprovalRequest::ApplyPatch(_)
-                | ApprovalRequest::McpElicitation(_) => None,
-            };
-            let subject = if let Some(network_approval_context) = network_approval_context {
+        let decline_on_command = request.has_command_row
+            && matches!(
+                decision,
+                CommandExecutionApprovalDecision::Decline
+                    | CommandExecutionApprovalDecision::Cancel
+            );
+        if request.thread_label.is_none() && !decline_on_command {
+            let command = &request.command;
+            let subject = if let Some(network_approval_context) = &request.network_approval_context
+            {
                 history_cell::ApprovalDecisionSubject::NetworkAccess {
                     target: network_approval_target(network_approval_context, command),
                 }
@@ -442,9 +442,8 @@ impl ApprovalOverlay {
             );
             self.app_event_tx.send(AppEvent::InsertHistoryCell(cell));
         }
-        let thread_id = request.thread_id();
         self.app_event_tx
-            .exec_approval(thread_id, id.to_string(), decision);
+            .exec_approval(request.thread_id, request.id.clone(), decision);
     }
 
     fn handle_permissions_decision(
@@ -530,11 +529,7 @@ impl ApprovalOverlay {
         if let Some(request) = self.current_request.as_ref() {
             match request {
                 ApprovalRequest::Exec(request) => {
-                    self.handle_exec_decision(
-                        &request.id,
-                        &request.command,
-                        CommandExecutionApprovalDecision::Cancel,
-                    );
+                    self.handle_exec_decision(request, CommandExecutionApprovalDecision::Cancel);
                 }
                 ApprovalRequest::Permissions(request) => {
                     self.handle_permissions_decision(request, PermissionsDecision::Deny);
@@ -1284,6 +1279,7 @@ mod tests {
     fn make_exec_request() -> ApprovalRequest {
         ApprovalRequest::Exec(ExecApprovalRequest {
             kind: Default::default(),
+            has_command_row: false,
             thread_id: ThreadId::new(),
             thread_label: None,
             id: "test".to_string(),
@@ -1484,6 +1480,7 @@ mod tests {
         let mut view = make_overlay(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id: ThreadId::new(),
                 thread_label: None,
                 id: "test".to_string(),
@@ -1583,6 +1580,7 @@ mod tests {
         let mut view = make_overlay(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id: ThreadId::new(),
                 thread_label: None,
                 id: "test".to_string(),
@@ -1669,6 +1667,7 @@ mod tests {
         let mut view = make_overlay(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id,
                 thread_label: Some("Robie [observer]".to_string()),
                 id: "test".to_string(),
@@ -1705,6 +1704,7 @@ mod tests {
         let mut view = make_overlay_with_keymap(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id,
                 thread_label: Some("Robie [observer]".to_string()),
                 id: "test".to_string(),
@@ -1747,6 +1747,7 @@ mod tests {
         let view = make_overlay(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id: ThreadId::new(),
                 thread_label: Some("Robie [observer]".to_string()),
                 id: "test".to_string(),
@@ -1777,6 +1778,7 @@ mod tests {
         let mut view = make_overlay(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id: ThreadId::new(),
                 thread_label: None,
                 id: "test".to_string(),
@@ -1831,6 +1833,7 @@ mod tests {
         let mut view = make_overlay(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id: ThreadId::new(),
                 thread_label: None,
                 id: "test".to_string(),
@@ -1872,6 +1875,7 @@ mod tests {
         let command = vec!["echo".into(), "hello".into(), "world".into()];
         let exec_request = ApprovalRequest::Exec(ExecApprovalRequest {
             kind: Default::default(),
+            has_command_row: false,
             thread_id: ThreadId::new(),
             thread_label: None,
             id: "test".into(),
@@ -2168,6 +2172,7 @@ mod tests {
         let tx = AppEventSender::new(tx);
         let exec_request = ApprovalRequest::Exec(ExecApprovalRequest {
             kind: Default::default(),
+            has_command_row: false,
             thread_id: ThreadId::new(),
             thread_label: None,
             id: "test".into(),
@@ -2226,6 +2231,7 @@ mod tests {
         let tx = AppEventSender::new(tx);
         let exec_request = ApprovalRequest::Exec(ExecApprovalRequest {
             kind: Default::default(),
+            has_command_row: false,
             thread_id: ThreadId::new(),
             thread_label: None,
             id: "test".into(),
@@ -2413,6 +2419,7 @@ mod tests {
         let tx = AppEventSender::new(tx);
         let exec_request = ApprovalRequest::Exec(ExecApprovalRequest {
             kind: Default::default(),
+            has_command_row: false,
             thread_id: ThreadId::new(),
             thread_label: None,
             id: "test".into(),
@@ -2551,6 +2558,7 @@ mod tests {
         let mut view = make_overlay(
             ApprovalRequest::Exec(ExecApprovalRequest {
                 kind: Default::default(),
+                has_command_row: false,
                 thread_id: ThreadId::new(),
                 thread_label: None,
                 id: "test".into(),

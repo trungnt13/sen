@@ -20,14 +20,21 @@ use codex_app_server_protocol::CommandExecutionStatus;
 use codex_protocol::parse_command::ParsedCommand;
 use itertools::Either;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct CommandOutput {
-    pub(crate) exit_code: i32,
+    /// A declined command has no process exit, even if the server supplied a sentinel.
+    pub(crate) exit_code: Option<i32>,
     has_reported_exit_code: bool,
     /// The finalized, interleaved stderr and stdout that replaces any streamed preview.
     aggregated_output: Option<Arc<String>>,
     /// Keep the streaming buffers out of every completed call in long transcripts.
     live_output: Option<Box<LiveCommandOutput>>,
+}
+
+impl Default for CommandOutput {
+    fn default() -> Self {
+        Self::new(/*exit_code*/ 0, String::new())
+    }
 }
 
 impl CommandOutput {
@@ -38,13 +45,15 @@ impl CommandOutput {
         output: Option<Arc<String>>,
     ) -> Self {
         let reported_exit_code = exit_code;
-        let exit_code = if status == CommandExecutionStatus::Completed {
-            exit_code.unwrap_or_default()
-        } else {
-            exit_code.filter(|code| *code != 0).unwrap_or(1)
+        let exit_code = match status {
+            CommandExecutionStatus::Declined => None,
+            CommandExecutionStatus::Completed => Some(exit_code.unwrap_or_default()),
+            CommandExecutionStatus::Failed | CommandExecutionStatus::InProgress => {
+                Some(exit_code.filter(|code| *code != 0).unwrap_or(1))
+            }
         };
         Self {
-            has_reported_exit_code: reported_exit_code == Some(exit_code)
+            has_reported_exit_code: reported_exit_code == exit_code
                 && matches!(
                     status,
                     CommandExecutionStatus::Completed | CommandExecutionStatus::Failed
@@ -58,7 +67,7 @@ impl CommandOutput {
 
     pub(crate) fn new(exit_code: i32, aggregated_output: String) -> Self {
         Self {
-            exit_code,
+            exit_code: Some(exit_code),
             has_reported_exit_code: true,
             aggregated_output: Some(Arc::new(aggregated_output)),
             live_output: None,
@@ -71,7 +80,8 @@ impl CommandOutput {
 
     pub(crate) fn reported_nonzero_exit(&self) -> Option<i32> {
         // Core uses -1 for execution errors without a process exit.
-        (self.has_reported_exit_code && !matches!(self.exit_code, 0 | -1)).then_some(self.exit_code)
+        self.exit_code
+            .filter(|code| self.has_reported_exit_code && !matches!(code, 0 | -1))
     }
 
     /// Returns the total number of logical lines and the number retained for rendering.
@@ -216,9 +226,9 @@ impl ExecCell {
                     .unwrap_or_else(|| Duration::from_millis(0));
                 call.start_time = None;
                 call.duration = Some(elapsed);
-                call.output
-                    .get_or_insert_with(CommandOutput::default)
-                    .exit_code = 1;
+                let output = call.output.get_or_insert_with(CommandOutput::default);
+                output.exit_code = Some(1);
+                output.has_reported_exit_code = false;
             }
         }
     }
@@ -250,6 +260,10 @@ impl ExecCell {
 
     pub(super) fn pending_label(&self, live: &'static str) -> &'static str {
         if self.frozen { "Started" } else { live }
+    }
+
+    pub(crate) fn declined_count(&self) -> usize {
+        self.iter_calls().filter(|call| call.is_declined()).count()
     }
 
     pub(crate) fn iter_calls(&self) -> impl Iterator<Item = &ExecCall> {
@@ -289,6 +303,16 @@ impl ExecCell {
 }
 
 impl ExecCall {
+    pub(super) fn is_declined(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.exit_code.is_none())
+    }
+
+    pub(super) fn nonzero_exit(&self) -> Option<i32> {
+        self.output.as_ref()?.exit_code.filter(|code| *code != 0)
+    }
+
     pub(crate) fn is_user_shell_command(&self) -> bool {
         matches!(self.source, ExecCommandSource::UserShell)
     }

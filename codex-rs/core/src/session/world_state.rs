@@ -24,6 +24,7 @@ use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::ManagedDeveloperInstructionsState;
 use crate::context::world_state::ModelCatalogChange;
 use crate::context::world_state::ModelCatalogState;
+use crate::context::world_state::ModelIds;
 use crate::context::world_state::ModelInstructionsState;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::MultiAgentUsageHintState;
@@ -43,6 +44,7 @@ use crate::context::world_state::format_agent_paths;
 use crate::mcp_tool_call::allows_mcp_elicitation;
 use crate::session::SubmittedAdditionalContext;
 use crate::tools::handlers::ENVIRONMENT_INFO_TOOL_NAME;
+use crate::tools::handlers::WAIT_FOR_ENVIRONMENT_TOOL_NAME;
 use crate::tools::handlers::list_agent_models::agent_model_listing;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_extension_api::WorldStateContributionInput;
@@ -312,6 +314,15 @@ impl Session {
             String::new()
         };
         let mut world_state = WorldState::default();
+        if let codex_environment_id::EnvironmentNames::Assigned(pairs) =
+            &step_context.environment_names
+        {
+            let state = self.state.lock().await;
+            world_state.model_ids = Some(ModelIds::for_step(
+                pairs,
+                state.history.world_state_baseline(),
+            )?);
+        }
         let sessions = if turn_context
             .config
             .features
@@ -558,19 +569,27 @@ impl Session {
                     turn_context,
                     &step_context.environments,
                     current_date,
-                    /*mapping*/ None,
+                    step_context
+                        .environment_names
+                        .is_assigned()
+                        .then_some(self.services.model_id_mapping.as_ref()),
                     mode,
                 )
                 .await?
                 .with_subagents(environment_subagents),
             );
         }
+        let wait_available = step_context
+            .tool_router
+            .exposes_tool(&ToolName::plain(WAIT_FOR_ENVIRONMENT_TOOL_NAME));
         world_state.add_section(EnvironmentsInstructionsState::new(
             turn_context.config.include_environment_context
                 && turn_context
                     .config
                     .features
                     .enabled(Feature::DeferredExecutor),
+            step_context.environments.status_mode,
+            wait_available,
         ));
         // Guidance only needs one enabled app. Avoid constructing and sorting the
         // full display catalog on every sampling step.

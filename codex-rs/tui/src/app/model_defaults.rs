@@ -310,6 +310,7 @@ impl App {
                 session_model_confirmation(&model, effort.as_ref(), service_tier.as_deref());
             match app_server.stage_cloud_model_selection(thread_id, preset, effort) {
                 Ok(dropped_tier) => {
+                    self.chat_widget.refresh_daybreak_command();
                     self.chat_widget.sync_model_commands();
                     self.chat_widget.refresh_status_surfaces();
                     self.chat_widget.add_info_message(message, /*hint*/ None);
