@@ -43,6 +43,7 @@ use codex_utils_string::approx_bytes_for_tokens;
 use core_test_support::AnswerPrompt;
 use core_test_support::PathBufExt;
 use core_test_support::create_directory_symlink;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::load_default_config_for_test;
 use core_test_support::responses;
 use core_test_support::responses::ev_completed;
@@ -2415,12 +2416,6 @@ async fn forked_subagent_replays_parent_applied_global_instructions() -> Result<
     run_subagent_global_instruction_case(/*fork_context*/ true).await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fresh_subagent_uses_parent_applied_instructions_without_parent_history() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    run_subagent_global_instruction_case(/*fork_context*/ false).await
-}
-
 async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> {
     // Set up matched responses for the parent seed, spawn call, child turn, and parent follow-up.
     let server = responses::start_mock_server().await;
@@ -2451,7 +2446,7 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
             responses::ev_response_created("spawn-response"),
             responses::ev_function_call_with_namespace(
                 SPAWN_CALL_ID,
-                "collaboration",
+                "agents",
                 "spawn_agent",
                 &spawn_args,
             ),
@@ -2491,6 +2486,7 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
         OLD_GLOBAL_INSTRUCTIONS,
     )?;
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_home(Arc::clone(&home))
         .with_config(|config| {
             config

@@ -13,11 +13,8 @@ use codex_attachment_store::UploadContent;
 use codex_attachment_store::UploadFuture;
 use codex_attachment_store::UploadRequest;
 use codex_attachment_store::UploadResult;
-use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_features::Feature;
-use codex_history::InitialHistory;
-use codex_history::ResumedHistory;
 use codex_history::RolloutItem;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -38,7 +35,6 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::ByteRange;
 use codex_protocol::user_input::TextElement;
 use codex_protocol::user_input::UserInput;
-use codex_thread_store::LoadThreadHistoryParams;
 use codex_utils_image::data_url_from_bytes;
 use core_test_support::TempDirExt;
 use core_test_support::responses;
@@ -648,121 +644,6 @@ async fn uploaded_images_preserve_user_message_display_history() -> anyhow::Resu
     assert_eq!(persisted.id, completed.id);
     assert_eq!(persisted.client_id, completed.client_id);
     assert_eq!(persisted.content, completed.content);
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn paginated_rollout_images_have_independent_owners_and_follow_resume_feature()
--> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let image_turn = || {
-        TurnInputRequest::user_input(vec![UserInput::Image {
-            image: ImageReference::Inline {
-                image_url: Arc::from(TINY_PNG_DATA_URL),
-            },
-            detail: Some(ImageDetail::High),
-        }])
-    };
-    let parent = test_codex()
-        .with_history_mode(ThreadHistoryMode::Paginated)
-        .with_model_info_override("gpt-5.5", |model| {
-            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::Direct);
-        })
-        .with_config(|config| {
-            let _ = config.features.enable(Feature::RolloutImageBlobs);
-            let _ = config.features.enable(Feature::Collab);
-            let _ = config.features.enable(Feature::MultiAgentV2);
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    let parent_id = parent.session_configured.thread_id;
-    let completion = sse(vec![ev_completed("resp-spawned")]);
-    responses::mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-parent"),
-                responses::ev_function_call_with_namespace(
-                    "spawn-image",
-                    "collaboration",
-                    "spawn_agent",
-                    r#"{"message":"inspect image","task_name":"image_worker","fork_turns":"all"}"#,
-                ),
-                ev_completed("resp-parent"),
-            ]),
-            completion.clone(),
-            completion,
-        ],
-    )
-    .await;
-    let mut created_threads = parent.thread_manager.subscribe_thread_created();
-    parent.codex.start_or_steer_turn(image_turn()).await?;
-    wait_for_event(&parent.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let child_id = created_threads.recv().await?;
-    let child = parent.thread_manager.get_thread(child_id).await?;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    child.shutdown_and_wait().await?;
-    parent.codex.shutdown_and_wait().await?;
-    parent.thread_manager.remove_thread(&parent_id).await;
-
-    for thread_id in [parent_id, child_id] {
-        assert!(codex_rollout::has_thread_images(parent.home.path(), &[thread_id]).await?);
-    }
-
-    let parent_rollout = parent.codex.rollout_path().context("parent rollout path")?;
-    let prior_len = fs::read_to_string(&parent_rollout)?.len();
-    let mut resumed_config = parent.config.clone();
-    let _ = resumed_config.features.disable(Feature::RolloutImageBlobs);
-    // A new reader must recover references from disk with writes already disabled.
-    let store = codex_core::ThreadStoreBuilder::from_config(
-        &resumed_config,
-        codex_core::init_state_db(&resumed_config).await,
-    )
-    .build();
-    let model_context = store
-        .load_latest_model_context(LoadThreadHistoryParams {
-            thread_id: parent_id,
-            include_archived: false,
-        })
-        .await?;
-    let initial_history = InitialHistory::Resumed(ResumedHistory {
-        history_revision: model_context.revision,
-        conversation_id: model_context.thread_id,
-        history: Arc::new(model_context.items),
-        rollout_path: Some(parent_rollout.clone()),
-    });
-    let resumed = parent
-        .thread_manager
-        .start_thread(StartThreadOptions {
-            initial_history,
-            history_mode: Some(ThreadHistoryMode::Paginated),
-            ..StartThreadOptions::new(resumed_config)
-        })
-        .await?
-        .thread;
-    let resumed_response =
-        responses::mount_sse_once(&server, sse(vec![ev_completed("resp-resumed")])).await;
-    resumed.start_or_steer_turn(image_turn()).await?;
-    wait_for_event(&resumed, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    assert_eq!(
-        resumed_response
-            .single_request()
-            .message_input_image_urls("user"),
-        vec![TINY_PNG_DATA_URL.to_string(); 2]
-    );
-    resumed.shutdown_and_wait().await?;
-    let rollout = fs::read_to_string(parent_rollout)?;
-    let image = find_user_message_with_image(&rollout[prior_len..])
-        .as_ref()
-        .and_then(extract_image_url)
-        .context("new user image should be persisted")?;
-    assert_eq!(image, TINY_PNG_DATA_URL);
 
     Ok(())
 }

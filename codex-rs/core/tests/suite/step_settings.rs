@@ -2445,13 +2445,13 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                         .iter().find(|tool| tool["name"] == name).expect(name)
                 };
                 let multi_agent_messages = MULTI_AGENT_TOOLS.map(|name| {
-                    let tool = namespace_child_tool(&body, "collaboration", name).expect(name);
+                    let tool = namespace_child_tool(&body, "agents", name).expect(name);
                     (name.to_string(), json!({
                         "description": tool["description"].as_str().expect("tool description").trim(),
                         "parameters": tool["parameters"],
                     }))
                 }).into_iter().collect::<serde_json::Map<String, Value>>();
-                let channel_post = namespace_child_tool(&body, "collaboration", "post").expect("post");
+                let channel_post = namespace_child_tool(&body, "agents", "post").expect("post");
                 let async_question = namespace_child_tool(&body, "message_user", "request_user_input_async")
                     .expect("async question tool");
                 json!({

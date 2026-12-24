@@ -107,8 +107,6 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
-const ONE_PIXEL_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-
 #[path = "scenarios_injected_agent_mail.rs"]
 mod injected_agent_mail;
 
@@ -504,11 +502,11 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
             sse(vec![
                 ev_function_call_with_namespace(
                     "spawn",
-                    "collaboration",
+                    "agents",
                     "spawn_agent",
                     r#"{"task_name":"worker","fork_turns":"none","message":"Check the report."}"#,
                 ),
-                ev_function_call_with_namespace("wait", "collaboration", "wait_agent", "{}"),
+                ev_function_call_with_namespace("wait", "agents", "wait_agent", "{}"),
                 ev_completed("spawn"),
             ]),
             sleep("worker", /*seconds*/ 60, worker),
@@ -579,8 +577,8 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
         [01] <current_time_reminder>It is 2026-06-17 17:35:15 UTC.</current_time_reminder>
         [02] <budget_reminder>99968.000 cost units remaining in budget.</budget_reminder>
     -- request 3 (turn) --
-    09:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check the report.","task_name":"worker"}
-    10:function_call/collaboration.wait_agent:{}
+    09:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Check the report.","task_name":"worker"}
+    10:function_call/agents.wait_agent:{}
     11:function_call_output:{"task_name":"/root/worker"}
     12:function_call_output:{"message":"Wait completed.","timed_out":false}
     13:agent_message
@@ -1479,7 +1477,7 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
             compaction_chunk(
                 Some(foreground_gate),
                 vec![
-                    ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
+                    ev_function_call_with_namespace("team", "agents", "list_agents", "{}"),
                     ev_completed_with_tokens("team-response", /*total_tokens*/ 75_000),
                 ],
             ),
@@ -1854,7 +1852,7 @@ async fn async_compaction_reuses_pending_work(
     if !manual && !before_input {
         responses.push(immediate(response(
             "second",
-            ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
+            ev_function_call_with_namespace("team", "agents", "list_agents", "{}"),
             /*tokens*/ if over_budget { 9_000 } else { 91_000 },
         )));
     }

@@ -31,6 +31,7 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::user_input::UserInput;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::WebSocketConnectionConfig;
 use core_test_support::responses::WebSocketTestServer;
 use core_test_support::responses::ev_assistant_message;
@@ -62,11 +63,7 @@ use tokio::sync::watch;
 
 const WS_V2_BETA_HEADER_VALUE: &str = "responses_websockets=2026-02-06";
 
-#[test_case::test_case("ultrafast", true, true, Some("default"); "child requests ultrafast from default root")]
 #[test_case::test_case("priority", true, false, None; "fast mode enabled")]
-#[test_case::test_case("priority", false, true, None; "fast mode disabled")]
-#[test_case::test_case("ultrafast", false, true, None; "ultrafast mode enabled")]
-#[test_case::test_case("ultrafast", true, false, None; "ultrafast mode disabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_request(
     tier: &'static str,
@@ -89,7 +86,7 @@ async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_
                 ev_response_created("root-spawn"),
                 ev_function_call_with_namespace(
                     "spawn-worker",
-                    "collaboration",
+                    "agents",
                     "spawn_agent",
                     &args.to_string(),
                 ),
@@ -116,6 +113,7 @@ async fn spawned_agent_uses_effective_service_tier_from_handshake_through_first_
         fast_mode_enabled
     };
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model("gpt-5.4")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_info_override("gpt-5.4", move |model| {

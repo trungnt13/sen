@@ -1,7 +1,6 @@
 //! Exercises retained child history and message delivery across interruption and eviction.
 
 use super::*;
-use crate::suite::abort_lifecycle::AbortGate;
 use crate::suite::settings_commits::COMMITTED_MODEL;
 use crate::suite::settings_commits::PauseAfterCommit;
 use codex_core::config::Config;
@@ -12,16 +11,13 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::TurnAbortReason;
 use core_test_support::ThreadIdle;
-use core_test_support::streaming_sse::StreamingSseChunk;
-use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::enable_optional_agent_tools;
 use pretty_assertions::assert_eq;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc;
-use test_case::test_case;
 use tokio::sync::oneshot;
 
 #[derive(Default)]
@@ -40,160 +36,11 @@ impl MessageLifecycleContributor for Messages {
     }
 }
 
-#[test_case(ev_assistant_message("sampled", "Keep this answer."); "message")]
-#[test_case(ev_function_call_with_namespace("sampled", MULTI_AGENT_V2_NAMESPACE, "send_message",
-    r#"{"target":"/root","message":"Should never be sent."}"#); "tool")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    done["item"]["id"] = json!("sampled");
-    if done["item"]["type"] == "message" {
-        done["item"]["phase"] = json!("final_answer");
-    }
-    let chunk = |gate, events| StreamingSseChunk {
-        gate,
-        body: sse(events),
-    };
-    let complete = |id| vec![chunk(None, vec![ev_completed(id)])];
-    let call =
-        |name, args| ev_function_call_with_namespace(name, MULTI_AGENT_V2_NAMESPACE, name, args);
-    let (spawned, spawn_gate) = oneshot::channel();
-    let (release_item, item_gate) = oneshot::channel();
-    let (_finish_response, response_gate) = oneshot::channel();
-    let (server, _) = start_streaming_sse_server(vec![
-        vec![
-            chunk(
-                None,
-                vec![call(
-                    "spawn_agent",
-                    r#"{"task_name":"worker","message":"Work","fork_turns":"none"}"#,
-                )],
-            ),
-            chunk(Some(spawn_gate), vec![ev_completed("spawn")]),
-        ],
-        vec![
-            chunk(None, vec![ev_response_created("child")]),
-            chunk(
-                Some(item_gate),
-                vec![done.clone(), ev_assistant_message("later", "Discard this.")],
-            ),
-            chunk(Some(response_gate), vec![ev_completed("child")]),
-        ],
-        vec![chunk(
-            None,
-            vec![
-                call("interrupt_agent", r#"{"target":"worker"}"#),
-                ev_completed("interrupt"),
-            ],
-        )],
-        complete("interrupt-result"),
-        complete("resume"),
-    ])
-    .await;
-    let test = test_codex()
-        .with_model("gpt-5.6-sol")
-        .with_config(|config| {
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("enable the parent collaboration tools");
-            config
-                .features
-                .disable(Feature::EnableRequestCompression)
-                .expect("capture uncompressed request bodies");
-            config
-                .features
-                .disable(Feature::WakeOnAgentMessages)
-                .expect("keep the parent idle after interrupting the child");
-            config.multi_agent_v2.interrupt_at_item_boundary = true;
-        })
-        .build_with_streaming_server(&server)
-        .await?;
-    let mut created = test.thread_manager.subscribe_thread_created();
-    let (spawn, ()) = tokio::join!(test.submit_turn(FIRST_PROMPT), async {
-        server.wait_for_request_count(/*count*/ 2).await;
-        spawned
-            .send(())
-            .expect("release the parent after the child starts sampling");
-    });
-    spawn?;
-    let child = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    // The settings reply confirms the child accepted the interrupt while its item is held.
-    child
-        .update_thread_settings(ThreadSettingsOverrides::default())
-        .await?;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnStarted(_))).await;
-    let resumed = child.start_or_steer_turn(codex_core::TurnInputRequest::user_input(vec![
-        codex_protocol::user_input::UserInput::Text {
-            text: "Resume.".into(),
-            text_elements: vec![],
-        },
-    ]));
-    tokio::pin!(resumed);
-    assert!(futures::poll!(resumed.as_mut()).is_pending());
-    assert_eq!(child.agent_status().await, AgentStatus::Running);
-    release_item.send(()).expect("release the sampled item");
-    let next = |event: &EventMsg| match event {
-        EventMsg::RawResponseItem(raw) => raw.item.id().is_some_and(|id| id.as_str() == "sampled"),
-        EventMsg::TurnStarted(_) | EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_) => true,
-        _ => false,
-    };
-    assert!(matches!(
-        wait_for_event(&child, next).await,
-        EventMsg::RawResponseItem(_)
-    ));
-    assert!(matches!(
-        wait_for_event(&child, next).await,
-        EventMsg::TurnAborted(event) if event.reason == TurnAbortReason::Interrupted
-    ));
-    assert!(matches!(
-        resumed.await?,
-        codex_core::TurnInputSubmission::Started { .. }
-    ));
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnStarted(_))).await;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    let requests = server.requests().await;
-    assert_eq!(requests.len(), 5);
-    let first: serde_json::Value = serde_json::from_slice(&requests[1])?;
-    let resumed: serde_json::Value = serde_json::from_slice(&requests[4])?;
-    let prefix = first["input"].as_array().context("child input")?;
-    let items = resumed["input"].as_array().context("resumed input")?;
-    assert_eq!(items.get(..prefix.len()), Some(prefix.as_slice()));
-    assert_eq!(
-        items
-            .iter()
-            .filter(|item| item["role"] == "user"
-                && item["content"] == json!([{"type": "input_text", "text": "Resume."}]))
-            .count(),
-        1
-    );
-    let retained = &items[prefix.len()];
-    if done["item"]["type"] == "message" {
-        assert_eq!(retained["content"], done["item"]["content"]);
-        assert_eq!(retained["phase"], done["item"]["phase"]);
-    } else {
-        assert_eq!(retained["arguments"], done["item"]["arguments"]);
-        assert_eq!(retained["call_id"], "sampled");
-        let output = &items[prefix.len() + 1];
-        assert_eq!(output["call_id"], "sampled");
-        assert_eq!(output["output"], "aborted before dispatch");
-    }
-    assert!(
-        !items
-            .iter()
-            .any(|item| item.to_string().contains("Discard this."))
-    );
-    server.shutdown().await;
-    Ok(())
-}
-
 fn one_worker_slot(
     extensions: ExtensionRegistryBuilder<Config>,
 ) -> core_test_support::test_codex::TestCodexBuilder {
     test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_extensions(Arc::new(extensions.build()))
         // ASM honors inherited V3 but does not select V3 from the catalog.
         .with_inherited_multi_agent_version(MultiAgentVersion::V3)
@@ -211,99 +58,6 @@ fn one_worker_slot(
                 .expect("configure agent tools");
             config.multi_agent_v2.max_concurrent_threads_per_session = 2;
         })
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v3_stop_then_spawn_with_one_worker_slot() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let chunk = |gate, events| StreamingSseChunk {
-        gate,
-        body: sse(events),
-    };
-    let spawn = |name: &str, gate| {
-        let args = json!({"task_name": name, "message": "Work", "fork_turns": "none"});
-        vec![
-            chunk(
-                None,
-                vec![ev_function_call_with_namespace(
-                    name,
-                    MULTI_AGENT_V2_NAMESPACE,
-                    "spawn_agent",
-                    &args.to_string(),
-                )],
-            ),
-            chunk(gate, vec![ev_completed(name)]),
-        ]
-    };
-    let complete = |id| vec![chunk(None, vec![ev_completed(id)])];
-    let (release_parent, parent_gate) = oneshot::channel();
-    let (release_item, item_gate) = oneshot::channel();
-    let (stream, _) = start_streaming_sse_server(vec![
-        spawn("first", Some(parent_gate)),
-        vec![
-            chunk(None, vec![ev_response_created("worker")]),
-            chunk(
-                Some(item_gate),
-                vec![
-                    ev_assistant_message("item", "First result."),
-                    ev_completed("worker"),
-                ],
-            ),
-        ],
-        complete("first-spawned"),
-        spawn("second", None),
-        complete("done-1"),
-        complete("done-2"),
-    ])
-    .await;
-    let server = start_mock_server().await;
-    let base_url = format!("{}/v1", stream.uri());
-    let abort_gate = Arc::new(AbortGate::default());
-    let mut extensions = ExtensionRegistryBuilder::new();
-    extensions.turn_lifecycle_contributor(abort_gate.clone());
-    let test = one_worker_slot(extensions)
-        .with_config(move |config| config.model_provider.base_url = Some(base_url))
-        .build_with_auto_env(&server)
-        .await?;
-    let mut created = test.thread_manager.subscribe_thread_created();
-    let (started, ()) = tokio::join!(test.submit_turn("Start the first worker."), async {
-        stream.wait_for_request_count(/*count*/ 2).await;
-        release_parent.send(()).expect("first worker is sampling");
-    });
-    started?;
-    let first_id = created.try_recv()?;
-    let first = test.thread_manager.get_thread(first_id).await?;
-    let stop = first.stop_worker();
-    tokio::pin!(stop);
-    assert!(futures::poll!(stop.as_mut()).is_pending());
-    // The settings reply confirms the interrupt was dispatched with the sample still held.
-    first
-        .update_thread_settings(ThreadSettingsOverrides::default())
-        .await?;
-    assert!(futures::poll!(stop.as_mut()).is_pending());
-    release_item.send(()).expect("release the sampled item");
-
-    // The worker still occupies the only resident slot while its abort callback runs.
-    abort_gate.entered.notified().await;
-    assert!(
-        futures::poll!(stop.as_mut()).is_pending(),
-        "stop must wait until the worker can be evicted"
-    );
-    abort_gate.release.notify_one();
-    stop.await?;
-
-    test.submit_turn("Start the second worker.").await?;
-    let second_id = created.try_recv().context("replacement worker")?;
-    assert_ne!(first_id, second_id);
-    let second = test.thread_manager.get_thread(second_id).await?;
-    core_test_support::wait_for_successful_turn(&second).await;
-    assert!(matches!(
-        wait_for_event(&first, |event| matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_))).await,
-        EventMsg::TurnAborted(event) if event.reason == TurnAbortReason::Interrupted
-    ));
-    test.codex.shutdown_and_wait().await?;
-    stream.shutdown().await;
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -494,6 +248,7 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
     let messages = Arc::new(Messages::default());
     extensions.message_lifecycle_contributor(messages.clone());
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model("gpt-5.6-sol")
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {

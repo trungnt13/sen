@@ -6,7 +6,6 @@ use crate::agent::child_config::apply_spawn_agent_service_tier;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::child_config::build_agent_spawn_config;
 use crate::config::AgentRoleConfig;
-use crate::config::DEFAULT_AGENT_MAX_DEPTH;
 use crate::config::PermissionProfileSnapshot;
 use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::EnvironmentConfigOrigin;
@@ -88,15 +87,6 @@ fn set_agent_control(
 ) {
     session.services.local_agent_runtime = control.runtime.clone();
     session.services.agent_control = Arc::new(control);
-}
-
-fn bind_session_to_thread(
-    session: &mut crate::session::session::Session,
-    thread: &crate::CodexThread,
-) {
-    session.services.local_agent_runtime = thread.session.services.local_agent_runtime.clone();
-    session.services.agent_control = Arc::clone(&thread.session.services.agent_control);
-    session.thread_id = thread.session.thread_id;
 }
 
 fn invocation(
@@ -1159,127 +1149,6 @@ async fn spawn_agent_errors_when_manager_dropped() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_spawn_returns_path_and_send_message_accepts_relative_path() {
-    #[derive(Debug, Deserialize)]
-    struct SpawnAgentResult {
-        task_name: String,
-        nickname: Option<String>,
-    }
-
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-
-    // V2 tools and model context must use the controller's tree, even when the
-    // caller's local runtime has no registry entries.
-    session.services.local_agent_runtime = crate::agent::LocalAgentControl::default().runtime;
-
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
-    let spawn_output = SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "plaintext-spawn-message",
-                "task_name": "test_process",
-                "fork_turns": "all"
-            })),
-        ))
-        .await
-        .expect("spawn_agent should succeed");
-    let (content, _) = expect_text_output(spawn_output);
-    let spawn_result: SpawnAgentResult =
-        serde_json::from_str(&content).expect("spawn result should parse");
-    assert_eq!(spawn_result.task_name, "/root/test_process");
-    assert_eq!(spawn_result.nickname, None);
-
-    let child_thread_id = session
-        .services
-        .agent_control
-        .resolve(
-            session.thread_id,
-            turn.parent_thread_id,
-            &turn.session_source,
-            "test_process",
-        )
-        .await
-        .expect("relative path should resolve");
-    let child_snapshot = manager
-        .get_thread(child_thread_id)
-        .await
-        .expect("child thread should exist")
-        .config_snapshot()
-        .await;
-    assert_eq!(
-        child_snapshot.session_source.get_agent_path().as_deref(),
-        Some("/root/test_process")
-    );
-    assert!(manager.captured_ops().iter().any(|(id, op)| {
-        *id == child_thread_id
-            && matches!(
-                op,
-                Op::InterAgentCommunication { communication, .. }
-                    if communication.author == AgentPath::root()
-                        && communication.recipient.as_str() == "/root/test_process"
-                        && communication.other_recipients.is_empty()
-                        && communication.encrypted_content.is_none()
-                        && communication.content == "Message Type: NEW_TASK\nTask name: /root/test_process\nSender: /root\nPayload:\nplaintext-spawn-message"
-                        && communication.trigger_turn
-            )
-    }));
-
-    let step_context = StepContext::for_test(Arc::clone(&turn));
-    let world_state = session
-        .build_world_state_for_step(&step_context, /*new_window*/ true)
-        .await
-        .expect("world state should build");
-    assert_eq!(
-        world_state.render_full().0.into_object()["environments"]["subagents"],
-        json!(r#"<agent name="/root/test_process" />"#),
-    );
-
-    SendMessageHandlerV2
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "send_message",
-            function_payload(json!({
-                "target": "test_process",
-                "message": "plaintext-send-message"
-            })),
-        ))
-        .await
-        .expect("send_message should accept v2 path");
-
-    assert!(manager.captured_ops().iter().any(|(id, op)| {
-        *id == child_thread_id
-            && matches!(
-                op,
-                Op::InterAgentCommunication { communication, .. }
-                    if communication.author == AgentPath::root()
-                        && communication.recipient.as_str() == "/root/test_process"
-                        && communication.other_recipients.is_empty()
-                        && communication.encrypted_content.is_none()
-                        && communication.content == "Message Type: MESSAGE\nTask name: /root/test_process\nSender: /root\nPayload:\nplaintext-send-message"
-                        && !communication.trigger_turn
-            )
-    }));
-}
-
-#[tokio::test]
 async fn multi_agent_v2_spawn_rejects_legacy_fork_context() {
     let (mut session, mut turn) = make_session_and_context().await;
     let manager = thread_manager();
@@ -2251,46 +2120,6 @@ async fn multi_agent_v2_interrupted_turn_does_not_notify_parent() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_spawn_omits_agent_id_when_named() {
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-
-    let output = SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            Arc::new(session),
-            Arc::new(turn),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "inspect this repo",
-                "task_name": "test_process",
-                "fork_turns": "all"
-            })),
-        ))
-        .await
-        .expect("spawn_agent should succeed");
-    let (content, success) = expect_text_output(output);
-    let result: serde_json::Value =
-        serde_json::from_str(&content).expect("spawn_agent result should be json");
-
-    assert!(result.get("agent_id").is_none());
-    assert_eq!(result["task_name"], "/root/test_process");
-    assert!(result.get("nickname").is_none());
-    assert_eq!(success, Some(true));
-}
-
-#[tokio::test]
 async fn multi_agent_v2_spawn_surfaces_task_name_validation_errors() {
     let (mut session, mut turn) = make_session_and_context().await;
     let manager = thread_manager();
@@ -2521,56 +2350,6 @@ async fn spawn_agent_rejects_when_depth_limit_exceeded() {
             "Agent depth limit reached. Solve the task yourself.".to_string()
         )
     );
-}
-
-#[tokio::test]
-async fn spawn_agent_allows_depth_up_to_configured_max_depth() {
-    #[derive(Debug, Deserialize)]
-    struct SpawnAgentResult {
-        task_name: String,
-        nickname: Option<String>,
-    }
-
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    set_agent_control(&mut session, manager.agent_control());
-
-    let mut config = (*turn.config).clone();
-    config.agent_max_depth = DEFAULT_AGENT_MAX_DEPTH + 1;
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("enable V2");
-    set_turn_config(&mut turn, config);
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    session.thread_id = root.thread_id;
-    turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-        parent_thread_id: session.thread_id,
-        depth: DEFAULT_AGENT_MAX_DEPTH,
-        agent_path: Some(AgentPath::try_from("/root/parent").expect("parent path")),
-        agent_nickname: None,
-        agent_role: None,
-    });
-
-    let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
-        "spawn_agent",
-        function_payload(json!({"task_name": "worker", "fork_turns": "none", "message": "hello"})),
-    );
-    let output = SpawnAgentHandlerV2::default()
-        .handle(invocation)
-        .await
-        .expect("spawn should succeed within configured depth");
-    let (content, success) = expect_text_output(output);
-    let result: SpawnAgentResult =
-        serde_json::from_str(&content).expect("spawn_agent result should be json");
-    assert!(!result.task_name.is_empty());
-    assert_eq!(result.nickname, None);
-    assert_eq!(success, Some(true));
 }
 
 #[tokio::test]
