@@ -119,8 +119,10 @@ pub(crate) async fn prepare_handoff<'a>(
         }
     } else if source_runtime.is_some() && !turn.config.ephemeral {
         let history = session.clone_history().await;
+        // Messages carried into this window are not evidence of native activity.
+        let inherited = super::portable::inherited_prefix(history.annotated_items())?.len();
         anyhow::ensure!(
-            !has_prior_native_input(history.raw_items())?,
+            !has_prior_native_input(history.raw_items().skip(inherited))?,
             "Native checkpoint could not be confirmed; keeping the current window"
         );
     }
