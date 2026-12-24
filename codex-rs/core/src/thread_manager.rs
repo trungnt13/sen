@@ -3067,7 +3067,10 @@ impl ThreadManagerState {
             .as_deref()
             .and_then(NativeRuntime::for_model)
             .map(|(runtime, _)| runtime);
-        if side && native_runtime.is_some() {
+        if side {
+            thread_extension_init.insert(crate::external_runtime::SideAgentToolsDisabled(
+                config.multi_agent_v2.disable_native_tools,
+            ));
             let parent = match &initial_history {
                 InitialHistory::Resumed(_) => initial_history
                     .get_session_meta()

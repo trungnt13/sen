@@ -298,6 +298,29 @@ impl AppServerSession {
             app_event_tx.send(AppEvent::ModelsLoaded { request_id, result });
         });
     }
+
+    pub(crate) fn fetch_server_default_models(&self, app_event_tx: AppEventSender) {
+        let backend = self.backend_id();
+        let handle = self.request_handle();
+        tokio::spawn(async move {
+            let request_id = RequestId::String(format!("model-list-{}", Uuid::new_v4()));
+            match list_models(
+                &handle,
+                request_id,
+                /*model_provider*/ None,
+                ModelQuery::Refresh,
+                Some(Duration::from_secs(/*secs*/ 10)),
+            )
+            .await
+            {
+                Ok(models) => {
+                    app_event_tx.send(AppEvent::ServerDefaultModelsLoaded { backend, models });
+                }
+                // The next /model tries again. The bound provider's models remain usable.
+                Err(error) => tracing::warn!(%error, "failed to load the server's default models"),
+            }
+        });
+    }
 }
 
 async fn list(

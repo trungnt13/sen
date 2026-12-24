@@ -2778,7 +2778,14 @@ impl App {
                     // Only a refresh blocking turn submission needs a bounded wait.
                     let timeout = self.chat_widget.daybreak_refresh_pending.then_some(Duration::from_secs(/*secs*/ 5));
                     app_server.fetch_models(request_id, &self.model_catalog, timeout, self.chat_widget.event_sender().clone());
+                    if self.chat_widget.needs_server_default_models() {
+                        app_server.fetch_server_default_models(self.chat_widget.event_sender().clone());
+                    }
                 }
+            }
+            AppEvent::ServerDefaultModelsLoaded { backend, models } => {
+                self.chat_widget.on_server_default_models_loaded(backend, models);
+                self.model_catalog = self.chat_widget.model_catalog();
             }
             AppEvent::ModelsLoaded { request_id, result: Ok(models) }
                 if self.chat_widget.model_popup_request_is_current(request_id)

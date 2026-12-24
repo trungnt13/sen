@@ -2,6 +2,8 @@ use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
 use crate::context::RealtimeDelegation;
 use crate::context_manager::ContextManager;
+use codex_context_fragments::SIDE_BOUNDARY_TITLE;
+use codex_context_fragments::side_conversation_boundary_text;
 use codex_history::CodexHarnessMetadata;
 use codex_history::HEARTBEAT_CONTENT_KIND;
 use codex_history::InitialHistory;
@@ -27,6 +29,7 @@ use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_utils_string::serialized_json_bytes;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub(crate) enum PortableHistory {
     Visible,
@@ -49,6 +52,108 @@ pub(crate) fn project_native_side(
     history_mode: ThreadHistoryMode,
 ) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
     project_history(history, history_mode, Selection::NativeSide)
+}
+
+/// Rebuilds a Side for another provider or runtime. Its own messages take priority over the
+/// parent reference, and the boundary keeps the two apart.
+pub(crate) fn project_side_switch(
+    history: &[ResponseItemEnvelope],
+    history_mode: ThreadHistoryMode,
+    max_history_bytes: usize,
+    native: bool,
+) -> Result<Vec<ResponseItemEnvelope>, CodexErr> {
+    let boundary = history
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, item)| side_boundary_text(&item.item).map(|text| (index, text)));
+    // Without a boundary, for example after compaction, treat everything as reference.
+    let (parent, own, text) = match boundary {
+        Some((index, text)) => (&history[..index], &history[index + 1..], Some(text)),
+        None => (history, &history[..0], None),
+    };
+    let project = |items: &[ResponseItemEnvelope], limit| {
+        let items = items.iter().cloned().map(RolloutItem::ResponseItem);
+        project(
+            &InitialHistory::Forked(items.collect()),
+            history_mode,
+            limit,
+        )
+    };
+    let own = project(own, max_history_bytes)?;
+    let mut remaining = max_history_bytes;
+    for envelope in &own {
+        remaining = remaining.saturating_sub(serialized_json_bytes(envelope.item.as_ref())?);
+    }
+    let reference_limit = NATIVE_SIDE_REFERENCE_MAX_KIB * 1024;
+    if native {
+        remaining = remaining.min(reference_limit);
+    }
+    let text = text
+        .filter(|text| text.len() <= reference_limit)
+        .map_or_else(side_conversation_boundary_text, str::to_owned);
+    let boundary = ResponseItemEnvelope {
+        item: ResponseItem::Message {
+            id: None,
+            status: None,
+            role: "user".to_owned(),
+            phase: None,
+            encrypted_content: None,
+            internal_chat_message_metadata_passthrough: Some(
+                InternalChatMessageMetadataPassthrough {
+                    content_item_metadata: Some(vec![ContentItemMetadata::harness()]),
+                    ..Default::default()
+                },
+            ),
+            content: vec![ContentItem::InputText { text }].into(),
+        }
+        .into(),
+        metadata: Some(CodexHarnessMetadata {
+            inherited_user_message: true,
+            portable_handoff: true,
+            ..Default::default()
+        }),
+    };
+    let mut items = project(parent, remaining)?;
+    items.push(boundary);
+    items.extend(own);
+    Ok(items)
+}
+
+fn side_boundary_text(item: &ResponseItem) -> Option<&str> {
+    match item {
+        ResponseItem::Message {
+            role,
+            content,
+            internal_chat_message_metadata_passthrough: metadata,
+            ..
+        } if role == "user" && !is_authored(metadata.as_ref(), /*index*/ 0) => {
+            match content.as_slice() {
+                [ContentItem::InputText { text }] if text.starts_with(SIDE_BOUNDARY_TITLE) => {
+                    Some(text)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Keeps a Side usable on a text-only model without hiding that an image was left out.
+pub(crate) fn omit_images(item: &mut ResponseItemEnvelope) {
+    if let ResponseItem::Message { content, .. } = Arc::make_mut(&mut item.item)
+        && content
+            .iter()
+            .any(|part| matches!(part, ContentItem::InputImage { .. }))
+    {
+        for part in Arc::make_mut(content) {
+            if matches!(part, ContentItem::InputImage { .. }) {
+                *part = ContentItem::InputText {
+                    text: "[Image omitted: this model accepts text only]".to_owned(),
+                };
+            }
+        }
+    }
 }
 
 enum Selection {

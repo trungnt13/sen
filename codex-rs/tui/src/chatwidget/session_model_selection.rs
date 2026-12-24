@@ -110,13 +110,12 @@ impl ChatWidget {
         let active = self.model_catalog.models();
         // Bound catalogs hide the global picker. Keep known destinations selectable
         // without applying their metadata to the active provider's status and controls.
-        let base = if !self.active_side_conversation
-            && self.has_bound_picker_catalog(&self.config.model_provider_id)
-            && !self.model_catalog.is_default_provider()
-        {
-            self.model_catalog.default_models()
-        } else {
+        let base = if !self.has_bound_picker_catalog(&self.config.model_provider_id) {
             &[]
+        } else if self.default_picker_catalog_is_bound() {
+            self.model_catalog.server_default_models()
+        } else {
+            self.model_catalog.default_models()
         };
         active.iter().chain(
             base.iter()
@@ -124,11 +123,35 @@ impl ChatWidget {
         )
     }
 
+    fn default_picker_catalog_is_bound(&self) -> bool {
+        self.model_catalog
+            .default_provider()
+            .is_some_and(|provider| self.has_bound_picker_catalog(provider))
+    }
+
+    /// A chat that started on a bound provider has not loaded any other provider's models.
+    pub(crate) fn needs_server_default_models(&self) -> bool {
+        self.thread_params_mode != crate::ThreadParamsMode::Cloud
+            && self.has_bound_picker_catalog(&self.config.model_provider_id)
+            && self.default_picker_catalog_is_bound()
+            && self.model_catalog.server_default_models().is_empty()
+    }
+
+    pub(crate) fn on_server_default_models_loaded(
+        &mut self,
+        backend: crate::backend_id::BackendId,
+        models: Vec<ModelPreset>,
+    ) {
+        if self.model_catalog.backend == Some(backend) && self.needs_server_default_models() {
+            Arc::make_mut(&mut self.model_catalog).set_server_default_models(models);
+            self.refresh_open_model_picker();
+        }
+    }
+
     pub(crate) fn supports_model_window_switch(&self, model: &str) -> bool {
-        !self.active_side_conversation
-            && !self.blocks_direct_input
+        !self.blocks_direct_input
             && !self.read_only_history
-            && self.current_rollout_path.is_some()
+            && (self.active_side_conversation || self.current_rollout_path.is_some())
             && self.thread_params_mode != crate::ThreadParamsMode::Cloud
             && self.current_model() != LUNA_RESERVE_MODEL
             && model != LUNA_RESERVE_MODEL
@@ -142,23 +165,37 @@ impl ChatWidget {
         effort: Option<ReasoningEffortConfig>,
         service_tier: Option<String>,
     ) {
-        let mut subtitle = format!(
-            "Switch to {model} in this chat. The transcript stays here, but the model starts with a fresh context window."
-        );
+        let mut subtitle = if self.active_side_conversation {
+            format!(
+                "Switch to {model} in this Side chat. The transcript stays here. The model receives a size-limited copy of the messages, without tool output. The main chat does not change."
+            )
+        } else {
+            format!(
+                "Switch to {model} in this chat. The transcript stays here, but the model starts with a fresh context window."
+            )
+        };
         if matches!(
             NativeRuntime::for_model(&model),
             Some((NativeRuntime::Agy, _))
         ) {
             subtitle.push_str(" Antigravity requires Full Access. Its built-in tools run outside SEN approvals, Guardian, strict Code Mode Only, project trust, and shell or network policies.");
         }
+        let (title, action) = if self.active_side_conversation {
+            ("Switch model in this Side chat?", "Switch model")
+        } else {
+            (
+                "Switch model in this chat?",
+                "Switch and start a fresh context window",
+            )
+        };
         let from_model = self.current_model().to_owned();
         let scoped = self.scope_model_picker_event();
         let input_hold = self.pause_input_for_resume_handoff();
         self.bottom_pane.show_selection_view(SelectionViewParams {
-            title: Some("Switch model in this chat?".into()),
+            title: Some(title.into()),
             subtitle: Some(subtitle),
             items: vec![SelectionItem {
-                name: "Switch and start a fresh context window".into(),
+                name: action.into(),
                 dismiss_on_select: true,
                 actions: vec![Box::new(move |tx| {
                     tx.send(scoped(AppEvent::SwitchModelWindow {
@@ -222,10 +259,10 @@ impl ChatWidget {
         if self.restrict_model_picker_to_luna_reserve() && preset.model != LUNA_RESERVE_MODEL {
             return Some("Other models are unavailable while using Reserve.");
         }
-        if self.model_selection_needs_new_session(&preset.model) {
-            return Some(
-                "This model requires a new chat. Choose a model compatible with this Side chat's provider and runtime.",
-            );
+        if self.model_selection_needs_new_session(&preset.model)
+            && !self.supports_model_window_switch(&preset.model)
+        {
+            return Some("This Side chat cannot switch to a model from another provider.");
         }
         None
     }

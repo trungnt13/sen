@@ -183,7 +183,8 @@ impl App {
 
     pub(super) fn can_switch_model_window(&self, thread_id: ThreadId, model: &str) -> bool {
         self.active_thread_id() == Some(thread_id)
-            && self.primary_thread_id == Some(thread_id)
+            && (self.primary_thread_id == Some(thread_id)
+                || self.threads.side_threads.contains_key(&thread_id))
             && self.chat_widget.thread_id() == Some(thread_id)
             && self.chat_widget.supports_model_window_switch(model)
             && (self.chat_widget.model_session_has_context()
@@ -246,10 +247,12 @@ impl App {
         self.chat_widget.set_service_tier(Some(
             service_tier.unwrap_or_else(|| SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_owned()),
         ));
-        self.chat_widget.add_info_message(
-            format!("Switched to {model} in this chat with a fresh context window."),
-            /*hint*/ None,
-        );
+        let message = if self.chat_widget.side_conversation_active() {
+            format!("Switched this Side chat to {model}. The main chat did not change.")
+        } else {
+            format!("Switched to {model} in this chat with a fresh context window.")
+        };
+        self.chat_widget.add_info_message(message, /*hint*/ None);
     }
 
     pub(super) async fn select_session_model(

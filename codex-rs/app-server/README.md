@@ -315,7 +315,9 @@ An effective selection refreshes the catalog on its next read. Editing the activ
 `modelProvider/config/write` also refreshes that snapshot.
 
 `model/list` uses the current default when `modelProvider` is omitted. Pass a provider ID to list
-models for a chat that retained its provider after a default change. An unknown selector returns JSON-RPC error
+models for a chat that retained its provider after a default change. For the "Codex Desktop" client, a provider
+with its own model catalog also lists the default catalog's models, because its picker has no other source for
+models that the chat can switch to. An unknown selector returns JSON-RPC error
 `-32600` with `data.type = "modelProviderNotConfigured"` and the requested `modelProvider`.
 
 `model/list` checks its selected provider, and periodic model catalog refreshes check the

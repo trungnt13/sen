@@ -81,6 +81,9 @@ pub(crate) const AGY_MCP_TIMEOUT_SECONDS: u64 = 1_800;
 /// Identifies a recognized native Side's parent for bounded lookups.
 pub(crate) struct NativeSideParent(pub(crate) ThreadId);
 
+/// The configured value, before a Claude Side turns off SEN's agent tools.
+pub(crate) struct SideAgentToolsDisabled(pub(crate) bool);
+
 /// Bootstrap instructions can be saved before a native process has accepted any input.
 pub(crate) fn has_prior_native_input<'a>(
     mut items: impl Iterator<Item = &'a ResponseItem> + Clone,
@@ -642,7 +645,9 @@ async fn run_conversation(
                             "SEN started a fresh context. Read your latest checkpoint with direct_tool (memo__read_file) and continue the unfinished task. Recover missing requests from the previous window with recall.".to_owned(),
                         ));
                         uuid::Uuid::new_v4().to_string()
-                    } else if native_runtime == NativeRuntime::CursorAgent || inherited.is_empty() {
+                    } else if previous_window.is_none()
+                        && (native_runtime == NativeRuntime::CursorAgent || inherited.is_empty())
+                    {
                         session.thread_id().to_string()
                     } else {
                         uuid::Uuid::new_v4().to_string()

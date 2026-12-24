@@ -8,6 +8,7 @@ use crate::compact::CompactedHistoryMetadata;
 use crate::compact::CompactionWindow;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -38,26 +39,35 @@ impl Session {
             .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?;
         let change_provider = provider != source.model_provider_id;
         let change_runtime = NativeRuntime::model_change_requires_new_thread(current, model);
-        if !change_provider && !change_runtime {
+        let model_only = *request
+            == (ThreadSettingsOverrides {
+                model: request.model.clone(),
+                effort: request.effort.clone(),
+                service_tier: request.service_tier.clone(),
+                ..Default::default()
+            });
+        // A temporary Antigravity process has no saved conversation to reopen with another model.
+        let restart_agy = source.ephemeral
+            && model_only
+            && [current, model].iter().all(|model| {
+                matches!(
+                    NativeRuntime::for_model(model),
+                    Some((NativeRuntime::Agy, _))
+                )
+            });
+        if !change_provider && !change_runtime && !restart_agy {
             return Ok(None);
         }
+        let side = crate::thread_manager::is_side_source(configuration.thread_source.as_ref());
         if configuration.session_source.is_non_root_agent()
             || configuration.root_capabilities_restricted
-            || crate::thread_manager::is_side_source(configuration.thread_source.as_ref())
-            || source.ephemeral
+            || (source.ephemeral && !side)
         {
             return Err(CodexErr::InvalidRequest(
                 "This runtime change requires a separate saved chat".into(),
             ));
         }
-        if *request
-            != (ThreadSettingsOverrides {
-                model: request.model.clone(),
-                effort: request.effort.clone(),
-                service_tier: request.service_tier.clone(),
-                ..Default::default()
-            })
-        {
+        if !model_only {
             return Err(CodexErr::InvalidRequest(
                 "Change only model, effort and service tier during a provider handoff".into(),
             ));
@@ -65,6 +75,15 @@ impl Session {
         self.conversation.check_history_recovery()?;
         let mut destination = (*source).clone();
         destination.model = Some(model.to_owned());
+        let native = NativeRuntime::for_model(model).map(|(runtime, _)| runtime);
+        if let Some(configured) = self
+            .services
+            .thread_extension_data
+            .get::<crate::external_runtime::SideAgentToolsDisabled>()
+        {
+            destination.multi_agent_v2.disable_native_tools =
+                configured.0 || native == Some(NativeRuntime::ClaudeCode);
+        }
         let active_route = self.services.inference();
         let route = if change_provider {
             destination
@@ -135,11 +154,16 @@ impl Session {
         if turn.realtime_active
             || !self.allows_auto_compaction()
             || turn.model_info().origin == ModelOrigin::Synthetic
-            || turn.context_window_action(turn.model_info()) != ContextWindowAction::ResetWithNotes
+            || (!side
+                && turn.context_window_action(turn.model_info())
+                    != ContextWindowAction::ResetWithNotes)
         {
-            return Err(CodexErr::InvalidRequest(
-                "Provider handoff requires an idle saved Memento chat and a catalog model".into(),
-            ));
+            let message = if side {
+                "Switching providers requires an idle Side chat and a model from the model list"
+            } else {
+                "Provider handoff requires an idle saved Memento chat and a catalog model"
+            };
+            return Err(CodexErr::InvalidRequest(message.into()));
         }
         if let Some(tier) = configuration.step_settings.service_tier.as_deref() {
             crate::agent::child_config::validate_requested_service_tier(
@@ -180,22 +204,41 @@ impl Session {
                 .inherit_billing_choice(&self.services.inference().client);
         }
         self.flush_rollout().await?;
-        let store = self
-            .services
-            .thread_store
-            .as_any()
-            .downcast_ref::<codex_thread_store::LocalThreadStore>()
-            .ok_or_else(|| {
-                CodexErr::InvalidRequest("Provider handoff requires local history".into())
-            })?;
-        if !matches!(
-            Box::pin(store.memento_history_readable(self.thread_id())).await,
-            Ok(true)
-        ) {
-            return Err(CodexErr::InvalidRequest(
-                "Cannot recover the current window; keeping this provider".into(),
-            ));
-        }
+        // A Side cannot rely on its own notes to recover the parent reference or its boundary.
+        let items = if side {
+            let mut items = crate::handoff::project_side_switch(
+                self.clone_history().await.annotated_items(),
+                configuration.history_mode,
+                config.handoff.max_history_bytes.get(),
+                native.is_some(),
+            )?;
+            if !turn
+                .model_info()
+                .input_modalities
+                .contains(&InputModality::Image)
+            {
+                items.iter_mut().for_each(crate::handoff::omit_images);
+            }
+            items
+        } else {
+            let store = self
+                .services
+                .thread_store
+                .as_any()
+                .downcast_ref::<codex_thread_store::LocalThreadStore>()
+                .ok_or_else(|| {
+                    CodexErr::InvalidRequest("Provider handoff requires local history".into())
+                })?;
+            if !matches!(
+                Box::pin(store.memento_history_readable(self.thread_id())).await,
+                Ok(true)
+            ) {
+                return Err(CodexErr::InvalidRequest(
+                    "Cannot recover the current window; keeping this provider".into(),
+                ));
+            }
+            Vec::new()
+        };
         if matches!(
             self.state.lock().await.base_instructions_provenance,
             Some(codex_protocol::models::BaseInstructionsProvenance::Model { .. })
@@ -206,7 +249,7 @@ impl Session {
         if let Some(prewarm) = self.take_session_startup_prewarm().await {
             prewarm.abort().await;
         }
-        let native = if change_runtime {
+        let native = if change_runtime || restart_agy {
             Some(
                 crate::external_runtime::prepare_handoff(self, &turn)
                     .await
@@ -237,7 +280,7 @@ impl Session {
             reviewer_compaction_hash: None,
         };
         if !Box::pin(self.replace_compacted_history(
-            Vec::new(),
+            items,
             turn.context_item_with_mode(/*collaboration_mode*/ None),
             Default::default(),
             Default::default(),

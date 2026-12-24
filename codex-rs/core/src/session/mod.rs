@@ -1128,7 +1128,7 @@ impl Session {
             mcp_manager,
             code_mode_session_provider,
             extensions,
-            conversation_history,
+            mut conversation_history,
             create_preparation,
             resume_preparation,
             history_initialization,
@@ -1246,7 +1246,8 @@ impl Session {
             )
         };
 
-        let saved_settings = conversation_history.resumed_thread_settings();
+        let saved_settings = conversation_history.resumed_thread_settings().cloned();
+        let saved_settings = saved_settings.as_ref();
         let requested_child_tier =
             matches!(child_service_tier, Some(ChildServiceTier::Requested(_)));
         let mut spawn_service_tier_override =
@@ -1530,7 +1531,16 @@ impl Session {
                 if matches!(envelope.item.as_ref(), ResponseItem::Message { content, .. }
                     if content.iter().any(|part| matches!(part, codex_protocol::models::ContentItem::InputImage { .. })))))
         {
-            return Err(CodexErr::InvalidRequest("The destination model cannot receive handoff images".into()));
+            if !crate::thread_manager::is_side_source(thread_source.as_ref()) {
+                return Err(CodexErr::InvalidRequest("The destination model cannot receive handoff images".into()));
+            }
+            if let InitialHistory::Forked(items) = &mut conversation_history {
+                for item in items {
+                    if let RolloutItem::ResponseItem(envelope) = item {
+                        crate::handoff::omit_images(envelope);
+                    }
+                }
+            }
         }
         let startup_config = Arc::make_mut(&mut config);
         startup_config

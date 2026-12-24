@@ -117,7 +117,7 @@ pub(crate) async fn prepare_handoff<'a>(
             checkpoint.retired_in = Some(window);
             checkpoint.save(&path)?;
         }
-    } else if source_runtime.is_some() {
+    } else if source_runtime.is_some() && !turn.config.ephemeral {
         let history = session.clone_history().await;
         anyhow::ensure!(
             !has_prior_native_input(history.raw_items())?,

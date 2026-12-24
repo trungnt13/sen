@@ -182,6 +182,15 @@ impl ModelCatalog {
         self.models_for(&self.default_provider)
     }
 
+    /// The server's list without a provider filter, used only to offer other destinations.
+    pub(crate) fn server_default_models(&self) -> &[ModelPreset] {
+        self.models_for(&None)
+    }
+
+    pub(crate) fn set_server_default_models(&mut self, models: Vec<ModelPreset>) {
+        self.models_by_provider.insert(None, models.into());
+    }
+
     pub(crate) fn models_for(&self, provider: &Option<String>) -> &[ModelPreset] {
         self.models_by_provider
             .get(provider)

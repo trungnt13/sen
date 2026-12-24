@@ -3,6 +3,7 @@ use crate::model_catalog::ModelCatalog;
 use codex_app_server_protocol::ExperimentalFeatureState;
 use codex_config::ConfigPathContext;
 use codex_core::config::permission_profile_catalog;
+use codex_models_manager::manager::RefreshStrategy;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
@@ -146,6 +147,7 @@ impl CatalogRequestProcessor {
     pub(crate) async fn model_list(
         &self,
         params: ModelListParams,
+        include_default_catalog: bool,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
         let (config, models_manager) = match params.model_provider.as_deref() {
             None => self
@@ -201,7 +203,7 @@ impl CatalogRequestProcessor {
                 return Err(invalid_request(error.to_string()));
             }
         }
-        self.list_models(params, config, models_manager)
+        self.list_models(params, config, models_manager, include_default_catalog)
             .await
             .map(|response| Some(response.into()))
     }
@@ -272,6 +274,7 @@ impl CatalogRequestProcessor {
         params: ModelListParams,
         config: Arc<Config>,
         models_manager: codex_models_manager::manager::SharedModelsManager,
+        include_default_catalog: bool,
     ) -> Result<ModelListResponse, JSONRPCErrorError> {
         let ModelListParams {
             limit,
@@ -279,16 +282,40 @@ impl CatalogRequestProcessor {
             include_hidden,
             model_provider,
         } = params;
-        let presets = self
+        // A bound provider lists only its own models. Add the models that a chat on that
+        // provider can switch to.
+        let append_defaults = include_default_catalog
+            && model_provider
+                .as_deref()
+                .is_some_and(|provider| config.has_bound_model_catalog(provider));
+        let mut presets = self
             .model_catalog
             .list_models_from_snapshot(
                 config,
                 models_manager,
-                codex_models_manager::manager::RefreshStrategy::OnlineIfUncached,
+                RefreshStrategy::OnlineIfUncached,
                 model_provider.as_deref(),
             )
             .await
             .map_err(|err| config_load_error(&err))?;
+        if append_defaults {
+            match self
+                .model_catalog
+                .list_models(RefreshStrategy::OnlineIfUncached)
+                .await
+            {
+                Ok(defaults) => {
+                    for mut preset in defaults {
+                        if presets.iter().all(|entry| entry.model != preset.model) {
+                            preset.is_default = false;
+                            presets.push(preset);
+                        }
+                    }
+                }
+                // The provider's own models remain usable.
+                Err(error) => tracing::warn!(%error, "failed to load the default model catalog"),
+            }
+        }
         let models = supported_models(presets, include_hidden.unwrap_or(false));
         let total = models.len();
 
