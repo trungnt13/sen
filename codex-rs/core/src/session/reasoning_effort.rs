@@ -111,7 +111,11 @@ impl Session {
 
     /// An update is omitted when the first request of a window already carries the effort,
     /// so the turn record must state it. The saved settings follow to keep resume unchanged.
-    async fn record_applied_effort(&self, step_context: &StepContext, effort: &ReasoningEffort) {
+    pub(crate) async fn record_applied_effort(
+        &self,
+        step_context: &StepContext,
+        effort: &ReasoningEffort,
+    ) {
         let recorded = self.reference_context_item().await;
         if recorded.is_none_or(|item| item.effort.as_ref() == Some(effort)) {
             return;

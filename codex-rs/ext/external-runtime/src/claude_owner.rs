@@ -1,8 +1,11 @@
+use crate::ClaudeToolBatch;
 use crate::ExternalTurnOutcome;
 use crate::Prompt;
 use crate::claude::ClaudeDriver;
 use crate::claude::ClaudeOptions;
 use crate::claude::is_session_writes_lost;
+use crate::claude_batch::post_tool_batch;
+use crate::claude_batch::release_batch_hook;
 use anyhow::Context;
 use anyhow::Result;
 use serde_json::Value;
@@ -31,12 +34,22 @@ struct TurnRequest {
     events: mpsc::Sender<Value>,
     cancel: CancellationToken,
     steering: Option<crate::SteeringReceiver>,
+    batches: Option<mpsc::Sender<ClaudeToolBatch>>,
     reply: oneshot::Sender<Result<(ExternalTurnOutcome, u64)>>,
+}
+
+pub enum ClaudeEffortUpdate {
+    InitialOrManual,
+    PerTurn,
 }
 
 enum Request {
     Turn(TurnRequest),
-    Effort(Option<String>, oneshot::Sender<Result<()>>),
+    Effort(
+        Option<String>,
+        ClaudeEffortUpdate,
+        oneshot::Sender<Result<bool>>,
+    ),
     Shutdown(oneshot::Sender<Result<()>>),
 }
 
@@ -44,6 +57,7 @@ enum Request {
 struct Snapshot {
     background_work: bool,
     transcript_uncertain: bool,
+    per_turn_effort: bool,
     fork_point: Option<String>,
     diagnostics: Value,
 }
@@ -62,6 +76,7 @@ fn publish_snapshot(
     snapshots.send_replace(Snapshot {
         background_work: driver.has_background_work(),
         transcript_uncertain: driver.transcript_uncertain,
+        per_turn_effort: driver.per_turn_effort_active == Some(true),
         fork_point: if driver.transcript_uncertain {
             None
         } else {
@@ -128,9 +143,18 @@ impl ClaudeRuntime {
                             publish_snapshot(&driver, &snapshot_tx, &publication);
                             continue;
                         }
+                        if driver.step_effort_enabled && let Some((id, _)) = post_tool_batch(&frame) {
+                            if driver.observe_session_frame(&frame).is_err()
+                                || release_batch_hook(&mut driver.process, id).await.is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         let generation = {
                             let publication = publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             let metadata = frame["type"] == "command_lifecycle"
+                                || (driver.step_effort_enabled && frame["type"] == "control_response")
                                 || (frame["type"] == "system" && matches!(frame["subtype"].as_str(),
                                     Some("init" | "per_turn_effort_changed" | "background_tasks_changed")))
                                 || (frame["type"] == "system" && frame["subtype"] == "session_state_changed" && frame["state"] == "idle");
@@ -139,7 +163,10 @@ impl ClaudeRuntime {
                             if (!metadata || background_start) && let Some(invalidate) = publication.as_ref()
                                 && invalidate().is_err() { break; }
                             if driver.observe_session_frame(&frame).is_err() { break; }
-                            snapshot_tx.send_modify(|snapshot| snapshot.background_work = driver.background_work);
+                            snapshot_tx.send_modify(|snapshot| {
+                                snapshot.background_work = driver.background_work;
+                                snapshot.per_turn_effort = driver.per_turn_effort_active == Some(true);
+                            });
                             if metadata { continue; }
                             activity.fetch_add(/*val*/ 1, Ordering::AcqRel) + 1
                         };
@@ -166,7 +193,7 @@ impl ClaudeRuntime {
                                 },
                                 request = receiver.recv() => match request {
                                     Some(Request::Turn(request)) => { superseded.cancel(); break Some(request) },
-                                    Some(Request::Effort(_, reply)) => {
+                                    Some(Request::Effort(_, _, reply)) => {
                                         let _ = reply.send(Err(crate::EffortRejected::ClaudeBusy.into()));
                                     },
                                     Some(Request::Shutdown(reply)) => {
@@ -181,7 +208,7 @@ impl ClaudeRuntime {
                         let sink = foreground.as_ref().map_or(&events_tx, |request| &request.events);
                         let cancel = foreground.as_ref().map_or(cancel, |request| request.cancel.clone());
                         *cancellation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cancel.clone());
-                        let result = driver.read_result(sink, cancel, "", child.then_some(steering_rx)).await;
+                        let result = driver.read_result(sink, cancel, "", child.then_some(steering_rx), /*batches*/ None).await;
                         *cancellation.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         publish_snapshot(&driver, &snapshot_tx, &publication);
                         if let Some(request) = foreground {
@@ -220,6 +247,7 @@ impl ClaudeRuntime {
                                 request.events,
                                 request.cancel,
                                 request.steering,
+                                request.batches,
                             )
                             .await;
                         *cancellation
@@ -234,7 +262,7 @@ impl ClaudeRuntime {
                             break;
                         }
                     }
-                    Request::Effort(effort, reply) => {
+                    Request::Effort(effort, update, reply) => {
                         if driver.transcript_uncertain {
                             let _ = reply.send(Err(anyhow::anyhow!(
                                 "Claude could not save the full transcript; explicit recovery is required"
@@ -243,6 +271,13 @@ impl ClaudeRuntime {
                         }
                         if driver.has_background_work() {
                             let _ = reply.send(Err(crate::EffortRejected::ClaudeBusy.into()));
+                            continue;
+                        }
+                        // The CLI can withdraw this capability while Decisions is in flight.
+                        if matches!(update, ClaudeEffortUpdate::PerTurn)
+                            && driver.per_turn_effort_active != Some(true)
+                        {
+                            let _ = reply.send(Ok(false));
                             continue;
                         }
                         // Mark the saved session uncertain only after admission, before writing.
@@ -255,7 +290,7 @@ impl ClaudeRuntime {
                             let _ = reply.send(Err(error));
                             break;
                         }
-                        let result = driver.set_effort(effort.as_deref()).await;
+                        let result = driver.set_effort(effort.as_deref()).await.map(|()| true);
                         let failed = result.is_err();
                         let _ = reply.send(result);
                         if failed {
@@ -345,6 +380,12 @@ impl ClaudeRuntime {
         self.snapshot.borrow().fork_point.clone()
     }
 
+    /// The native session, not the model name, determines whether effort
+    /// changes can be appended without rewriting the prompt prefix.
+    pub fn per_turn_effort_active(&self) -> bool {
+        self.snapshot.borrow().per_turn_effort
+    }
+
     pub fn subscribe_mid_turn_delivery(&self) -> watch::Receiver<bool> {
         self.mid_turn_delivery.clone()
     }
@@ -354,10 +395,14 @@ impl ClaudeRuntime {
     }
 
     #[tracing::instrument(skip_all)]
-    pub async fn set_effort(&mut self, effort: Option<&str>) -> Result<()> {
+    pub async fn set_effort(
+        &mut self,
+        effort: Option<&str>,
+        update: ClaudeEffortUpdate,
+    ) -> Result<bool> {
         let (reply, result) = oneshot::channel();
         self.requests
-            .send(Request::Effort(effort.map(str::to_owned), reply))
+            .send(Request::Effort(effort.map(str::to_owned), update, reply))
             .await
             .context("Claude owner stopped")?;
         result.await.context("Claude effort owner stopped")?
@@ -370,6 +415,7 @@ impl ClaudeRuntime {
         events: mpsc::Sender<Value>,
         cancel: CancellationToken,
         steering: Option<crate::SteeringReceiver>,
+        batches: Option<mpsc::Sender<ClaudeToolBatch>>,
     ) -> Result<ExternalTurnOutcome> {
         let (reply, result) = oneshot::channel();
         self.requests
@@ -378,6 +424,7 @@ impl ClaudeRuntime {
                 events,
                 cancel,
                 steering,
+                batches,
                 reply,
             }))
             .await

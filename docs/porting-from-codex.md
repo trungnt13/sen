@@ -274,7 +274,7 @@ Top-level `continue_when_model_at_capacity = true` enables unlimited `ServerOver
 System1 selects reasoning effort for the next eligible request, not the model, service tier, permissions or saved defaults. It runs in the shared backend, not the TUI. A client must use that backend. See [settings and default descriptions](../codex-rs/config/src/system1.rs) and [runtime eligibility](../codex-rs/core/src/session/system1.rs).
 
 - Opt in under `[system1]` with a selected profile, `features.step_model_switching` and `features.reasoning_effort_override`. Use HTTP for Decisions, not the Responses WebSocket.
-- Adapt ordinary roots and spawned children, not internal workers. SEN-managed requests require an OpenAI-classified provider and model support for live effort updates. [Native Claude and Cursor](model-providers.md#native-system1-adaptation) adapt only at turn start, without warmup. Require confirmed native support.
+- Adapt ordinary roots and spawned children, not internal workers. Use the same selector and limits on all eligible routes. See [native runtime rules](model-providers.md#native-system1-adaptation).
 - Keep Ultra/Persistent and manual settings intact. With fewer than two supported choices in bounds, skip adaptation and warmup. Never clamp a manual or fallback effort.
 
 Accept former `[adaptive_reasoning]` config, including deny-only roles, and former rollout fields on resume. Emit only canonical names. Preserve layer precedence across spellings. Reject both tables in one layer. Before canonical writes, rename any old table. Reject conflicting writes without changing the file.
@@ -327,6 +327,14 @@ Apply configured `rubric_instructions` verbatim in place of the built-in rubric.
 - **P0 review:** byte caps are not token limits. Rubric and individual descriptions can exceed 1,000 tokens. Bound them separately from the evidence and baseline prefix. Split evidence into ordered chunks of at most 8,192 UTF-8 bytes, preferring line breaks. Use OpenAI messages or TypeSafe state strings; keep a single string for one TypeSafe chunk. Keep individual items below 10K tokens.
 - Only a profile’s explicit `include_images` allows current-turn user attachments at that endpoint. Inspect a bounded 128–512 history/input items and 32–128 parts according to budget. Do not fetch remote URLs or send file IDs, prior attachments or tool images. Skip image-only decisions without an eligible image. Preserve main-model input.
 - Send only the first successfully sanitized inline PNG/JPEG, including resolved local images. Limit candidates to 8 MiB aggregate and the encoded URL to 4 MiB outside the text budget. Strip metadata, resize and pad JEV images without stretching (280–1568 px). Use OpenAI low detail or TypeSafe’s experimental multipart format. Keep the deadline; images can increase cost and timeouts.
+
+### Claude Code step activation
+
+Use the shared selector at turn start and after foreground [tool batches](https://code.claude.com/docs/en/hooks#posttoolbatch). Require `per_turn_effort_active` after the first prompt and `interrupt_send_now_v1` during a turn. Exclude native agents and background work. Do not restart the process or replay tools.
+
+[Tool results alone do not activate a change](https://platform.claude.com/docs/en/build-with-claude/effort-per-message#when-the-new-level-starts). Only on a change, apply and confirm `effortLevel`. Queue one UUID-tracked [completion notice](../codex-rs/ext/external-runtime/src/claude_batch.rs) before releasing the hook. The native transcript shows it as queued user input. Keep it out of SEN history, steering and decision evidence.
+
+On CLI updates, check actual request effort and cache reads in both directions. Compare with same-effort steps. Settings receipts are not proof.
 
 ### Execution and recovery
 
