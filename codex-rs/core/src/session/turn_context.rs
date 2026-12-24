@@ -1211,6 +1211,7 @@ impl Session {
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);
+        let history_notes = per_turn_config.history_notes();
         let mut configured_token_budget = per_turn_config.token_budget.take();
         // Both the config layers and the model catalog can supply instruction text.
         if self.isolation == SessionIsolation::Explicit
@@ -1223,7 +1224,9 @@ impl Session {
             budget.auto_compact_fallback_buffer_tokens = None;
         }
         let local_notes_available = self.isolation != SessionIsolation::Explicit
+            && per_turn_config.features.enabled(Feature::TokenBudget)
             && per_turn_config.features.enabled(Feature::ContextManagement)
+            && history_notes.supports_reset()
             && thread_store.get::<HistoryNotesAvailable>().is_some();
         per_turn_config.token_budget = resolve_token_budget(
             configured_token_budget.as_ref(),

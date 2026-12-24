@@ -1,6 +1,8 @@
 use super::ContextualUserFragment;
 use super::world_state::PreviousSectionState;
 use super::world_state::WorldStateSection;
+use crate::config::HistoryNotesConfig;
+use crate::config::RecentNotes;
 use crate::context::world_state::Placement;
 use crate::context::world_state::SectionTransition;
 use crate::context::world_state::WorldStateUpdate;
@@ -48,7 +50,12 @@ impl TokenBudgetContext {
             as_tool_output: step
                 .token_budget
                 .as_ref()
-                .is_some_and(|budget| budget.context_window_as_tool_output),
+                .is_some_and(|budget| budget.context_window_as_tool_output)
+                // Saved note text must not gain developer authority.
+                || step
+                    .extension_data
+                    .get::<HistoryNotesConfig>()
+                    .is_some_and(|selection| selection.recent_notes == RecentNotes::Content),
         })
     }
 

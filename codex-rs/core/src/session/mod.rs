@@ -242,6 +242,7 @@ use crate::config::Config;
 use crate::config::ConstraintResult;
 use crate::config::PermissionProfileSnapshot;
 use crate::config::PermissionProfileState;
+use crate::config::RecentNotes;
 use crate::config::StartedNetworkProxy;
 use crate::config::resolve_web_search_mode_for_turn;
 use crate::context_manager::ContextManager;
@@ -252,6 +253,7 @@ use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigLayerSource;
 use codex_config::types::McpServerConfig;
 use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::WireApi;
 use codex_protocol::error::AgentErrorContext;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -5587,6 +5589,16 @@ impl Session {
             ));
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
             extension_data.insert_arc(Arc::clone(&turn_context.config));
+            let mut history_notes = turn_context.config.history_notes();
+            // Only Responses keeps a standalone tool output. Elsewhere note text would become
+            // user or developer input, so list names instead.
+            if history_notes.recent_notes == RecentNotes::Content
+                && (turn_context.provider.info().wire_api != WireApi::Responses
+                    || crate::external_runtime::is_native_model(&settings.model_info.slug))
+            {
+                history_notes.recent_notes = RecentNotes::Names;
+            }
+            extension_data.insert(history_notes);
             extension_data.insert(Arc::clone(&dynamic_tools));
             // Standalone and hosted search must use the same turn-scoped permission mode.
             extension_data.insert(turn_context.config.web_search_mode.value());
