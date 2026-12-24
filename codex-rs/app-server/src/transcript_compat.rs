@@ -1,3 +1,4 @@
+use codex_app_server_protocol::AgentMessageDelivery;
 use codex_app_server_protocol::ClientResponsePayload;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::Thread;
@@ -9,6 +10,7 @@ use codex_app_server_protocol::ThreadListRows;
 use codex_app_server_protocol::ThreadTimelineEntry;
 use codex_app_server_protocol::Turn;
 use codex_protocol::items::ContextCompactionItem;
+use codex_protocol::models::MessagePhase;
 
 use crate::transport::OutgoingMessage;
 
@@ -44,7 +46,7 @@ pub(crate) fn supported_timeline(entry: &ThreadTimelineEntry) -> bool {
 // An empty page with a next cursor is not the end of history.
 pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) -> bool {
     let project = |item: &mut ThreadItem| {
-        if presentation != Presentation::Standard
+        let memento = if presentation != Presentation::Standard
             && let ThreadItemPayload::ContextCompaction { id } = &mut item.payload
             && id.starts_with(ContextCompactionItem::RESET_PREFIX)
         {
@@ -58,6 +60,27 @@ pub(crate) fn filter(message: &mut OutgoingMessage, presentation: Presentation) 
                 "↻ New context started · Memento",
                 /*read_only_hint*/ None,
             );
+            true
+        } else {
+            // Only note operations carry a read-only hint; summaries keep their native row.
+            matches!(item.payload.as_context_activity(), Some((_, _, Some(_))))
+        };
+        // Desktop folds tool rows into collapsed activity but keeps async messages in the chat.
+        if memento
+            && presentation == Presentation::Desktop
+            && let ThreadItemPayload::McpToolCall { id, tool, .. } = &mut item.payload
+        {
+            item.payload = ThreadItemPayload::AgentMessage {
+                moderation: None,
+                id: std::mem::take(id),
+                text: std::mem::take(tool),
+                phase: Some(MessagePhase::FinalAnswer),
+                memory_citation: None,
+                delivery: Some(AgentMessageDelivery::Async),
+                questions: None,
+                file_environment: None,
+                intelligent_ui: None,
+            };
         }
         presentation == Presentation::AsmV1 || supported(item)
     };
