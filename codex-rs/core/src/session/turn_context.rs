@@ -1046,20 +1046,17 @@ impl TurnContext {
                 .or(Some(self.multi_agent_version)),
             realtime_active: Some(self.realtime_active),
             cyber_access_program: self.cyber_access_program,
-            effort: self
-                .extension_data
-                .get::<NativeSystem1Effort>()
-                .map_or_else(
-                    || self.reasoning_effort().cloned(),
-                    |applied| Some(applied.0.clone()),
-                ),
+            effort: self.extension_data.get::<AppliedEffort>().map_or_else(
+                || self.reasoning_effort().cloned(),
+                |applied| Some(applied.0.clone()),
+            ),
             summary: Some(ReasoningSummaryConfig::None),
         }
     }
 }
 
-/// System1's choice for this turn, after the native runtime confirmed it.
-pub(crate) struct NativeSystem1Effort(pub(crate) ReasoningEffort);
+/// The effort in use when it was last recorded, which System1 can change after the turn starts.
+pub(crate) struct AppliedEffort(pub(crate) ReasoningEffort);
 
 /// Grants and their review requirement share a lock so readers cannot see a new grant before
 /// its strict-review requirement.

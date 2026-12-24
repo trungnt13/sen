@@ -366,7 +366,7 @@ use self::turn::RealtimeEventText;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
 use self::turn::realtime_text_for_event;
-use self::turn_context::NativeSystem1Effort;
+use self::turn_context::AppliedEffort;
 use self::turn_context::TurnContext;
 #[cfg(test)]
 mod rollout_reconstruction_tests;
@@ -7310,10 +7310,7 @@ impl Session {
                 .selected()
                 .effort_before_override
                 .is_some()
-            || turn_context
-                .extension_data
-                .get::<NativeSystem1Effort>()
-                .is_some();
+            || turn_context.extension_data.get::<AppliedEffort>().is_some();
         let _settings_guard = if checkpoint {
             Some(thread_settings::acquire_persistence_lock(self).await)
         } else {
