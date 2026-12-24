@@ -709,7 +709,24 @@ impl ClaudeDriver {
                         Some(frame) => Ok(frame),
                         None => self.process.frames.recv().await.context("Claude stream reader stopped")?,
                     }
-                } => frame?,
+                } => match frame {
+                    Ok(frame) => frame,
+                    Err(error) if error.is::<frames::StdoutClosed>() => {
+                        let Some(status) = self.process.wait_for_exit().await else {
+                            return Err(error);
+                        };
+                        // Claude traps these signals and exits with 128 plus the signal number.
+                        let signal = match status.code() {
+                            Some(129) => ", SIGHUP",
+                            Some(143) => ", SIGTERM",
+                            _ => "",
+                        };
+                        return Err(error.context(format!(
+                            "Claude exited unexpectedly ({status}{signal})"
+                        )));
+                    }
+                    Err(error) => return Err(error),
+                },
                 effort = async {
                     match batch_hook.as_mut().map(|hook| &mut hook.stage) {
                         Some(BatchStage::Decide(reply)) => reply.await.ok().flatten(),
