@@ -11,7 +11,6 @@ use crate::session::step_context::StepContext;
 use crate::state::AutoCompactWindowIds;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::message_from_parts;
-use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
@@ -36,11 +35,7 @@ pub(crate) struct TokenBudgetContext {
 impl TokenBudgetContext {
     /// Returns no hint when the step cannot use window IDs.
     pub(crate) fn for_step(step: &StepContext, ids: AutoCompactWindowIds) -> Option<Self> {
-        let features = &step.turn.config.features;
-        (features.enabled(Feature::TokenBudget)
-            && features.enabled(Feature::ContextManagement)
-            && step.has_managed_context_window())
-        .then(|| Self {
+        step.includes_window_metadata().then(|| Self {
             agent_path: step
                 .turn
                 .session_source

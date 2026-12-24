@@ -223,7 +223,6 @@ pub(crate) use runtime_refresh::RuntimeConfigRefresh;
 #[cfg(test)]
 mod schema;
 mod subagent_tools;
-pub(crate) use subagent_tools::SpawnRestriction;
 mod token_budget_startup;
 mod windows_sandbox_config;
 pub use crate::statsig::HostIdentity as StatsigHostIdentity;

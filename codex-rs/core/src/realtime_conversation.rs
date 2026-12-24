@@ -1766,7 +1766,8 @@ async fn prepare_realtime_start(
         ));
     }
     sess.services
-        .model_client
+        .inference()
+        .client
         .validate_required_cyber_access_program(/*programs*/ None)?;
     let provider = sess.provider().await;
     if provider.is_removed_cloud_provider() {
@@ -1782,7 +1783,8 @@ async fn prepare_realtime_start(
     }
     let auth_manager = sess
         .services
-        .model_client
+        .inference()
+        .client
         .auth_manager()
         .unwrap_or_else(|| Arc::clone(&sess.services.auth_manager));
     let config = sess.get_config().await;
@@ -2230,7 +2232,7 @@ async fn handle_start_inner(
         session_config,
         use_voice_backend_auth,
         should_include_local_history,
-        model_client: sess.services.model_client.clone(),
+        model_client: sess.services.inference().client.clone(),
         sdp,
         existing_call_id,
     };

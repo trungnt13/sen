@@ -43,6 +43,7 @@ use codex_protocol::protocol::RealtimeVoicesList;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ReviewRequest;
 use codex_protocol::protocol::ThreadMemoryMode;
+use codex_protocol::protocol::TokenCountEvent;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::WarningEvent;
 use codex_thread_store::PersistContext;
@@ -729,7 +730,8 @@ pub(super) async fn submission_loop(
     // Session shutdown and tree shutdown both use the existing teardown handler.
     let mut shutdown_received = false;
     let mut admission_updates = sess.services.extensions.turn_start_admission_updates();
-    let mut catalog_updates = sess.services.models_manager.model_catalog_updates();
+    let mut inference = sess.services.inference.subscribe();
+    let mut catalog_updates = inference.borrow().catalog.model_catalog_updates();
     if let Some(updates) = &mut catalog_updates {
         // A resumed chat must also consume a catalog fetched before it was opened.
         updates.mark_changed();
@@ -766,6 +768,10 @@ pub(super) async fn submission_loop(
                 }
                 shutdown_received = super::turn_suspension::stop_tree_member(&sess).await;
                 break;
+            }
+            _ = inference.changed() => {
+                catalog_updates = inference.borrow_and_update().catalog.model_catalog_updates();
+                continue;
             }
             update = async {
                 match &mut catalog_updates {
@@ -1013,11 +1019,17 @@ pub(super) async fn submission_loop(
                     } else {
                         None
                     };
+                    let mut provider_window = false;
                     let result = async {
                         if system1_enabled.is_some() && persistent {
                             return Err(CodexErr::InvalidRequest("System1 mode must be updated separately from persistent thread settings".to_string()));
                         }
-                        let commit = if system1_enabled.is_none() {
+                        let commit = if system1_enabled.is_none() && thread_settings.request.model.is_some()
+                            && let Some(commit) = futures::FutureExt::boxed(sess.provider_window(&thread_settings.request)).await?
+                        {
+                            provider_window = true;
+                            Some(commit)
+                        } else if system1_enabled.is_none() {
                             Some(thread_settings::update(&sess, thread_settings, reply.is_some()).await
                                 .map_err(|error| CodexErr::InvalidRequest(error.to_string()))?)
                         } else {
@@ -1056,6 +1068,24 @@ pub(super) async fn submission_loop(
                             }
                             if let Some(commit) = commit {
                                 thread_settings::emit_applied(&sess, sub.id.clone(), commit.snapshot).await;
+                            }
+                            if provider_window {
+                                // The checkpoint already saved this reset. Only live clients need it.
+                                let info = sess.state.lock().await.token_info();
+                                sess.send_event_raw_with_persistence(
+                                    Event {
+                                        id: sub.id.clone(),
+                                        msg: EventMsg::TokenCount(TokenCountEvent {
+                                            info,
+                                            rate_limits: None,
+                                            output_tokens_per_second: None,
+                                        }),
+                                    },
+                                    /*persist*/ false,
+                                    /*metadata*/ None,
+                                    || (),
+                                )
+                                .await;
                             }
                         }
                         Err(error) => {

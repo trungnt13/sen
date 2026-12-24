@@ -540,7 +540,8 @@ impl Session {
 
         let daybreak_admission = DaybreakTurnAdmission::for_helper(self).map(Arc::new);
         self.services
-            .models_manager
+            .inference()
+            .catalog
             .refresh_after_auth_change(self.get_config().await.http_client_factory())
             .await;
         let Some(configuration) = self.pending_work_turn_configuration(&turn_state).await else {

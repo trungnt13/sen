@@ -5,7 +5,6 @@ use std::io::SeekFrom;
 
 use serde::de::DeserializeOwned;
 
-use crate::RolloutItem;
 use crate::RolloutLine;
 
 const READ_CHUNK_SIZE: usize = 64 * 1024;
@@ -92,9 +91,9 @@ where
         self.scan_next_with(crate::parse_rollout_line_bytes)
     }
 
-    /// Reads an item for model reconstruction, omitting display-only tool data.
+    /// Reads a line for model reconstruction, omitting display-only tool data.
     /// Use [`Self::scan_next_rollout_line`] for the full transcript.
-    pub fn scan_next_model_context_item(&mut self) -> io::Result<Option<ScanOutcome<RolloutItem>>> {
+    pub fn scan_next_model_context_line(&mut self) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
         self.scan_next_with(crate::model_context::parse_model_context_line)
     }
 

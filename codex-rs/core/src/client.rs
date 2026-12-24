@@ -145,7 +145,6 @@ use crate::client_common::ResponseEvent;
 use crate::client_common::ResponseStream;
 use crate::client_common::SamplingStream;
 use crate::client_common::service_tier_for_request;
-use crate::config::SpawnRestriction;
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
 use crate::cyber_access_program;
@@ -447,7 +446,6 @@ pub struct ModelClient {
     event_sender: Option<Sender<ProtocolEvent>>,
     http_client_factory: HttpClientFactory,
     restored_history: bool,
-    spawn_restriction: Option<SpawnRestriction>,
     continue_when_model_at_capacity: bool,
     request_contributors: Vec<Arc<dyn codex_extension_api::ModelRequestContributor>>,
     budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
@@ -872,7 +870,6 @@ impl ModelClient {
             event_sender: None,
             http_client_factory,
             restored_history: false,
-            spawn_restriction: None,
             continue_when_model_at_capacity: false,
             request_contributors,
             budget_policy: None,
@@ -882,13 +879,52 @@ impl ModelClient {
         }
     }
 
-    pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
-        self.executed_tool_calls = Some(recorder);
-        self
+    /// Keep thread-owned accounting and request policy, never a connection or
+    /// continuation from a different provider.
+    pub(crate) fn for_provider(
+        &self,
+        provider: SharedModelProvider,
+        config: &crate::config::Config,
+        policy: cyber_access_program::SessionPolicy,
+    ) -> Self {
+        let state = &self.state;
+        let make_client = |provider, attestation| {
+            Self::new(
+                provider,
+                self.agent_identity_policy,
+                state.thread_id,
+                state.context_ids.clone(),
+                state.session_source.clone(),
+                state.originator.clone(),
+                state.model_verbosity,
+                state.content_item_kinds_enabled,
+                state.reasoning_effort_override_enabled,
+                state.enable_request_compression,
+                state.include_timing_metrics,
+                state.beta_features_header.clone(),
+                state.concurrent_reasoning_summaries_enabled,
+                state.output_token_replay_enabled,
+                attestation,
+                config.http_client_factory(),
+                state.workspace_routing.clone(),
+                self.request_contributors.clone(),
+            )
+        };
+        let fresh = make_client(provider, state.attestation_provider.clone());
+        fresh.configure_openai_billing(&config.model_provider_id, |provider| {
+            make_client(provider, /*attestation*/ None)
+        });
+        Self {
+            state: fresh.state,
+            billing: fresh.billing,
+            http_client_factory: fresh.http_client_factory,
+            cyber_policy: policy,
+            ..self.clone()
+        }
     }
 
-    pub(crate) fn with_spawn_restriction(mut self, restriction: Option<SpawnRestriction>) -> Self {
-        self.spawn_restriction = restriction;
+    pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
+        self.executed_tool_calls = Some(recorder);
         self
     }
 
@@ -929,7 +965,7 @@ impl ModelClient {
             config,
             &SessionSource::Internal(InternalSessionSource::MemoryConsolidation),
             codex_extension_api::SessionIsolation::Inherit,
-            &thread.session.services.models_manager,
+            &thread.session.services.inference().catalog,
         );
         self
     }
@@ -1511,11 +1547,6 @@ impl ModelClient {
         include_internal: bool,
     ) -> Result<ResponsesApiRequest> {
         let mut input = prompt.get_formatted_input_for_request(model_info);
-        if let Some(restriction) = self.spawn_restriction {
-            // A preserved fork can advertise an ancestor's tools. Filter the request
-            // for sampling and compaction without changing the persisted transcript.
-            crate::session::multi_agents::remove_unavailable_agent_context(&mut input, restriction);
-        }
         let gemini = self.state.provider.info().wire_api == WireApi::GeminiInteractions;
         if !self.reasoning_effort_override_enabled(model_info) {
             // Unsupported models and disabled overrides must also accept saved history.

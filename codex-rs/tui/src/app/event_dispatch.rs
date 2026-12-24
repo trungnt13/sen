@@ -439,11 +439,24 @@ impl App {
                     self.chat_widget.show_misalignment_policy_precaution();
                 }
             }
-            AppEvent::StartModelSession { model, effort, service_tier, confirmed, .. } => {
+            AppEvent::StartModelSession { thread_id, model, effort, service_tier, confirmed } => {
                 if confirmed {
                     self.start_model_session(tui, app_server, FreshSessionStart::PreserveCurrentView(None), /*initial_user_message*/ None, /*new_thread_name*/ None, Some((model, effort, service_tier))).await;
+                } else if let Some(thread_id) = thread_id.filter(|id| self.can_switch_model_window(*id, &model)) {
+                    if self.chat_widget.is_user_turn_pending_or_running() {
+                        self.chat_widget.add_error_message("Finish or interrupt the current turn before switching models in this chat.".into());
+                    } else {
+                        self.chat_widget.confirm_model_window_switch(thread_id, model, effort, service_tier);
+                    }
                 } else {
                     self.chat_widget.confirm_model_session(model, effort, service_tier);
+                }
+            }
+            AppEvent::SwitchModelWindow { thread_id, from_model, model, effort, service_tier, input_hold } => {
+                if self.active_thread_id() == Some(thread_id) {
+                    crate::boxed_future!(self.switch_model_window(app_server, thread_id, &from_model, model, effort, service_tier)).await;
+                    drop(input_hold);
+                    self.chat_widget.maybe_send_next_queued_input();
                 }
             }
             AppEvent::ContinueProviderChat { thread_id } => {

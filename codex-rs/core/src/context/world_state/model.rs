@@ -3,6 +3,7 @@
 
 use super::PreviousSectionState;
 use super::SectionTransition;
+use super::WorldStateContextFragment;
 use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateUpdate;
@@ -11,10 +12,9 @@ use crate::context::ContextualUserFragment;
 use crate::context::ModelInstructions;
 use crate::context::ModelSwitchInstructions;
 use crate::context::environment_context::push_xml_escaped_text;
-use codex_context_fragments::AnnotatedContent;
-use codex_context_fragments::RenderedFragment;
+use codex_extension_api::RenderedWorldStateFragment;
 use codex_protocol::models::ContentItemKind;
-use codex_protocol::models::ContentItemMetadata;
+use codex_protocol::models::input_text;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
@@ -161,6 +161,8 @@ impl WorldStateSection for ModelInstructionsState {
 pub(crate) struct CurrentAgentState(String);
 
 impl CurrentAgentState {
+    pub(crate) const KIND: &'static str = "current_agent.identity";
+
     pub(crate) fn for_session(
         source: &SessionSource,
         thread: Option<&ThreadSource>,
@@ -191,15 +193,17 @@ impl WorldStateSection for CurrentAgentState {
         if matches!(previous, PreviousSectionState::Known(text) if text == &self.0) {
             return (None, Vec::new());
         }
-        let content = AnnotatedContent::text(
-            self.0.clone(),
-            ContentItemKind("current_agent.identity".to_owned()),
-            ContentItemMetadata::harness(),
-        );
-        let fragment = RenderedFragment::new("developer", content);
+        let fragment = WorldStateContextFragment {
+            fragment: RenderedWorldStateFragment::new(
+                "developer",
+                ("", ""),
+                input_text(self.0.clone()),
+            ),
+            content_kind: ContentItemKind(Self::KIND.to_owned()),
+        };
         (
             Some(self.0.clone()),
-            vec![WorldStateUpdate::item(fragment.into())],
+            vec![WorldStateUpdate::fragment(fragment).standalone()],
         )
     }
 }

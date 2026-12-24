@@ -1,6 +1,7 @@
 use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::*;
+use crate::config_manager::ModelSelection;
 use crate::error_code::method_not_found;
 use chrono::Utc;
 use codex_app_server_protocol::FunctionCallOutputKind;
@@ -350,7 +351,10 @@ impl TurnRequestProcessor {
             .await?;
         if let Some(model) = params.model.as_deref() {
             self.config_manager
-                .check_thread_model_provider_for_selection(&thread, Some(model))
+                .check_thread_model_provider_for_selection(
+                    &thread,
+                    ModelSelection::CurrentWindow(Some(model)),
+                )
                 .await
                 .map_err(|error| config_load_error(&error))?;
         }
@@ -693,7 +697,10 @@ impl TurnRequestProcessor {
             .or(params.model.as_deref());
         let requirements = self
             .config_manager
-            .check_thread_model_provider_for_selection(&thread, requested_model)
+            .check_thread_model_provider_for_selection(
+                &thread,
+                ModelSelection::CurrentWindow(requested_model),
+            )
             .await
             .map_err(|error| config_load_error(&error))?;
         if let Some(tool_output) = &params.tool_output {
@@ -1155,7 +1162,9 @@ impl TurnRequestProcessor {
             };
         let effort = effort.map(Some);
 
-        if has_any_overrides {
+        // Standalone model edits are validated by the ordered Core operation. Its
+        // idle window transition is deliberately unavailable to turn/start previews.
+        if has_any_overrides && !(method == "thread/settings/update" && model.is_some()) {
             thread
                 .preview_thread_settings_overrides(CodexThreadSettingsOverrides {
                     request_country: None,
@@ -1221,7 +1230,10 @@ impl TurnRequestProcessor {
             .or(params.model.as_deref())
         {
             self.config_manager
-                .check_thread_model_provider_for_selection(&thread, Some(model))
+                .check_thread_model_provider_for_selection(
+                    &thread,
+                    ModelSelection::Standalone(model),
+                )
                 .await
                 .map_err(|error| config_load_error(&error))?;
         }

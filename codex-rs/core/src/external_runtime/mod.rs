@@ -15,6 +15,7 @@ mod cursor_resume;
 pub(crate) use cursor_mail::NativeMailbox;
 mod deletion;
 mod events;
+mod handoff;
 mod input;
 mod messages;
 mod portable;
@@ -25,6 +26,7 @@ pub(crate) use cursor_resume::admit as admit_cursor_resume;
 pub(crate) use deletion::delete_thread_data;
 pub(crate) use deletion::ensure_no_runtime_owner;
 use events::record_assistant_frame;
+pub(crate) use handoff::prepare_handoff;
 pub(crate) use input::context_item;
 use messages::input_messages;
 use messages::input_prefix;
@@ -576,7 +578,10 @@ async fn run_conversation(
             };
             let original_history = session.clone_history().await;
             let messages = input_messages(original_history.raw_items())?;
-            let mut saved = Checkpoint::read(&checkpoint_path)?;
+            let current_window = session.current_window().await.2;
+            let previous_window = session.previous_window_id().await;
+            let mut saved = Checkpoint::read(&checkpoint_path)?
+                .filter(|saved| !saved.is_retired(&current_window));
             let mut fresh_window = false;
             let mut launch_window = auto_compact_window;
             if let Some(saved) = &mut saved
@@ -584,9 +589,9 @@ async fn run_conversation(
             {
                 saved.validate_completed()?;
                 // Before the durable install, the original conversation is still authoritative.
-                if session.current_window().await.2 != previous {
+                if current_window != previous {
                     anyhow::ensure!(
-                        session.previous_window_id().await == Some(previous),
+                        previous_window.as_ref() == Some(&previous),
                         "Could not confirm the native context reset; refusing to replay history."
                     );
                     fresh_window = true;
@@ -596,7 +601,14 @@ async fn run_conversation(
                 }
             }
             let (mut checkpoint, session_start, linkage) = match saved.filter(|_| !fresh_window) {
-                Some(checkpoint) => {
+                Some(mut checkpoint) => {
+                    anyhow::ensure!(
+                        NativeRuntime::for_model(&checkpoint.model)
+                            .is_some_and(|(saved_runtime, _)| saved_runtime == native_runtime),
+                        "saved native linkage belongs to a different runtime; refusing to reopen it"
+                    );
+                    // This window survived a failed handoff and still owns the linkage.
+                    checkpoint.retired_in = None;
                     let resume = SessionStart::Resume {
                         id: checkpoint.session_id.clone(),
                     };
@@ -625,7 +637,7 @@ async fn run_conversation(
                     }
                     let (input_count, reference) = portable::reference_message(inherited)?;
                     initial_context = reference;
-                    let id = if fresh_window {
+                    let id = if fresh_window || previous_window.is_some() && inherited.is_empty() {
                         initial_context = Some(Value::String(
                             "SEN started a fresh context. Read your latest checkpoint with direct_tool (memo__read_file) and continue the unfinished task. Recover missing requests from the previous window with recall.".to_owned(),
                         ));
@@ -644,6 +656,7 @@ async fn run_conversation(
                         Checkpoint {
                             format_version: Checkpoint::format_version_for(native_runtime),
                             reset_from: None,
+                            retired_in: None,
                             model: settings.model_info.slug.clone(),
                             effort: effort.clone(),
                             auto_compact_window: launch_window,
@@ -863,11 +876,12 @@ async fn run_conversation(
             if let RuntimeProcess::Claude(process) = &mut runtime {
                 if matches!(linkage, Linkage::Saved) {
                     let path = checkpoint_path.clone();
+                    let session_id = checkpoint.session_id.clone();
                     process.set_checkpoint_invalidator(move || {
                         let Some(mut checkpoint) = Checkpoint::read(&path)? else {
                             return Ok(());
                         };
-                        if !checkpoint.in_flight {
+                        if checkpoint.session_id == session_id && !checkpoint.in_flight {
                             checkpoint.in_flight = true;
                             checkpoint.fork_point = None;
                             if let Err(error) = checkpoint.save(&path) {
@@ -1134,7 +1148,12 @@ async fn run_conversation(
         drop(messages);
         let warn_agy = agy
             && match runtime.linkage {
-                Linkage::Saved => !runtime.checkpoint_path.try_exists()?,
+                Linkage::Saved if !needs_binding => {
+                    let window = session.current_window().await.2;
+                    Checkpoint::read(&runtime.checkpoint_path)?
+                        .is_none_or(|saved| saved.is_retired(&window))
+                }
+                Linkage::Saved => false,
                 Linkage::Temporary => !needs_binding,
             };
         runtime.foreground_idle = false;

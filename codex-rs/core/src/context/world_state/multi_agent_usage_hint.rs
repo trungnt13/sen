@@ -1,12 +1,16 @@
 use super::PreviousSectionState;
 use super::SectionTransition;
+use super::WorldStateContextFragment;
 use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateUpdate;
 use crate::context::ContextualUserFragment;
 use crate::context::MultiAgentRoleInstructions;
+use codex_extension_api::RenderedWorldStateFragment;
+use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ContentItemNamespace;
+use codex_protocol::models::input_text;
 
 /// Configured or model-owned multi-agent instructions currently visible to the model.
 #[derive(Clone, Debug)]
@@ -70,6 +74,8 @@ pub(crate) struct MultiAgentGuidanceState {
 }
 
 impl MultiAgentGuidanceState {
+    pub(crate) const MARKERS: (&'static str, &'static str) =
+        ("<multi_agent_guidance>", "</multi_agent_guidance>");
     pub(crate) const KIND: &'static str = "multi_agent.guidance";
 }
 
@@ -86,7 +92,7 @@ impl WorldStateSection for MultiAgentGuidanceState {
     type Snapshot = MultiAgentGuidanceSnapshot;
 
     fn matches_legacy_fragment(role: &str, text: &str) -> bool {
-        role == "developer" && text.starts_with("<multi_agent_guidance>")
+        role == "developer" && text.starts_with(Self::MARKERS.0)
     }
 
     fn has_retained_fragment_matcher() -> bool {
@@ -127,7 +133,7 @@ impl WorldStateSection for MultiAgentGuidanceState {
                 ""
             };
             format!(
-                "<multi_agent_guidance>There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you.{settings_hint}</multi_agent_guidance>"
+                "There are {max_concurrency} available concurrency slots, meaning that up to {max_concurrency} agents can be active at once, including you.{settings_hint}"
             )
         } else if matches!(
             previous,
@@ -137,21 +143,17 @@ impl WorldStateSection for MultiAgentGuidanceState {
                         | MultiAgentGuidanceSnapshot::Configurable { .. }
                 )
         ) {
-            "<multi_agent_guidance>The previously provided multi-agent concurrency guidance no longer applies.</multi_agent_guidance>".to_owned()
+            "The previously provided multi-agent concurrency guidance no longer applies.".to_owned()
         } else {
             return (None, Vec::new());
         };
-        let fragment = codex_context_fragments::RenderedFragment::new(
-            "developer",
-            codex_context_fragments::AnnotatedContent::text(
-                text,
-                codex_protocol::models::ContentItemKind(Self::KIND.to_owned()),
-                ContentItemMetadata::harness(),
-            ),
-        );
+        let fragment = WorldStateContextFragment {
+            fragment: RenderedWorldStateFragment::new("developer", Self::MARKERS, input_text(text)),
+            content_kind: ContentItemKind(Self::KIND.to_owned()),
+        };
         (
             Some(snapshot),
-            vec![WorldStateUpdate::item(fragment.into())],
+            vec![WorldStateUpdate::fragment(fragment).standalone()],
         )
     }
 }

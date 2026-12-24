@@ -283,7 +283,7 @@ async fn run_compact_task_inner_impl(
         crate::compact_audio::applies(&turn_context, &turn_context.model_info().input_modalities);
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
-    let mut client_session = sess.services.model_client.new_session();
+    let mut client_session = sess.services.inference().client.new_session();
     sess.route_openai_request(&turn_context, &mut client_session, /*rejection*/ None)
         .await?;
     client_session.retry_websocket_at_request_start();

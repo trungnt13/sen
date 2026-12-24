@@ -354,13 +354,21 @@ impl ThreadMetadataSync {
                     update.approval_mode = Some(settings.approval_policy);
                     update.permission_profile = Some(settings.permission_profile.clone());
                 }
+                RolloutItem::Compacted(_) => {
+                    if let Some(settings) = item.provider_window_settings()
+                        && settings.thread_id == self.thread_id
+                    {
+                        update.model = Some(settings.model.clone());
+                        update.model_provider = Some(settings.model_provider_id.clone());
+                        update.reasoning_effort = Some(settings.reasoning_effort.clone());
+                    }
+                }
                 RolloutItem::DynamicToolsUpdated { .. }
                 | RolloutItem::SessionMeta(_)
                 | RolloutItem::EventMsg { .. }
                 | RolloutItem::ResponseItem(_)
                 | RolloutItem::InterAgentCommunication(_)
                 | RolloutItem::InterAgentCommunicationMetadata { .. }
-                | RolloutItem::Compacted(_)
                 | RolloutItem::RealtimeItem(_)
                 | RolloutItem::TokenUsageRecord(_)
                 | RolloutItem::RetainedContext(_)

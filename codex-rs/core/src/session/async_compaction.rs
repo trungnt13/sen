@@ -35,7 +35,7 @@ pub(crate) struct AsyncCompactionState {
     last_attempt: Option<CompactionAttempt>,
     // Keep prepared request state off the turn stack while checkpoints await adoption.
     result: Option<oneshot::Receiver<Box<BackgroundCompactionCandidate>>>,
-    tasks: TaskTracker,
+    pub(super) tasks: TaskTracker,
     shutdown_cancellation: CancellationToken,
 }
 
@@ -111,7 +111,7 @@ pub(super) async fn maybe_start(
             || sess.shutting_down.is_cancelled()
             || state.async_compaction.last_attempt.as_ref() == Some(&attempt)
             || state.history.annotated_items().is_empty()
-            || sess.services.model_client.auth_owner() != auth_owner
+            || sess.services.inference().client.auth_owner() != auth_owner
         {
             return;
         }
@@ -202,7 +202,7 @@ pub(crate) async fn wait_for_pending(
         if attempt.history_version != state.history.history_version()
             || attempt.model_slug != model.slug
             || attempt.compaction_hash != model.comp_hash
-            || attempt.auth_owner != sess.services.model_client.auth_owner()
+            || attempt.auth_owner != sess.services.inference().client.auth_owner()
         {
             return None;
         }
