@@ -40,6 +40,12 @@ pub(super) fn create_exec_command_tool(
     } else {
         "Maximum wait; returns early on exit. Default 10000 ms, range 250-30000 ms. Launch independent commands together. Use short yields only to do other work or interact."
     };
+    let yield_time_ms_description = match (options.native_max_yield_time_ms, &context) {
+        (Some(max_ms), ShellToolContext::CodeMode) => {
+            format!("{yield_time_ms_description} Without tty the maximum is {max_ms} ms here.")
+        }
+        _ => yield_time_ms_description.to_string(),
+    };
     let mut properties = BTreeMap::from([
         (
             "cmd".to_string(),
@@ -60,7 +66,7 @@ pub(super) fn create_exec_command_tool(
         ),
         (
             "yield_time_ms".to_string(),
-            JsonSchema::number(Some(yield_time_ms_description.to_string())),
+            JsonSchema::number(Some(yield_time_ms_description)),
         ),
         ("max_output_tokens".to_string(), context.max_output_tokens()),
     ]);

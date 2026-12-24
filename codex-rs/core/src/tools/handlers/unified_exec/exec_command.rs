@@ -49,6 +49,8 @@ pub(crate) struct ExecCommandHandlerOptions {
     pub(crate) environment_id_description: Option<&'static str>,
     pub(crate) include_windows_shell_guidance: bool,
     pub(crate) has_powershell: bool,
+    /// Longest non-TTY wait inside Code Mode for native runtimes.
+    pub(crate) native_max_yield_time_ms: Option<u64>,
 }
 
 pub struct ExecCommandHandler {
