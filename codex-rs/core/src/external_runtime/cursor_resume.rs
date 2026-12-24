@@ -1,6 +1,7 @@
 use super::state::Checkpoint;
 use anyhow::Context;
 use codex_external_runtime::CursorResume;
+use codex_protocol::ContextWindowId;
 use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use std::fs;
@@ -13,20 +14,28 @@ pub(crate) fn admit(
     codex_home: &Path,
     thread_id: ThreadId,
     model: &str,
-    allow_unstarted_side: bool,
+    provider_window: Option<&ContextWindowId>,
+    allow_unstarted: bool,
 ) -> Result<(), CodexErr> {
     let invalid = |message: &str| CodexErr::InvalidRequest(message.to_owned());
     let path = super::native_runtime_directory(codex_home).join(format!("{thread_id}.json"));
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if allow_unstarted_side && error.kind() == std::io::ErrorKind::NotFound => {
-            // A saved Side can be closed before its first native prompt creates a checkpoint.
+        Err(error) if allow_unstarted && error.kind() == std::io::ErrorKind::NotFound => {
+            // A saved Side or new provider window may have no native prompt yet.
             return Ok(());
         }
         Err(_) => return Err(invalid(RESUME_STATE_UNAVAILABLE)),
     };
     let checkpoint: Checkpoint =
         serde_json::from_slice(&bytes).map_err(|_| invalid(RESUME_STATE_UNAVAILABLE))?;
+    if provider_window.is_some_and(|window| checkpoint.is_retired(window)) {
+        return if allow_unstarted {
+            Ok(())
+        } else {
+            Err(invalid(RESUME_STATE_UNAVAILABLE))
+        };
+    }
     if checkpoint.model != model {
         return Err(invalid(
             "Cursor chats resume with their saved model; start a fresh thread to change models.",

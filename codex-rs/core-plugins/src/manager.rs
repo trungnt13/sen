@@ -23,6 +23,7 @@ pub use marketplace_context::PluginMarketplaceScope;
 use super::LoadedPlugin;
 use super::PluginLoadOutcome;
 use crate::CompositePluginProvider;
+use crate::LocalMarketplaceProvider;
 use crate::MarketplaceQuery;
 use crate::MarketplaceSources;
 use crate::PluginGitMode;
@@ -67,8 +68,6 @@ use crate::marketplace::MarketplacePluginManifestFallback;
 use crate::marketplace::MarketplacePluginPolicy;
 use crate::marketplace::MarketplacePluginSource;
 use crate::marketplace::ResolvedMarketplacePlugin;
-use crate::marketplace::find_installable_marketplace_plugin;
-use crate::marketplace::find_marketplace_plugin;
 use crate::marketplace::home_dir;
 use crate::marketplace::list_marketplace_manifests;
 use crate::marketplace::list_marketplaces_with_cache;
@@ -157,6 +156,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
+use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -501,6 +501,7 @@ pub struct PluginListBackgroundTaskOptions {
 
 #[derive(Clone, PartialEq, Eq)]
 struct NonCuratedCacheRefreshRequest {
+    provider: LocalMarketplaceProvider,
     roots: Vec<AbsolutePathBuf>,
     configured_plugin_sources: Vec<NonCuratedPluginSource>,
     mode: NonCuratedCacheRefreshMode,
@@ -687,7 +688,7 @@ struct MarketplaceSelection {
 
 #[derive(Default)]
 struct ConfiguredPluginStates {
-    installed: HashSet<String>,
+    configured: HashSet<String>,
     enabled: HashSet<String>,
 }
 
@@ -739,6 +740,7 @@ pub struct PluginsManager {
 
 #[derive(Clone)]
 struct LoadedPluginsCacheEntry {
+    id: Arc<()>,
     key: PluginLoadCacheKey,
     plugins: Vec<LoadedPlugin>,
     plugin_skill_snapshots: SkillRootSnapshots<PluginSkillRoot>,
@@ -751,10 +753,19 @@ struct LoadedPluginsCache {
     entries: VecDeque<Arc<LoadedPluginsCacheEntry>>,
 }
 
+type StartupPluginScan = Weak<OnceLock<Arc<()>>>;
+type PluginLookup = (PluginLoadCacheKey, StartupPluginScan);
+
+fn record_scan(scan: &StartupPluginScan, id: &Arc<()>) {
+    if let Some(scan) = scan.upgrade() {
+        scan.get_or_init(|| Arc::clone(id));
+    }
+}
+
 impl LoadedPluginsCache {
     fn get(
         cache: &Mutex<Self>,
-        key: &PluginLoadCacheKey,
+        (key, scan): &PluginLookup,
         store: &PluginStore,
     ) -> Option<Arc<LoadedPluginsCacheEntry>> {
         let (generation, entry) = {
@@ -767,7 +778,14 @@ impl LoadedPluginsCache {
         // Another process can replace installed versions without invalidating this manager.
         // Keep the parsed skills paired with the installation whose paths they advertise.
         // Validate outside the cache lock so filesystem work does not block other cache keys.
+        let checked_id = scan.upgrade().and_then(|scan| scan.get().cloned());
+        let checked = checked_id.is_some_and(|id| Arc::ptr_eq(&id, &entry.id));
         let stale = entry.plugins.iter().any(|plugin| {
+            // A background upgrade may have removed the active directory since the first scan.
+            if checked && plugin.error.is_none() {
+                let root = plugin.root.as_path();
+                return plugin.enabled && !root.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+            }
             let Ok(plugin_id) = PluginId::parse(&plugin.config_name) else {
                 return false;
             };
@@ -791,6 +809,7 @@ impl LoadedPluginsCache {
         if stale {
             return None;
         }
+        record_scan(scan, &entry.id);
         cache.entries.push_front(current);
         Some(entry)
     }
@@ -857,6 +876,25 @@ impl PluginsManager {
 
     pub fn auth_manager(&self) -> Arc<AuthManager> {
         Arc::clone(&self.auth_manager)
+    }
+
+    // Prefer the installed manifest: cache keys can be hashes or marketplace revisions.
+    fn display_installed_version(&self, id: &PluginId, version: String) -> Option<String> {
+        self.store
+            .manifest_cache
+            .load(self.store.plugin_root(id, &version).as_path())
+            .and_then(|loaded| loaded.manifest.version.clone())
+            .or_else(|| {
+                (!is_openai_curated_marketplace_name(&id.marketplace_name)).then_some(version)
+            })
+    }
+
+    /// Build the cache path for an already selected version without scanning again.
+    pub fn cached_plugin_path(&self, key: &str, version: Option<&str>) -> Option<AbsolutePathBuf> {
+        let version = version?;
+        crate::store::validate_plugin_version_segment(version).ok()?;
+        let id = PluginId::parse(key).ok()?;
+        Some(self.store.plugin_root(&id, version))
     }
 
     /// Return the version of the materialized remote package matching its catalog identity.
@@ -1039,6 +1077,10 @@ impl PluginsManager {
         })
     }
 
+    pub(crate) fn codex_home(&self) -> &Path {
+        &self.codex_home
+    }
+
     pub fn plugin_provider(&self) -> &dyn PluginProvider {
         self.catalog_provider.as_ref()
     }
@@ -1131,6 +1173,7 @@ impl PluginsManager {
             self.remote_global_catalog_active(config),
             RemoteInstalledPluginsAuthIdentity::from_auth(auth.as_ref()),
         );
+        let key = (key, config.config_layer_stack.startup_plugin_scan.clone());
         LoadedPluginsCache::get(&self.loaded_plugins_cache, &key, &self.store)
             .map(|cached| cached.plugin_skill_snapshots.clone())
     }
@@ -1155,6 +1198,7 @@ impl PluginsManager {
         // is wrong, so retry those instead.
         let auth_change_receiver = self.auth_manager.auth_change_receiver();
         let mut cache_outcome = RequestOutcome::Hit;
+        let scan = &config.config_layer_stack.startup_plugin_scan;
 
         loop {
             let auth_revision = *auth_change_receiver.borrow();
@@ -1168,6 +1212,7 @@ impl PluginsManager {
                 remote_global_catalog_active,
                 auth_identity.clone(),
             );
+            let cache_key = (cache_key, scan.clone());
             if let Some(plugins) = self.cached_loaded_plugins(&cache_key) {
                 let outcome = self
                     .resolve_loaded_plugins_for_auth(plugins, auth_mode, config)
@@ -1375,7 +1420,7 @@ impl PluginsManager {
         .await
     }
 
-    fn cached_loaded_plugins(&self, key: &PluginLoadCacheKey) -> Option<Vec<LoadedPlugin>> {
+    fn cached_loaded_plugins(&self, key: &PluginLookup) -> Option<Vec<LoadedPlugin>> {
         LoadedPluginsCache::get(&self.loaded_plugins_cache, key, &self.store)
             .map(|cached| cached.plugins.clone())
     }
@@ -1390,7 +1435,7 @@ impl PluginsManager {
     fn cache_loaded_plugins_if_current(
         &self,
         generation: u64,
-        key: PluginLoadCacheKey,
+        (key, scan): PluginLookup,
         plugins: Vec<LoadedPlugin>,
         plugin_skill_snapshots: SkillRootSnapshots<PluginSkillRoot>,
     ) {
@@ -1402,7 +1447,10 @@ impl PluginsManager {
             return;
         }
         cache.entries.retain(|entry| entry.key != key);
+        let id = Arc::new(());
+        record_scan(&scan, &id);
         cache.entries.push_front(Arc::new(LoadedPluginsCacheEntry {
+            id,
             key,
             plugins,
             plugin_skill_snapshots,
@@ -1498,6 +1546,7 @@ impl PluginsManager {
         }
         drop(cache);
 
+        RemotePluginScope::from_marketplace_name(&plugin_id.marketplace_name)?;
         let installation = self.store.active_plugin_installation(plugin_id)?;
         persisted_remote_plugin_id_for_installation(&installation)
     }
@@ -2581,12 +2630,24 @@ impl PluginsManager {
         }
     }
 
+    fn local_marketplace_provider(
+        &self,
+        path: &AbsolutePathBuf,
+    ) -> Result<LocalMarketplaceProvider, MarketplaceError> {
+        self.plugin_provider().local_marketplaces().ok_or_else(|| {
+            MarketplaceError::MarketplaceNotFound {
+                path: path.to_path_buf(),
+            }
+        })
+    }
+
     fn resolve_installable_plugin(
         &self,
         config_layer_stack: &ConfigLayerStack,
         request: &PluginInstallRequest,
     ) -> Result<ResolvedMarketplacePlugin, PluginInstallError> {
-        let resolved = match find_installable_marketplace_plugin(
+        let provider = self.local_marketplace_provider(&request.marketplace_path)?;
+        let resolved = match provider.resolve_installable_plugin(
             &request.marketplace_path,
             &request.plugin_name,
             self.restriction_product,
@@ -2881,6 +2942,9 @@ impl PluginsManager {
         context: &PluginMarketplaceContext,
         include_openai_curated: bool,
     ) -> Result<ConfiguredMarketplaceListOutcome, MarketplaceError> {
+        if self.plugin_provider().local_marketplaces().is_none() {
+            return Ok(ConfiguredMarketplaceListOutcome::default());
+        }
         context.list_marketplaces(self, include_openai_curated)
     }
 
@@ -2890,7 +2954,7 @@ impl PluginsManager {
         additional_roots: &[AbsolutePathBuf],
         include_openai_curated: bool,
     ) -> Result<ConfiguredMarketplaceListOutcome, MarketplaceError> {
-        if !config.plugins_enabled {
+        if !config.plugins_enabled || self.plugin_provider().local_marketplaces().is_none() {
             return Ok(ConfiguredMarketplaceListOutcome::default());
         }
 
@@ -2961,21 +3025,20 @@ impl PluginsManager {
                         let plugin = MarketplacePlugin::from(
                             entry.load_manifest(&self.store.manifest_cache),
                         );
-                        let installed = plugin_states.installed.contains(&plugin_key);
-                        let installed_version = installed
+                        let configured = plugin_states.configured.contains(&plugin_key);
+                        let installed_version = configured
                             .then(|| self.store.active_plugin_version(&plugin_id))
                             .flatten();
                         let enabled = plugin_states.enabled.contains(&plugin_key);
                         let mut interface = plugin.interface;
                         let mut local_version = plugin.local_version;
                         let manifest_fallback = plugin.manifest_fallback;
-                        if installed
-                            && plugin.source.is_install_materialized()
-                            && let Some(plugin_root) = self.store.active_plugin_root(&plugin_id)
+                        if plugin.source.is_install_materialized()
+                            && let Some(version) = &installed_version
                             && let Some(manifest) = self
                                 .store
                                 .manifest_cache
-                                .load(plugin_root.as_path())
+                                .load(self.store.plugin_root(&plugin_id, version).as_path())
                                 .map(|loaded| loaded.manifest)
                         {
                             local_version = manifest.version.clone();
@@ -2988,10 +3051,15 @@ impl PluginsManager {
                             );
                         }
 
+                        if let Some(version) = &installed_version {
+                            local_version = self
+                                .display_installed_version(&plugin_id, version.clone())
+                                .or(local_version);
+                        }
                         ConfiguredMarketplacePlugin {
                             id: plugin_key,
+                            installed: installed_version.is_some(),
                             installed_version,
-                            installed,
                             enabled,
                             name: plugin.name,
                             local_version,
@@ -3024,7 +3092,7 @@ impl PluginsManager {
         config: &PluginsConfigInput,
         additional_roots: &[AbsolutePathBuf],
     ) -> Result<MarketplaceListOutcome, MarketplaceError> {
-        if !config.plugins_enabled {
+        if !config.plugins_enabled || self.plugin_provider().local_marketplaces().is_none() {
             return Ok(MarketplaceListOutcome::default());
         }
 
@@ -3063,7 +3131,8 @@ impl PluginsManager {
             return Err(MarketplaceError::PluginsDisabled);
         }
 
-        let plugin = find_marketplace_plugin(&request.marketplace_path, &request.plugin_name)?;
+        let provider = self.local_marketplace_provider(&request.marketplace_path)?;
+        let plugin = provider.resolve_plugin(&request.marketplace_path, &request.plugin_name)?;
         MarketplacePolicy::from_requirements(config.config_layer_stack.requirements())
             .validate_install(
                 &config.config_layer_stack,
@@ -3089,16 +3158,16 @@ impl PluginsManager {
             .contents_if_has_metadata()
             .map(|_| plugin.manifest_fallback.clone());
         let plugin_states = self.configured_plugin_states(config);
-        let installed = plugin_states.installed.contains(&plugin_key);
-        let installed_version = if installed {
+        let configured = plugin_states.configured.contains(&plugin_key);
+        let installed_version = if configured {
             self.store.active_plugin_version(&plugin.plugin_id)
         } else {
             None
         };
         let plugin = self
-            .read_plugin_detail_for_marketplace_plugin(
+            .read_plugin_detail(
                 config,
-                &marketplace_name,
+                plugin.plugin_id.clone(),
                 ConfiguredMarketplacePlugin {
                     id: plugin_key.clone(),
                     name: plugin.plugin_id.plugin_name,
@@ -3106,6 +3175,7 @@ impl PluginsManager {
                         .manifest
                         .as_ref()
                         .and_then(|manifest| manifest.version.clone()),
+                    installed: installed_version.is_some(),
                     installed_version,
                     source: plugin.source,
                     policy: plugin.policy,
@@ -3116,7 +3186,6 @@ impl PluginsManager {
                         .map(|manifest| manifest.keywords.clone())
                         .unwrap_or_default(),
                     manifest_fallback,
-                    installed,
                     enabled: plugin_states.enabled.contains(&plugin_key),
                 },
             )
@@ -3134,7 +3203,7 @@ impl PluginsManager {
         &self,
         config: &PluginsConfigInput,
         marketplace_name: &str,
-        plugin: ConfiguredMarketplacePlugin,
+        mut plugin: ConfiguredMarketplacePlugin,
     ) -> Result<PluginDetail, MarketplaceError> {
         if !self.restriction_product_matches(plugin.policy.products.as_deref()) {
             return Err(MarketplaceError::PluginNotFound {
@@ -3149,11 +3218,25 @@ impl PluginsManager {
                     PluginIdError::Invalid(message) => MarketplaceError::InvalidPlugin(message),
                 }
             })?;
-        let plugin_key = plugin_id.as_key();
-        if plugin.source.is_install_materialized() && !plugin.installed {
+        // A refresh may have changed the active version since this plugin was listed.
+        if plugin.installed_version.is_some() {
+            plugin.installed_version = self.store.active_plugin_version(&plugin_id);
+        }
+        self.read_plugin_detail(config, plugin_id, plugin).await
+    }
+
+    async fn read_plugin_detail(
+        &self,
+        config: &PluginsConfigInput,
+        plugin_id: PluginId,
+        plugin: ConfiguredMarketplacePlugin,
+    ) -> Result<PluginDetail, MarketplaceError> {
+        let version = plugin.installed_version;
+        let materialized = plugin.source.is_install_materialized();
+        if materialized && version.is_none() {
             let description = remote_plugin_install_required_description(&plugin.source);
             return Ok(PluginDetail {
-                id: plugin_key,
+                id: plugin.id,
                 name: plugin.name,
                 local_version: None,
                 description: Some(description),
@@ -3161,7 +3244,7 @@ impl PluginsManager {
                 policy: plugin.policy,
                 interface: plugin.interface,
                 keywords: plugin.keywords,
-                installed: plugin.installed,
+                installed: false,
                 enabled: plugin.enabled,
                 skills: Vec::new(),
                 disabled_skill_paths: HashSet::new(),
@@ -3176,12 +3259,8 @@ impl PluginsManager {
             });
         }
 
-        let source_path = if plugin.source.is_install_materialized() && plugin.installed {
-            self.store.active_plugin_root(&plugin_id).ok_or_else(|| {
-                MarketplaceError::InvalidPlugin(format!(
-                    "installed plugin cache entry is missing for {plugin_key}"
-                ))
-            })?
+        let source_path = if materialized && let Some(version) = &version {
+            self.store.plugin_root(&plugin_id, version)
         } else {
             let codex_home = self.codex_home.clone();
             let source = plugin.source.clone();
@@ -3293,13 +3372,15 @@ impl PluginsManager {
         Ok(PluginDetail {
             id: plugin.id,
             name: plugin.name,
-            local_version: manifest.version.clone(),
+            installed: version.is_some(),
+            local_version: version
+                .and_then(|v| self.display_installed_version(&plugin_id, v))
+                .or(manifest.version),
             description,
             source: plugin.source,
             policy: plugin.policy,
             interface,
             keywords: manifest.keywords,
-            installed: plugin.installed,
             enabled: plugin.enabled,
             skills: resolved_skills.skills,
             disabled_skill_paths: resolved_skills.disabled_skill_paths,
@@ -3325,18 +3406,19 @@ impl PluginsManager {
                 config,
                 on_effective_plugins_changed.clone(),
             );
-            let should_spawn_marketplace_auto_upgrade = {
-                let mut state = match self.configured_marketplace_upgrade_state.write() {
-                    Ok(state) => state,
-                    Err(err) => err.into_inner(),
+            let should_spawn_marketplace_auto_upgrade =
+                self.plugin_provider().local_marketplaces().is_some() && {
+                    let mut state = match self.configured_marketplace_upgrade_state.write() {
+                        Ok(state) => state,
+                        Err(err) => err.into_inner(),
+                    };
+                    if state.in_flight {
+                        false
+                    } else {
+                        state.in_flight = true;
+                        true
+                    }
                 };
-                if state.in_flight {
-                    false
-                } else {
-                    state.in_flight = true;
-                    true
-                }
-            };
             if should_spawn_marketplace_auto_upgrade {
                 let manager = Arc::clone(self);
                 let config = config.clone();
@@ -3443,6 +3525,10 @@ impl PluginsManager {
         mode: PluginGitMode,
         reload_config: &ConfigLayerReload,
     ) -> Result<ConfiguredMarketplaceUpgradeOutcome, String> {
+        let provider = self
+            .plugin_provider()
+            .local_marketplaces()
+            .ok_or_else(|| "local marketplace upgrades are unavailable".to_string())?;
         let mut outcome = upgrade_configured_git_marketplaces_with_mode(
             self.codex_home.as_path(),
             &config.config_layer_stack,
@@ -3463,6 +3549,7 @@ impl PluginsManager {
                 self.codex_home.as_path(),
             );
             match refresh_non_curated_plugin_cache_with_mode(
+                provider,
                 self.codex_home.as_path(),
                 &outcome.upgraded_roots,
                 configured_plugins.keys().map(String::as_str),
@@ -3519,13 +3606,16 @@ impl PluginsManager {
         self: &Arc<Self>,
         context: &PluginMarketplaceContext,
     ) -> bool {
+        if self.plugin_provider().local_marketplaces().is_none() {
+            return false;
+        }
         let Ok(_refresh_permit) = self.non_curated_cache_refresh_lock.acquire().await else {
             return false;
         };
         let mut completion = self.non_curated_cache_refresh_completion.subscribe();
         let changed_sequence = completion.borrow_and_update().changed_sequence;
         let marketplaces =
-            match self.list_marketplaces_for_context(context, /*include_openai_curated*/ false) {
+            match context.list_marketplaces(self, /*include_openai_curated*/ false) {
                 Ok(outcome) => outcome.marketplaces,
                 Err(err) => {
                     warn!("failed to prepare non-curated plugin cache refresh: {err}");
@@ -3934,19 +4024,20 @@ impl PluginsManager {
         }
     }
 
-    fn refresh_non_curated_plugin_batch<'a>(
+    fn refresh_non_curated_plugin_batch(
         &self,
-        roots: &[AbsolutePathBuf],
-        plugin_keys: impl IntoIterator<Item = &'a str>,
-        mode: NonCuratedCacheRefreshMode,
-        git_mode: PluginGitMode,
+        request: &NonCuratedCacheRefreshRequest,
     ) -> NonCuratedPluginBatchOutcome {
         match refresh_non_curated_plugin_cache_with_mode(
+            request.provider,
             self.codex_home.as_path(),
-            roots,
-            plugin_keys,
-            mode,
-            git_mode,
+            &request.roots,
+            request
+                .configured_plugin_sources
+                .iter()
+                .map(|plugin| plugin.plugin_key.as_str()),
+            request.mode,
+            request.git_mode,
         ) {
             Ok(refresh_outcome) => {
                 if refresh_outcome.cache_refreshed {
@@ -3998,15 +4089,7 @@ impl PluginsManager {
                 return;
             };
 
-            let outcome = self.refresh_non_curated_plugin_batch(
-                &request.roots,
-                request
-                    .configured_plugin_sources
-                    .iter()
-                    .map(|plugin| plugin.plugin_key.as_str()),
-                request.mode,
-                request.git_mode,
-            );
+            let outcome = self.refresh_non_curated_plugin_batch(&request);
 
             let mut state = match self.non_curated_cache_refresh_state.write() {
                 Ok(state) => state,
@@ -4036,15 +4119,7 @@ impl PluginsManager {
     fn configured_plugin_states(&self, config: &PluginsConfigInput) -> ConfiguredPluginStates {
         let configured_plugins =
             configured_plugins_from_stack(&config.config_layer_stack, self.codex_home.as_path());
-        let installed = configured_plugins
-            .keys()
-            .filter(|plugin_key| {
-                PluginId::parse(plugin_key)
-                    .ok()
-                    .is_some_and(|plugin_id| self.store.is_installed(&plugin_id))
-            })
-            .cloned()
-            .collect::<HashSet<_>>();
+        let configured = configured_plugins.keys().cloned().collect();
         let enabled = configured_plugins
             .into_iter()
             .filter_map(|(plugin_key, plugin)| {
@@ -4052,10 +4127,13 @@ impl PluginsManager {
                     .then_some(plugin_key)
             })
             .collect::<HashSet<_>>();
-        ConfiguredPluginStates { installed, enabled }
+        ConfiguredPluginStates {
+            configured,
+            enabled,
+        }
     }
 
-    fn marketplace_roots(
+    pub(crate) fn marketplace_roots(
         &self,
         config: &PluginsConfigInput,
         additional_roots: &[AbsolutePathBuf],

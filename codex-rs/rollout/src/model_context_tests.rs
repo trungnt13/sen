@@ -62,18 +62,18 @@ fn reverse_model_context_scan_checks_the_line_envelope() -> anyhow::Result<()> {
     )))?;
     for _ in 0..2 {
         assert!(matches!(
-            scanner.scan_next_model_context_item()?,
+            scanner.scan_next_model_context_line()?,
             Some(ScanOutcome::Rejected(_))
         ));
     }
-    let Some(ScanOutcome::Parsed(item)) = scanner.scan_next_model_context_item()? else {
+    let Some(ScanOutcome::Parsed(line)) = scanner.scan_next_model_context_line()? else {
         anyhow::bail!("expected the valid item");
     };
     assert_eq!(
-        serde_json::to_value(item)?,
+        serde_json::to_value(line.item)?,
         serde_json::to_value(parse_model_context_item(&valid)?)?
     );
-    assert!(scanner.scan_next_model_context_item()?.is_none());
+    assert!(scanner.scan_next_model_context_line()?.is_none());
     Ok(())
 }
 

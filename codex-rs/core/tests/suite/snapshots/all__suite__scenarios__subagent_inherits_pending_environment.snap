@@ -52,7 +52,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
 06:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
 -- request 2 (request; parent waits for the worker) --
-07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
+07:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
 08:function_call_output:{"task_name":"/root/worker"}
 
 ## Window 2 (after request 2: input diverged at item 03, settings changed (tools))
@@ -158,10 +158,10 @@ Scenario: A parent spawns a child before the selected environment is configured.
     <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
 06:message/user:
     Delegate waiting for the shared workspace, and report what the worker finds.
-07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
+07:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
 08:function_call_output:{"task_name":"/root/worker"}
-09:function_call/collaboration.wait_agent:{"reason":"","timeout_ms":10000}
-10:function_call_output:{"message":"Wait completed. Your collaboration.wait_agent call returned.\\n\\nIf the task should continue,...delegated agent is still working.","timed_out":false} [hash=780fceb056e1c2fa]
+09:function_call/agents.wait_agent:{"reason":"","timeout_ms":10000}
+10:function_call_output:{"message":"Wait completed. Your agents.wait_agent call returned.\\n\\nIf the task should continue,...delegated agent is still working.","timed_out":false} [hash=780fceb056e1c2fa]
 11:agent_message
 12:message/user:
     <environment_context>

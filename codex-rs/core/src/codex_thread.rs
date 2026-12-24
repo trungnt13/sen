@@ -318,7 +318,6 @@ pub(crate) async fn resolve_client_turn_input(
     };
     Ok(TurnInputRequest {
         input,
-        user_item_uuid: request.user_item_uuid,
         user_input_extension_data: request.user_input_extension_data,
         thread_settings: request.thread_settings,
         start: request.start,
@@ -737,9 +736,11 @@ impl CodexThread {
             TurnInputSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             } => Ok(StartIfIdleSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             }),
             TurnInputSubmission::NotSubmitted { reason } => {
                 Ok(StartIfIdleSubmission::NotSubmitted { reason })
@@ -851,9 +852,11 @@ impl CodexThread {
             TurnInputSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             } => Ok(StartIfIdleSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             }),
             TurnInputSubmission::NotSubmitted { reason } => {
                 Ok(StartIfIdleSubmission::NotSubmitted { reason })
@@ -924,9 +927,14 @@ impl CodexThread {
             .submit_turn_input_with_mode(request, TurnInputMode::Steer { expected_turn_id })
             .await?
         {
-            TurnInputSubmission::Steered { turn_id, .. } => {
-                Ok(SteerSubmission::Steered { turn_id })
-            }
+            TurnInputSubmission::Steered {
+                turn_id,
+                user_item_uuid,
+                ..
+            } => Ok(SteerSubmission::Steered {
+                turn_id,
+                user_item_uuid,
+            }),
             TurnInputSubmission::NotSubmitted { reason } => {
                 Ok(SteerSubmission::NotSubmitted { reason })
             }
@@ -1432,7 +1440,7 @@ impl CodexThread {
             self.session.validate_injected_response_item(&item.item)?;
         }
         Self::validate_item_retention(&items)?;
-        let turn_context = self.session.history_injection_context().await?;
+        let (turn_context, _injection) = self.session.history_injection_context().await?;
         self.session
             .inject_client_response_items(items, &turn_context)
             .await
@@ -1624,7 +1632,8 @@ impl CodexThread {
     pub async fn model_info(&self, model: &str, config: &ModelsManagerConfig) -> CatalogModel {
         self.session
             .services
-            .models_manager
+            .inference()
+            .catalog
             .get_model_info(model, config)
             .await
     }
@@ -1744,7 +1753,8 @@ impl CodexThread {
     pub fn managed_inference_allowlist_active(&self) -> bool {
         self.session
             .services
-            .model_client
+            .inference()
+            .client
             .managed_inference_allowlist_active()
     }
 

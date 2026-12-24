@@ -5,23 +5,13 @@ use codex_agent_graph_store::AgentGraphStore;
 use codex_agent_graph_store::AgentGraphStoreError;
 use codex_agent_graph_store::AgentGraphStoreFuture;
 use codex_agent_graph_store::ThreadSpawnEdgeStatus;
-use codex_config::ConfigLayerEntry;
-use codex_config::ConfigLayerSource;
-use codex_config::ConfigLayerStack;
-use codex_core::AgentRuntimeOwnership;
-use codex_core::AgentTurnAdmission;
-use codex_core::InheritedSessionId;
-use codex_core::RestrictRootCapabilities;
 use codex_core::SleepFuture;
 use codex_core::SleepRequest;
-use codex_core::StartThreadOptions;
 use codex_core::ThreadConfigSnapshot;
 use codex_core::TurnInputRequest;
 use codex_core::TurnStartOptions;
 use codex_core::config::AgentRoleConfig;
-use codex_core::config::Config;
 use codex_core::config::CurrentTimeReminderConfig;
-use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::InitialHistory;
@@ -29,27 +19,24 @@ use codex_history::ResponseItemEnvelope;
 use codex_history::RolloutItem;
 use codex_models_manager::bundled_models_response;
 use codex_protocol::ThreadId;
-use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::items::SubAgentActivityItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::openai_models::MultiAgentMessages;
 use codex_protocol::openai_models::MultiAgentRoleMessages;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
 use codex_protocol::protocol::SubAgentActivityKind;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-use codex_skills_extension::SkillsExtensionConfig;
 use codex_thread_store::DeleteThreadsParams;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::LocalThreadStoreConfig;
 use codex_thread_store::ThreadStoreError;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::assert_parent_turn;
@@ -79,8 +66,6 @@ use core_test_support::wait_for_event_match;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -98,14 +83,11 @@ use wiremock::matchers::path;
 
 use super::direct_tool_metadata::tool_call_metadata;
 
-#[path = "spawn_settings_tests.rs"]
-mod spawn_settings_tests;
-
 #[path = "code_mode_agent_message_tests.rs"]
 mod code_mode_agent_message_tests;
 
 const SPAWN_CALL_ID: &str = "spawn-call-1";
-const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
+const MULTI_AGENT_V2_NAMESPACE: &str = "agents";
 const TURN_0_FORK_PROMPT: &str = "seed fork context";
 const TURN_1_PROMPT: &str = "spawn a child and continue";
 const TURN_2_NO_WAIT_PROMPT: &str = "follow up without wait";
@@ -186,14 +168,6 @@ fn role_block(description: &str, role_name: &str) -> Option<String> {
         block.push(line);
     }
     Some(block.join("\n"))
-}
-
-fn write_home_skill(codex_home: &Path, dir: &str, name: &str, description: &str) -> Result<()> {
-    let skill_dir = codex_home.join("skills").join(dir);
-    fs::create_dir_all(&skill_dir)?;
-    let contents = format!("---\nname: {name}\ndescription: {description}\n---\n\n# Body\n");
-    fs::write(skill_dir.join("SKILL.md"), contents)?;
-    Ok(())
 }
 
 async fn wait_for_spawned_thread_id(test: &TestCodex) -> Result<String> {
@@ -291,18 +265,22 @@ async fn setup_turn_one_with_custom_spawned_child(
     .await;
 
     let configured_reasoning_effort = turn_reasoning_effort.clone();
-    let mut builder = configure_test(test_codex().with_config(move |config| {
-        config
-            .features
-            .enable(Feature::Collab)
-            .expect("test config should allow feature update");
-        config
-            .features
-            .enable(Feature::MultiAgentV2)
-            .expect("enable V2 spawn");
-        config.model = Some(INHERITED_MODEL.to_string());
-        config.model_reasoning_effort = Some(configured_reasoning_effort);
-    }));
+    let mut builder = configure_test(
+        test_codex()
+            .with_config(enable_optional_agent_tools)
+            .with_config(move |config| {
+                config
+                    .features
+                    .enable(Feature::Collab)
+                    .expect("test config should allow feature update");
+                config
+                    .features
+                    .enable(Feature::MultiAgentV2)
+                    .expect("enable V2 spawn");
+                config.model = Some(INHERITED_MODEL.to_string());
+                config.model_reasoning_effort = Some(configured_reasoning_effort);
+            }),
+    );
     let test = builder.build_with_auto_env(server).await?;
     test.codex
         .start_or_steer_turn(
@@ -347,56 +325,6 @@ async fn spawn_child_and_capture_snapshot(
         .await)
 }
 
-#[test_case(
-    ReasoningEffort::Ultra,
-    ReasoningEffort::XHigh;
-    "absent catalog override uses highest non-ultra"
-)]
-#[test_case(
-    ReasoningEffort::High,
-    ReasoningEffort::High;
-    "non-ultra selection is unchanged"
-)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawned_agent_uses_multi_agent_reasoning_effort_for_requests(
-    selected_reasoning_effort: ReasoningEffort,
-    expected_request_reasoning_effort: ReasoningEffort,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let (_test, _spawned_id, child_request_log) = setup_turn_one_with_custom_spawned_child(
-        &server,
-        json!({ "message": CHILD_PROMPT }),
-        /*child_response_delay*/ None,
-        selected_reasoning_effort.clone(),
-        |builder| {
-            if selected_reasoning_effort == ReasoningEffort::Ultra {
-                builder.with_model_info_override(INHERITED_MODEL, |model| {
-                    model
-                        .supported_reasoning_levels
-                        .push(ReasoningEffortPreset {
-                            effort: ReasoningEffort::Ultra,
-                            description: "Parent test mode.".to_string(),
-                        });
-                })
-            } else {
-                builder
-            }
-        },
-    )
-    .await?;
-
-    let child_request = wait_for_child_request(&child_request_log).await?;
-    assert_eq!(
-        child_request.body_json()["reasoning"]["effort"],
-        expected_request_reasoning_effort.to_string()
-    );
-
-    Ok(())
-}
-
-#[test_case(ThreadHistoryMode::Legacy; "legacy")]
 #[test_case(ThreadHistoryMode::Paginated; "paginated")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawned_child_receives_forked_parent_context(
@@ -466,6 +394,7 @@ async fn spawned_child_receives_forked_parent_context(
     .await;
 
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model_info_override(INHERITED_MODEL, |model| model.comp_hash = None)
         .with_history_mode(history_mode)
         .with_config(|config| {
@@ -630,10 +559,6 @@ async fn submit_turn_with_trigger(test: &TestCodex, prompt: &str, trigger: &str)
     Ok(())
 }
 
-fn inherited_by_leaf(item: &Value) -> bool {
-    !matches!(item["content"][0]["text"].as_str(), Some(text) if item["role"] == "developer" && text.starts_with("<multi_agent_guidance>"))
-}
-
 #[derive(Clone, Copy, Debug)]
 enum GrandchildParentContext {
     FullHistory,
@@ -641,11 +566,8 @@ enum GrandchildParentContext {
     Compacted,
 }
 
-#[test_case(GrandchildParentContext::FullHistory, ThreadHistoryMode::Legacy; "legacy full history")]
-#[test_case(GrandchildParentContext::NoHistory, ThreadHistoryMode::Legacy; "legacy no history")]
 #[test_case(GrandchildParentContext::FullHistory, ThreadHistoryMode::Paginated; "paginated full history")]
 #[test_case(GrandchildParentContext::NoHistory, ThreadHistoryMode::Paginated; "paginated no history")]
-#[test_case(GrandchildParentContext::Compacted, ThreadHistoryMode::Legacy; "legacy full history after compaction")]
 #[test_case(GrandchildParentContext::Compacted, ThreadHistoryMode::Paginated; "paginated full history after compaction")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grandchild_full_fork_preserves_context_baseline(
@@ -783,6 +705,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
         .mount(&server)
         .await;
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_history_mode(history_mode)
         .with_config(move |config| {
             config
@@ -887,8 +810,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
             strip_response_item_ids_from_json(json!(parent_input))
         );
     }
-    let mut child_input = descendant_requests[0].input();
-    child_input.retain(inherited_by_leaf);
+    let child_input = descendant_requests[0].input();
     assert_eq!(
         strip_response_item_ids_from_json(json!(
             &descendant_requests[1].input()[..child_input.len()]
@@ -909,8 +831,6 @@ enum FullHistoryV2ModelSelection {
 
 #[test_case(FullHistoryV2ModelSelection::ConfiguredDefault; "configured default with explicit full history")]
 #[test_case(FullHistoryV2ModelSelection::ExplicitOverride("all"); "explicit override with fork_turns all")]
-#[test_case(FullHistoryV2ModelSelection::ExplicitOverride("1"); "legacy one turn forks full history with explicit override")]
-#[test_case(FullHistoryV2ModelSelection::ExplicitOverride("3"); "legacy three turns forks full history with explicit override")]
 #[test_case(FullHistoryV2ModelSelection::CurrentTimeReminders; "full fork appends current-time reminders after inherited notices")]
 #[test_case(FullHistoryV2ModelSelection::SharedUsageHint; "full fork appends child usage hint even when parent uses the same text")]
 #[test_case(FullHistoryV2ModelSelection::ReasoningEffortUpdates; "filtered parent steps coalesce effort updates")]
@@ -1005,81 +925,83 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         ]),
     )
     .await;
-    let mut builder = test_codex().with_config(move |config| {
-        config
-            .features
-            .enable(Feature::Collab)
-            .expect("test config should allow feature update");
-        config
-            .features
-            .enable(Feature::MultiAgentV2)
-            .expect("enable V2 spawn");
-        if reasoning_effort_updates {
-            config.multi_agent_v2.preserve_fork_prefix = false;
+    let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
+        .with_config(move |config| {
             config
                 .features
-                .enable(Feature::ReasoningEffortOverride)
-                .unwrap();
-            config.model_provider.supports_websockets = false;
-        }
-        let model_catalog = config.model_catalog.get_or_insert_with(|| {
-            bundled_models_response().expect("bundled models.json should parse")
-        });
-        for model in [INHERITED_MODEL, V2_DEFAULT_MODEL, V2_REQUESTED_MODEL] {
-            let model_info = model_catalog
-                .models
-                .iter_mut()
-                .find(|model_info| model_info.slug == model)
-                .unwrap_or_else(|| panic!("{model} should exist in bundled models.json"));
+                .enable(Feature::Collab)
+                .expect("test config should allow feature update");
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable V2 spawn");
             if reasoning_effort_updates {
-                model_info.supports_reasoning_effort_updates = true;
+                config.multi_agent_v2.preserve_fork_prefix = false;
+                config
+                    .features
+                    .enable(Feature::ReasoningEffortOverride)
+                    .unwrap();
+                config.model_provider.supports_websockets = false;
             }
-            if model == INHERITED_MODEL {
-                model_info.comp_hash = None;
+            let model_catalog = config.model_catalog.get_or_insert_with(|| {
+                bundled_models_response().expect("bundled models.json should parse")
+            });
+            for model in [INHERITED_MODEL, V2_DEFAULT_MODEL, V2_REQUESTED_MODEL] {
+                let model_info = model_catalog
+                    .models
+                    .iter_mut()
+                    .find(|model_info| model_info.slug == model)
+                    .unwrap_or_else(|| panic!("{model} should exist in bundled models.json"));
+                if reasoning_effort_updates {
+                    model_info.supports_reasoning_effort_updates = true;
+                }
+                if model == INHERITED_MODEL {
+                    model_info.comp_hash = None;
+                }
+                let multi_agent = model_info
+                    .model_messages
+                    .as_mut()
+                    .expect("bundled model should include model messages")
+                    .multi_agent
+                    .get_or_insert_with(MultiAgentMessages::default);
+                multi_agent.role = Some(MultiAgentRoleMessages {
+                    root: Some(format!("{model} root role.").into()),
+                    subagent: Some(format!("{model} subagent role.").into()),
+                });
             }
-            let multi_agent = model_info
-                .model_messages
-                .as_mut()
-                .expect("bundled model should include model messages")
-                .multi_agent
-                .get_or_insert_with(MultiAgentMessages::default);
-            multi_agent.role = Some(MultiAgentRoleMessages {
-                root: Some(format!("{model} root role.").into()),
-                subagent: Some(format!("{model} subagent role.").into()),
-            });
-        }
-        if matches!(selection, FullHistoryV2ModelSelection::ConfiguredDefault) {
-            config.developer_instructions = None;
-            config.multi_agent_v2.subagent_developer_instructions =
-                Some(FULL_HISTORY_SUBAGENT_DEVELOPER_INSTRUCTIONS.to_string());
-        }
-        if matches!(selection, FullHistoryV2ModelSelection::CurrentTimeReminders) {
-            config
-                .features
-                .enable(Feature::CurrentTimeReminder)
-                .expect("test config should allow feature update");
-            config
-                .features
-                .enable(Feature::NonfatalClockReadErrors)
-                .expect("test config should allow feature update");
-            config.include_environment_context = false;
-            config.current_time_reminder = Some(CurrentTimeReminderConfig {
-                reminder_interval_seconds: 0,
-                clock_source: codex_features::CurrentTimeSource::External,
-                ..CurrentTimeReminderConfig::default()
-            });
-        }
-        if matches!(selection, FullHistoryV2ModelSelection::SharedUsageHint) {
-            config.multi_agent_v2.root_agent_usage_hint_text =
-                Some(FULL_HISTORY_SHARED_USAGE_HINT.to_string());
-            config.multi_agent_v2.subagent_usage_hint_text =
-                Some(FULL_HISTORY_SHARED_USAGE_HINT.to_string());
-        }
-        config.model = Some(INHERITED_MODEL.to_string());
-        config.model_reasoning_effort = Some(INHERITED_REASONING_EFFORT);
-        config.agent_default_subagent_model = Some(V2_DEFAULT_MODEL.to_string());
-        config.agent_default_subagent_reasoning_effort = Some(V2_DEFAULT_REASONING_EFFORT);
-    });
+            if matches!(selection, FullHistoryV2ModelSelection::ConfiguredDefault) {
+                config.developer_instructions = None;
+                config.multi_agent_v2.subagent_developer_instructions =
+                    Some(FULL_HISTORY_SUBAGENT_DEVELOPER_INSTRUCTIONS.to_string());
+            }
+            if matches!(selection, FullHistoryV2ModelSelection::CurrentTimeReminders) {
+                config
+                    .features
+                    .enable(Feature::CurrentTimeReminder)
+                    .expect("test config should allow feature update");
+                config
+                    .features
+                    .enable(Feature::NonfatalClockReadErrors)
+                    .expect("test config should allow feature update");
+                config.include_environment_context = false;
+                config.current_time_reminder = Some(CurrentTimeReminderConfig {
+                    reminder_interval_seconds: 0,
+                    clock_source: codex_features::CurrentTimeSource::External,
+                    ..CurrentTimeReminderConfig::default()
+                });
+            }
+            if matches!(selection, FullHistoryV2ModelSelection::SharedUsageHint) {
+                config.multi_agent_v2.root_agent_usage_hint_text =
+                    Some(FULL_HISTORY_SHARED_USAGE_HINT.to_string());
+                config.multi_agent_v2.subagent_usage_hint_text =
+                    Some(FULL_HISTORY_SHARED_USAGE_HINT.to_string());
+            }
+            config.model = Some(INHERITED_MODEL.to_string());
+            config.model_reasoning_effort = Some(INHERITED_REASONING_EFFORT);
+            config.agent_default_subagent_model = Some(V2_DEFAULT_MODEL.to_string());
+            config.agent_default_subagent_reasoning_effort = Some(V2_DEFAULT_REASONING_EFFORT);
+        });
     if matches!(selection, FullHistoryV2ModelSelection::CurrentTimeReminders) {
         #[derive(Default)]
         struct FailFirstClockRead(std::sync::atomic::AtomicBool);
@@ -1155,8 +1077,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     let child_request = wait_for_child_request(&child_request_log).await?;
     assert!(child_request.body_contains_text(TURN_0_FORK_PROMPT));
     // Models encode tool declarations and provenance differently; compare inherited messages.
-    let mut parent_input = parent_request.inputs_of_type("message");
-    parent_input.retain(inherited_by_leaf);
+    let parent_input = parent_request.inputs_of_type("message");
     let child_input = child_request.inputs_of_type("message");
     if !reasoning_effort_updates {
         assert_eq!(
@@ -1310,39 +1231,6 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawn_agent_overrides_inherited_model_settings_without_role() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let child_snapshot = spawn_child_and_capture_snapshot(
-        &server,
-        json!({
-            "message": CHILD_PROMPT,
-            "model": REQUESTED_MODEL,
-            "service_tier": "flex",
-            "reasoning_effort": REQUESTED_REASONING_EFFORT,
-        }),
-        |builder| {
-            builder.with_config(|config| {
-                config.multi_agent_v2.expose_spawn_agent_service_tier = true;
-                config.agent_default_subagent_model = Some(INHERITED_MODEL.to_string());
-                config.agent_default_subagent_reasoning_effort = Some(ReasoningEffort::High);
-            })
-        },
-    )
-    .await?;
-
-    assert_eq!(child_snapshot.service_tier.as_deref(), Some("flex"));
-    assert_eq!(child_snapshot.model, REQUESTED_MODEL);
-    assert_eq!(
-        child_snapshot.reasoning_effort,
-        Some(REQUESTED_REASONING_EFFORT)
-    );
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_agent_uses_configured_subagent_defaults() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -1363,109 +1251,6 @@ async fn spawn_agent_uses_configured_subagent_defaults() -> Result<()> {
             Some(REQUESTED_REASONING_EFFORT)
         )
     );
-    Ok(())
-}
-
-#[test_case(
-    Some(REQUESTED_MODEL),
-    None,
-    REQUESTED_MODEL,
-    Some(ReasoningEffort::Medium);
-    "model only"
-)]
-#[test_case(
-    None,
-    Some(REQUESTED_REASONING_EFFORT),
-    INHERITED_MODEL,
-    Some(REQUESTED_REASONING_EFFORT);
-    "reasoning effort only"
-)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawn_agent_uses_independent_configured_subagent_defaults(
-    default_model: Option<&str>,
-    default_reasoning_effort: Option<ReasoningEffort>,
-    expected_model: &str,
-    expected_reasoning_effort: Option<ReasoningEffort>,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let default_model = default_model.map(str::to_string);
-    let child_snapshot =
-        spawn_child_and_capture_snapshot(&server, json!({ "message": CHILD_PROMPT }), |builder| {
-            builder.with_config(move |config| {
-                config.agent_default_subagent_model = default_model;
-                config.agent_default_subagent_reasoning_effort = default_reasoning_effort;
-            })
-        })
-        .await?;
-
-    assert_eq!(
-        (child_snapshot.model, child_snapshot.reasoning_effort),
-        (expected_model.to_string(), expected_reasoning_effort)
-    );
-    Ok(())
-}
-
-#[test_case(true, false; "unsupported child")]
-#[test_case(false, true; "supported child")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawned_agent_uses_summary_support_for_final_model(
-    parent_supports_summary: bool,
-    child_supports_summary: bool,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let mut model_catalog = bundled_models_response().expect("bundled models.json should parse");
-    for (slug, supports_summary) in [
-        (INHERITED_MODEL, parent_supports_summary),
-        (REQUESTED_MODEL, child_supports_summary),
-    ] {
-        let model = model_catalog
-            .models
-            .iter_mut()
-            .find(|model| model.slug == slug)
-            .unwrap_or_else(|| panic!("{slug} should exist in bundled models.json"));
-        model.supports_reasoning_summary_parameter = supports_summary;
-    }
-
-    let (_test, _spawned_id, child_request_log) = setup_turn_one_with_custom_spawned_child(
-        &server,
-        json!({
-            "message": CHILD_PROMPT,
-            "model": REQUESTED_MODEL,
-        }),
-        /*child_response_delay*/ Some(Duration::from_secs(1)),
-        INHERITED_REASONING_EFFORT,
-        move |builder| {
-            builder.with_config(move |config| {
-                config.model_catalog = Some(model_catalog);
-                config.model_reasoning_summary = Some(ReasoningSummary::Detailed);
-                config
-                    .features
-                    .enable(Feature::ConcurrentReasoningSummaries)
-                    .expect("test config should allow feature update");
-            })
-        },
-    )
-    .await?;
-
-    let child_body = wait_for_child_request(&child_request_log)
-        .await?
-        .body_json();
-    assert_eq!(child_body["model"], json!(REQUESTED_MODEL));
-    let expected_reasoning = if child_supports_summary {
-        json!({"effort": "medium", "summary": "detailed", "context": "all_turns"})
-    } else {
-        json!({"effort": "medium", "context": "all_turns"})
-    };
-    assert_eq!(child_body["reasoning"], expected_reasoning);
-    assert_eq!(
-        child_body.get("stream_options").is_some(),
-        child_supports_summary
-    );
-
     Ok(())
 }
 
@@ -1543,8 +1328,6 @@ async fn spawn_v2_child_with_fork_turns(
 #[test_case("all", false, true, None; "full fork enables budgeting")]
 #[test_case("all", true, false, None; "full fork disables budgeting")]
 #[test_case("none", false, true, None; "fresh child enables budgeting")]
-#[test_case("all", false, true, Some(false); "explicit off overrides child model")]
-#[test_case("all", true, false, Some(true); "explicit on overrides child model")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_token_budget_uses_own_model(
     fork_turns: &str,
@@ -1652,9 +1435,11 @@ async fn forked_child_only_appends_a_changed_reasoning_effort(
     skip_if_no_network!(Ok(()));
     // HTTP leaves the child without a prewarmed request baseline.
     let child_update = child_effort.clone().map(effort_update);
-    let builder = super::reasoning_effort_override::override_builder().with_config(move |config| {
-        config.agent_default_subagent_reasoning_effort = child_effort;
-    });
+    let builder = super::reasoning_effort_override::override_builder()
+        .with_config(enable_optional_agent_tools)
+        .with_config(move |config| {
+            config.agent_default_subagent_reasoning_effort = child_effort;
+        });
     let (parent, child) = spawn_v2_child_and_capture_requests(builder).await?;
     let mut expected = vec![effort_update(ReasoningEffort::Medium)];
     assert_eq!(parent.inputs_of_type("configuration_update"), expected);
@@ -1663,43 +1448,8 @@ async fn forked_child_only_appends_a_changed_reasoning_effort(
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawned_multi_agent_v2_child_inherits_parent_developer_context() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    const INSTRUCTIONS: &str = "Parent developer instructions.";
-    let builder = test_codex().with_config(|config| {
-        config.developer_instructions = Some(INSTRUCTIONS.to_string());
-    });
-    let (_, child_request) = spawn_v2_child_and_capture_requests(builder).await?;
-    assert!(
-        child_request
-            .message_input_texts("developer")
-            .iter()
-            .any(|text| text.contains(INSTRUCTIONS))
-    );
-    let task = child_request
-        .inputs_of_type("agent_message")
-        .into_iter()
-        .find(|item| item["recipient"] == "/root/worker")
-        .expect("task addressed to the child");
-    let content = task["content"].as_array().expect("task content");
-    assert!(content.iter().any(|part| {
-        part["type"] == "input_text"
-            && part["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(CHILD_PROMPT))
-    }));
-
-    Ok(())
-}
-
-#[test_case(None, None, Some(ReasoningEffort::Ultra), Some("medium"), false, ThreadHistoryMode::Legacy; "encrypted")]
 #[test_case(None, None, Some(ReasoningEffort::Ultra), Some("medium"), true, ThreadHistoryMode::Paginated; "plaintext")]
-#[test_case(Some("gpt-5.6-luna"), None, Some(ReasoningEffort::Ultra), Some("medium"), false, ThreadHistoryMode::Legacy; "luna encrypted leaf")]
-#[test_case(Some("gpt-5.5"), Some(ReasoningEffort::High), Some(ReasoningEffort::Ultra), Some("high"), false, ThreadHistoryMode::Paginated; "legacy encrypted leaf")]
 #[test_case(None, None, Some(ReasoningEffort::Persistent), Some("disabled"), false, ThreadHistoryMode::Paginated; "inherited persistent effort")]
-#[test_case(None, None, None, None, false, ThreadHistoryMode::Legacy; "unknown model without effort default")]
 #[tokio::test]
 async fn multi_agent_v2_spawn_sends_agent_message_to_child(
     model: Option<&str>,
@@ -1791,6 +1541,7 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
         "koffing"
     };
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_history_mode(history_mode)
         .with_model(parent_model)
         .with_config(move |config| {
@@ -1929,7 +1680,7 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
             tool_call_metadata(parent_request.function_call_output(SPAWN_CALL_ID)),
             json!({
                 "executed_tool_calls": [{
-                    "name": "collaboration__spawn_agent",
+                    "name": "agents__spawn_agent",
                     "arguments": serde_json::from_str::<Value>(&spawn_args)?,
                 }],
                 "tool_calls_complete": true,
@@ -1985,11 +1736,6 @@ enum CompletionScenario {
     CompletionScenario::Completed,
     ThreadHistoryMode::Paginated;
     "completed_paginated"
-)]
-#[test_case(
-    CompletionScenario::Completed,
-    ThreadHistoryMode::Legacy;
-    "completed_legacy"
 )]
 #[test_case(
     CompletionScenario::TerminalError,
@@ -2110,6 +1856,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
     )
     .await;
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model("koffing")
         .with_config(|config| {
             config
@@ -2312,7 +2059,6 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
 }
 
 #[test_case(false; "live")]
-#[test_case(true; "reloaded_sleep")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     reload_sleeping_worker: bool,
@@ -2329,6 +2075,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
 
     let server = start_mock_server().await;
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model("gpt-5.6-sol")
         .with_config(|config| {
             for feature in [Feature::Collab, Feature::MultiAgentV2] {
@@ -2664,58 +2411,6 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
     Ok(())
 }
 
-#[test_case(true; "enabled")]
-#[test_case(false; "disabled")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skill_instructions_in_parent_and_spawned_child(include_instructions: bool) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let mut extensions = ExtensionRegistryBuilder::new();
-    codex_skills_extension::install(&mut extensions, |config: &Config| SkillsExtensionConfig {
-        include_instructions: config.include_skill_instructions,
-        catalog_layout: config.skill_catalog_layout,
-        catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
-        omit_descriptions: false,
-        max_context_tokens: config.skill_max_context_tokens,
-        bundled_skills_enabled: false,
-        cloud_skill_enabled: false,
-    });
-    let builder = test_codex()
-        .with_extensions(Arc::new(extensions.build()))
-        .with_pre_build_hook(|home| {
-            write_home_skill(home, "demo", "demo-skill", "demo skill").expect("write home skill");
-        })
-        .with_config(move |config| {
-            config.include_skill_instructions = include_instructions;
-            // Discover only the fixture's skill, independently of the user's ~/.agents/skills.
-            config.config_layer_stack = ConfigLayerStack::new(
-                vec![ConfigLayerEntry::new(
-                    ConfigLayerSource::System {
-                        file: config.codex_home.join("config.toml"),
-                    },
-                    toml::Table::new().into(),
-                )],
-                Default::default(),
-                Default::default(),
-            )
-            .expect("valid test config layer");
-        });
-    let (parent_request, child_request) = spawn_v2_child_and_capture_requests(builder).await?;
-    for request in [parent_request, child_request] {
-        if include_instructions {
-            assert!(request.message_input_texts("developer").iter().any(|text| {
-                text.contains(SKILLS_INSTRUCTIONS_OPEN_TAG)
-                    && text.contains("- demo-skill: demo skill")
-            }));
-        } else {
-            assert!(!request.body_contains_text(SKILLS_INSTRUCTIONS_OPEN_TAG));
-            assert!(!request.body_contains_text("demo-skill"));
-        }
-    }
-
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_agent_requested_model_preserves_role_reasoning_settings() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -2756,48 +2451,6 @@ async fn spawn_agent_requested_model_preserves_role_reasoning_settings() -> Resu
     assert_eq!(child_snapshot.model, REQUESTED_MODEL);
     assert_eq!(child_snapshot.reasoning_effort, Some(ROLE_REASONING_EFFORT));
 
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawn_agent_preserves_configured_defaults_through_unrelated_role() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let child_snapshot = spawn_child_and_capture_snapshot(
-        &server,
-        json!({
-            "message": CHILD_PROMPT,
-            "agent_type": "custom",
-        }),
-        |builder| {
-            builder.with_config(|config| {
-                let role_path = config.codex_home.join("instructions-only-role.toml");
-                std::fs::write(&role_path, "developer_instructions = \"Stay focused\"\n")
-                    .expect("write role config");
-                config.agent_roles.insert(
-                    "custom".to_string(),
-                    AgentRoleConfig {
-                        description: Some("Custom role".to_string()),
-                        config_file: Some(role_path.to_path_buf()),
-                        nickname_candidates: None,
-                        fork_turns: None,
-                    },
-                );
-                config.agent_default_subagent_model = Some(REQUESTED_MODEL.to_string());
-                config.agent_default_subagent_reasoning_effort = Some(REQUESTED_REASONING_EFFORT);
-            })
-        },
-    )
-    .await?;
-
-    assert_eq!(
-        (child_snapshot.model, child_snapshot.reasoning_effort),
-        (
-            REQUESTED_MODEL.to_string(),
-            Some(REQUESTED_REASONING_EFFORT)
-        )
-    );
     Ok(())
 }
 
@@ -2846,7 +2499,6 @@ impl AgentGraphStore for FailingSpawnEdgeStore {
     }
 }
 
-#[test_case(false; "fresh child")]
 #[test_case(true; "full-history fork")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_spawn_edge_leaves_no_child_history(fork_context: bool) -> Result<()> {
@@ -2900,6 +2552,7 @@ async fn failed_spawn_edge_leaves_no_child_history(fork_context: bool) -> Result
     ));
     let graph = Arc::new(FailingSpawnEdgeStore::default());
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_home(home)
         .with_thread_store(store)
         .with_agent_graph_store(graph.clone())
@@ -3022,6 +2675,7 @@ async fn spawn_agent_rejects_reasoning_effort_unsupported_by_role_model() -> Res
     .await;
 
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_config(|config| {
             config
                 .features

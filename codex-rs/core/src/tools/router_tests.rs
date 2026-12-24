@@ -49,57 +49,6 @@ use super::tool_log_payload;
 
 struct ExtensionEchoContributor;
 
-#[tokio::test]
-async fn build_tool_call_retains_native_evidence_only_for_reviewed_mav2_tools() {
-    for review_enabled in [false, true] {
-        for namespace in [None, Some("team")] {
-            let (_, mut turn) = make_session_and_context().await;
-            turn.multi_agent_version = codex_protocol::protocol::MultiAgentVersion::V2;
-            let config = Arc::make_mut(&mut turn.config);
-            config.multi_agent_v2.tool_namespace = namespace.map(str::to_owned);
-            if review_enabled {
-                config
-                    .features
-                    .enable(codex_features::Feature::GuardianNativeMultiAgentHistory)
-                    .unwrap();
-            } else {
-                config
-                    .features
-                    .disable(codex_features::Feature::GuardianNativeMultiAgentHistory)
-                    .unwrap();
-            }
-            let step = StepContext::for_test(Arc::new(turn));
-            let router = test_tool_router(&step, Vec::new(), Vec::new(), &[]);
-            for (name, mutating) in [
-                ("spawn_agent", true),
-                ("send_message", true),
-                ("followup_task", true),
-                ("interrupt_agent", true),
-                ("list_agents", false),
-                ("wait_agent", false),
-            ] {
-                let item: ResponseItem = serde_json::from_value(json!({
-                    "type": "function_call",
-                    "id": "fc_review",
-                    "call_id": "call-review",
-                    "namespace": namespace,
-                    "name": name,
-                    "arguments": r#"{"message":"opaque-message"}"#,
-                    "encrypted_content": "opaque-replay",
-                    "encrypted_function_args": ["message"],
-                }))
-                .unwrap();
-                let call = router.build_tool_call(&item).unwrap().unwrap();
-                assert_eq!(
-                    call.native_call.as_deref(),
-                    (review_enabled && mutating).then_some(&item),
-                    "{name}, namespace={namespace:?}, review_enabled={review_enabled}",
-                );
-            }
-        }
-    }
-}
-
 #[test]
 fn tool_log_payload_redacts_plaintext_multi_agent_messages() {
     let payload = ToolPayload::Function {

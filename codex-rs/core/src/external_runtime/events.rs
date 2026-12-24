@@ -19,7 +19,9 @@ pub(super) struct MessageStream {
     pub(super) id: Option<String>,
     pub(super) text: String,
     pub(super) submitted_steering_count: usize,
-    pub(super) claude_steering_starts: Vec<(usize, String)>,
+    pub(super) claude_steering_starts: Vec<usize>,
+    /// Session ID the runtime reported instead of the saved one.
+    pub(super) session_id: Option<String>,
     pub(super) started: bool,
     pub(super) phase: Option<MessagePhase>,
     pub(super) final_answer: Option<String>,

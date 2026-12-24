@@ -16,6 +16,7 @@ pub use codex_protocol::turn_input::TurnAttribution;
 pub use compaction_resume_metadata::CompactionResumeMetadata;
 pub use compaction_resume_metadata::DynamicToolsSnapshot;
 pub use compaction_resume_metadata::PreviousTurnSettings;
+pub use compaction_resume_metadata::ProviderWindowSettings;
 pub use compaction_resume_metadata::SpawnEnvironmentGrant;
 pub use compaction_resume_metadata::resume_multi_agent_version;
 
@@ -520,6 +521,17 @@ impl RolloutItem {
         }
     }
 
+    pub fn provider_window_settings(&self) -> Option<&ProviderWindowSettings> {
+        let Self::Compacted(compacted) = self else {
+            return None;
+        };
+        compacted
+            .resume_metadata
+            .as_ref()?
+            .provider_window_settings
+            .as_ref()
+    }
+
     /// Returns the handoff ID only when the rollout item is a valid acceptance receipt.
     pub fn realtime_handoff_id(&self) -> Option<&str> {
         match self {
@@ -884,6 +896,46 @@ impl InitialHistory {
                 ..
             } if event.thread_id == Some(resumed.conversation_id) => Some(&event.thread_settings),
             _ => None,
+        })
+    }
+
+    /// Only use a handoff's embedded selection when no newer owned settings were saved.
+    pub fn resumed_provider_window_settings(&self) -> Option<&ProviderWindowSettings> {
+        let Self::Resumed(resumed) = self else {
+            return None;
+        };
+        for item in resumed.history.iter().rev() {
+            if matches!(item.event_msg(), Some(EventMsg::ThreadSettingsApplied(event))
+                if event.thread_id == Some(resumed.conversation_id))
+            {
+                return None;
+            }
+            if let Some(settings) = item.provider_window_settings()
+                && settings.thread_id == resumed.conversation_id
+            {
+                return Some(settings);
+            }
+        }
+        None
+    }
+
+    /// Returns the canonical model and provider of the owning thread in this history slice.
+    pub fn saved_model_route(&self) -> Option<(&str, &str)> {
+        let owner = match self {
+            Self::Resumed(resumed) => resumed.conversation_id,
+            Self::Forked(_) => self.get_session_meta()?.id,
+            Self::New | Self::Cleared => return None,
+        };
+        self.get_rollout_items().iter().rev().find_map(|item| {
+            if let Some(EventMsg::ThreadSettingsApplied(event)) = item.event_msg()
+                && event.thread_id == Some(owner)
+            {
+                let settings = &event.thread_settings;
+                return Some((settings.model.as_str(), settings.model_provider_id.as_str()));
+            }
+            let settings = item.provider_window_settings()?;
+            (settings.thread_id == owner)
+                .then_some((settings.model.as_str(), settings.model_provider_id.as_str()))
         })
     }
 

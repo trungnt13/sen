@@ -124,7 +124,7 @@ async fn build_and_install_compaction(
     let needs_start = started_item.is_none();
     let compaction_item = started_item
         .cloned()
-        .unwrap_or_else(|| TurnItem::ContextCompaction(ContextCompactionItem::new()));
+        .unwrap_or_else(|| crate::compact::new_compaction_item(sess));
     let compaction_id = compaction_item.id();
     let compaction_trace = sess.services.rollout_thread_trace.compaction_trace_context(
         turn_context.sub_id.as_str(),
@@ -162,7 +162,8 @@ async fn build_and_install_compaction(
             client.retry_websocket_at_request_start();
         } else {
             sess.services
-                .model_client
+                .inference()
+                .client
                 .retry_websocket_at_request_start();
         }
         let attempt = run_remote_compact_v2_attempt(

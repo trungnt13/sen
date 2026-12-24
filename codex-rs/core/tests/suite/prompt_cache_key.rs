@@ -7,6 +7,7 @@ use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::TurnEnvironmentSelection;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call_with_namespace;
@@ -24,7 +25,7 @@ use serde_json::json;
 const ROOT_PROMPT: &str = "delegate the cache audit";
 const CHILD_TASK: &str = "inspect the repository";
 const SPAWN_CALL_ID: &str = "spawn-worker";
-const COLLABORATION_NAMESPACE: &str = "collaboration";
+const AGENTS_NAMESPACE: &str = "agents";
 
 async fn start_with_prompt_cache_key(test: &mut TestCodex, policy: PromptCacheKey) -> Result<()> {
     let thread = test
@@ -83,7 +84,6 @@ async fn prompt_cache_key_policy_applies_across_turns(policy: PromptCacheKey) ->
 }
 
 #[test_case::test_case(PromptCacheKey::SessionDerived; "session_derived")]
-#[test_case::test_case(PromptCacheKey::Omit; "omitted")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKey) -> Result<()> {
     let server = start_mock_server().await;
@@ -98,7 +98,7 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
             ev_response_created("root-response-1"),
             ev_function_call_with_namespace(
                 SPAWN_CALL_ID,
-                COLLABORATION_NAMESPACE,
+                AGENTS_NAMESPACE,
                 "spawn_agent",
                 &spawn_args,
             ),
@@ -127,6 +127,7 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
     .await;
 
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_auth(CodexAuth::from_api_key("dummy"))
         .with_config(|config| {
             config

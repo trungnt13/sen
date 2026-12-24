@@ -23,7 +23,7 @@ use wiremock::matchers::path;
 #[path = "multi_agent_restore_tests.rs"]
 mod restore_tests;
 
-const COLLABORATION_NAMESPACE: &str = "collaboration";
+const AGENTS_NAMESPACE: &str = "agents";
 const ROLE_NAME: &str = "durable_worker";
 const ROLE_MODEL: &str = "gpt-5.6-sol";
 const ROLE_DEVELOPER_INSTRUCTIONS: &str = "Keep the durable worker role configuration.";
@@ -84,7 +84,7 @@ async fn mount_root_collaboration_call(
         },
         sse(vec![
             ev_response_created(&first_response_id),
-            ev_function_call_with_namespace(call_id, COLLABORATION_NAMESPACE, tool_name, arguments),
+            ev_function_call_with_namespace(call_id, AGENTS_NAMESPACE, tool_name, arguments),
             ev_completed(&first_response_id),
         ]),
     )
@@ -118,7 +118,7 @@ fn configure_multi_agent_v2_with_role(
         .features
         .enable(Feature::MultiAgentV2)
         .expect("test config should allow feature update");
-    config.multi_agent_v2.tool_namespace = Some(COLLABORATION_NAMESPACE.to_string());
+    config.multi_agent_v2.tool_namespace = Some(AGENTS_NAMESPACE.to_string());
     config.multi_agent_v2.require_spawn_agent_model = false;
     config.multi_agent_v2.disable_direct_message = false;
     config.multi_agent_v2.subagent_developer_instructions =
@@ -155,7 +155,7 @@ async fn cold_followups_inherit_environments_from_the_parent() -> Result<()> {
                 .enable(feature)
                 .expect("enable test feature");
         }
-        config.multi_agent_v2.tool_namespace = Some(COLLABORATION_NAMESPACE.to_string());
+        config.multi_agent_v2.tool_namespace = Some(AGENTS_NAMESPACE.to_string());
         config.multi_agent_v2.require_spawn_agent_model = false;
         config.agent_max_depth = 2;
         config.multi_agent_v2.max_concurrent_threads_per_session = 4;
@@ -221,12 +221,7 @@ async fn cold_followups_inherit_environments_from_the_parent() -> Result<()> {
             },
             sse(vec![
                 ev_response_created(call),
-                ev_function_call_with_namespace(
-                    call,
-                    COLLABORATION_NAMESPACE,
-                    tool,
-                    &args.to_string(),
-                ),
+                ev_function_call_with_namespace(call, AGENTS_NAMESPACE, tool, &args.to_string()),
                 ev_completed(call),
             ]),
         )

@@ -742,6 +742,7 @@ pub(crate) enum AppEvent {
     /// Open the filename prompt for an on-demand Markdown transcript export.
     OpenTranscriptExportFilePrompt {
         alternative_to: Option<PathBuf>,
+        loaded_only: bool,
     },
     /// Open retained warnings without changing the draft or transcript position.
     OpenWarnings,
@@ -754,9 +755,10 @@ pub(crate) enum AppEvent {
         kept: Vec<crate::history_cell::WarningEntry>,
     },
 
-    /// Export all current-thread history to the selected destination.
+    /// Never widen a live export to older pages if the turn ends in a prompt.
     ExportTranscript {
         destination: TranscriptExportDestination,
+        loaded_only: bool,
     },
 
     /// Select a response or block directly in the owned transcript.
@@ -816,6 +818,14 @@ pub(crate) enum AppEvent {
         effort: Option<ReasoningEffort>,
         service_tier: Option<String>,
         confirmed: bool,
+    },
+    SwitchModelWindow {
+        thread_id: ThreadId,
+        from_model: String,
+        model: String,
+        effort: Option<ReasoningEffort>,
+        service_tier: Option<String>,
+        input_hold: Arc<()>,
     },
     /// Resolve the /new host before offering choices about the displayed checkout.
     ChooseNewSessionCheckout {
@@ -1699,11 +1709,6 @@ pub(crate) enum AppEvent {
     PersistDaybreakSelection {
         thread_id: ThreadId,
         enabled: bool,
-    },
-    /// Disable Daybreak after explicit account-scoped metadata excludes it for the selected model.
-    DisableUnavailableDaybreak {
-        thread_id: ThreadId,
-        model: String,
     },
 
     /// Adopt the widget's active catalog without requesting another model list.

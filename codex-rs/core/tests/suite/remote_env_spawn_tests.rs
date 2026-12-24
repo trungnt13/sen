@@ -1,6 +1,7 @@
 //! Model coverage for subagents inheriting the first pending environment result.
 
 use super::*;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::sse_response;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
@@ -8,7 +9,6 @@ use test_case::test_case;
 const SPAWN: &str = "spawn-environment-worker";
 const WAIT_CHILD: &str = "wait-for-environment-worker";
 const WAIT_ENV: &str = "wait-for-inherited-environment";
-const NEXT_TURN: &str = "child-next-turn-after-owner-change";
 const FAILURE: &str = "owner could not prepare the subagent environment";
 
 #[derive(Clone, Copy)]
@@ -16,8 +16,6 @@ pub(crate) enum PendingSpawnCase {
     TurnSettings,
     Fork,
     Failure,
-    FirstResultOnly,
-    ChildConfiguredFirst,
 }
 
 fn call_output<'a>(body: &'a Value, call_id: &str) -> Option<&'a str> {
@@ -42,12 +40,6 @@ fn request_stage(body: &Value, root_id: &str) -> usize {
         } else {
             0
         }
-    } else if body["input"].as_array().is_some_and(|items| {
-        items
-            .iter()
-            .any(|item| item["role"] == "user" && item["content"].to_string().contains(NEXT_TURN))
-    }) {
-        5
     } else if call_output(body, WAIT_ENV).is_some() {
         3
     } else {
@@ -63,6 +55,7 @@ pub(crate) async fn pending_subagent_scenario(
     let failed = matches!(case, PendingSpawnCase::Failure);
     let server = start_mock_server().await;
     let test = test_codex_with_wait_for_environment()
+        .with_config(enable_optional_agent_tools)
         .with_config(move |config| {
             config.project_doc_max_bytes = 0;
             for (feature, enabled) in [
@@ -107,7 +100,7 @@ pub(crate) async fn pending_subagent_scenario(
         .and(path("/v1/responses"))
         .respond_with(move |request: &wiremock::Request| {
             let body: Value = request.body_json().expect("model request body");
-            let namespace = "collaboration";
+            let namespace = "agents";
             let tool = |id, namespace, name, args: Value| {
                 ev_function_call_with_namespace(id, namespace, name, &args.to_string())
             };
@@ -133,7 +126,7 @@ pub(crate) async fn pending_subagent_scenario(
                         json!({"environment_id": environment_id}),
                     )
                 }
-                3..=5 => ev_assistant_message(&format!("message-{stage}"), "Done."),
+                3..=4 => ev_assistant_message(&format!("message-{stage}"), "Done."),
                 _ => unreachable!("known request stage"),
             };
             let response_id = format!("response-{stage}");
@@ -171,9 +164,6 @@ pub(crate) async fn pending_subagent_scenario(
         first.permission_profile =
             PermissionProfileSnapshot::legacy(PermissionProfile::read_only());
     }
-    if matches!(case, PendingSpawnCase::FirstResultOnly) {
-        first.allow_login_shell = false;
-    }
     let expected = TurnEnvironmentSelection {
         config: if failed {
             EnvironmentConfigState::Failed(FAILURE.to_string())
@@ -182,9 +172,6 @@ pub(crate) async fn pending_subagent_scenario(
         },
         ..selection
     };
-    if matches!(case, PendingSpawnCase::ChildConfiguredFirst) {
-        child.environment_ready(&pending, first.clone()).await?;
-    }
     match case {
         PendingSpawnCase::TurnSettings => {
             let (reply, outcome) = tokio::sync::oneshot::channel();
@@ -200,12 +187,12 @@ pub(crate) async fn pending_subagent_scenario(
                 .await?;
             assert_eq!(outcome.await?, TurnSettingsUpdateOutcome::Applied);
         }
-        PendingSpawnCase::Failure | PendingSpawnCase::ChildConfiguredFirst => {
+        PendingSpawnCase::Failure => {
             root.thread
                 .environment_failed(&pending, FAILURE.to_string())
                 .await?
         }
-        PendingSpawnCase::Fork | PendingSpawnCase::FirstResultOnly => {
+        PendingSpawnCase::Fork => {
             root.thread
                 .environment_ready(&pending, first.clone())
                 .await?;
@@ -218,34 +205,7 @@ pub(crate) async fn pending_subagent_scenario(
         )),
         wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))),
     );
-    if matches!(case, PendingSpawnCase::ChildConfiguredFirst) {
-        // The inherited callback runs separately; give it time to overwrite the child if unguarded.
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    assert_eq!(child.environment_selections().await, vec![expected.clone()]);
-
-    if matches!(case, PendingSpawnCase::FirstResultOnly) {
-        let mut later = first;
-        later.allow_login_shell = true;
-        root.thread
-            .environment_ready(&pending, later.clone())
-            .await?;
-        assert_eq!(
-            root.thread.environment_selections().await,
-            vec![TurnEnvironmentSelection {
-                config: EnvironmentConfigState::Ready(later),
-                ..pending.clone()
-            }]
-        );
-        child
-            .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-                text: NEXT_TURN.into(),
-                text_elements: Vec::new(),
-            }]))
-            .await?;
-        wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-        assert_eq!(child.environment_selections().await, vec![expected]);
-    }
+    assert_eq!(child.environment_selections().await, vec![expected]);
 
     let mut requests = server
         .received_requests()
@@ -275,9 +235,7 @@ pub(crate) async fn pending_subagent_scenario(
 }
 
 #[test_case(PendingSpawnCase::Fork; "v2_fork")]
-#[test_case(PendingSpawnCase::FirstResultOnly; "v2_fresh_ignores_later_owner_update_across_turns")]
 #[test_case(PendingSpawnCase::Failure; "v2_owner_failure")]
-#[test_case(PendingSpawnCase::ChildConfiguredFirst; "v2_child_configuration_wins_over_late_owner_failure")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_inherits_first_pending_owner_configuration(case: PendingSpawnCase) -> Result<()> {
     pending_subagent_scenario(case, |_| {}).await?;

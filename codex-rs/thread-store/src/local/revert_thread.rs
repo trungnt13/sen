@@ -5,6 +5,7 @@ use codex_rollout::RolloutRecorder;
 use codex_rollout::RolloutRecorderParams;
 
 use super::LocalThreadStore;
+use super::model_context;
 use super::paginated_fork;
 use super::thread_rollout_resolver;
 use crate::ForkBoundary;
@@ -110,7 +111,17 @@ pub(super) async fn revert(
                 )
                 .await?;
             }
-            paginated_fork::history_base_at_boundary(store, thread_id, boundary, &lineage).await
+            let history_base =
+                paginated_fork::history_base_at_boundary(store, thread_id, boundary, &lineage)
+                    .await?;
+            if model_context::reverts_provider_window(lineage, history_base).await? {
+                return Err(ThreadStoreError::InvalidRequest {
+                    message:
+                        "Cannot revert across a provider change; fork from the earlier turn instead"
+                            .to_string(),
+                });
+            }
+            Ok(history_base)
         })
         .await?;
 
@@ -195,6 +206,7 @@ async fn create_replacement_recorder(
     .with_selected_capability_roots(source_meta.selected_capability_roots)
     .with_runtime_workspace_roots(source_meta.runtime_workspace_roots)
     .with_multi_agent_version(source_meta.multi_agent_version)
+    .with_short_environment_ids(source_meta.short_environment_ids)
     .with_history_mode(ThreadHistoryMode::Paginated)
     .with_history_base(history_base)
     .with_forked_from_ordinal_exclusive(forked_from_ordinal_exclusive)

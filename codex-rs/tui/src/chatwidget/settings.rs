@@ -4,7 +4,7 @@ use super::*;
 use crate::app_event::AppEvent;
 use crate::branch_summary::PullRequestLookup;
 use crate::chatwidget::rate_limits::RATE_LIMIT_SWITCH_PROMPT_VIEW_ID;
-use codex_protocol::openai_models::ModelAccessPrograms;
+use crate::daybreak::DaybreakSupport;
 
 // An inactive draft restores both fields before replay. Keep it in sync even
 // when a session refresh subsumes the notification that changed the mode.
@@ -40,6 +40,10 @@ fn install_collaboration_mode(
 impl ChatWidget {
     pub(crate) fn set_daybreak_enabled(&mut self, enabled: bool) {
         self.daybreak_enabled = enabled && self.daybreak_feature_enabled();
+        self.refresh_daybreak_command();
+    }
+
+    pub(crate) fn refresh_daybreak_command(&mut self) {
         self.bottom_pane
             .set_daybreak_command_description(self.daybreak_command_description());
     }
@@ -84,38 +88,62 @@ impl ChatWidget {
                 })
     }
 
+    fn model_daybreak(&self, model: &str) -> DaybreakSupport {
+        self.model_catalog
+            .models()
+            .iter()
+            .find(|entry| entry.model == model)
+            .map_or(DaybreakSupport::Unknown, DaybreakSupport::for_model)
+    }
+
+    /// Recheck the selection at save time, including pending cloud model changes.
+    pub(crate) fn daybreak_enable_error(&self) -> Option<String> {
+        let (model, _) = self.selected_model_and_effort();
+        match self.model_daybreak(&model) {
+            DaybreakSupport::Optional | DaybreakSupport::Required => None,
+            DaybreakSupport::StandardOnly => Some(format!("Daybreak is unavailable for {model}.")),
+            DaybreakSupport::Unknown => Some(format!("Couldn’t verify Daybreak for {model}.")),
+        }
+    }
+
     pub(super) fn model_requires_daybreak(&self, model: &str) -> bool {
         self.daybreak_account_eligible() && self.catalog_requires_daybreak(model)
     }
 
     pub(crate) fn catalog_requires_daybreak(&self, model: &str) -> bool {
-        self.model_catalog
-            .models()
-            .iter()
-            .find(|entry| entry.model == model)
-            .and_then(|entry| entry.available_access_programs.as_ref())
-            .is_some_and(ModelAccessPrograms::requires_daybreak)
+        self.model_daybreak(model) == DaybreakSupport::Required
     }
 
     pub(crate) fn daybreak_enabled_for_model(&self, model: &str) -> bool {
-        !self.side_conversation_active()
-            && (self.daybreak_enabled || self.model_requires_daybreak(model))
+        if self.side_conversation_active() {
+            return false;
+        }
+        if !self.daybreak_enabled {
+            return self.model_requires_daybreak(model);
+        }
+        // Only the selected model can pause Daybreak. Keep the send-time check
+        // for a queued turn targeting another model or an ineligible account.
+        self.paused_daybreak_model().as_deref() != Some(model)
     }
 
     pub(super) fn daybreak_command_description(&self) -> Option<&'static str> {
         let (model, _) = self.selected_model_and_effort();
-        if self.model_requires_daybreak(&model) {
-            Some("Daybreak is required for this model")
+        let support = self.model_daybreak(&model);
+        let eligible = self.daybreak_account_eligible();
+        if eligible && support == DaybreakSupport::Required {
+            None
+        } else if self.daybreak_enabled && support == DaybreakSupport::StandardOnly {
+            Some("Turn off Daybreak for compatible models")
         } else if self.daybreak_enabled {
             Some("Disable broader access for cybersecurity work")
-        } else if !self.daybreak_account_eligible() {
+        } else if !eligible {
             None
+        } else if support == DaybreakSupport::Optional {
+            Some("Enable broader access for cybersecurity work")
+        } else if crate::daybreak::availability(self.model_catalog.models()) == Some(false) {
+            Some("Learn about broader access for cybersecurity work")
         } else {
-            match crate::daybreak::availability(self.model_catalog.models()) {
-                Some(true) => Some("Enable broader access for cybersecurity work"),
-                Some(false) => Some("Learn about broader access for cybersecurity work"),
-                None => Some("Manage broader access for cybersecurity work"),
-            }
+            None
         }
     }
     /// Set the approval policy in the widget's config copy.
@@ -399,8 +427,8 @@ impl ChatWidget {
     /// Set the model in the widget's config copy and stored collaboration mode.
     pub(crate) fn set_model(&mut self, model: &str) {
         self.clear_captured_reasoning_for_manual_settings();
+        let was_paused = self.paused_daybreak_model().is_some();
         if model != self.current_model() {
-            self.queue_unavailable_daybreak_disable(model);
             if self.current_model() == crate::model_catalog::LUNA_RESERVE_MODEL {
                 self.clear_reserve_return();
             } else {
@@ -418,28 +446,40 @@ impl ChatWidget {
         {
             mask.model = Some(model.to_string());
         }
+        self.notify_daybreak_change(was_paused);
         self.refresh_effective_service_tier();
         self.refresh_model_dependent_surfaces();
     }
 
-    pub(super) fn queue_unavailable_daybreak_disable(&self, model: &str) {
-        if let Some(thread_id) = self.thread_id
-            && self.should_disable_daybreak(model)
-        {
-            self.app_event_tx
-                .send(AppEvent::DisableUnavailableDaybreak {
-                    thread_id,
-                    model: model.to_owned(),
-                });
+    // Only explicit Standard-only metadata can pause a saved preference.
+    pub(crate) fn paused_daybreak_model(&self) -> Option<String> {
+        if !self.daybreak_enabled || !self.daybreak_account_eligible() {
+            return None;
         }
+        let (model, _) = self.selected_model_and_effort();
+        (self.model_daybreak(&model) == DaybreakSupport::StandardOnly).then_some(model)
     }
 
-    pub(crate) fn should_disable_daybreak(&self, model: &str) -> bool {
-        self.daybreak_enabled
-            && self.model_catalog.models().iter().any(|entry| {
-                entry.model == model
-                    && crate::daybreak::availability(std::slice::from_ref(entry)) == Some(false)
-            })
+    pub(crate) fn notify_daybreak_change(&mut self, was_paused: bool) {
+        if !self.daybreak_enabled
+            || !self.daybreak_account_eligible()
+            || self.side_conversation_active()
+            || self.thread_id.is_none()
+        {
+            return;
+        }
+        let (model, _) = self.selected_model_and_effort();
+        let support = self.model_daybreak(&model);
+        if !was_paused && support == DaybreakSupport::StandardOnly {
+            self.add_to_history(history_cell::new_visible_warning_event(format!(
+                "Daybreak is unavailable for {model}. You can continue with standard safeguards. Daybreak will resume automatically when you switch to a compatible model."
+            )));
+        } else if was_paused && support.supported() {
+            self.add_info_message(
+                format!("Daybreak is back on for {model}."),
+                /*hint*/ None,
+            );
+        }
     }
 
     pub(crate) fn current_model(&self) -> &str {
@@ -580,8 +620,7 @@ impl ChatWidget {
         self.bottom_pane
             .stop_ineligible_sparkle(effective.model(), &self.local_settings.tui);
         self.session_header.set_model(effective.model());
-        self.bottom_pane
-            .set_daybreak_command_description(self.daybreak_command_description());
+        self.refresh_daybreak_command();
         // Keep composer paste affordances aligned with the currently effective model.
         self.sync_image_paste_enabled();
         self.sync_model_commands();
@@ -678,6 +717,9 @@ impl ChatWidget {
             &self.current_workspace_roots,
         );
         self.current_cwd = cwd;
+        if replay_kind.is_none() && self.model_selection_needs_new_session(&settings.model) {
+            self.invalidate_memento_counts();
+        }
         self.set_model_provider(&settings.model_provider);
         self.set_daybreak_enabled(self.daybreak_enabled);
         if let Err(err) = self
@@ -728,9 +770,7 @@ impl ChatWidget {
         // permissions together before they can start any background commands.
         self.set_service_tier(settings.service_tier.clone());
         self.set_approvals_reviewer(settings.approvals_reviewer.to_core());
-        if self.current_model() != settings.model {
-            self.queue_unavailable_daybreak_disable(&settings.model);
-        }
+        let was_paused = self.paused_daybreak_model().is_some();
         settings.collaboration_mode.settings.model = settings.model;
         // A thread switch replays earlier effort changes after restoring the session.
         // Establish each replayed tier before refreshing the composer so only live changes animate.
@@ -747,6 +787,9 @@ impl ChatWidget {
             settings.system1_failure_episode,
             /*warning*/ None,
         );
+        if replay_kind.is_none() {
+            self.notify_daybreak_change(was_paused);
+        }
         self.refresh_effective_service_tier();
         self.refresh_status_surfaces();
         self.sync_model_commands();
@@ -920,6 +963,7 @@ impl ChatWidget {
         self.clear_captured_reasoning_for_manual_settings();
         let previous_mode = self.active_mode_kind();
         let previous_model = self.current_model().to_string();
+        let was_paused = self.paused_daybreak_model().is_some();
         let previous_effort = self.effective_reasoning_effort();
         if mask.mode == Some(ModeKind::Plan)
             && let Some(effort) = self.config.plan_mode_reasoning_effort.clone()
@@ -928,9 +972,7 @@ impl ChatWidget {
         }
         self.active_collaboration_mask = Some(mask);
         self.update_collaboration_mode_indicator();
-        if previous_model != self.current_model() {
-            self.queue_unavailable_daybreak_disable(self.current_model());
-        }
+        self.notify_daybreak_change(was_paused);
         self.refresh_model_dependent_surfaces();
         let next_mode = self.active_mode_kind();
         let next_model = self.current_model();

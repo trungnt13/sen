@@ -16,8 +16,10 @@ use crate::service_tier_resolution;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ConfigEdit;
+use codex_app_server_protocol::ThreadSettingsUpdateParams;
 use codex_app_server_protocol::WriteStatus;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_protocol::ThreadId;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
@@ -179,6 +181,77 @@ impl App {
         }
     }
 
+    pub(super) fn can_switch_model_window(&self, thread_id: ThreadId, model: &str) -> bool {
+        self.active_thread_id() == Some(thread_id)
+            && self.primary_thread_id == Some(thread_id)
+            && self.chat_widget.thread_id() == Some(thread_id)
+            && self.chat_widget.supports_model_window_switch(model)
+            && (self.chat_widget.model_session_has_context()
+                || self
+                    .threads
+                    .thread_event_channels
+                    .get(&thread_id)
+                    .is_some_and(|channel| channel.history_may_be_incomplete))
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(super) async fn switch_model_window(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        from_model: &str,
+        model: String,
+        effort: Option<ReasoningEffort>,
+        service_tier: Option<String>,
+    ) {
+        if self.chat_widget.current_model() != from_model
+            || !self.can_switch_model_window(thread_id, &model)
+            || self.chat_widget.has_misalignment_policy_violation()
+        {
+            self.chat_widget.add_error_message(
+                "The active chat changed. Reopen /model to switch its model.".into(),
+            );
+            return;
+        }
+        if self.chat_widget.is_user_turn_pending_or_running() {
+            self.chat_widget.add_error_message(
+                "Finish or interrupt the current turn before switching models in this chat.".into(),
+            );
+            return;
+        }
+        let params = ThreadSettingsUpdateParams {
+            thread_id: thread_id.to_string(),
+            model: Some(model.clone()),
+            effort: effort.clone(),
+            service_tier: Some(service_tier.clone()),
+            ..Default::default()
+        };
+        if !self.send_thread_settings_update(app_server, params).await {
+            if !app_server.thread_settings_update_supported {
+                self.chat_widget.add_error_message(
+                    "Switching models in this chat requires app-server thread settings support."
+                        .into(),
+                );
+            }
+            return;
+        }
+        // Idle resets have no turn completion to refresh the audit footer.
+        if self.chat_widget.current_model() != model {
+            self.chat_widget.invalidate_memento_counts();
+        }
+        // The next queued turn echoes these settings, even if the notification is still in flight.
+        self.chat_widget.set_model(&model);
+        self.chat_widget.set_reasoning_effort(effort);
+        // A new window never inherits the old provider's tier.
+        self.chat_widget.set_service_tier(Some(
+            service_tier.unwrap_or_else(|| SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_owned()),
+        ));
+        self.chat_widget.add_info_message(
+            format!("Switched to {model} in this chat with a fresh context window."),
+            /*hint*/ None,
+        );
+    }
+
     pub(super) async fn select_session_model(
         &mut self,
         app_server: &mut AppServerSession,
@@ -237,6 +310,7 @@ impl App {
                 session_model_confirmation(&model, effort.as_ref(), service_tier.as_deref());
             match app_server.stage_cloud_model_selection(thread_id, preset, effort) {
                 Ok(dropped_tier) => {
+                    self.chat_widget.refresh_daybreak_command();
                     self.chat_widget.sync_model_commands();
                     self.chat_widget.refresh_status_surfaces();
                     self.chat_widget.add_info_message(message, /*hint*/ None);

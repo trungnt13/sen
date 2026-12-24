@@ -24,6 +24,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::Weak;
 use toml::Value as TomlValue;
 
 /// User-facing config loading behavior that is not part of the config document.
@@ -259,6 +261,8 @@ impl ConfigLayerEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct ConfigLayerStack {
+    /// The thread/start request owns the checked plugin entry ID. Its config clones only borrow it.
+    pub startup_plugin_scan: Weak<OnceLock<Arc<()>>>,
     /// Runtime-only EMA authority; it does not change the configuration's contents.
     cloud_config_binding: Option<crate::CloudConfigBundleBinding>,
     /// Runtime-only cancellation inherited by config snapshots and pending EMA startups.
@@ -301,6 +305,7 @@ pub struct ConfigLayerStack {
 impl PartialEq for ConfigLayerStack {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            startup_plugin_scan: _,
             cloud_config_binding: _,
             mcp_ema_cancellation: _,
             model_provider_requirements,
@@ -355,6 +360,7 @@ impl ConfigLayerStack {
             &requirements_toml,
         )?);
         let stack = Self {
+            startup_plugin_scan: Weak::new(),
             cloud_config_binding: None,
             mcp_ema_cancellation: crate::McpEmaCancellation::default(),
             model_provider_requirements,
@@ -645,6 +651,7 @@ impl ConfigLayerStack {
         }
         Ok(Self {
             layers,
+            startup_plugin_scan: self.startup_plugin_scan.clone(),
             cloud_config_binding: self.cloud_config_binding.clone(),
             mcp_ema_cancellation: self.mcp_ema_cancellation.clone(),
             model_provider_requirements: self.model_provider_requirements.clone(),
@@ -775,6 +782,12 @@ impl ConfigLayerStack {
         Ok(self)
     }
 
+    /// Update the model and its provider together without accumulating session layers.
+    pub fn with_session_model_route(self, model: &str, provider: &str) -> std::io::Result<Self> {
+        self.with_session_section("model", TomlValue::String(model.to_owned()))?
+            .with_session_section("model_provider", TomlValue::String(provider.to_owned()))
+    }
+
     pub fn with_session_plugins(self, plugins: TomlValue) -> std::io::Result<Self> {
         self.with_session_section("plugins", plugins)
     }
@@ -848,6 +861,7 @@ impl ConfigLayerStack {
         }
         Self {
             layers,
+            startup_plugin_scan: self.startup_plugin_scan.clone(),
             cloud_config_binding: self.cloud_config_binding.clone(),
             mcp_ema_cancellation: self.mcp_ema_cancellation.clone(),
             model_provider_requirements: self.model_provider_requirements.clone(),

@@ -146,7 +146,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 .executed_tool_calls
                 .attach_to_compaction_prompt(&mut input);
             let client_session = client_session.unwrap_or_else(|| {
-                owned_client_session.insert(sess.services.model_client.new_session())
+                owned_client_session.insert(sess.services.inference().client.new_session())
             });
             (
                 model_info,
@@ -172,11 +172,13 @@ pub(super) async fn run_remote_compact_v2_attempt(
     };
     let mut unavailable =
         rejected_audio::unavailable_file_audio(&input, sess.services.image_store.as_ref()).await;
-    let durations = if crate::compact_audio::applies(turn_context, &model_info.input_modalities) {
-        Some(crate::session::file_audio::snapshot(sess).await)
-    } else {
-        None
-    };
+    let budget_audio = crate::compact_audio::applies(turn_context, &model_info.input_modalities);
+    let durations =
+        if budget_audio && crate::compact_audio::proactive_trimming_enabled(turn_context) {
+            Some(crate::session::file_audio::snapshot(sess).await)
+        } else {
+            None
+        };
     // If the preferred file has expired, older recordings omitted for space
     // may fit again. Keep the original pairs only for a budgeted file retry.
     let over_budget = durations
@@ -306,7 +308,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
         };
         let input = &mut Arc::make_mut(&mut prompt).input;
         input.pop(); // A compaction trigger belongs only to the request.
-        if durations.is_some() && crate::compact_audio::combined_limit(error.details()) {
+        if budget_audio && crate::compact_audio::combined_limit(error.details()) {
             // A later file rejection can free room even when the first
             // request fit our estimate and only Responses detected overflow.
             if !retried_file && submitted_audio.is_some() && untrimmed.is_none() {

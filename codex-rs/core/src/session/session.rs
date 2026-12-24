@@ -449,7 +449,6 @@ impl SessionConfiguration {
                 .requirements(),
             external_models: &self.original_config_do_not_use.external_models,
             model_provider_id: &self.original_config_do_not_use.model_provider_id,
-            session_source: &self.session_source,
             guardian_approval_enabled: self
                 .original_config_do_not_use
                 .features
@@ -591,17 +590,16 @@ impl SessionConfiguration {
             turn_settings
                 .validate(&next_configuration.step_settings_constraints(next_environments))?;
         }
-        // Native sessions bind to an executor and cwd, not ASM workspace roots or config.
+        // Native sessions bind to an executor, not its cwd, ASM workspace roots or config.
         if crate::external_runtime::is_native_model(self.step_settings.collaboration_mode.model())
-            && (next_configuration.cwd() != self.cwd()
-                || next_configuration.environments.len() != self.environments.len()
-                || next_configuration
+            && next_configuration
+                .environments
+                .iter()
+                .map(|environment| &environment.environment_id)
+                .ne(self
                     .environments
                     .iter()
-                    .zip(&self.environments)
-                    .any(|(next, current)| {
-                        next.environment_id != current.environment_id || next.cwd != current.cwd
-                    }))
+                    .map(|environment| &environment.environment_id))
         {
             return Err(crate::config::ConstraintError::InvalidValue {
                 field_name: "Native runtime environment (start a fresh thread to change)",
@@ -741,7 +739,7 @@ impl Session {
     ) -> ThreadConfigSnapshot {
         let mut snapshot = configuration.thread_config_snapshot(environments);
         let model_info = Box::pin(configuration.step_settings.resolve_model_info(
-            self.services.models_manager.as_ref(),
+            self.services.inference().catalog.as_ref(),
             &configuration.model_info_overrides,
         ))
         .await;
@@ -928,13 +926,21 @@ impl Session {
             )
         } else if let Some(inherited_base_instructions) = initial_history.get_base_instructions() {
             let BaseInstructions { text, provenance } = inherited_base_instructions;
-            provenance.or_else(|| {
-                (text == render_model_instructions(&model_info)).then(|| {
-                    BaseInstructionsProvenance::Model {
-                        model: model_info.slug.clone(),
-                    }
+            if matches!(provenance, Some(BaseInstructionsProvenance::Model { .. }))
+                && text != session_configuration.base_instructions
+            {
+                Some(BaseInstructionsProvenance::Model {
+                    model: model_info.slug.clone(),
                 })
-            })
+            } else {
+                provenance.or_else(|| {
+                    (text == render_model_instructions(&model_info)).then(|| {
+                        BaseInstructionsProvenance::Model {
+                            model: model_info.slug.clone(),
+                        }
+                    })
+                })
+            }
         } else {
             Some(BaseInstructionsProvenance::Model {
                 model: model_info.slug.clone(),
@@ -986,9 +992,8 @@ impl Session {
         let new_thread_ids = (!matches!(initial_history, InitialHistory::Resumed(_)))
             .then(|| prepare_ids(&initial_history));
         let reset_fork_window = config.features.enabled(Feature::TokenBudget);
-        let restore_child_window = matches!(&initial_history, InitialHistory::Forked(_))
-            && session_configuration.session_source.is_non_root_agent()
-            && reset_fork_window;
+        let restore_fork_window =
+            matches!(&initial_history, InitialHistory::Forked(_)) && reset_fork_window;
         if let (InitialHistory::Forked(records), Some(ids)) =
             (&mut initial_history, &new_thread_ids)
         {
@@ -1008,7 +1013,7 @@ impl Session {
                     RolloutItem::ResponseItem(item) => {
                         super::assign_missing_shared_item_id(&mut item.item, &ids.context_ids)
                     }
-                    RolloutItem::Compacted(checkpoint) if restore_child_window => {
+                    RolloutItem::Compacted(checkpoint) if restore_fork_window => {
                         checkpoint.window_number = Some(0);
                         checkpoint.first_window_id = Some(ids.initial_window_id.clone());
                         checkpoint.previous_window_id = None;
@@ -1070,45 +1075,27 @@ impl Session {
                 .runtime()
                 .root_thread_instructions_provider(thread_id, instructions.thread_provider);
         }
-        let fork_meta = match &initial_history {
-            InitialHistory::Forked(items)
-                if !session_configuration.session_source.is_non_root_agent() =>
-            {
-                items.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta) => Some(&meta.meta),
-                    _ => None,
-                })
-            }
-            _ => None,
-        };
+        let source_meta = initial_history
+            .get_rollout_items()
+            .iter()
+            .find_map(|item| match item {
+                RolloutItem::SessionMeta(meta) => Some(&meta.meta),
+                _ => None,
+            });
+        let fork_meta = source_meta.filter(|_| {
+            matches!(initial_history, InitialHistory::Forked(_))
+                && !session_configuration.session_source.is_non_root_agent()
+        });
         let fork_source = fork_meta.map(|meta| meta.session_id);
+        let resumed_meta =
+            source_meta.filter(|_| matches!(initial_history, InitialHistory::Resumed(_)));
         // Persist cache routing separately so root forks retain independent session identities.
         let prompt_cache_key = if session_configuration.session_source.is_non_root_agent() {
             None
         } else {
-            match &initial_history {
-                InitialHistory::Forked(_) => {
-                    fork_meta.map(|meta| meta.prompt_cache_key.unwrap_or(meta.session_id))
-                }
-                InitialHistory::Resumed(resumed) => resumed
-                    .history
-                    .iter()
-                    .find_map(|item| match item {
-                        RolloutItem::SessionMeta(meta) => Some(meta.meta.prompt_cache_key),
-                        _ => None,
-                    })
-                    .flatten(),
-                InitialHistory::New | InitialHistory::Cleared => None,
-            }
-        };
-        let resumed_meta = match &initial_history {
-            InitialHistory::Resumed(resumed) => {
-                resumed.history.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta_line) => Some(&meta_line.meta),
-                    _ => None,
-                })
-            }
-            InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
+            fork_meta
+                .map(|meta| meta.prompt_cache_key.unwrap_or(meta.session_id))
+                .or_else(|| resumed_meta.and_then(|meta| meta.prompt_cache_key))
         };
         // Recover a legacy V1 child's owner even if the current config disables agents.
         let resumed_session_id = if let Some(meta) = resumed_meta
@@ -1152,11 +1139,12 @@ impl Session {
                     config.ephemeral && mapping_session_id == SessionId::from(thread_id);
                 super::model_id_mapping::for_session(
                     mapping_session_id,
+                    source_meta,
                     agent_control.runtime(),
                     thread_store.as_ref(),
                     ephemeral,
                 )
-                .await
+                .await?
             }
         };
         let inherited_items = agent_control
@@ -1316,6 +1304,7 @@ impl Session {
                             dynamic_tools: session_configuration.dynamic_tools.to_vec(),
                             selected_capability_roots: selected_capability_roots.clone(),
                             multi_agent_version: initial_multi_agent_version,
+                            short_environment_ids: model_id_mapping.short_environment_ids(),
                             history_mode: session_configuration.history_mode,
                             history_base,
                             last_inherited_turn_id,
@@ -1494,6 +1483,10 @@ impl Session {
                     resumed.history = history;
                     resumed.history_revision = None;
                 }
+                // Refresh after acquiring the writer, before startup prewarm can capture a step.
+                if model_id_mapping.short_environment_ids() {
+                    model_id_mapping.refresh_environment_ids().await?;
+                }
                 let version = initial_multi_agent_version
                     .unwrap_or_else(|| config.multi_agent_version_from_features());
                 crate::agent::sanitize_referenced_agent_fork(
@@ -1505,6 +1498,7 @@ impl Session {
             let codex_history::InitialContextIds {
                 context_ids,
                 initial_window_id,
+                inherited_checkpoint,
             } = new_thread_ids.unwrap_or_else(|| prepare_ids(&initial_history));
             let initial_auto_compact_window_ids = crate::state::AutoCompactWindowIds::new_initial(initial_window_id);
             let rollout_path = if let Some(live_thread) = live_thread.as_ref() {
@@ -1967,13 +1961,15 @@ impl Session {
                     RolloutItem::EventMsg { event, .. } => {
                         mcp_runtime.observe_event(event);
                     }
+                    RolloutItem::WorldState(state) => {
+                        crate::context::world_state::ModelIds::validate(state, &model_id_mapping)?;
+                    }
                     RolloutItem::DynamicToolsUpdated { .. }
                     | RolloutItem::SessionMeta(_)
                     | RolloutItem::ResponseItem(_)
                     | RolloutItem::InterAgentCommunication(_)
                     | RolloutItem::InterAgentCommunicationMetadata { .. }
                     | RolloutItem::TurnContext(_)
-                    | RolloutItem::WorldState(_)
                     | RolloutItem::RealtimeItem(_)
                     | RolloutItem::TokenUsageRecord(_)
                     | RolloutItem::RetainedContext(_)
@@ -2094,9 +2090,6 @@ impl Session {
             )
             .with_budget_policy(budget_policy.clone())
             .with_executed_tool_calls(executed_tool_calls.clone())
-            .with_spawn_restriction(
-                config.child_spawn_depth(&session_configuration.session_source).err(),
-            )
             .with_restored_history(matches!(
                 &initial_history,
                 InitialHistory::Resumed(_) | InitialHistory::Forked(_)
@@ -2183,7 +2176,6 @@ impl Session {
                     .with_legacy_custom_ca_fallback()
                 },
                 session_telemetry,
-                models_manager: Arc::clone(&models_manager),
                 git_root_discovery,
                 tool_approvals: Mutex::new(ApprovalStore::default()),
                 granted_permissions_by_environment_id: Arc::default(),
@@ -2212,7 +2204,10 @@ impl Session {
                 thread_store: Arc::clone(&thread_store),
                 attestation_provider: attestation_provider.clone(),
                 time_provider,
-                model_client,
+                inference: watch::Sender::new(Arc::new(crate::state::Inference {
+                    client: model_client,
+                    catalog: Arc::clone(&models_manager),
+                })),
                 executed_tool_calls: executed_tool_calls.clone(),
                 critical_path_blockers: Default::default(),
                 code_mode_service: crate::tools::code_mode::CodeModeService::new(
@@ -2414,7 +2409,7 @@ impl Session {
             // record_initial_history can emit events. We record only after the SessionConfiguredEvent is emitted.
             Box::pin(sess.record_initial_history(initial_history)).await;
             Box::pin(sess.record_inherited_items(inherited_items)).await?;
-            if restore_child_window {
+            if restore_fork_window || (reset_fork_window && inherited_checkpoint) {
                 sess.state.lock().await.restore_auto_compact_window(
                     /*window_number*/ 0,
                     initial_auto_compact_window_ids,

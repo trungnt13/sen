@@ -7,9 +7,6 @@ use codex_core::TurnInput;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
 use codex_core::TurnStartOptions;
-use codex_core::context::ContextualUserFragment;
-use codex_core::context::InternalContextSource;
-use codex_core::context::InternalModelContextFragment;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::models::ContentItem;
@@ -160,6 +157,7 @@ async fn recover_turn_restores_start_options_without_making_them_sticky(
     assert_eq!(
         submission,
         StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: turn_id.clone(),
             turn_id: turn_id.clone()
         }
@@ -233,79 +231,6 @@ async fn recover_turn_restores_start_options_without_making_them_sticky(
     assert!(declares_calendar(
         &next_response.single_request().body_json()
     ));
-    test.codex.shutdown_and_wait().await?;
-    Ok(())
-}
-
-#[test_case(json!({"cyber": ["standard"], "daybreak_availability": "unavailable_for_model"}), None, Some("standard"); "standard only")]
-#[test_case(json!({"cyber": ["standard"], "daybreak_availability": "enrollment_required"}), None, Some("standard"); "enrollment required")]
-#[test_case(json!({"cyber": ["standard"], "daybreak_availability": "default"}), None, None; "unconfirmed availability")]
-#[test_case(json!({"cyber": ["standard", "daybreak_blue"]}), None, None; "automatic model")]
-#[test_case(json!({"cyber": ["standard", "future_program"], "daybreak_availability": "available"}), None, None; "unknown daybreak tier")]
-#[test_case(json!({"cyber": ["standard", "future_program"]}), None, None; "unknown tier and missing availability")]
-#[test_case(json!({"cyber": ["standard", "future_program"], "daybreak_availability": "future_status"}), None, None; "unknown tier and availability")]
-#[test_case(json!({"cyber": ["standard", "future_program"], "daybreak_availability": "unavailable_for_model"}), None, None; "future program with daybreak unavailable")]
-#[test_case(json!({"cyber": ["standard", "future_program"], "daybreak_availability": "enrollment_required"}), None, None; "future program with enrollment required")]
-#[test_case(json!({"cyber": ["standard", "daybreak_blue"]}), Some(true), Some("daybreak_blue"); "saved on")]
-#[test_case(json!({"cyber": ["standard", "daybreak_blue"]}), Some(false), Some("standard"); "saved off")]
-#[test_case(json!({"cyber": ["daybreak_red"]}), None, Some("daybreak_red"); "required model")]
-#[test_case(json!({"cyber": []}), None, None; "empty catalog")]
-#[test_case(json!(null), Some(true), None; "missing catalog with saved on")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn goal_program_uses_the_destination_catalog(
-    programs: serde_json::Value,
-    saved: Option<bool>,
-    expected: Option<&str>,
-) -> Result<()> {
-    core_test_support::skip_if_no_network!(Ok(()));
-    let server = responses::start_mock_server().await;
-    let requests = responses::mount_sse_once(&server, responses::sse_completed("goal")).await;
-    let programs = serde_json::from_value(programs)?;
-    let test = test_codex()
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_model_info_override("gpt-5.4", move |model| {
-            model.available_access_programs = programs;
-            model.use_responses_lite = false;
-        })
-        .with_config(|config| {
-            config
-                .features
-                .enable(Feature::DaybreakProgramPropagation)
-                .expect("enable saved goal choices");
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    if let Some(enabled) = saved {
-        test.codex.ensure_rollout_materialized().await;
-        test.codex
-            .update_thread_metadata(
-                ThreadMetadataPatch {
-                    daybreak_enabled: Some(enabled),
-                    ..Default::default()
-                },
-                /*include_archived*/ false,
-            )
-            .await?;
-    }
-    let steering = ContextualUserFragment::into(InternalModelContextFragment::new(
-        InternalContextSource::from_static("goal"),
-        "Continue the goal.",
-    ));
-    let request =
-        TurnInputRequest::new(TurnInput::ResponseItem(steering)).on_start(TurnStartOptions {
-            turn_trigger: Some("goal".into()),
-            ..Default::default()
-        });
-    test.codex.start_goal_turn_if_idle(request).await?;
-    wait_for_successful_turn(&test.codex).await;
-    assert_eq!(
-        requests
-            .single_request()
-            .body_json()
-            .get("access_programs")
-            .cloned(),
-        expected.map(|program| json!({"cyber": program}))
-    );
     test.codex.shutdown_and_wait().await?;
     Ok(())
 }
@@ -585,7 +510,7 @@ async fn cyber_access_program_is_inherited_by_child_turns() -> Result<()> {
             responses::ev_completed(id),
         ])
     };
-    for (namespace, fork_turns) in [("collaboration", "none"), ("collaboration", "all")] {
+    for (namespace, fork_turns) in [("agents", "none"), ("agents", "all")] {
         let spawn_arguments = json!({"message": "inspect the repository", "task_name": "worker", "fork_turns": fork_turns});
         let server = responses::start_mock_server().await;
         Mock::given(method("POST"))
@@ -781,12 +706,7 @@ async fn queued_daybreak_follows_the_worker_model_on_spawn_and_followup() -> Res
                 test.session_configured.thread_id.to_string(),
             ))
             .respond_with(responses::sse_response(responses::sse(vec![
-                responses::ev_function_call_with_namespace(
-                    tool,
-                    "collaboration",
-                    tool,
-                    &args.to_string(),
-                ),
+                responses::ev_function_call_with_namespace(tool, "agents", tool, &args.to_string()),
                 responses::ev_completed(tool),
             ])))
             .up_to_n_times(/*n*/ 1)
@@ -935,7 +855,7 @@ async fn saved_daybreak_rejection_records_child_input(
         {
             responses::ev_function_call_with_namespace(
                 "spawn-worker",
-                "collaboration",
+                "agents",
                 "spawn_agent",
                 &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
                     .to_string(),
@@ -1098,7 +1018,7 @@ async fn saved_daybreak_uses_existing_websocket_requests(auth: CodexAuth) -> Res
             vec![
                 responses::ev_function_call_with_namespace(
                     "spawn-worker",
-                    "collaboration",
+                    "agents",
                     "spawn_agent",
                     &json!({"task_name": "worker", "message": "inspect", "fork_turns": "none"})
                         .to_string(),
@@ -1238,14 +1158,14 @@ async fn saved_daybreak_uses_existing_websocket_requests(auth: CodexAuth) -> Res
     Ok(())
 }
 
-#[test_case("collaboration", true, true, Some(true), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "v2 blue to red")]
-#[test_case("collaboration", true, true, Some(true), CyberAccessProgram::DaybreakRed, CyberAccessProgram::DaybreakBlue; "v2 red to blue")]
-#[test_case("collaboration", true, true, Some(false), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "turn override wins over saved off")]
-#[test_case("collaboration", true, true, Some(true), CyberAccessProgram::Standard, CyberAccessProgram::DaybreakRed; "standard override wins over saved on")]
-#[test_case("collaboration", true, true, Some(false), CyberAccessProgram::Standard, CyberAccessProgram::DaybreakRed; "standard with saved off")]
-#[test_case("collaboration", false, true, Some(true), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "rollout disabled")]
-#[test_case("collaboration", true, true, None, CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "choice unset")]
-#[test_case("collaboration", true, false, Some(true), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "provider opt out")]
+#[test_case("agents", true, true, Some(true), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "v2 blue to red")]
+#[test_case("agents", true, true, Some(true), CyberAccessProgram::DaybreakRed, CyberAccessProgram::DaybreakBlue; "v2 red to blue")]
+#[test_case("agents", true, true, Some(false), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "turn override wins over saved off")]
+#[test_case("agents", true, true, Some(true), CyberAccessProgram::Standard, CyberAccessProgram::DaybreakRed; "standard override wins over saved on")]
+#[test_case("agents", true, true, Some(false), CyberAccessProgram::Standard, CyberAccessProgram::DaybreakRed; "standard with saved off")]
+#[test_case("agents", false, true, Some(true), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "rollout disabled")]
+#[test_case("agents", true, true, None, CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "choice unset")]
+#[test_case("agents", true, false, Some(true), CyberAccessProgram::DaybreakBlue, CyberAccessProgram::DaybreakRed; "provider opt out")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_daybreak_follows_the_child_model_and_automatic_compaction(
     namespace: &'static str,

@@ -12,6 +12,7 @@ use codex_rollout::ModelContextScan;
 use codex_rollout::ModelContextScanProgress;
 use codex_rollout::ReverseJsonlScanner;
 use codex_rollout::RolloutItem;
+use codex_rollout::RolloutLine;
 use codex_rollout::ScanOutcome;
 
 use super::LocalThreadStore;
@@ -146,6 +147,33 @@ pub(super) async fn next_fork_item_ordinal(
     Ok(codex_rollout::next_model_id_ordinals(&items).0)
 }
 
+/// Stop at the retained prefix rather than loading either side of the revert into memory.
+pub(super) async fn reverts_provider_window(
+    lineage: RolloutLineage,
+    history_base: Option<HistoryPosition>,
+) -> ThreadStoreResult<bool> {
+    let (crosses_window, _) = scan_lineage(
+        lineage,
+        /*resume_owner*/ None,
+        /*state*/ false,
+        move |crosses_window, line| {
+            if history_base.is_some_and(|base| {
+                line.ordinal
+                    .is_some_and(|ordinal| ordinal < base.end_ordinal_exclusive)
+            }) {
+                return true;
+            }
+            *crosses_window = line
+                .item
+                .provider_window_settings()
+                .is_some_and(|settings| settings.starts_provider_window);
+            *crosses_window
+        },
+    )
+    .await?;
+    Ok(crosses_window)
+}
+
 /// Loads startup context from a fork's frozen inherited prefix.
 /// Each inherited image is read under the ownership of its source rollout.
 pub(super) async fn load_for_fork(
@@ -162,8 +190,8 @@ pub(super) async fn load_for_fork(
             lineage.clone(),
             /*resume_owner*/ None,
             /*state*/ None,
-            |version, item| {
-                *version = codex_rollout::resume_multi_agent_version(&item);
+            |version, line| {
+                *version = codex_rollout::resume_multi_agent_version(&line.item);
                 version.is_some()
             },
         )
@@ -172,8 +200,22 @@ pub(super) async fn load_for_fork(
     }
     let mut items = match history_base {
         Some(history_base) => {
-            let lineage = lineage.truncate_at(history_base).await?;
-            scan_model_context_from_lineage(codex_home, lineage, /*resume_owner*/ None).await?
+            let prefix = lineage.clone().truncate_at(history_base).await?;
+            // A revert can create multiple physical rollouts for one logical chat.
+            // Only a cutoff in another chat needs the inherited-route guard.
+            if history_base.thread_id != lineage.fork_source()?.rollout_id
+                && read_required_session_meta_line(&prefix.fork_source()?.rollout_path)
+                    .await?
+                    .meta
+                    .id
+                    != session_meta.meta.id
+                && reverts_provider_window(lineage, Some(history_base)).await?
+            {
+                return Err(ThreadStoreError::InvalidRequest {
+                    message: "Fork from the original chat before its provider change".to_owned(),
+                });
+            }
+            scan_model_context_from_lineage(codex_home, prefix, /*resume_owner*/ None).await?
         }
         None => Vec::new(),
     };
@@ -209,7 +251,7 @@ async fn scan_stored_context(
         lineage,
         resume_owner,
         ModelContextScan::default(),
-        |scan, item| scan.push(item) == ModelContextScanProgress::Complete,
+        |scan, line| scan.push(line.item) == ModelContextScanProgress::Complete,
     )
     .await?;
     Ok((scan.finish(), segments))
@@ -221,7 +263,7 @@ async fn scan_lineage<T: Send + 'static>(
     lineage: RolloutLineage,
     mut resume_owner: Option<ThreadId>,
     mut state: T,
-    mut visit: impl FnMut(&mut T, RolloutItem) -> bool + Send + 'static,
+    mut visit: impl FnMut(&mut T, RolloutLine) -> bool + Send + 'static,
 ) -> ThreadStoreResult<(T, ScannedSegments)> {
     let (stop, keep_running) = tokio::sync::oneshot::channel::<()>();
     let scan = tokio::task::spawn_blocking(move || {
@@ -233,16 +275,16 @@ async fn scan_lineage<T: Send + 'static>(
                 Some(end) => ReverseJsonlScanner::new_at(file, end.end_byte_offset)?,
                 None => ReverseJsonlScanner::new(file)?,
             };
-            while let Some(outcome) = scanner.scan_next_model_context_item()? {
-                let ScanOutcome::Parsed(mut item) = outcome else {
+            while let Some(outcome) = scanner.scan_next_model_context_line()? {
+                let ScanOutcome::Parsed(mut line) = outcome else {
                     continue;
                 };
-                if matches!(item, RolloutItem::SessionMeta(_)) {
+                if matches!(line.item, RolloutItem::SessionMeta(_)) {
                     break;
                 }
                 // Stock checkpoints replace the model window but omit SEN totals.
                 // Continue only the existing reader, never replay the older items.
-                if let RolloutItem::Compacted(checkpoint) = &mut item
+                if let RolloutItem::Compacted(checkpoint) = &mut line.item
                     && let Some(owner) = resume_owner.take()
                     && checkpoint.replacement_history.is_some()
                     && checkpoint.window_number.is_some()
@@ -256,7 +298,7 @@ async fn scan_lineage<T: Send + 'static>(
                     meta.context_counts = prior_counts(&mut scanner, owner, || stop.is_closed());
                 }
                 *count += 1;
-                if visit(&mut state, item) {
+                if visit(&mut state, line) {
                     break 'segments;
                 }
             }
@@ -283,10 +325,10 @@ fn prior_counts(
     scanner.limit_lookback(8 * 1024 * 1024);
     let mut delta = ContextCounts::default();
     while !cancelled() && !delta.incomplete {
-        let ScanOutcome::Parsed(item) = scanner.scan_next_model_context_item().ok()?? else {
+        let ScanOutcome::Parsed(line) = scanner.scan_next_model_context_line().ok()?? else {
             return None;
         };
-        match &item {
+        match &line.item {
             RolloutItem::Compacted(item) => {
                 let Some((id, mut totals)) = item.resume_metadata.as_ref()?.context_counts else {
                     continue;
@@ -294,7 +336,8 @@ fn prior_counts(
                 if id != owner || totals.incomplete {
                     return None;
                 }
-                totals.checkpoints += delta.checkpoints;
+                totals.note_writes += delta.note_writes;
+                totals.note_reads += delta.note_reads;
                 totals.ambiguous |= delta.ambiguous;
                 totals.legacy = true;
                 return Some((owner, totals));
@@ -304,10 +347,10 @@ fn prior_counts(
                 return (header.meta.id == owner
                     && header.meta.history_base.is_none()
                     && header.meta.forked_from_id.is_none()
-                    && delta.checkpoints > 0)
-                    .then_some((owner, delta));
+                    && delta.has_activity())
+                .then_some((owner, delta));
             }
-            _ => delta.restore(owner, &item),
+            _ => delta.restore(owner, &line.item),
         }
     }
     None

@@ -24,8 +24,8 @@ use super::thread_input::can_accept_direct_input;
 use super::thread_input::ensure_direct_input_allowed;
 use super::thread_lifecycle::thread_closing_for_resume;
 use super::*;
+use crate::config_manager::ModelSelection;
 use crate::config_manager::supports_search_mcp;
-use crate::config_manager::validate_saved_model_provider;
 use crate::connection_rpc_gate::ConnectionRpcGate;
 use crate::error_code::method_not_found;
 use crate::thread_image_references as images;
@@ -151,6 +151,7 @@ struct ResumeConfigState {
     history_cwd: Option<PathBuf>,
     workspace_roots: Option<Vec<AbsolutePathBuf>>,
     saved_model: Option<String>,
+    saved_provider: Option<String>,
     persisted_metadata: Option<ThreadMetadata>,
     persisted_settings: Option<PersistedResumeSettings>,
 }
@@ -458,9 +459,19 @@ fn has_permission_override(
 
 fn apply_persisted_permissions(
     settings: Option<&PersistedResumeSettings>,
+    source_history: &InitialHistory,
     request_overrides: Option<&HashMap<String, serde_json::Value>>,
     config_overrides: &mut ConfigOverrides,
 ) {
+    // A crash can separate a checkpoint from its settings record. Resolve user
+    // chats from config like a new chat; workers could lose a narrower grant.
+    if settings.is_none()
+        && source_history
+            .get_resumed_session_sources()
+            .is_some_and(|(source, thread_source)| source.is_user_session(thread_source.as_ref()))
+    {
+        return;
+    }
     if let Some(settings) = settings {
         if config_overrides.approvals_reviewer.is_none()
             && !request_overrides
@@ -500,8 +511,8 @@ fn apply_persisted_permissions(
             })
         })
     {
-        // A named but unstarted thread or a legacy checkpoint may have no
-        // reusable grant. Never substitute the new-session default.
+        // A legacy checkpoint or a worker without one may have no reusable
+        // grant. Never substitute the new-session default.
         config_overrides.persisted_permission_profile = Some(
             settings
                 .and_then(|settings| settings.unnamed_permission_profile.clone())
@@ -836,7 +847,10 @@ impl ThreadRequestProcessor {
             .await
             .map_err(|_| invalid_request("thread/sample requires a loaded source"))?;
         self.config_manager
-            .check_thread_model_provider_for_selection(&parent, params.model.as_deref())
+            .check_thread_model_provider_for_selection(
+                &parent,
+                ModelSelection::CurrentWindow(params.model.as_deref()),
+            )
             .await
             .map_err(|error| config_load_error(&error))?;
         generate_sample(
@@ -1909,6 +1923,8 @@ impl ThreadRequestProcessor {
             super::desktop_side::SideOrigin::Start,
         );
         super::app_context_filter::apply(&mut config);
+        let plugin_scan = Arc::default();
+        config.config_layer_stack.startup_plugin_scan = Arc::downgrade(&plugin_scan);
         let mut start_options = StartThreadOptions::new(config);
         if let Some(instructions) = explicit_instructions {
             start_options.set_explicit_isolation(instructions);
@@ -2072,6 +2088,7 @@ impl ThreadRequestProcessor {
             thread_response_active_permission_profile(config_snapshot.active_permission_profile);
         let thread_originator = config_snapshot.originator.clone();
 
+        drop(plugin_scan);
         let response = ThreadStartResponse {
             system1_enabled: config_snapshot.system1_enabled,
             system1_revision: config_snapshot.system1_revision,
@@ -4654,6 +4671,7 @@ impl ThreadRequestProcessor {
         // Copied or referenced history can contain another thread's settings. Only snapshots
         // explicitly owned by this thread can restore its cwd and workspace folders.
         let history_settings = thread_history.resumed_thread_settings();
+        let provider_window_settings = thread_history.resumed_provider_window_settings();
         let history_cwd = history_settings
             .map(|settings| settings.cwd.to_path_buf())
             .or_else(|| thread_history.session_cwd());
@@ -4683,7 +4701,12 @@ impl ThreadRequestProcessor {
                 && meta.meta.thread_source == Some(codex_protocol::protocol::ThreadSource::User)
             {
                 // Older snapshots omit the tier; only restore a recorded selection.
-                history_settings.and_then(|settings| settings.service_tier.clone().map(Some))
+                provider_window_settings
+                    .map(|settings| settings.service_tier.clone())
+                    .or_else(|| {
+                        history_settings
+                            .and_then(|settings| settings.service_tier.clone().map(Some))
+                    })
             } else {
                 None
             }
@@ -4738,11 +4761,23 @@ impl ThreadRequestProcessor {
             .load_and_apply_persisted_resume_metadata(
                 &thread_history,
                 persisted_settings.as_ref(),
-                &mut request_overrides,
+                request_overrides.as_ref(),
                 &mut typesafe_overrides,
             )
             .await;
 
+        let owned_selection = thread_history.saved_model_route();
+        if let Some((model, _)) = owned_selection {
+            if typesafe_overrides.model.is_none() && !has_override("model") {
+                typesafe_overrides.model = Some(model.to_owned());
+            }
+        } else if let Some(metadata) = &persisted_metadata {
+            merge_persisted_resume_metadata(
+                &mut request_overrides,
+                &mut typesafe_overrides,
+                metadata,
+            );
+        }
         let clear_reasoning_effort = restore_reasoning_effort
             && persisted_metadata
                 .as_ref()
@@ -4750,8 +4785,8 @@ impl ThreadRequestProcessor {
         let config_state = ResumeConfigState {
             history_cwd: history_cwd.clone(),
             workspace_roots: typesafe_overrides.workspace_roots.clone(),
-            saved_model: history_settings
-                .map(|settings| settings.model.clone())
+            saved_model: owned_selection
+                .map(|(model, _)| model.to_owned())
                 .or_else(|| {
                     resume_source_thread
                         .as_ref()
@@ -4761,6 +4796,25 @@ impl ThreadRequestProcessor {
                     persisted_metadata
                         .as_ref()
                         .and_then(|metadata| metadata.model.clone())
+                }),
+            saved_provider: owned_selection
+                .map(|(_, provider)| provider.to_owned())
+                .or_else(|| {
+                    resume_source_thread
+                        .as_ref()
+                        .map(|thread| &thread.model_provider)
+                        .filter(|provider| !provider.is_empty())
+                        .cloned()
+                })
+                .or_else(|| {
+                    persisted_metadata
+                        .as_ref()
+                        .map(|metadata| metadata.model_provider.clone())
+                })
+                .or_else(|| {
+                    thread_history
+                        .get_session_meta()
+                        .and_then(|meta| meta.model_provider.clone())
                 }),
             persisted_metadata,
             persisted_settings,
@@ -4774,27 +4828,7 @@ impl ThreadRequestProcessor {
                 let config = self
                     .config_manager
                     .load_for_resume(
-                        resume_source_thread
-                            .as_ref()
-                            .map(|thread| thread.model_provider.as_str())
-                            .filter(|provider| !provider.is_empty())
-                            .or_else(|| {
-                                config_state
-                                    .persisted_metadata
-                                    .as_ref()
-                                    .map(|metadata| metadata.model_provider.as_str())
-                            })
-                            .or_else(|| match &thread_history {
-                                InitialHistory::Resumed(resumed) => {
-                                    resumed.history.iter().find_map(|item| match item {
-                                        RolloutItem::SessionMeta(meta) => {
-                                            meta.meta.model_provider.as_deref()
-                                        }
-                                        _ => None,
-                                    })
-                                }
-                                _ => None,
-                            }),
+                        config_state.saved_provider.as_deref(),
                         config_state.saved_model.as_deref(),
                         request_overrides,
                         typesafe_overrides,
@@ -4817,9 +4851,6 @@ impl ThreadRequestProcessor {
                 return Ok(ControlFlow::Continue(()));
             }
         };
-        if clear_reasoning_effort {
-            config.model_reasoning_effort = None;
-        }
         if let Some(settings) = persisted_model_settings {
             if restore_service_tier {
                 config.service_tier.clone_from(&settings.service_tier);
@@ -4830,6 +4861,22 @@ impl ThreadRequestProcessor {
             if restore_personality {
                 config.personality = settings.personality;
             }
+        }
+        if restore_reasoning_effort {
+            if let Some(settings) = provider_window_settings {
+                config
+                    .model_reasoning_effort
+                    .clone_from(&settings.reasoning_effort);
+            } else if let Some(settings) = history_settings {
+                config
+                    .model_reasoning_effort
+                    .clone_from(&settings.reasoning_effort);
+            } else if clear_reasoning_effort {
+                config.model_reasoning_effort = None;
+            }
+        }
+        if restore_service_tier && let Some(settings) = provider_window_settings {
+            config.service_tier.clone_from(&settings.service_tier);
         }
         // Desktop can resend its original developer block on a cold resume.
         if thread_history
@@ -5115,7 +5162,7 @@ impl ThreadRequestProcessor {
         &self,
         thread_history: &InitialHistory,
         persisted_settings: Option<&PersistedResumeSettings>,
-        request_overrides: &mut Option<HashMap<String, serde_json::Value>>,
+        request_overrides: Option<&HashMap<String, serde_json::Value>>,
         typesafe_overrides: &mut ConfigOverrides,
     ) -> Option<ThreadMetadata> {
         let InitialHistory::Resumed(resumed_history) = thread_history else {
@@ -5123,17 +5170,16 @@ impl ThreadRequestProcessor {
         };
         apply_persisted_permissions(
             persisted_settings,
-            request_overrides.as_ref(),
+            thread_history,
+            request_overrides,
             typesafe_overrides,
         );
         let state_db_ctx = self.state_db.clone()?;
-        let persisted_metadata = state_db_ctx
+        state_db_ctx
             .get_thread(resumed_history.conversation_id)
             .await
             .ok()
-            .flatten()?;
-        merge_persisted_resume_metadata(request_overrides, typesafe_overrides, &persisted_metadata);
-        Some(persisted_metadata)
+            .flatten()
     }
 
     #[expect(
@@ -6216,7 +6262,6 @@ impl ThreadRequestProcessor {
                 .as_ref()
                 .and_then(|parent| parent.multi_agent_version())
         });
-        drop(source_history);
         let persisted_settings = loaded_parent_settings.or_else(|| {
             let history = latest_settings_history
                 .as_deref()
@@ -6225,59 +6270,12 @@ impl ThreadRequestProcessor {
         });
         apply_persisted_permissions(
             persisted_settings.as_ref(),
+            &source_history,
             request_overrides.as_ref(),
             &mut typesafe_overrides,
         );
-        let saved_model = source_thread.model.as_deref().or_else(|| {
-            source_history_items
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    RolloutItem::TurnContext(context) => Some(context.model.as_str()),
-                    RolloutItem::EventMsg {
-                        event: EventMsg::ThreadSettingsApplied(event),
-                        ..
-                    } if event.thread_id.is_none_or(|id| id == source_thread_id) => {
-                        Some(event.thread_settings.model.as_str())
-                    }
-                    _ => None,
-                })
-        });
-        let (inherited_options, inherited_settings) = inherited_fork.unzip();
-        let mut options = if let Some(options) = inherited_options {
-            if let Some(saved_model) = saved_model {
-                validate_saved_model_provider(
-                    &options.config.external_models,
-                    saved_model,
-                    &source_thread.model_provider,
-                )
-                .map_err(|error| config_load_error(&error))?;
-            }
-            *options
-        } else {
-            let config = self
-                .config_manager
-                .load_for_fork(
-                    saved_model,
-                    &source_thread.model_provider,
-                    request_overrides,
-                    typesafe_overrides,
-                    history_cwd,
-                )
-                .await
-                .map_err(|err| config_load_error(&err))?;
-            StartThreadOptions {
-                client_mcp_extensions,
-                ..StartThreadOptions::new(config)
-            }
-        };
-        super::app_context_filter::apply(&mut options.config);
-        let goals_enabled = options.config.features.enabled(Feature::Goals);
-
-        let fallback_model_provider = options.config.model_provider_id.clone();
-        let parent_trace = self.request_trace_context(&request_id).await;
-        let mut thread_source = thread_source.map(Into::into);
-
+        // Release the shared history so the fork can take ownership without a copy.
+        drop(source_history);
         let mut history_items = if prepared_fork.is_some() {
             source_history_items
         } else {
@@ -6296,6 +6294,72 @@ impl ThreadRequestProcessor {
             };
             Arc::new(history_items)
         };
+        let historical = last_turn_id.is_some() || before_turn_id.is_some();
+        let fork_source_history = InitialHistory::Resumed(ResumedHistory {
+            history_revision: None,
+            conversation_id: source_thread_id,
+            history: Arc::clone(&history_items),
+            rollout_path: None,
+        });
+        let source_route = fork_source_history.saved_model_route();
+        let saved_provider = source_route
+            .map(|(_, provider)| provider)
+            .or_else(|| {
+                historical
+                    .then(|| fork_source_history.get_session_meta())
+                    .flatten()
+                    .filter(|meta| meta.id == source_thread_id)
+                    .and_then(|meta| meta.model_provider.as_deref())
+            })
+            .unwrap_or(&source_thread.model_provider);
+        let saved_model = source_route
+            .map(|(model, _)| model)
+            .or_else(|| {
+                (!historical)
+                    .then_some(source_thread.model.as_deref())
+                    .flatten()
+            })
+            .or_else(|| {
+                history_items.iter().rev().find_map(|item| match item {
+                    RolloutItem::TurnContext(context) => Some(context.model.as_str()),
+                    RolloutItem::EventMsg {
+                        event: EventMsg::ThreadSettingsApplied(event),
+                        ..
+                    } if event.thread_id.is_none_or(|id| id == source_thread_id) => {
+                        Some(event.thread_settings.model.as_str())
+                    }
+                    _ => None,
+                })
+            });
+        let fork_source_provider = Some(saved_provider.to_owned());
+        let (inherited_options, inherited_settings) = inherited_fork.unzip();
+        let mut options = if let Some(options) = inherited_options {
+            *options
+        } else {
+            let config = self
+                .config_manager
+                .load_for_fork(
+                    saved_model,
+                    saved_provider,
+                    request_overrides,
+                    typesafe_overrides,
+                    history_cwd,
+                )
+                .await
+                .map_err(|err| config_load_error(&err))?;
+            StartThreadOptions {
+                client_mcp_extensions,
+                ..StartThreadOptions::new(config)
+            }
+        };
+        drop(fork_source_history);
+        super::app_context_filter::apply(&mut options.config);
+        let goals_enabled = options.config.features.enabled(Feature::Goals);
+
+        let fallback_model_provider = options.config.model_provider_id.clone();
+        let parent_trace = self.request_trace_context(&request_id).await;
+        let mut thread_source = thread_source.map(Into::into);
+
         if let Some(multi_agent_version) = source_multi_agent_version
             && (last_turn_id.is_some() || before_turn_id.is_some())
         {
@@ -6355,7 +6419,7 @@ impl ThreadRequestProcessor {
         );
         let fork_options = StartThreadOptions {
             attached_thread: attach_to_source,
-            fork_source_provider: Some(source_thread.model_provider.clone()),
+            fork_source_provider,
             thread_source,
             parent_trace,
             reserved_thread_id,

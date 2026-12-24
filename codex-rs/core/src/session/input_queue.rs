@@ -43,9 +43,13 @@ pub struct UserInputMetadata {
     pub extension_data: BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance_order: Option<u64>,
-    /// Optional host-assigned UUID for this particular Responses user item.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_item_uuid: Option<uuid::Uuid>,
+    /// User message ID reserved at admission. Keep the persisted queue field name.
+    #[serde(
+        rename = "response_item_uuid",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_item_uuid: Option<uuid::Uuid>,
     /// Core-assigned handoff identity carried through the input queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realtime_handoff_id: Option<uuid::Uuid>,
@@ -221,8 +225,8 @@ pub(crate) struct InputQueue {
     controller: Option<(ThreadId, Arc<dyn AgentControl>, watch::Receiver<bool>)>,
     mailbox_pending_mails: StdMutex<VecDeque<PendingMailboxCommunication>>,
     publication: Semaphore,
-    /// Serialize hosted retry checks through idle history writes, outside the turn lock.
-    pub(super) hosted_injection: Mutex<()>,
+    /// Fence context capture and idle history writes against suspension and provider switches.
+    pub(super) history_injection: Mutex<()>,
     pub(super) pending_work_wake: Notify,
 }
 
@@ -281,7 +285,7 @@ impl InputQueue {
             controller: None,
             mailbox_pending_mails: StdMutex::new(VecDeque::new()),
             publication: Semaphore::new(/*permits*/ 1),
-            hosted_injection: Mutex::new(()),
+            history_injection: Mutex::new(()),
             pending_work_wake: Notify::new(),
         }
     }
@@ -639,51 +643,78 @@ impl Session {
     pub(crate) async fn take_current_turn_mail(
         &self,
         context: &TurnContext,
-    ) -> CodexResult<Vec<InputQueueEntry>> {
+        disconnected: &CancellationToken,
+        mut fits: impl FnMut(&ResponseItem) -> bool,
+    ) -> CodexResult<(Vec<InputQueueEntry>, bool)> {
         let mut active = self.active_turn.lock().await;
         let task = active
             .as_mut()
             .and_then(|turn| turn.task_for_mut(context))
             .ok_or(CodexErr::TurnAborted)?;
+        if disconnected.is_cancelled() {
+            return Err(CodexErr::TurnAborted);
+        }
         // Don't move mail across a user steer, follow-up or another ordered input.
         let queue = &mut task.pending_input;
         let count = queue
             .items
             .iter()
-            .take_while(|entry| entry.input.is_queue_only_mail())
+            .take_while(|entry| {
+                entry.additional_context.is_none()
+                    && entry.input.is_queue_only_mail()
+                    && match &entry.input {
+                        TurnInput::InterAgentCommunication(mail) => {
+                            fits(&mail.to_model_input_item())
+                        }
+                        TurnInput::ResponseItem(item) => fits(&item.item),
+                        TurnInput::UserInput { .. } | TurnInput::FunctionCallOutput { .. } => false,
+                    }
+            })
             .count();
+        let mut pending = (count == queue.items.len()).then(|| {
+            let mut pending = self.input_queue.lock_mailbox();
+            self.input_queue.read_mailbox(&mut pending);
+            pending
+        });
+        let mailbox_count = pending
+            .iter()
+            .flat_map(|pending| pending.iter())
+            // Injections attached after a follow-up must stay behind it.
+            .take_while(|mail| {
+                !mail.communication.trigger_turn
+                    && mail.injected_after.is_empty()
+                    && fits(&mail.communication.to_model_input_item())
+            })
+            .count();
+        // Rendering can race a disconnect. Neither queue has been dequeued yet.
+        if disconnected.is_cancelled() {
+            return Err(CodexErr::TurnAborted);
+        }
+        let deferred = queue
+            .items
+            .get(count)
+            .is_some_and(|entry| entry.input.is_queue_only_mail())
+            || pending
+                .as_ref()
+                .and_then(|pending| pending.get(mailbox_count))
+                .is_some_and(|mail| !mail.communication.trigger_turn);
         let mut items: Vec<_> = queue.items.drain(..count).collect();
-        if queue.items.is_empty() {
-            queue.notified_activity = None;
-        } else {
-            if count != 0
+        if queue.items.is_empty()
+            || (count != 0
                 && queue.notified_activity == Some(InputQueueActivity::Mailbox)
                 && !queue
                     .items
                     .iter()
-                    .any(|entry| entry.input.wait_activity() == InputQueueActivity::Mailbox)
-            {
-                queue.notified_activity = None;
-            }
-            return Ok(items);
-        }
-        let mut pending = self.input_queue.lock_mailbox();
-        self.input_queue.read_mailbox(&mut pending);
-        while pending
-            .front()
-            .is_some_and(|mail| !mail.communication.trigger_turn)
+                    .any(|entry| entry.input.wait_activity() == InputQueueActivity::Mailbox))
         {
-            if let Some(mail) = pending.pop_front() {
-                items.push(TurnInput::InterAgentCommunication(mail.communication).into());
-                items.extend(
-                    mail.injected_after
-                        .into_iter()
-                        .map(TurnInput::ResponseItem)
-                        .map(InputQueueEntry::from),
-                );
-            }
+            queue.notified_activity = None;
         }
-        Ok(items)
+        if let Some(pending) = &mut pending {
+            items.extend(pending.drain(..mailbox_count).map(|mail| {
+                InputQueueEntry::from(TurnInput::InterAgentCommunication(mail.communication))
+            }));
+        }
+        Ok((items, deferred))
     }
 
     /// Native and injected mail qualify only while the matching turn still accepts mail.

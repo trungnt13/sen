@@ -11,6 +11,7 @@ mod environments_instructions;
 mod managed_developer_instructions;
 mod model;
 mod model_catalog;
+mod model_ids;
 mod multi_agent_usage_hint;
 mod permissions;
 mod persistent_mode;
@@ -72,6 +73,7 @@ pub(crate) use model::CurrentAgentState;
 pub(crate) use model::ModelInstructionsState;
 pub(crate) use model_catalog::ModelCatalogChange;
 pub(crate) use model_catalog::ModelCatalogState;
+pub(crate) use model_ids::ModelIds;
 pub(crate) use multi_agent_usage_hint::MultiAgentGuidanceState;
 pub(crate) use multi_agent_usage_hint::MultiAgentUsageHintState;
 pub(crate) use permissions::PermissionDescription;
@@ -492,9 +494,10 @@ fn hash_component(hasher: &mut Sha1, value: &str) {
     hasher.update(value.as_bytes());
 }
 
-/// Live model-visible state, keyed by the same stable section IDs used in rollouts.
+/// Live context sections and the data needed to restore this step.
 #[derive(Default)]
 pub(crate) struct WorldState {
+    pub(crate) model_ids: Option<ModelIds>,
     pub(crate) host_roster_reader: Option<Arc<dyn AgentSessionReader>>,
     sections: IndexMap<&'static str, Box<dyn ErasedWorldStateSection>>,
     pub(crate) with_input: bool,
@@ -514,8 +517,13 @@ pub(crate) enum ContextDelivery {
 
 const INPUT_SECTIONS: [&str; 2] = [AdditionalContextState::ID, DeferredWorldStateKeys::ID];
 pub(crate) const DEFERRED_VALUES: &str = "deferred_world_state_values";
+const PRIVATE_CHECKPOINTS: [&str; 2] = [DEFERRED_VALUES, ModelIds::ID];
 
-/// Comparison state and private recovery data for the active input.
+fn is_reserved_section(id: &str) -> bool {
+    id == plugins_instructions::RETIRED_CHECKPOINT_ID || PRIVATE_CHECKPOINTS.contains(&id)
+}
+
+/// Comparison state and private recovery data.
 #[derive(Clone, Default, PartialEq, Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub(crate) struct WorldStateSnapshot {
@@ -585,7 +593,7 @@ impl WorldStateSnapshot {
     pub(crate) fn comparison_state(&self) -> Map<String, Value> {
         self.sections
             .iter()
-            .filter(|(id, _)| id.as_str() != DEFERRED_VALUES)
+            .filter(|(id, _)| !PRIVATE_CHECKPOINTS.contains(&id.as_str()))
             .map(|(id, value)| (id.clone(), value.as_ref().clone()))
             .collect()
     }
@@ -755,7 +763,7 @@ impl WorldState {
     pub(crate) fn add_section<S: WorldStateSection>(&mut self, section: S) {
         let id = S::ID;
         assert!(
-            id != plugins_instructions::RETIRED_CHECKPOINT_ID && !self.sections.contains_key(id),
+            !is_reserved_section(id) && !self.sections.contains_key(id),
             "duplicate world-state section ID: {id}"
         );
         self.sections.insert(id, Box::new(section));
@@ -764,10 +772,7 @@ impl WorldState {
     pub(crate) fn add_extension_section(&mut self, section: WorldStateSectionContribution) {
         let id = section.id();
         assert!(
-            !matches!(
-                id,
-                plugins_instructions::RETIRED_CHECKPOINT_ID | DEFERRED_VALUES
-            ) && !self.sections.contains_key(id),
+            !is_reserved_section(id) && !self.sections.contains_key(id),
             "duplicate world-state section ID: {id}"
         );
         let section = Box::new(ExtensionWorldStateSection(section));
@@ -888,16 +893,30 @@ impl WorldState {
                 .clone()
                 .into_iter()
                 .filter_map(|item| match item {
-                    ResponseItem::Message { role, content, .. } => Some((role, content)),
+                    ResponseItem::Message { role, content, .. } => {
+                        Some((role.as_str(), content.as_slice(), None))
+                    }
+                    // The window hint can be rendered as a tool output without a call.
+                    ResponseItem::FunctionCallOutput {
+                        call_id: None,
+                        namespace: Some(namespace),
+                        name: Some(name),
+                        output,
+                        ..
+                    } if namespace == "agent" && name == "thread_hint" => {
+                        Some(("tool", &[][..], output.text_content()))
+                    }
                     _ => None,
                 })
-                .flat_map(|(role, content)| {
-                    content.iter().filter_map(move |item| match item {
-                        ContentItem::InputText { text } if matches(role, text) => {
-                            Some(text.as_str())
-                        }
-                        _ => None,
-                    })
+                .flat_map(|(role, content, output)| {
+                    content
+                        .iter()
+                        .filter_map(|item| match item {
+                            ContentItem::InputText { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .chain(output)
+                        .filter(move |text| matches(role, text))
                 });
             let retained = if section.needs_latest_fragment() {
                 fragments.next_back()
@@ -923,6 +942,9 @@ impl WorldState {
         ) -> (PreviousSectionState<'a, Value>, Option<&'a str>),
     ) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
         let mut snapshot = WorldStateSnapshot::default();
+        if let Some(ids) = &self.model_ids {
+            snapshot.insert_section(ModelIds::ID, serde_json::json!(ids));
+        }
         let mut updates = Vec::new();
         let mut group_environment = false;
         for (id, section) in self.sections() {

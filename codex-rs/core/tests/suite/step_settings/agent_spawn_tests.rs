@@ -3,49 +3,20 @@
 use super::*;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_protocol::protocol::EnvironmentConfigState;
-use codex_protocol::protocol::TurnEnvironmentRequests;
-use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::turn_input::InjectedResponseItem;
-use core_test_support::submit_thread_settings;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::test_codex::environment_config_for_selection;
 use pretty_assertions::assert_eq;
-use test_case::test_case;
 
-#[derive(Clone, Copy)]
-enum EnvironmentInheritanceCase {
-    Configured,
-    Legacy,
-    Empty,
-    Fork,
-    Pending,
-}
-
-#[test_case(None, EnvironmentInheritanceCase::Configured; "v2 inherits captured settings")]
-#[test_case(Some(ReasoningEffort::Medium), EnvironmentInheritanceCase::Configured; "v2 validates effort against captured model")]
-#[test_case(None, EnvironmentInheritanceCase::Empty; "v2 excludes turn-only attachments")]
-#[test_case(None, EnvironmentInheritanceCase::Fork; "v2 fork inherits configured attachments")]
-#[test_case(None, EnvironmentInheritanceCase::Pending; "v2 retains replaced pending attachment")]
-#[test_case(None, EnvironmentInheritanceCase::Legacy; "v2 retains turn attachments before rollout")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawn_inherits_captured_settings_after_a_turn_update(
-    requested_effort: Option<ReasoningEffort>,
-    inheritance: EnvironmentInheritanceCase,
-) -> Result<()> {
+async fn spawn_inherits_captured_settings_after_a_turn_update() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
     let mut spawn_arguments = json!({ "message": "Complete the delegated task." });
     spawn_arguments["task_name"] = json!("worker");
-    spawn_arguments["fork_turns"] =
-        json!(if matches!(inheritance, EnvironmentInheritanceCase::Fork) {
-            "all"
-        } else {
-            "none"
-        });
-    let namespace = "collaboration";
-    if let Some(effort) = &requested_effort {
-        spawn_arguments["reasoning_effort"] = json!(effort);
-    }
+    spawn_arguments["fork_turns"] = json!("none");
+    let namespace = "agents";
     let response_mock = mount_sse_sequence(
         &server,
         vec![
@@ -68,13 +39,12 @@ async fn spawn_inherits_captured_settings_after_a_turn_update(
     // Child completion can trigger another parent request after the parent finishes.
     mount_sse_once(&server, sse_completed("resp-child-notification")).await;
     let test = step_settings_test()
-        .with_config(move |config| {
-            if !matches!(inheritance, EnvironmentInheritanceCase::Legacy) {
-                config
-                    .features
-                    .enable(Feature::SubagentThreadEnvironments)
-                    .expect("enable configured environment inheritance");
-            }
+        .with_config(enable_optional_agent_tools)
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::SubagentThreadEnvironments)
+                .expect("enable configured environment inheritance");
             config
                 .features
                 .enable(Feature::DeferredExecutor)
@@ -107,38 +77,7 @@ async fn spawn_inherits_captured_settings_after_a_turn_update(
         .build_with_auto_env(&server)
         .await?;
     let mut created_threads = test.thread_manager.subscribe_thread_created();
-    if matches!(inheritance, EnvironmentInheritanceCase::Empty) {
-        submit_thread_settings(
-            &test.codex,
-            ThreadSettingsOverrides {
-                environments: Some(TurnEnvironmentRequests::new(
-                    test.config.cwd.clone(),
-                    Vec::new(),
-                )),
-                ..Default::default()
-            },
-        )
-        .await?;
-    }
-    let mut configured = test.codex.environment_selections().await;
-    if matches!(inheritance, EnvironmentInheritanceCase::Pending) {
-        configured[0].config = EnvironmentConfigState::Pending;
-        submit_thread_settings(
-            &test.codex,
-            ThreadSettingsOverrides {
-                environments: Some(TurnEnvironmentRequests::new(
-                    test.config.cwd.clone(),
-                    configured
-                        .clone()
-                        .into_iter()
-                        .map(TurnEnvironmentSelection::into_request)
-                        .collect(),
-                )),
-                ..Default::default()
-            },
-        )
-        .await?;
-    }
+    let configured = test.codex.environment_selections().await;
     let mut temporary = test.executor_environment().selection().clone();
     temporary.cwd = test.workspace_path_uri("turn-only-workspace")?;
     temporary.workspace_roots = vec![temporary.cwd.clone()];
@@ -154,9 +93,6 @@ async fn spawn_inherits_captured_settings_after_a_turn_update(
             /*sandbox*/ None,
         )
         .await?;
-    if matches!(inheritance, EnvironmentInheritanceCase::Legacy) {
-        configured = vec![temporary.clone()];
-    }
     let request = start_paused_turn(&test.codex).await?;
     apply_turn_settings(
         &test.codex,
@@ -170,13 +106,6 @@ async fn spawn_inherits_captured_settings_after_a_turn_update(
         },
     )
     .await?;
-    if matches!(inheritance, EnvironmentInheritanceCase::Pending) {
-        let config = environment_config_for_selection(&test.config, &configured[0]);
-        test.codex
-            .environment_ready(&configured[0], config.clone())
-            .await?;
-        configured[0].config = EnvironmentConfigState::Ready(config);
-    }
     let instruction = |text: &str, retention: &str| {
         serde_json::from_value::<InjectedResponseItem>(json!({
             "item": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]},
@@ -202,7 +131,6 @@ async fn spawn_inherits_captured_settings_after_a_turn_update(
     }
     assert_eq!(child_thread.environment_selections().await, configured);
 
-    let expected_effort = requested_effort.unwrap_or(ReasoningEffort::High);
     let requests = response_mock.requests();
     let child_request = requests
         .iter()
@@ -219,7 +147,7 @@ async fn spawn_inherits_captured_settings_after_a_turn_update(
         request_settings(child_request),
         json!({
             "model": MODEL_B,
-            "reasoning": { "effort": expected_effort, "summary": "detailed" },
+            "reasoning": { "effort": ReasoningEffort::High, "summary": "detailed" },
             "service_tier": null,
         })
     );

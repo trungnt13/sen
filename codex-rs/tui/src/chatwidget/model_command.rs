@@ -127,9 +127,7 @@ fn resolve_model_command(chat: &ChatWidget, args: &str) -> Result<ModelCommand, 
         .clone()
         .unwrap_or_else(|| chat.selected_model_and_effort().0);
     let Some(model) = chat
-        .model_catalog
-        .models()
-        .iter()
+        .model_picker_presets()
         .find(|model| model.model == model_name)
     else {
         return Err(format!(
@@ -245,7 +243,13 @@ impl ChatWidget {
             service_tier,
         } = command;
         if self.model_selection_needs_new_session(&model) {
-            self.confirm_model_session(model, Some(effort), service_tier);
+            self.app_event_tx.send(AppEvent::StartModelSession {
+                thread_id: self.thread_id(),
+                model,
+                effort: Some(effort),
+                service_tier,
+                confirmed: false,
+            });
             return;
         }
         let warning = self.ultra_reasoning_concurrency_warning(&effort);

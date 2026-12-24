@@ -28,6 +28,9 @@ pub(super) async fn complete_response(
     generation: Option<u64>,
 ) -> anyhow::Result<Option<String>> {
     let interrupted = outcome.interrupted;
+    if let Some(id) = stream.session_id.take() {
+        runtime.checkpoint.session_id = id;
+    }
     if native_runtime == NativeRuntime::ClaudeCode {
         let delivered = outcome.submitted_steering_count;
         let starts = &mut stream.claude_steering_starts;
@@ -37,10 +40,7 @@ pub(super) async fn complete_response(
         );
         if delivered < starts.len() {
             // The unread suffix stays in canonical history for the next new input.
-            (
-                runtime.checkpoint.input_count,
-                runtime.checkpoint.input_prefix,
-            ) = starts.swap_remove(delivered);
+            runtime.checkpoint.input_count = starts.swap_remove(delivered);
         }
     }
     let failure = outcome.failure;
@@ -239,19 +239,58 @@ pub(super) async fn record_native_spending_usage(
     result: &Value,
     warn_if_missing: bool,
 ) -> CodexResult<()> {
+    let mut budget_result = Ok(());
+    // AGY reports a conversation ID, not a response ID. Give each print result
+    // a local receipt as Claude does, so turn and thread ledgers see the same delta.
+    let receipt;
     let (response_id, usage, context, missing) = match &runtime.runtime {
-        RuntimeProcess::Agy(_) => (
-            None,
-            agy_usage_delta(&mut runtime.checkpoint.agy_usage, result),
-            TokenUsageContext::AggregateSpending,
-            "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.",
-        ),
-        RuntimeProcess::Cursor(_) => (
-            result["uuid"].as_str(),
-            cursor::reported_usage(&result["usage"]),
-            TokenUsageContext::AggregateSpending,
-            "Cursor SDK did not report token usage for this response.",
-        ),
+        RuntimeProcess::Agy(_) => {
+            receipt = format!("agy-{}", uuid::Uuid::new_v4());
+            (
+                Some(receipt.as_str()),
+                agy_usage_delta(&mut runtime.checkpoint.agy_usage, result),
+                TokenUsageContext::AggregateSpending,
+                "Antigravity token usage is unavailable: cumulative counters or their previous baseline could not be verified.",
+            )
+        }
+        RuntimeProcess::Cursor(_) => {
+            // Stop can interrupt forwarding a frame. The result carries the
+            // same numbered sample, so it can fill that gap without a second charge.
+            if let Some(sample) = result.get("sample") {
+                cursor::publish_sample(session, turn, sample).await;
+            } else if !result.is_null() && session.token_usage_info().await.is_some() {
+                // A run total cannot describe the latest request's context.
+                session
+                    .record_native_context_usage(
+                        turn,
+                        /*model*/ None,
+                        TokenUsage::default(),
+                        /*window*/ None,
+                    )
+                    .await;
+            }
+            let mut usage = cursor::reported_usage(&result["usage"]);
+            if let Some(run) = turn.extension_data.get::<super::NativeMailbox>() {
+                let mut requests = run.requests.lock().await;
+                budget_result = requests.budget_error.take().map_or(Ok(()), Err);
+                if requests.counted != TokenUsage::default() {
+                    let Some(total) = usage else {
+                        return budget_result;
+                    };
+                    let delta = total.delta_since(&requests.counted);
+                    if delta == TokenUsage::default() {
+                        return budget_result;
+                    }
+                    usage = Some(delta);
+                }
+            }
+            (
+                result["uuid"].as_str(),
+                usage,
+                TokenUsageContext::AggregateSpending,
+                "Cursor SDK did not report token usage for this response.",
+            )
+        }
         RuntimeProcess::Claude(_) => return Ok(()),
     };
     if warn_if_missing && usage.is_none() {
@@ -264,30 +303,11 @@ pub(super) async fn record_native_spending_usage(
             )
             .await;
     }
-    let budget_result =
-        record_spending_usage(session, turn, response_id, usage.as_ref(), context).await;
-    if matches!(&runtime.runtime, RuntimeProcess::Cursor(_)) {
-        let latest = cursor::reported_usage(&result["lastRequestUsage"]).filter(|usage| {
-            usage.input_tokens > 0 && usage.cached_input_tokens <= usage.input_tokens
-        });
-        if latest.is_some() || session.token_usage_info().await.is_some() {
-            let window = latest
-                .as_ref()
-                .and_then(|_| turn.cursor_status_context_window());
-            session
-                .record_native_context_usage(
-                    turn,
-                    Some(&runtime.checkpoint.model),
-                    latest.unwrap_or_default(),
-                    window,
-                )
-                .await;
-        }
-    }
     budget_result
+        .and(record_spending_usage(session, turn, response_id, usage.as_ref(), context).await)
 }
 
-async fn record_spending_usage(
+pub(super) async fn record_spending_usage(
     session: &Session,
     turn: &TurnContext,
     response_id: Option<&str>,

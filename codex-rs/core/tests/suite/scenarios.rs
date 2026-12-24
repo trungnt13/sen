@@ -107,8 +107,6 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
-const ONE_PIXEL_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
-
 #[path = "scenarios_injected_agent_mail.rs"]
 mod injected_agent_mail;
 
@@ -283,11 +281,22 @@ async fn admitted_prompt_id_reaches_responses() -> Result<()> {
         ],
     )
     .await;
-    let uuid = uuid::Uuid::new_v4();
-    for id in [Some(uuid), None] {
-        let mut request = TurnInputRequest::user_input(vec![text("Repeat this input.")]);
-        request.user_item_uuid = id;
-        test.codex.start_or_steer_turn(request).await?;
+    let mut admitted_ids = Vec::new();
+    for _ in 0..2 {
+        let request = TurnInputRequest::user_input(vec![text("Repeat this input.")]);
+        let codex_core::TurnInputSubmission::Started {
+            user_item_uuid: Some(id),
+            ..
+        } = test.codex.start_or_steer_turn(request).await?
+        else {
+            anyhow::bail!("expected a new turn with a user item ID");
+        };
+        admitted_ids.push(codex_protocol::ResponseItemId::for_admitted_user_input(id).to_string());
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::ItemCompleted(event)
+                if matches!(&event.item, TurnItem::UserMessage(user) if user.id == id.to_string()))
+        })
+        .await;
         wait_for_event(&test.codex, |event| {
             matches!(event, EventMsg::TurnComplete(_))
         })
@@ -296,22 +305,19 @@ async fn admitted_prompt_id_reaches_responses() -> Result<()> {
 
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);
-    let reserved = codex_protocol::ResponseItemId::for_admitted_user_input(uuid);
-    for (index, request) in requests.iter().enumerate() {
-        let input = request.input();
-        let prompts: Vec<_> = input
-            .iter()
+    let prompt_ids = |request: &core_test_support::responses::ResponsesRequest| {
+        request
+            .inputs_of_type("message")
+            .into_iter()
             .filter(|item| {
                 item["role"] == "user" && item["content"][0]["text"] == "Repeat this input."
             })
-            .collect();
-        assert_eq!(prompts.len(), index + 1);
-        assert_eq!(prompts[0]["id"], reserved.as_str());
-        if let Some(legacy) = prompts.get(1) {
-            let id = legacy["id"].as_str().expect("legacy message id");
-            assert!(id.starts_with("msg_") && !id.starts_with("msg_input_"));
-        }
-    }
+            .map(|item| item["id"].as_str().expect("prompt ID").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(prompt_ids(&requests[1]), admitted_ids);
+    assert_eq!(prompt_ids(&requests[0]), admitted_ids[..1]);
+    assert_ne!(admitted_ids[0], admitted_ids[1]);
     Ok(())
 }
 
@@ -504,11 +510,11 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
             sse(vec![
                 ev_function_call_with_namespace(
                     "spawn",
-                    "collaboration",
+                    "agents",
                     "spawn_agent",
                     r#"{"task_name":"worker","fork_turns":"none","message":"Check the report."}"#,
                 ),
-                ev_function_call_with_namespace("wait", "collaboration", "wait_agent", "{}"),
+                ev_function_call_with_namespace("wait", "agents", "wait_agent", "{}"),
                 ev_completed("spawn"),
             ]),
             sleep("worker", /*seconds*/ 60, worker),
@@ -579,8 +585,8 @@ async fn persistent_cost_budget_includes_native_workers_and_renews() -> Result<(
         [01] <current_time_reminder>It is 2026-06-17 17:35:15 UTC.</current_time_reminder>
         [02] <budget_reminder>99968.000 cost units remaining in budget.</budget_reminder>
     -- request 3 (turn) --
-    09:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check the report.","task_name":"worker"}
-    10:function_call/collaboration.wait_agent:{}
+    09:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Check the report.","task_name":"worker"}
+    10:function_call/agents.wait_agent:{}
     11:function_call_output:{"task_name":"/root/worker"}
     12:function_call_output:{"message":"Wait completed.","timed_out":false}
     13:agent_message
@@ -1479,7 +1485,7 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
             compaction_chunk(
                 Some(foreground_gate),
                 vec![
-                    ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
+                    ev_function_call_with_namespace("team", "agents", "list_agents", "{}"),
                     ev_completed_with_tokens("team-response", /*total_tokens*/ 75_000),
                 ],
             ),
@@ -1854,7 +1860,7 @@ async fn async_compaction_reuses_pending_work(
     if !manual && !before_input {
         responses.push(immediate(response(
             "second",
-            ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
+            ev_function_call_with_namespace("team", "agents", "list_agents", "{}"),
             /*tokens*/ if over_budget { 9_000 } else { 91_000 },
         )));
     }

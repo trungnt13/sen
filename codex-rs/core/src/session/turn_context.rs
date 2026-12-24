@@ -1211,6 +1211,7 @@ impl Session {
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);
+        let history_notes = per_turn_config.history_notes();
         let mut configured_token_budget = per_turn_config.token_budget.take();
         // Both the config layers and the model catalog can supply instruction text.
         if self.isolation == SessionIsolation::Explicit
@@ -1223,7 +1224,9 @@ impl Session {
             budget.auto_compact_fallback_buffer_tokens = None;
         }
         let local_notes_available = self.isolation != SessionIsolation::Explicit
+            && per_turn_config.features.enabled(Feature::TokenBudget)
             && per_turn_config.features.enabled(Feature::ContextManagement)
+            && history_notes.supports_reset()
             && thread_store.get::<HistoryNotesAvailable>().is_some();
         per_turn_config.token_budget = resolve_token_budget(
             configured_token_budget.as_ref(),
@@ -1379,7 +1382,8 @@ impl Session {
         // An auth refresh may change allowed settings; finish it before capturing this turn.
         if let Some(http_client_factory) = refresh_client {
             self.services
-                .models_manager
+                .inference()
+                .catalog
                 .refresh_after_auth_change(http_client_factory)
                 .await;
         }
@@ -1428,15 +1432,17 @@ impl Session {
             turn_environments,
             options,
             TurnContextBuildMode::Full,
+            &self.services.inference().catalog,
             self.git_enrichment_policy,
         ))
         .await
     }
 
-    async fn new_startup_prewarm_turn_from_configuration(
+    pub(super) async fn new_startup_prewarm_turn_from_configuration(
         &self,
         sub_id: String,
         session_configuration: SessionConfiguration,
+        catalog: &SharedModelsManager,
     ) -> Arc<TurnContext> {
         let turn_environments = self.services.turn_environments.snapshot().await;
         Box::pin(self.new_turn_context_from_configuration(
@@ -1445,6 +1451,7 @@ impl Session {
             turn_environments,
             NewTurnContextOptions::default(),
             TurnContextBuildMode::StartupPrewarm,
+            catalog,
             GitEnrichmentPolicy::Skip,
         ))
         .await
@@ -1462,6 +1469,7 @@ impl Session {
         turn_environments: TurnEnvironmentSnapshot,
         options: NewTurnContextOptions,
         build_mode: TurnContextBuildMode,
+        catalog: &SharedModelsManager,
         git_enrichment_policy: GitEnrichmentPolicy,
     ) -> Arc<TurnContext> {
         let default_turn_environment = turn_environments.resolve_env(/*target*/ None).ok();
@@ -1489,7 +1497,7 @@ impl Session {
         let model_info = session_configuration
             .step_settings
             .resolve_model_info(
-                self.services.models_manager.as_ref(),
+                catalog.as_ref(),
                 &session_configuration.model_info_overrides,
             )
             .await;
@@ -1610,7 +1618,7 @@ impl Session {
             multi_agent_version,
             per_turn_config,
             step_settings,
-            &self.services.models_manager,
+            catalog,
             base_catalog,
             self.services
                 .network_proxy
@@ -1735,6 +1743,7 @@ impl Session {
             turn_environments,
             NewTurnContextOptions::default(),
             build_mode,
+            &self.services.inference().catalog,
             // Replay, history injection and shutdown never submit this context to the model.
             GitEnrichmentPolicy::Skip,
         ))
@@ -1771,8 +1780,12 @@ impl Session {
         sub_id: String,
     ) -> Arc<TurnContext> {
         let session_configuration = self.default_turn_configuration().await;
-        self.new_startup_prewarm_turn_from_configuration(sub_id, session_configuration)
-            .await
+        self.new_startup_prewarm_turn_from_configuration(
+            sub_id,
+            session_configuration,
+            &self.services.inference().catalog,
+        )
+        .await
     }
 
     async fn default_turn_configuration(&self) -> SessionConfiguration {

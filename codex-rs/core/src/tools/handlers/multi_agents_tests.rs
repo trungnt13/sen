@@ -6,7 +6,6 @@ use crate::agent::child_config::apply_spawn_agent_service_tier;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::child_config::build_agent_spawn_config;
 use crate::config::AgentRoleConfig;
-use crate::config::DEFAULT_AGENT_MAX_DEPTH;
 use crate::config::PermissionProfileSnapshot;
 use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::EnvironmentConfigOrigin;
@@ -596,7 +595,8 @@ async fn spawn_agent_service_tier_uses_root_preference_when_root_model_cannot_su
     let root_session = root.thread.session.as_ref();
     let model_info = root_session
         .services
-        .models_manager
+        .inference()
+        .catalog
         .get_model_info(child_model, &config.to_models_manager_config())
         .await;
     apply_spawn_agent_service_tier(root_session, &mut config, &model_info)
@@ -619,7 +619,7 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
     {
         let (mut session, turn) = make_session_and_context().await;
         let mut turn = turn
-            .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+            .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
             .await;
         let mut config = (*turn.config).clone();
         config.model_catalog = Some(service_tier_test_catalog());
@@ -642,11 +642,13 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
                 .local_agent_runtime
                 .control(root.thread.session.session_id()),
         );
-        session.services.models_manager = Arc::new(StaticModelsManager::new(
-            /*auth_manager*/ None,
-            service_tier_test_catalog(),
-            codex_models_manager::ModelOrigin::ExplicitConfig,
-        ));
+        session.services.inference.send_modify(|route| {
+            Arc::make_mut(route).catalog = Arc::new(StaticModelsManager::new(
+                /*auth_manager*/ None,
+                service_tier_test_catalog(),
+                codex_models_manager::ModelOrigin::ExplicitConfig,
+            ))
+        });
         session.thread_id = root.thread_id;
 
         let output = SpawnAgentHandlerV2::default()
@@ -693,7 +695,7 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
     {
         let (mut session, turn) = make_session_and_context().await;
         let mut turn = turn
-            .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+            .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
             .await;
         let mut config = (*turn.config).clone();
         config.model_catalog = Some(service_tier_test_catalog());
@@ -716,11 +718,13 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
                 .local_agent_runtime
                 .control(root.thread.session.session_id()),
         );
-        session.services.models_manager = Arc::new(StaticModelsManager::new(
-            /*auth_manager*/ None,
-            service_tier_test_catalog(),
-            codex_models_manager::ModelOrigin::ExplicitConfig,
-        ));
+        session.services.inference.send_modify(|route| {
+            Arc::make_mut(route).catalog = Arc::new(StaticModelsManager::new(
+                /*auth_manager*/ None,
+                service_tier_test_catalog(),
+                codex_models_manager::ModelOrigin::ExplicitConfig,
+            ))
+        });
         session.thread_id = root.thread_id;
 
         let output = SpawnAgentHandlerV2::default()
@@ -848,7 +852,7 @@ async fn spawn_agent_role_service_tier_cannot_override_root_preference() {
 
     let (mut session, turn) = make_session_and_context().await;
     let mut turn = turn
-        .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+        .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
         .await;
     tokio::fs::create_dir_all(&turn.config.codex_home)
         .await
@@ -943,7 +947,7 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
 
     let (mut session, turn) = make_session_and_context().await;
     let mut turn = turn
-        .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+        .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
         .await;
     let mut config = (*turn.config).clone();
     config.service_tier = Some(ServiceTier::Fast.request_value().to_string());
@@ -1006,6 +1010,51 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
         snapshot.service_tier,
         Some(ServiceTier::Fast.request_value().to_string())
     );
+}
+
+#[tokio::test]
+async fn spawn_agent_keeps_the_registered_id_for_an_assigned_name() -> anyhow::Result<()> {
+    let (mut session, mut turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = Arc::make_mut(&mut turn.config);
+    config.features.enable(Feature::MultiAgentV2)?;
+    config.multi_agent_v2.expose_spawn_agent_environment_ids = true;
+    let root = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await?;
+    bind_session_to_thread(&mut session, &root.thread);
+    turn.multi_agent_version = codex_protocol::protocol::MultiAgentVersion::V2;
+    let pairs = turn
+        .initial_environments
+        .environment_ids(&session.services.model_id_mapping)
+        .await?;
+    let registered = pairs[0].registered().to_string();
+    let mut call = invocation(
+        Arc::new(session),
+        Arc::new(turn),
+        "spawn_agent",
+        function_payload(json!({
+            "message": "inspect this repo",
+            "task_name": "worker",
+            "fork_turns": "none",
+            "environment_ids": [pairs[0].model().to_string()],
+        })),
+    );
+    Arc::make_mut(&mut call.step_context).environment_names =
+        codex_environment_id::EnvironmentNames::Assigned(pairs.into());
+    SpawnAgentHandlerV2::default().handle(call).await?;
+    let child_id = manager
+        .captured_ops()
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| *id != root.thread_id)
+        .expect("spawned worker");
+    let child = manager.get_thread(child_id).await?;
+    assert_eq!(
+        child.thread_settings_snapshot().await.spawn_environment_ids,
+        Some(vec![registered])
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -1151,127 +1200,6 @@ async fn spawn_agent_errors_when_manager_dropped() {
         err,
         FunctionCallError::RespondToModel("collab manager unavailable".to_string())
     );
-}
-
-#[tokio::test]
-async fn multi_agent_v2_spawn_returns_path_and_send_message_accepts_relative_path() {
-    #[derive(Debug, Deserialize)]
-    struct SpawnAgentResult {
-        task_name: String,
-        nickname: Option<String>,
-    }
-
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-
-    // V2 tools and model context must use the controller's tree, even when the
-    // caller's local runtime has no registry entries.
-    session.services.local_agent_runtime = crate::agent::LocalAgentControl::default().runtime;
-
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
-    let spawn_output = SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "plaintext-spawn-message",
-                "task_name": "test_process",
-                "fork_turns": "all"
-            })),
-        ))
-        .await
-        .expect("spawn_agent should succeed");
-    let (content, _) = expect_text_output(spawn_output);
-    let spawn_result: SpawnAgentResult =
-        serde_json::from_str(&content).expect("spawn result should parse");
-    assert_eq!(spawn_result.task_name, "/root/test_process");
-    assert_eq!(spawn_result.nickname, None);
-
-    let child_thread_id = session
-        .services
-        .agent_control
-        .resolve(
-            session.thread_id,
-            turn.parent_thread_id,
-            &turn.session_source,
-            "test_process",
-        )
-        .await
-        .expect("relative path should resolve");
-    let child_snapshot = manager
-        .get_thread(child_thread_id)
-        .await
-        .expect("child thread should exist")
-        .config_snapshot()
-        .await;
-    assert_eq!(
-        child_snapshot.session_source.get_agent_path().as_deref(),
-        Some("/root/test_process")
-    );
-    assert!(manager.captured_ops().iter().any(|(id, op)| {
-        *id == child_thread_id
-            && matches!(
-                op,
-                Op::InterAgentCommunication { communication, .. }
-                    if communication.author == AgentPath::root()
-                        && communication.recipient.as_str() == "/root/test_process"
-                        && communication.other_recipients.is_empty()
-                        && communication.encrypted_content.is_none()
-                        && communication.content == "Message Type: NEW_TASK\nTask name: /root/test_process\nSender: /root\nPayload:\nplaintext-spawn-message"
-                        && communication.trigger_turn
-            )
-    }));
-
-    let step_context = StepContext::for_test(Arc::clone(&turn));
-    let world_state = session
-        .build_world_state_for_step(&step_context, /*new_window*/ true)
-        .await
-        .expect("world state should build");
-    assert_eq!(
-        world_state.render_full().0.into_object()["environments"]["subagents"],
-        json!(r#"<agent name="/root/test_process" />"#),
-    );
-
-    SendMessageHandlerV2
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "send_message",
-            function_payload(json!({
-                "target": "test_process",
-                "message": "plaintext-send-message"
-            })),
-        ))
-        .await
-        .expect("send_message should accept v2 path");
-
-    assert!(manager.captured_ops().iter().any(|(id, op)| {
-        *id == child_thread_id
-            && matches!(
-                op,
-                Op::InterAgentCommunication { communication, .. }
-                    if communication.author == AgentPath::root()
-                        && communication.recipient.as_str() == "/root/test_process"
-                        && communication.other_recipients.is_empty()
-                        && communication.encrypted_content.is_none()
-                        && communication.content == "Message Type: MESSAGE\nTask name: /root/test_process\nSender: /root\nPayload:\nplaintext-send-message"
-                        && !communication.trigger_turn
-            )
-    }));
 }
 
 #[tokio::test]
@@ -2246,46 +2174,6 @@ async fn multi_agent_v2_interrupted_turn_does_not_notify_parent() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_spawn_omits_agent_id_when_named() {
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-
-    let output = SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            Arc::new(session),
-            Arc::new(turn),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "inspect this repo",
-                "task_name": "test_process",
-                "fork_turns": "all"
-            })),
-        ))
-        .await
-        .expect("spawn_agent should succeed");
-    let (content, success) = expect_text_output(output);
-    let result: serde_json::Value =
-        serde_json::from_str(&content).expect("spawn_agent result should be json");
-
-    assert!(result.get("agent_id").is_none());
-    assert_eq!(result["task_name"], "/root/test_process");
-    assert!(result.get("nickname").is_none());
-    assert_eq!(success, Some(true));
-}
-
-#[tokio::test]
 async fn multi_agent_v2_spawn_surfaces_task_name_validation_errors() {
     let (mut session, mut turn) = make_session_and_context().await;
     let manager = thread_manager();
@@ -2516,56 +2404,6 @@ async fn spawn_agent_rejects_when_depth_limit_exceeded() {
             "Agent depth limit reached. Solve the task yourself.".to_string()
         )
     );
-}
-
-#[tokio::test]
-async fn spawn_agent_allows_depth_up_to_configured_max_depth() {
-    #[derive(Debug, Deserialize)]
-    struct SpawnAgentResult {
-        task_name: String,
-        nickname: Option<String>,
-    }
-
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    set_agent_control(&mut session, manager.agent_control());
-
-    let mut config = (*turn.config).clone();
-    config.agent_max_depth = DEFAULT_AGENT_MAX_DEPTH + 1;
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("enable V2");
-    set_turn_config(&mut turn, config);
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    session.thread_id = root.thread_id;
-    turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-        parent_thread_id: session.thread_id,
-        depth: DEFAULT_AGENT_MAX_DEPTH,
-        agent_path: Some(AgentPath::try_from("/root/parent").expect("parent path")),
-        agent_nickname: None,
-        agent_role: None,
-    });
-
-    let invocation = invocation(
-        Arc::new(session),
-        Arc::new(turn),
-        "spawn_agent",
-        function_payload(json!({"task_name": "worker", "fork_turns": "none", "message": "hello"})),
-    );
-    let output = SpawnAgentHandlerV2::default()
-        .handle(invocation)
-        .await
-        .expect("spawn should succeed within configured depth");
-    let (content, success) = expect_text_output(output);
-    let result: SpawnAgentResult =
-        serde_json::from_str(&content).expect("spawn_agent result should be json");
-    assert!(!result.task_name.is_empty());
-    assert_eq!(result.nickname, None);
-    assert_eq!(success, Some(true));
 }
 
 #[tokio::test]

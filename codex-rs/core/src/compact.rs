@@ -97,6 +97,13 @@ pub(crate) enum CompactionWindow {
     Planned(AutoCompactWindowIds),
 }
 
+pub(crate) fn new_compaction_item(sess: &Session) -> TurnItem {
+    TurnItem::ContextCompaction(ContextCompactionItem {
+        id: sess.context_ids.next_turn_item_id().to_string(),
+        installed: None,
+    })
+}
+
 /// Renders the window prefix and ordinary context with their comparison baseline.
 pub(crate) async fn build_compaction_replacement_history(
     sess: &Session,
@@ -241,7 +248,7 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
-    let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+    let compaction_item = new_compaction_item(&sess);
     let defer_start = sess.defer_compaction_start(&turn_context, compaction_metadata.phase());
     if !defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)
@@ -283,7 +290,7 @@ async fn run_compact_task_inner_impl(
         crate::compact_audio::applies(&turn_context, &turn_context.model_info().input_modalities);
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
-    let mut client_session = sess.services.model_client.new_session();
+    let mut client_session = sess.services.inference().client.new_session();
     sess.route_openai_request(&turn_context, &mut client_session, /*rejection*/ None)
         .await?;
     client_session.retry_websocket_at_request_start();
@@ -295,7 +302,7 @@ async fn run_compact_task_inner_impl(
                 sess.services.image_store.as_ref(),
             )
             .await;
-        if budget_audio {
+        if budget_audio && crate::compact_audio::proactive_trimming_enabled(&turn_context) {
             crate::compact_audio::trim_request(&mut turn_input, &history.file_audio_durations);
         }
         let (mut turn_input, mut metadata): (Vec<_>, Vec<_>) = turn_input
@@ -446,42 +453,43 @@ async fn run_compact_task_inner_impl(
         new_history =
             crate::compact_pending_input::insert_summary(new_history, summary, pending_sequence);
     }
-    let rendered = world_state.render_full_with_host_roster().await;
-    let (window_number, window_ids) = sess.advance_auto_compact_window().await;
-    let (updates, world_state_baseline) = sess
-        .assemble_initial_context(
-            &replacement_step_context,
-            rendered,
-            /*window_ids*/ None,
-        )
-        .await;
-    let (prefix, context) = split_prefix_updates(updates);
-    let new_history =
-        assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
+    // Rendering can be interrupted; advance the live window only when installing the summary.
+    let window_ids = sess.plan_compaction_window_ids().await;
+    let (new_history, world_state_baseline) = build_compaction_replacement_history(
+        &sess,
+        &replacement_step_context,
+        &world_state,
+        new_history,
+        Some(window_ids.clone()),
+    )
+    .await;
     if defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)
             .await;
     }
     let transition = compaction_metadata.summary_transition();
-    sess.replace_compacted_history(
-        new_history,
-        replacement_step_context.to_turn_context_item(),
-        world_state_baseline,
-        /*rejected_audio_file_ids*/ Default::default(),
-        CompactedHistoryMetadata {
-            input_goal_ids,
-            message: summary_text,
-            window: CompactionWindow::Advanced {
-                number: window_number,
-                ids: window_ids,
+    let installed = sess
+        .replace_compacted_history(
+            new_history,
+            replacement_step_context.to_turn_context_item(),
+            world_state_baseline,
+            /*rejected_audio_file_ids*/ Default::default(),
+            CompactedHistoryMetadata {
+                input_goal_ids,
+                message: summary_text,
+                window: CompactionWindow::Planned(window_ids),
+                transition,
+                compaction_response_id: Some(compaction_response.response_id),
+                compaction_model_hash: turn_context.model_info().comp_hash.clone(),
+                reviewer_compaction_hash: None,
             },
-            transition,
-            compaction_response_id: Some(compaction_response.response_id),
-            compaction_model_hash: turn_context.model_info().comp_hash.clone(),
-            reviewer_compaction_hash: None,
-        },
-    )
-    .await;
+        )
+        .await;
+    if !installed {
+        return Err(CodexErr::Fatal(
+            "context window changed during compaction".to_string(),
+        ));
+    }
     sess.recompute_token_usage(&replacement_step_context.turn)
         .await;
 

@@ -77,7 +77,7 @@ pub(super) async fn suspend_turn_and_shutdown(
         }
         // An injection that selected idle history before this turn started can
         // still be writing. Never wait for it with the active slot locked.
-        if hosted_root(task) && session.input_queue.hosted_injection.try_lock().is_err() {
+        if hosted_root(task) && session.input_queue.history_injection.try_lock().is_err() {
             return Ok(SuspendTurnOutcome::UnsupportedTask);
         }
         let turn = active.take().and_then(ActiveTurn::detach).ok_or_else(|| {

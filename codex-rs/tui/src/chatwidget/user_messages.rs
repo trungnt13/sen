@@ -68,6 +68,7 @@ pub(super) enum ShellEscapePolicy {
 pub(super) enum UserMessageSource {
     Prompt,
     DirectEnter,
+    InlinePlan,
     QuestionAnswer,
     SafetyRecourse,
 }
@@ -221,6 +222,34 @@ pub(crate) struct ThreadInputState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ThreadInputStateRestoreMode {
     pub(crate) preserve_in_flight_turn: bool,
+}
+
+impl UserMessage {
+    pub(super) fn prepend_prefix(&mut self, prefix: &str) {
+        self.text.insert_str(0, prefix);
+        for element in &mut self.text_elements {
+            element.byte_range.start += prefix.len();
+            element.byte_range.end += prefix.len();
+        }
+    }
+
+    /// Reconstruct the command as typed, including after asynchronous image preparation.
+    pub(super) fn for_retry(
+        self,
+        history_record: &UserMessageHistoryRecord,
+        source: UserMessageSource,
+    ) -> Self {
+        let mut message = user_message_for_restore(self, history_record);
+        if source == UserMessageSource::InlinePlan {
+            message.prepend_prefix("/plan ");
+        } else if crate::bottom_pane::prompt_args::parse_slash_name(&message.text)
+            .is_some_and(|(name, _, _)| !name.contains('/'))
+        {
+            // The composer trims an escaped slash before sending a literal prompt.
+            message.prepend_prefix(" ");
+        }
+        message
+    }
 }
 
 impl From<String> for UserMessage {

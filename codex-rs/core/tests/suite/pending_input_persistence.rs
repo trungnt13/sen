@@ -53,6 +53,7 @@ use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreFuture;
 use codex_thread_store::ThreadStoreResult;
 use codex_thread_store::UpdateThreadMetadataParams;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
@@ -314,12 +315,10 @@ async fn steered_input_checkpoint_controls_next_request(
             }))?))
         }
     };
-    assert_eq!(
+    assert_matches!(
         test.codex.start_or_steer_turn(input).await?,
-        TurnInputSubmission::Steered {
-            root_turn_id: turn_id.clone(),
-            turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid }
+            if actual == turn_id && root == turn_id && user_item_uuid.is_some() == (input_kind == InputKind::User)
     );
     let first_completed = match inference_completion {
         InferenceCompletion::Response => {
@@ -581,6 +580,7 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     let TurnInputSubmission::Started {
         turn_id,
         root_turn_id,
+        ..
     } = test
         .codex
         .start_or_steer_turn(user_message("first prompt", None).with_thread_settings(
@@ -620,12 +620,10 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     )
     .await;
     flush.wait().await;
-    assert_eq!(
+    assert_matches!(
         steer??,
-        TurnInputSubmission::Steered {
-            turn_id: turn_id.clone(),
-            root_turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_id && root == root_turn_id
     );
 
     let mut saw_steered_answer = false;
@@ -949,6 +947,7 @@ async fn cancelled_spawn_discards_provisional_child() -> anyhow::Result<()> {
         next_flush: Mutex::default(),
     });
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_thread_store(store)
         .with_history_mode(ThreadHistoryMode::Legacy)
         .with_config(move |config| {
@@ -964,7 +963,7 @@ async fn cancelled_spawn_discards_provisional_child() -> anyhow::Result<()> {
         })
         .build_with_auto_env(&server)
         .await?;
-    let namespace = "collaboration";
+    let namespace = "agents";
     let arguments =
         json!({"message":"child startup task", "task_name":"worker", "fork_turns":"all"});
     responses::mount_sse_once(

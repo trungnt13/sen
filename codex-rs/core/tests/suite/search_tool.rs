@@ -284,7 +284,7 @@ async fn catalog_miss_defers_and_dispatches_mcp_tools() -> Result<()> {
 }
 
 #[test_case::test_case("mcp__host", true; "hosted spawn allowed")]
-#[test_case::test_case("collaboration", false; "only native spawn allowed")]
+#[test_case::test_case("agents", false; "only native spawn allowed")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hosted_model_lookup_follows_spawn_policy(namespace: &str, expected: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));

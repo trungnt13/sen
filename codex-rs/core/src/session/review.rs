@@ -17,7 +17,8 @@ pub(super) async fn spawn_review_thread(
         .unwrap_or_else(|| parent_turn_context.model_info().slug.clone());
     let available_models = sess
         .services
-        .models_manager
+        .inference()
+        .catalog
         .list_models(
             RefreshStrategy::OnlineIfUncached,
             config.http_client_factory(),
@@ -25,7 +26,8 @@ pub(super) async fn spawn_review_thread(
         .await;
     let review_model_info = sess
         .services
-        .models_manager
+        .inference()
+        .catalog
         .get_model_info(&model, &config.to_models_manager_config())
         .await;
     // For reviews, disable web_search and view_image regardless of global settings.
@@ -166,7 +168,7 @@ pub(super) async fn spawn_review_thread(
 
     // Announce entering review mode so UIs can switch modes.
     let item = TurnItem::EnteredReviewMode(EnteredReviewModeItem {
-        id: uuid::Uuid::now_v7().to_string(),
+        id: sess.context_ids.next_turn_item_id().to_string(),
         target: resolved.target,
         user_facing_hint: resolved.user_facing_hint,
     });

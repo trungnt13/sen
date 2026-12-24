@@ -155,7 +155,7 @@ impl ExecCommandHandler {
             cancellation_token,
             call_id.to_string(),
         );
-        let turn_environment = selected_executor(&environments, &step_context.environments)?;
+        let turn_environment = selected_executor(&environments, &step_context)?;
         let parsed =
             ParsedExecCommand::parse(&arguments, &session, &step_context, turn_environment)?;
         maybe_emit_implicit_skill_invocation(

@@ -159,7 +159,6 @@ use tracing::instrument;
 use tracing::trace;
 use tracing::trace_span;
 use tracing::warn;
-use uuid::Uuid;
 
 const POST_SAMPLING_TOKEN_ESTIMATE_TARGET: &str = "codex_core::post_sampling_token_estimate";
 
@@ -261,7 +260,7 @@ pub(crate) async fn run_turn(
             .is_some();
 
     let mut client = prewarmed_client_session.unwrap_or_else(|| {
-        FirstTurnClient::Ready(Box::new(sess.services.model_client.new_session()))
+        FirstTurnClient::Ready(Box::new(sess.services.inference().client.new_session()))
     });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
     // Reserve room for user text without preparing attachments or adding the input
@@ -1653,7 +1652,7 @@ async fn maybe_run_previous_model_inline_compact(
         return Ok(false);
     }
     let mut previous_model_turn_context = turn_context
-        .with_model(previous_model.clone(), &sess.services.models_manager)
+        .with_model(previous_model.clone(), &sess.services.inference().catalog)
         .await;
     // `with_model` preserves the current turn's access program. Restore the previous
     // turn's program so compaction uses the same model/cyber_access_program pair as that turn.
@@ -1985,6 +1984,9 @@ async fn run_sampling_request(
                 || !crate::compact_audio::has_audio(&prompt)
             {
                 break (prompt, false);
+            }
+            if !crate::compact_audio::proactive_trimming_enabled(&turn_context) {
+                break (prompt, true);
             }
             let Some(plan) = crate::compact_audio::AudioTrim::plan(
                 &input.history,
@@ -2384,13 +2386,16 @@ struct PlanModeStreamState {
 }
 
 impl PlanModeStreamState {
-    fn new(unfinished_plan_id: Option<String>) -> Self {
+    fn new(
+        ids: &codex_thread_context_ids::ThreadContextIds,
+        unfinished_plan_id: Option<String>,
+    ) -> Self {
         Self {
             pending_agent_message_items: HashMap::new(),
             started_agent_message_items: HashSet::new(),
             leading_whitespace_by_item: HashMap::new(),
             plan_item_state: ProposedPlanItemState {
-                item_id: unfinished_plan_id.unwrap_or_else(|| Uuid::now_v7().to_string()),
+                item_id: unfinished_plan_id.unwrap_or_else(|| ids.next_turn_item_id().to_string()),
                 started: false,
                 completed: false,
             },
@@ -3170,7 +3175,7 @@ async fn try_run_sampling_request(
         .track_sampled_text(&cancellation_token);
     let mut assistant_message_stream_parsers = AssistantMessageStreamParsers::new(plan_mode);
     let mut plan_mode_state =
-        plan_mode.then(|| PlanModeStreamState::new(unfinished_plan_id.clone()));
+        plan_mode.then(|| PlanModeStreamState::new(&sess.context_ids, unfinished_plan_id.clone()));
     let defer_streamed_turn_items_for_contributors =
         !sess.services.extensions.turn_item_contributors().is_empty();
     let receiving_span = trace_span!("receiving_stream");
@@ -3178,6 +3183,7 @@ async fn try_run_sampling_request(
     let mut between_items = false;
     let mut stopping_tools = false;
     let mut completed_tools = Vec::new();
+    let inference = sess.services.inference();
     let outcome: CodexResult<SamplingRequestResult> = loop {
         if response_completed {
             // A completed final retained during the drain can defer queue-only mail.
@@ -3316,8 +3322,8 @@ async fn try_run_sampling_request(
             .record_responses(&handle_responses, &event);
 
         let refresh_models = |hint| {
-            sess.services
-                .models_manager
+            inference
+                .catalog
                 .refresh_if_new_etag(hint, turn_context.config.http_client_factory())
         };
 

@@ -10,6 +10,9 @@ use crate::RolloutItem;
 pub struct InitialContextIds {
     pub context_ids: ThreadContextIds,
     pub initial_window_id: ContextWindowId,
+    /// A resumed fork's newest checkpoint was written by its source thread, which owns
+    /// that window.
+    pub inherited_checkpoint: bool,
 }
 
 impl InitialHistory {
@@ -17,24 +20,31 @@ impl InitialHistory {
     /// On resume, use the snapshot validated by the rollout writer. For fixtures use
     /// `codex_thread_context_ids_test_support::thread_context_ids()`.
     pub fn initialize_context_ids(&self) -> InitialContextIds {
+        let mut inherited_checkpoint = false;
         // A resume already owns its window.
         let resumed_window = match self {
             InitialHistory::Resumed(resumed) => {
-                resumed
-                    .history
+                let id = resumed.conversation_id;
+                let records = &resumed.history;
+                inherited_checkpoint = records
                     .iter()
                     .rev()
                     .find_map(|record| match record {
-                        RolloutItem::Compacted(checkpoint) => {
-                            checkpoint.window_id.as_ref()?.validated()
-                        }
-                        RolloutItem::SessionMeta(meta)
-                            if meta.meta.id == resumed.conversation_id =>
-                        {
-                            meta.meta.context_window.as_ref()?.window_id.validated()
-                        }
+                        RolloutItem::Compacted(checkpoint) => Some(checkpoint),
                         _ => None,
                     })
+                    .and_then(|checkpoint| checkpoint.resume_metadata.as_ref())
+                    .and_then(|metadata| metadata.dynamic_tools.as_ref())
+                    .is_some_and(|tools| tools.thread_id != id);
+                records.iter().rev().find_map(|record| match record {
+                    RolloutItem::Compacted(checkpoint) if !inherited_checkpoint => {
+                        checkpoint.window_id.as_ref()?.validated()
+                    }
+                    RolloutItem::SessionMeta(meta) if meta.meta.id == id => {
+                        meta.meta.context_window.as_ref()?.window_id.validated()
+                    }
+                    _ => None,
+                })
             }
             InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
         };
@@ -43,6 +53,7 @@ impl InitialHistory {
         InitialContextIds {
             context_ids,
             initial_window_id,
+            inherited_checkpoint,
         }
     }
 }

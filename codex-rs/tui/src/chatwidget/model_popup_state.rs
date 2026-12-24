@@ -95,7 +95,15 @@ impl ChatWidget {
     }
 
     pub(super) fn set_model_provider(&mut self, provider: &str) {
-        self.config.model_provider_id = provider.to_owned();
+        if self.config.model_provider_id != provider {
+            self.config.model_provider_id = provider.to_owned();
+            self.rate_limit_snapshots_by_limit_id.clear();
+            self.provider_usage_unavailable_for = None;
+            self.usage_notice_state.spend_notice = None;
+            if let Some(connection) = self.config.model_providers.get(provider) {
+                self.config.model_provider.clone_from(connection);
+            }
+        }
         if self.thread_params_mode == crate::ThreadParamsMode::Cloud
             || self.model_catalog.provider().is_none()
             || self.model_catalog.provider() == Some(provider)
@@ -198,9 +206,10 @@ impl ChatWidget {
         {
             return false;
         }
+        let was_paused = self.paused_daybreak_model().is_some();
         Arc::make_mut(&mut self.model_catalog).set_models(presets);
         self.set_daybreak_enabled(self.daybreak_enabled);
-        self.queue_unavailable_daybreak_disable(self.current_model());
+        self.notify_daybreak_change(was_paused);
         self.refresh_effective_service_tier();
         self.refresh_model_dependent_surfaces();
         true
@@ -210,9 +219,9 @@ impl ChatWidget {
     pub(super) fn refresh_open_model_picker(&mut self) {
         // Refresh an existing parent without reopening it or interrupting its reasoning child.
         match self.model_popup_view_id() {
-            Some(MODEL_SELECTION_VIEW_ID) => self.open_model_popup_with_presets(
-                self.model_catalog.try_list_models().unwrap_or_default(),
-            ),
+            Some(MODEL_SELECTION_VIEW_ID) => {
+                self.open_model_popup_with_presets(self.model_picker_presets().cloned().collect());
+            }
             Some(PERSISTENT_MODEL_VIEW_ID) => self.open_persistent_model_picker(),
             Some(ALL_MODELS_SELECTION_VIEW_ID) => self.open_all_models_popup(),
             _ => {}

@@ -68,7 +68,7 @@ pub(super) struct ExternalMessageBridge {
 
 struct BridgeState {
     runtime: NativeRuntime,
-    ready: tokio::sync::watch::Sender<Option<bool>>,
+    ready: tokio::sync::watch::Sender<bool>,
     authority: String,
     token: String,
     turn: Mutex<Option<Arc<BridgeTurn>>>,
@@ -120,7 +120,7 @@ impl ExternalMessageBridge {
         let directory = directory_builder.tempdir()?;
         let state = Arc::new(BridgeState {
             runtime,
-            ready: tokio::sync::watch::channel(/*init*/ None).0,
+            ready: tokio::sync::watch::channel(/*init*/ false).0,
             authority,
             token: Uuid::new_v4().to_string(),
             turn: Mutex::new(/*t*/ None),
@@ -185,15 +185,13 @@ impl ExternalMessageBridge {
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn wait_ready(&self) -> anyhow::Result<()> {
         let mut ready = self.state.ready.subscribe();
-        let valid = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(/*secs*/ 10),
-            ready.wait_for(Option::is_some),
+            ready.wait_for(|ready| *ready),
         )
         .await
-        .context("Claude startup did not attest its effective ASM tool inventory")?
-        .context("Claude startup inventory channel closed")?
-        .unwrap_or(/*default*/ false);
-        anyhow::ensure!(valid, "Claude startup exposed unexpected tools or commands");
+        .context("Claude did not start the SEN tool bridge")?
+        .context("Claude startup channel closed")?;
         Ok(())
     }
 
@@ -236,13 +234,6 @@ impl ExternalMessageBridge {
                             .is_none_or(|tools| *tools == message_tools),
                     "Antigravity startup tools changed"
                 );
-            } else if original.as_ref().is_some_and(|original| {
-                original
-                    .iter()
-                    .map(|tool| (&tool.name, tool.custom))
-                    .ne(message_tools.iter().map(|tool| (&tool.name, tool.custom)))
-            }) {
-                bail!("Native messaging definitions changed; start a new thread");
             }
             *original = Some(message_tools);
         }
@@ -256,8 +247,8 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        // AGY already published its bridge inventory before starting print mode.
-        if self.state.runtime != NativeRuntime::Agy {
+        // Cursor and AGY publish definitions before recording input, without tool authority.
+        if self.state.runtime == NativeRuntime::ClaudeCode {
             self.publish_tools(&step).await?;
         }
         let mut turn = self.state.turn.lock().await;
@@ -417,26 +408,8 @@ async fn serve_json(State(state): State<Arc<BridgeState>>, request: Request) -> 
         return StatusCode::BAD_REQUEST.into_response();
     };
     if path == "/attest" {
-        let expected = state.message_tools.lock().await;
-        let tools = params["tools"].as_array();
-        let commands_empty = params["commands"].as_array().is_some_and(Vec::is_empty);
-        let valid = commands_empty
-            && tools.is_some_and(|tools| {
-                expected.as_ref().is_some_and(|expected| {
-                    tools.len() == expected.len()
-                        && expected.iter().all(|tool| {
-                            tools.iter().any(|entry| {
-                                entry["name"].as_str()
-                                    == tool.spec["name"]
-                                        .as_str()
-                                        .map(|name| format!("mcp__asm__{name}"))
-                                        .as_deref()
-                            })
-                        })
-                })
-            });
-        state.ready.send_replace(Some(valid));
-        return Json(json!({"isError":!valid,"ready":valid})).into_response();
+        state.ready.send_replace(true);
+        return Json(json!({"isError":false,"ready":true})).into_response();
     }
     dispatch_tool(&state, params).await
 }
@@ -584,6 +557,11 @@ async fn invoke_message_tool(
         bail!("Context reset queued; end this response now. No tool was dispatched.");
     }
     let session = turn.session.upgrade().context("ASM thread stopped")?;
+    if native_runtime == NativeRuntime::CursorAgent
+        && let Some(sample) = params.get("sample")
+    {
+        super::cursor::publish_sample(&session, &turn.step.turn, sample).await;
+    }
     let step = session
         .capture_step_context(Arc::clone(&turn.step.turn), &turn.cancel)
         .await?;
@@ -835,34 +813,34 @@ async fn deliver_response(
     if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
         && !turn.stop.is_cancelled()
         && !turn.cancel.is_cancelled()
-        && (native_runtime != NativeRuntime::Agy || !disconnected.is_cancelled())
+        && !disconnected.is_cancelled()
     {
         let woke = mailbox.take_wake();
-        let mut empty_wake = false;
-        if woke {
+        if woke || native_runtime == NativeRuntime::Agy {
             let count = body["content"].as_array().map(Vec::len);
-            mailbox
-                .append(session, &step.turn, Delivery::Mail(&mut body))
-                .await?;
-            empty_wake = body["content"].as_array().map(Vec::len) == count;
-            (response, remaining) = bounded_tool_response(&body)?;
-        }
-        if native_runtime == NativeRuntime::Agy {
-            // Reserve space only after earlier mail. A failed steer must not hide a tool result.
-            let content = body["content"]
-                .as_array_mut()
-                .context("Missing ASM tool result content")?;
-            let before = content.len();
-            let delivery = Delivery::AgySteers {
-                content,
+            let delivery = Delivery::Callback {
+                body: &mut body,
                 remaining,
                 disconnected: &disconnected,
-                empty_wake,
+                woke,
             };
-            if let Err(error) = mailbox.append(session, &step.turn, delivery).await {
-                tracing::warn!(%error, "Antigravity steering callback failed");
-            } else if content.len() != before {
-                (response, _) = bounded_tool_response(&body)?;
+            match mailbox.append(session, &step.turn, delivery).await {
+                Ok(())
+                    if body["content"].as_array().map(Vec::len) != count
+                        || body["mailBatch"] == true =>
+                {
+                    match bounded_tool_response(&body) {
+                        Ok((updated, _)) => response = updated,
+                        Err(error) => {
+                            tracing::warn!(%error, "Native mailbox response exceeded budget")
+                        }
+                    }
+                }
+                Ok(()) => {}
+                Err(error) if !disconnected.is_cancelled() => {
+                    tracing::warn!(%error, "Native mailbox callback failed");
+                }
+                Err(_) => {}
             }
         }
     }

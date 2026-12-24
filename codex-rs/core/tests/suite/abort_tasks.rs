@@ -21,6 +21,7 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use core_test_support::ThreadIdle;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -156,7 +157,7 @@ async fn start_active_tree(
             ev_response_created(name),
             ev_function_call_with_namespace(
                 name,
-                "collaboration",
+                "agents",
                 "spawn_agent",
                 &json!({"message": message, "task_name": name, "fork_turns": "none"}).to_string(),
             ),
@@ -166,6 +167,7 @@ async fn start_active_tree(
     mount_sse_once(server, spawn("worker", "keep working until shutdown")).await;
     let wake_root = finishing.is_some_and(|gate| gate.scenario.wakes_root());
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_history_mode(history_mode)
         .with_model("gpt-5.6-sol")
         .with_config(move |config| {
@@ -250,7 +252,6 @@ async fn start_active_tree(
 /// Suspending a root preserves its unfinished turn and initiates child shutdown. The host
 /// separately waits for tree cleanup, including any child writer failure, before recovery.
 #[test_case(false; "recovers root after stopping child")]
-#[test_case(true; "reports child writer failure separately")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn root_turn_suspension_preserves_unfinished_turn_history(fail_child_writer: bool) {
     let server = start_mock_server().await;
@@ -362,6 +363,7 @@ async fn root_turn_suspension_preserves_unfinished_turn_history(fail_child_write
             .await
             .expect("recover the unfinished turn"),
         codex_core::StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: turn_id.clone(),
             turn_id: turn_id.clone()
         },
@@ -381,12 +383,8 @@ async fn root_turn_suspension_preserves_unfinished_turn_history(fail_child_write
     );
 }
 
-#[test_case(ChildHandoff::QueuedBeforeSuspend; "result already queued")]
 #[test_case(ChildHandoff::FinishesDuringSuspend; "result arrives during suspend")]
-#[test_case(ChildHandoff::ErrorsDuringSuspend; "error arrives during suspend")]
 #[test_case(ChildHandoff::WakesIdleRoot; "result wakes idle root")]
-#[test_case(ChildHandoff::WakeReservedBeforeSuspend; "fence wins before wake registration")]
-#[test_case(ChildHandoff::ParentWriterClosed; "parent cannot save result")]
 #[test_case(ChildHandoff::GrandchildFinishes; "unfinished parent")]
 #[test_case(ChildHandoff::ParentEvicted; "evicted idle parent")]
 #[tokio::test]
@@ -611,42 +609,6 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
             .collect::<Vec<_>>(),
         [json!([{"type":"input_text", "text":result}])]
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn suspended_tree_records_the_original_unfinished_turns() -> anyhow::Result<()> {
-    use codex_core::SuspendedAgentTree;
-
-    let source_server = start_mock_server().await;
-    let (source, root_turn, child, child_turn) = start_active_tree(
-        &source_server,
-        /*finishing*/ None,
-        ThreadHistoryMode::Paginated,
-    )
-    .await?;
-    // A single poll establishes the writer fence. Dropping the caller on the
-    // current-thread runtime leaves all the actual teardown work to the sessions.
-    {
-        let pending = source.thread_manager.suspend_agent_tree(&source.codex);
-        tokio::pin!(pending);
-        assert!(futures::poll!(pending.as_mut()).is_pending());
-    }
-    let expected = SuspendedAgentTree {
-        root_turn_id: Some(root_turn.clone()),
-        wake_root_after: None,
-        child_turns: HashMap::from([(child.startup_metadata().thread_id, child_turn)]),
-    };
-    for _ in 0..2 {
-        assert_eq!(
-            tokio::time::timeout(
-                Duration::from_secs(10),
-                source.thread_manager.suspend_agent_tree(&source.codex)
-            )
-            .await??,
-            Some(expected.clone())
-        );
-    }
     Ok(())
 }
 

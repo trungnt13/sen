@@ -49,6 +49,10 @@ impl App {
             );
             return false;
         }
+        if enabled && let Some(message) = self.chat_widget.daybreak_enable_error() {
+            self.chat_widget.add_error_message(message);
+            return false;
+        }
         match app_server
             .thread_read(thread_id, /*include_turns*/ false)
             .await

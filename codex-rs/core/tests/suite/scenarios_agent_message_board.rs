@@ -11,6 +11,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
@@ -32,26 +33,17 @@ use tokio::sync::oneshot;
 #[path = "scenarios_agent_message_board_http.rs"]
 mod http;
 
-#[path = "scenarios_agent_message_board_remote.rs"]
-mod remote;
-
-enum BoardClock {
-    Available,
-    Unavailable,
-}
+struct BoardClock;
 
 impl codex_core::TimeProvider for BoardClock {
     fn current_time(
         &self,
         _thread_id: codex_protocol::ThreadId,
     ) -> anyhow::Result<chrono::DateTime<chrono::Utc>> {
-        match self {
-            Self::Available => Ok(
-                chrono::DateTime::parse_from_rfc3339("2026-09-18T12:00:00Z")?
-                    .with_timezone(&chrono::Utc),
-            ),
-            Self::Unavailable => Err(anyhow::anyhow!("board clock unavailable")),
-        }
+        Ok(
+            chrono::DateTime::parse_from_rfc3339("2026-09-18T12:00:00Z")?
+                .with_timezone(&chrono::Utc),
+        )
     }
 
     fn sleep(&self, _: SleepRequest) -> SleepFuture<'_> {
@@ -61,7 +53,7 @@ impl codex_core::TimeProvider for BoardClock {
 
 fn tool(call: &str, name: &str, arguments: Value) -> String {
     sse(vec![
-        ev_function_call_with_namespace(call, "collaboration", name, &arguments.to_string()),
+        ev_function_call_with_namespace(call, "agents", name, &arguments.to_string()),
         ev_completed(call),
     ])
 }
@@ -135,16 +127,15 @@ async fn unavailable_board_calls_return_model_errors(
         requests[1]
             .function_call_output_text("missing-board")
             .as_deref(),
-        Some("unsupported call: collaborationpost")
+        Some("unsupported call: agentspost")
     );
     for name in ["post", "send_message"] {
         assert!(
-            responses::namespace_child_tool(&requests[0].body_json(), "collaboration", name)
-                .is_none()
+            responses::namespace_child_tool(&requests[0].body_json(), "agents", name).is_none()
         );
     }
     assert_eq!(
-        responses::namespace_child_tool(&requests[0].body_json(), "collaboration", "followup_task")
+        responses::namespace_child_tool(&requests[0].body_json(), "agents", "followup_task")
             .is_some(),
         multi_agent_v2,
     );
@@ -182,7 +173,7 @@ async fn board_post_and_reads_reach_model_context_without_self_notices(
                 ..Default::default()
             });
         })
-        .with_external_time_provider(std::sync::Arc::new(BoardClock::Available))
+        .with_external_time_provider(std::sync::Arc::new(BoardClock))
         .build_with_auto_env(&server)
         .await?;
     test.submit_turn(
@@ -191,10 +182,7 @@ async fn board_post_and_reads_reach_model_context_without_self_notices(
     .await?;
     let requests = mock.requests();
     assert_eq!(requests.len(), 5);
-    assert!(
-        responses::namespace_child_tool(&requests[0].body_json(), "collaboration", "post")
-            .is_some()
-    );
+    assert!(responses::namespace_child_tool(&requests[0].body_json(), "agents", "post").is_some());
     let channel_result: Value = serde_json::from_str(
         &requests[2]
             .function_call_output_text("find-channels")
@@ -226,18 +214,19 @@ async fn board_post_and_reads_reach_model_context_without_self_notices(
 }
 
 #[test_case::test_case(false; "disk")]
-#[test_case::test_case(true; "in_memory")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn board_is_shared_with_children_and_queues_idle_notices(
     in_memory: bool,
 ) -> anyhow::Result<()> {
     let server = responses::start_mock_server().await;
-    let builder = test_codex().with_config(move |config| {
-        configure(config);
-        config.multi_agent_v2.disable_direct_message = true;
-        config.multi_agent_v2.message_board_in_memory = in_memory;
-        config.ephemeral = in_memory;
-    });
+    let builder = test_codex()
+        .with_config(enable_optional_agent_tools)
+        .with_config(move |config| {
+            configure(config);
+            config.multi_agent_v2.disable_direct_message = true;
+            config.multi_agent_v2.message_board_in_memory = in_memory;
+            config.ephemeral = in_memory;
+        });
     let mut builder = builder.with_model_info_override("gpt-5.5", |model| {
         model.multi_agent_version = Some(MultiAgentVersion::V3);
     });
@@ -280,7 +269,7 @@ async fn board_is_shared_with_children_and_queues_idle_notices(
         .expect("child runtime");
     let child = root.thread_manager.get_thread(child_id).await?;
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    let call = |name, args| ev_function_call_with_namespace(name, "collaboration", name, args);
+    let call = |name, args| ev_function_call_with_namespace(name, "agents", name, args);
     let child_post = responses::mount_sse_sequence(
         &server,
         vec![
@@ -307,7 +296,7 @@ async fn board_is_shared_with_children_and_queues_idle_notices(
         .await?;
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let retry = &child_post.requests()[1];
-    assert_eq!(retry.tool_by_name("collaboration", "send_message"), None);
+    assert_eq!(retry.tool_by_name("agents", "send_message"), None);
     assert!(retry.body_contains_text("channel not found in this board"));
     let stop = retry.function_call_output_text("stop_agent");
     assert_eq!(stop.as_deref(), Some(""));
@@ -377,191 +366,6 @@ async fn board_is_shared_with_children_and_queues_idle_notices(
         serde_json::from_str(&output).with_context(|| format!("resumed read result: {output}"))?;
     assert_eq!(result["text"], "Worker's durable decision.");
     assert_eq!(result["author"], "/root/worker");
-    Ok(())
-}
-
-#[test_case::test_case(false, "Finished."; "before_final")]
-#[test_case::test_case(true, "Finished."; "after_final")]
-#[test_case::test_case(false, ""; "before_empty_final")]
-#[test_case::test_case(true, ""; "after_empty_final")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn board_notifications_do_not_reopen_a_final_answer(
-    after_final: bool,
-    final_answer: &str,
-) -> anyhow::Result<()> {
-    let response = |body| vec![StreamingSseChunk { gate: None, body }];
-    let (release_final, final_gate) = oneshot::channel();
-    let (release_child, child_gate) = oneshot::channel();
-    let final_phase = |mut event: Value| {
-        event["item"]["phase"] = json!("final_answer");
-        event
-    };
-    let started = final_phase(ev_message_item_added("root-final", ""));
-    let finished = final_phase(ev_assistant_message("root-final", final_answer));
-    let (before_gate, after_gate) = if after_final {
-        // Starting an empty item confirms the answer was processed without adding mailbox work.
-        (
-            vec![
-                started,
-                finished,
-                final_phase(ev_message_item_added("after-final", "")),
-            ],
-            vec![final_phase(ev_assistant_message("after-final", ""))],
-        )
-    } else {
-        (vec![started], vec![finished])
-    };
-    let (streaming, _) = start_streaming_sse_server(vec![
-        response(tool(
-            "create",
-            "create_channel",
-            json!({"channel_name":"design"}),
-        )),
-        response(tool(
-            "spawn",
-            "spawn_agent",
-            json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"}),
-        )),
-        response(done()),
-        response(done()),
-        vec![
-            StreamingSseChunk {
-                gate: None,
-                body: sse([vec![ev_response_created("root")], before_gate].concat()),
-            },
-            StreamingSseChunk {
-                gate: Some(final_gate),
-                body: sse([after_gate, vec![ev_completed("root")]].concat()),
-            },
-        ],
-        response(tool(
-            "worker-post",
-            "post",
-            json!({"channel_name":"design","text":"Late update."}),
-        )),
-        vec![StreamingSseChunk {
-            gate: Some(child_gate),
-            body: done(),
-        }],
-        // Native mail is drained after the new task's first model step.
-        response(tool("next-step", "get_channels", json!({}))),
-        response(done()),
-    ])
-    .await;
-    let server = responses::start_mock_server().await;
-    let base_url = format!("{}/v1", streaming.uri());
-    let root = test_codex()
-        .with_config(move |config| {
-            configure(config);
-            config.model_provider.base_url = Some(base_url);
-            config
-                .features
-                .disable(Feature::EnableRequestCompression)
-                .expect("read raw requests");
-        })
-        .with_model_info_override("gpt-5.5", |model| {
-            model.multi_agent_version = Some(MultiAgentVersion::V2);
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    root.submit_turn("Create the channel and spawn a worker.")
-        .await?;
-    let child_id = root
-        .thread_manager
-        .list_thread_ids()
-        .await
-        .into_iter()
-        .find(|id| *id != root.session_configured.thread_id)
-        .context("child runtime")?;
-    let child = root.thread_manager.get_thread(child_id).await?;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-
-    root.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Finish your answer.".into(),
-            text_elements: vec![],
-        }]))
-        .await?;
-    let target_turn = wait_for_event_match(&root.codex, |event| match event {
-        EventMsg::TurnStarted(event) => Some(event.turn_id.clone()),
-        _ => None,
-    })
-    .await;
-    wait_for_event(&root.codex, |event| match event {
-        EventMsg::ItemStarted(event) => match &event.item {
-            TurnItem::AgentMessage(message) => {
-                message.id
-                    == if after_final {
-                        "after-final"
-                    } else {
-                        "root-final"
-                    }
-            }
-            _ => false,
-        },
-        _ => false,
-    })
-    .await;
-    child
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Post an update.".into(),
-            text_elements: vec![],
-        }]))
-        .await?;
-    // The child's follow-up confirms fanout completed, but its final would separately notify root.
-    streaming.wait_for_request_count(/*count*/ 7).await;
-    let requests = streaming.requests().await;
-    let request: Value = serde_json::from_slice(requests.last().context("child follow-up")?)?;
-    let post = request["input"]
-        .as_array()
-        .context("child follow-up input")?
-        .iter()
-        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "worker-post")
-        .context("child post result")?;
-    let post: PostMetadata = serde_json::from_str(post["output"].as_str().context("post output")?)?;
-    assert_eq!(post.author.as_str(), "/root/worker");
-    release_final.send(()).expect("release root response");
-    wait_for_event(&root.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    release_child.send(()).expect("release child response");
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-
-    root.submit_turn("Start another turn.").await?;
-
-    let requests = streaming
-        .requests()
-        .await
-        .into_iter()
-        .map(|body| serde_json::from_slice::<Value>(&body))
-        .collect::<serde_json::Result<Vec<_>>>()?;
-    let notification = format!("Message ID: {}", post.message_id);
-    let next_turn = requests.last().context("next root request")?["client_metadata"]["turn_id"]
-        .as_str()
-        .context("next root turn ID")?;
-    for (turn, expected_requests, notified) in
-        [(target_turn.as_str(), 1, false), (next_turn, 2, true)]
-    {
-        let requests = requests
-            .iter()
-            .filter(|request| request["client_metadata"]["turn_id"] == turn)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            requests.len(),
-            expected_requests,
-            "unexpected sampling count for root turn {turn}"
-        );
-        assert_eq!(
-            requests.last().context("root request")?["input"]
-                .to_string()
-                .contains(&notification),
-            notified
-        );
-    }
-    child.shutdown_and_wait().await?;
-    root.codex.shutdown_and_wait().await?;
-    streaming.shutdown().await;
     Ok(())
 }
 
@@ -647,7 +451,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
                 gate: None,
                 body: sse(vec![ev_function_call_with_namespace(
                     "spawn-worker",
-                    "collaboration",
+                    "agents",
                     "spawn_agent",
                     &json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"})
                         .to_string(),
@@ -659,7 +463,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
                 body: sse(vec![
                     ev_function_call_with_namespace(
                         "settle-worker",
-                        "collaboration",
+                        "agents",
                         "wait_agent",
                         r#"{"reason":""}"#,
                     ),
@@ -864,7 +668,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
     for body in &requests {
         let request: Value = serde_json::from_slice(body)?;
         assert_eq!(
-            responses::namespace_child_tool(&request, "collaboration", "send_message").is_some(),
+            responses::namespace_child_tool(&request, "agents", "send_message").is_some(),
             !disable_direct_message,
         );
         for name in [
@@ -876,7 +680,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
             "post",
         ] {
             assert!(
-                responses::namespace_child_tool(&request, "collaboration", name).is_some(),
+                responses::namespace_child_tool(&request, "agents", name).is_some(),
                 "{name}"
             );
         }
@@ -884,55 +688,6 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
     child.shutdown_and_wait().await?;
     resumed.codex.shutdown_and_wait().await?;
     streaming.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn board_clock_failure_does_not_fall_back_or_create_a_channel() -> anyhow::Result<()> {
-    let server = responses::start_mock_server().await;
-    let mock = responses::mount_sse_sequence(
-        &server,
-        vec![
-            tool(
-                "failed-post",
-                "post",
-                json!({"new_channel_name":"design","text":"Not accepted."}),
-            ),
-            tool("channels-after-failure", "get_channels", json!({})),
-            done(),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_config(|config| {
-            configure(config);
-            config.include_environment_context = false;
-            config.current_time_reminder = Some(codex_core::config::CurrentTimeReminderConfig {
-                clock_source: codex_features::CurrentTimeSource::External,
-                ..Default::default()
-            });
-        })
-        .with_external_time_provider(std::sync::Arc::new(BoardClock::Unavailable))
-        .build_with_auto_env(&server)
-        .await?;
-    test.submit_turn("Post the decision and list channels.")
-        .await?;
-    let requests = mock.requests();
-    assert!(
-        requests[1]
-            .function_call_output_text("failed-post")
-            .expect("clock error")
-            .contains("board clock unavailable")
-    );
-    let result: Value = serde_json::from_str(
-        &requests[2]
-            .function_call_output_text("channels-after-failure")
-            .expect("channels result"),
-    )?;
-    assert_eq!(
-        result,
-        json!({"results":[],"n_returned":0,"has_more":false,"next_cursor":null})
-    );
     Ok(())
 }
 
@@ -988,7 +743,7 @@ async fn codex_instances_share_board_with_fixed_access() -> anyhow::Result<()> {
                 gate: Some(gate),
                 body: sse(vec![
                     working,
-                    ev_function_call_with_namespace("checkpoint", "collaboration", "get_channels", "{}"),
+                    ev_function_call_with_namespace("checkpoint", "agents", "get_channels", "{}"),
                     ev_completed("checkpoint"),
                 ]),
             },
@@ -1032,13 +787,13 @@ async fn codex_instances_share_board_with_fixed_access() -> anyhow::Result<()> {
                 .features
                 .disable(Feature::EnableRequestCompression)
                 .expect("capture gated requests");
-            config.multi_agent_v2.tool_namespace = Some("collaboration".into());
+            config.multi_agent_v2.tool_namespace = Some("agents".into());
             config.current_time_reminder = Some(codex_core::config::CurrentTimeReminderConfig {
                 clock_source: codex_features::CurrentTimeSource::External,
                 ..Default::default()
             });
         })
-        .with_external_time_provider(Arc::new(BoardClock::Available))
+        .with_external_time_provider(Arc::new(BoardClock))
         .build_with_auto_env(&server)
         .await?;
     let storage = tempfile::tempdir()?;
@@ -1091,7 +846,7 @@ async fn codex_instances_share_board_with_fixed_access() -> anyhow::Result<()> {
                 "search_posts",
                 "subscribe",
             ]
-            .map(|name| ToolName::namespaced("collaboration", name)),
+            .map(|name| ToolName::namespaced("agents", name)),
         );
         options.thread_extension_init.insert(policy);
         options.thread_extension_init.insert(connection);

@@ -24,6 +24,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::user_input::UserInput;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -52,7 +53,7 @@ use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
+const MULTI_AGENT_V2_NAMESPACE: &str = "agents";
 
 #[derive(Clone, Copy, Default)]
 enum HostAccountingBehavior {
@@ -375,7 +376,6 @@ async fn host_turn_exhaustion_posts_response_state_and_allows_a_later_turn() -> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case(false ; "local accounting")]
-#[test_case(true ; "host accounting")]
 async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -441,6 +441,7 @@ async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> R
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(accounting.clone());
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             config

@@ -52,7 +52,6 @@ use codex_history::ResponseItemEnvelope;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::items::ContextCompactionItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::AudioReference;
@@ -203,7 +202,7 @@ async fn run_remote_compact_task_inner(
     )
     .await;
     let started_item = if candidate.is_none() && !sess.defer_compaction_start(turn_context, phase) {
-        let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+        let item = crate::compact::new_compaction_item(sess);
         sess.emit_turn_item_started(turn_context, &item).await;
         Some(item)
     } else {
@@ -291,7 +290,8 @@ async fn run_remote_compaction_request_v2(
             let trace = InferenceTraceContext::disabled();
             // Replay the routing token without letting this request change foreground routing.
             let mut turn_state = ResponsesTurnState::new(auth_owner.clone(), turn_state.clone());
-            let http_executor = ResponsesHttpExecutor::new(&sess.services.model_client);
+            let inference = sess.services.inference();
+            let http_executor = ResponsesHttpExecutor::new(&inference.client);
             let send = http_executor.stream_responses_http(
                 &mut turn_state,
                 auth_owner.clone(),

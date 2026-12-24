@@ -24,7 +24,7 @@ const THREAD_HINT: &str =
 const BRIDGE_HINT: &str = "unstructured notes/thread_hint fixture result";
 
 #[tokio::test]
-async fn app_server_uses_configured_notes_backend_for_context_window_hints() -> Result<()> {
+async fn context_window_hints_ignore_hosted_and_mcp_notes() -> Result<()> {
     let server = responses::start_mock_server().await;
     let backend = responses::start_mock_server().await;
     let response_mock = responses::mount_sse_once(
@@ -151,7 +151,7 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints() -> 
         .message_input_texts("developer")
         .iter()
         .any(|text| text.contains(BRIDGE_HINT));
-    assert!(bridge_hint_present);
+    assert!(!bridge_hint_present);
     let requests = server.received_requests().await.expect("recorded requests");
     let native_requests = requests
         .iter()
@@ -167,7 +167,7 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints() -> 
                 .is_ok_and(|body| body["method"] == "tools/call")
         })
         .count();
-    assert_eq!(bridge_calls, 1);
+    assert_eq!(bridge_calls, 0);
     let developer_messages: Vec<_> = request
         .message_input_text_groups("developer")
         .into_iter()

@@ -125,7 +125,7 @@ impl FirstTurnClient {
                 SessionStartupPrewarmResolution::Ready(client) => client,
                 SessionStartupPrewarmResolution::Cancelled => return Err(CodexErr::TurnAborted),
                 SessionStartupPrewarmResolution::Unavailable { .. } => {
-                    Self::Ready(Box::new(session.services.model_client.new_session()))
+                    Self::Ready(Box::new(session.services.inference().client.new_session()))
                 }
             };
         }
@@ -344,11 +344,15 @@ impl Session {
             });
         }
 
-        let Some(websocket_generation) = self.services.model_client.active_websocket_generation()
+        let Some(websocket_generation) = self
+            .services
+            .inference()
+            .client
+            .active_websocket_generation()
         else {
             // Without websocket prewarm, resolve auth once so Agent Identity bootstrap can
             // register or engage this session's bearer fallback before the first user request.
-            let model_client = self.services.model_client.clone();
+            let model_client = self.services.inference().client.clone();
             tokio::spawn(async move {
                 if let Err(err) = model_client.prewarm_auth().await {
                     warn!("startup auth prewarm failed: {err:#}");
@@ -387,7 +391,8 @@ impl Session {
                 }
                 let client_session = startup_prewarm_session
                     .services
-                    .model_client
+                    .inference()
+                    .client
                     .new_session_with_websocket_generation(Some(websocket_generation));
                 let result = schedule_startup_prewarm_inner(
                     startup_prewarm_session,
@@ -672,10 +677,12 @@ async fn schedule_startup_prewarm_inner(
                 session.services.image_store.as_ref(),
             )
             .await;
-        if crate::compact_audio::applies(
-            &step_context.turn,
-            &step_context.settings.model_info.input_modalities,
-        ) && crate::compact_audio::request_exceeds_budget(&history, &durations)
+        if crate::compact_audio::proactive_trimming_enabled(&step_context.turn)
+            && crate::compact_audio::applies(
+                &step_context.turn,
+                &step_context.settings.model_info.input_modalities,
+            )
+            && crate::compact_audio::request_exceeds_budget(&history, &durations)
         {
             return Ok(client_session);
         }

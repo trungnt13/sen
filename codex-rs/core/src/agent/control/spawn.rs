@@ -697,7 +697,8 @@ impl LocalAgentControl {
             parent
                 .session
                 .services
-                .model_client
+                .inference()
+                .client
                 .prompt_cache_key_policy()
         });
         let inherited_instructions = if let Some(parent) = inherited_parent {
