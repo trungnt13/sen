@@ -2,3 +2,14 @@
 /tasks/*/.prepare-*/
 /tasks/*/environment/starter.pack
 /tasks/microarch-modeling/environment/data/traces/*.xz
+/tasks/csstree-shorthand-expansion-compression/tests/config.json
+/tasks/csstree-shorthand-expansion-compression/tests/test.patch
+/tasks/csstree-shorthand-expansion-compression/tests/grader.py
+/tasks/csstree-shorthand-expansion-compression/tests/test.sh
+/tasks/csstree-shorthand-expansion-compression/solution/solution.patch
+/tasks/biped-contact-dynamics/environment/data/LICENSE_2DBiped
+/tasks/biped-contact-dynamics/environment/data/README_2DBiped.md
+/tasks/biped-contact-dynamics/environment/data/planar_walker.urdf
+/tasks/biped-contact-dynamics/solution/generate_solution.py
+/tasks/biped-contact-dynamics/tests/data/planar_walker.urdf
+/tasks/biped-contact-dynamics/tests/test_state.py

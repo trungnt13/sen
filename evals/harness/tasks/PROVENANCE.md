@@ -16,7 +16,7 @@ were verified against the Git blobs at the linked licensed revisions.
 
 ## Licenses and notices
 
-- Terminal-Bench: [`LICENSE` at the licensing commit](https://github.com/harbor-framework/terminal-bench/blob/6dac399a3ebd34efbc675c03eb9f88ccf5dae047/LICENSE), Apache-2.0. Task authors: Arpandeep Khatua (SGLang), Chaitanya Dwivedi (VPP) and Qingquan Bao (biped, from [the 4.0 revision](https://github.com/harbor-framework/terminal-bench/blob/452bf305c6daa62fc59061d22133a7cbc7c1572e/LICENSE)). The biped model data keeps its [2DBiped notice](biped-contact-dynamics/environment/data/LICENSE_2DBiped).
+- Terminal-Bench: [`LICENSE` at the licensing commit](https://github.com/harbor-framework/terminal-bench/blob/6dac399a3ebd34efbc675c03eb9f88ccf5dae047/LICENSE), Apache-2.0. Task authors: Arpandeep Khatua (SGLang), Chaitanya Dwivedi (VPP) and Qingquan Bao (biped, from [the 4.0 revision](https://github.com/harbor-framework/terminal-bench/blob/452bf305c6daa62fc59061d22133a7cbc7c1572e/LICENSE)). The biped model data keeps its [2DBiped notice](https://github.com/harbor-framework/terminal-bench/blob/452bf305c6daa62fc59061d22133a7cbc7c1572e/tasks/biped-contact-dynamics/environment/data/LICENSE_2DBiped).
 - Terminal-Bench Science: [`LICENSE` at v0.1.0](https://github.com/harbor-framework/terminal-bench-science/blob/f81afac4f11048e77a15dfc8fb1dbfb897fea0ce/LICENSE), Apache-2.0, copyright 2026 Harbor Framework Team. Task authors: Chenyu Wang (microarch) and Bo Chen (AMR).
 - Datacurve DeepSWE: [`LICENSE` at the pinned revision](https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/LICENSE), Apache-2.0.
 - Starter source: [SGLang `51a9403`](https://github.com/sgl-project/sglang/tree/51a94031042a60c70b38a818e0d26047c1008936) has an [Apache-2.0 license](https://github.com/sgl-project/sglang/blob/51a94031042a60c70b38a818e0d26047c1008936/LICENSE). [Participle `1051d47`](https://github.com/alecthomas/participle/tree/1051d4767b5a469936daf5f1cebb63da6c9fb776) has an [MIT license](https://github.com/alecthomas/participle/blob/1051d4767b5a469936daf5f1cebb63da6c9fb776/COPYING). [CSSTree `88e3d96`](https://github.com/csstree/csstree/tree/88e3d965c0b1628642a30a841745b410d6835052) has an [MIT license](csstree-shorthand-expansion-compression/COPYING). Retain notices for included source files.
@@ -45,6 +45,8 @@ for prepared, isolated runs. Task-specific changes:
   clean packages before reference generation and keeps them for grading.
   It repeats the PyTorch CPU pin during NeMo dependency resolution and uses
   one OpenMP and MKL thread per rank in both images.
+- Preparation downloads the larger unmodified CSSTree and Biped files from
+  the pinned revisions. Each task.toml records their hashes.
 - CSSTree uses the upstream prebuilt task image, pinned by digest, for its
   starter checkout.
 - Biped pins its base image and locks Python and apt packages. Its upstream

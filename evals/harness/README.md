@@ -64,6 +64,7 @@ the runner does not refresh it or modify your login.
   solutions](tasks/PROVENANCE.md), not large external inputs. `--prepare`
   fetches missing SGLang and Participle snapshots from GitHub (~21 MB) and
   four [ChampSim traces](tasks/microarch-modeling/NOTICE) from Zenodo (~335 MB).
+  It also fetches the larger CSSTree and Biped task files from GitHub (~1.5 MB).
   Each task pins its inputs in `task.toml`. Preparation verifies new and
   cached inputs before building. You can copy these ignored files from another
   prepared checkout to the same paths. Remove a bad cache file before retrying.
