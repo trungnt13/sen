@@ -2816,7 +2816,30 @@ impl Session {
                 .rev()
                 .find_map(|item| item.metadata.as_ref()?.request_effort.as_ref())
             {
-                state.reasoning_effort_pin = ReasoningEffortPin::Request(Arc::clone(pin));
+                let mut pin = Arc::clone(pin);
+                // An explicit reselection can have the same value as the saved baseline.
+                // Keep the sampled effort for compaction, but do not reuse it for sampling.
+                for item in rollout_items.iter().rev() {
+                    match item {
+                        RolloutItem::ResponseItem(response)
+                            if response
+                                .metadata
+                                .as_ref()
+                                .is_some_and(|meta| meta.request_effort.is_some()) =>
+                        {
+                            break;
+                        }
+                        RolloutItem::EventMsg {
+                            event: EventMsg::ThreadSettingsApplied(_),
+                            metadata: Some(meta),
+                        } if meta.explicit_effort => {
+                            Arc::make_mut(&mut pin).baseline = pin.effort.clone();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                state.reasoning_effort_pin = ReasoningEffortPin::Request(pin);
             }
             state.replace_annotated_history(
                 history,
@@ -3940,7 +3963,11 @@ impl Session {
     }
 
     /// Delivers an event without creating a local rollout for a thread that has not materialized.
-    pub(crate) async fn send_event_raw_without_materializing_rollout(&self, event: Event) {
+    pub(crate) async fn send_event_raw_without_materializing_rollout(
+        &self,
+        event: Event,
+        metadata: Option<RolloutEventMetadata>,
+    ) {
         let persist = match self.current_rollout_path().await {
             Ok(Some(path)) => codex_rollout::existing_rollout_path(&path).await.is_some(),
             Ok(None) => true,
@@ -3949,7 +3976,7 @@ impl Session {
                 true
             }
         };
-        self.send_event_raw_with_persistence(event, persist, /*metadata*/ None, || ())
+        self.send_event_raw_with_persistence(event, persist, metadata, || ())
             .await;
     }
 

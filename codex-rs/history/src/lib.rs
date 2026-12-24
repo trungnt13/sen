@@ -597,6 +597,8 @@ impl RolloutItem {
 /// Host-only data for rollout persistence and recovery.
 #[derive(Debug, Clone, Default)]
 pub struct RolloutEventMetadata {
+    /// An explicit settings edit supersedes an earlier automatic request effort.
+    pub explicit_effort: bool,
     /// Write-time policy only. This flag is never serialized.
     pub persist_full_mcp_arguments: bool,
     /// Exact audio file identities rejected by the provider for the failed turn.

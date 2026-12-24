@@ -1008,6 +1008,7 @@ pub(super) async fn submission_loop(
                     mut thread_settings,
                     reply,
                 } => {
+                    let explicit_effort = thread_settings.effort.is_some();
                     let system1_enabled = thread_settings.system1_enabled.take();
                     let persistent = thread_settings != codex_protocol::protocol::ThreadSettingsOverrides::default();
                     let thread_settings = WithTurnExtensionData {
@@ -1067,7 +1068,11 @@ pub(super) async fn submission_loop(
                                 (None, _) => {}
                             }
                             if let Some(commit) = commit {
-                                thread_settings::emit_applied(&sess, sub.id.clone(), commit.snapshot).await;
+                                let metadata = explicit_effort.then(|| codex_history::RolloutEventMetadata {
+                                    explicit_effort,
+                                    ..Default::default()
+                                });
+                                thread_settings::emit_applied_with_metadata(&sess, sub.id.clone(), commit.snapshot, metadata).await;
                             }
                             if provider_window {
                                 // The checkpoint already saved this reset. Only live clients need it.

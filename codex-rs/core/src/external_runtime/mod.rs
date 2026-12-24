@@ -832,16 +832,20 @@ async fn run_conversation(
                                       injections: &[ResponseItem]| {
                         let generated = input_messages(context_items.iter().chain(injections));
                         async move {
-                            // As with an ordinary new AGY launch, skip saved bootstrap items.
-                            *input_count =
-                                input_messages(session.clone_history().await.raw_items())?.len();
+                            // The checkpoint counts only delivered input. Standalone shell
+                            // output and mail can precede the first native prompt.
+                            let mut messages =
+                                input_messages(session.clone_history().await.raw_items())?;
+                            *input_count = (*input_count).min(messages.len());
+                            messages.extend(generated?);
                             validate_pending_prompt(
                                 session,
-                                &generated?,
+                                &messages[*input_count..],
                                 input,
                                 boundary,
                                 codex_external_runtime::AgyRuntime::validate_prompt,
                             )?;
+                            drop(messages);
                             context::record_system1_inputs(session, turn, input);
                             *launch_override = session
                                 .adapt_reasoning(

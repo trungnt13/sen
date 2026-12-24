@@ -220,16 +220,19 @@ impl Session {
         if let Some(updated) = updated {
             self.invalidate_system1();
             tracing::info!(thread_id = %self.thread_id(), enabled, revision = updated.revision, reason, "System1 mode changed");
-            self.send_event_raw_without_materializing_rollout(Event {
-                id: super::super::new_submission_id(),
-                msg: EventMsg::System1Updated(System1UpdatedEvent {
-                    enabled,
-                    system1_revision: updated.revision,
-                    error: updated.error,
-                    failure_episode: updated.failure_episode,
-                    warning: None,
-                }),
-            })
+            self.send_event_raw_without_materializing_rollout(
+                Event {
+                    id: super::super::new_submission_id(),
+                    msg: EventMsg::System1Updated(System1UpdatedEvent {
+                        enabled,
+                        system1_revision: updated.revision,
+                        error: updated.error,
+                        failure_episode: updated.failure_episode,
+                        warning: None,
+                    }),
+                },
+                /*metadata*/ None,
+            )
             .await;
         }
     }

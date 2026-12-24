@@ -88,6 +88,8 @@ pub(super) enum RolloutItemWire<'a> {
     EventMsg {
         #[schemars(with = "EventMsg")]
         payload: RolloutEventPayload<'a>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        explicit_effort: bool,
     },
     RealtimeItem {
         payload: Cow<'a, RealtimeItem>,
@@ -389,6 +391,7 @@ impl<'a> From<&'a RolloutItem> for RolloutItemWire<'a> {
                 payload: Cow::Borrowed(payload),
             },
             RolloutItem::EventMsg { event, metadata } => Self::EventMsg {
+                explicit_effort: metadata.as_ref().is_some_and(|meta| meta.explicit_effort),
                 payload: RolloutEventPayload {
                     event: Cow::Borrowed(event),
                     rejected_audio_file_ids: Cow::Borrowed(
@@ -485,14 +488,18 @@ impl From<RolloutItemWire<'_>> for RolloutItem {
             RolloutItemWire::SecurityRiskScore { payload } => {
                 Self::SecurityRiskScore(payload.into_owned())
             }
-            RolloutItemWire::EventMsg { payload } => Self::EventMsg {
+            RolloutItemWire::EventMsg {
+                payload,
+                explicit_effort,
+            } => Self::EventMsg {
                 event: payload.event.into_owned(),
-                metadata: (!payload.rejected_audio_file_ids.is_empty()).then(|| {
-                    RolloutEventMetadata {
+                metadata: (explicit_effort || !payload.rejected_audio_file_ids.is_empty()).then(
+                    || RolloutEventMetadata {
+                        explicit_effort,
                         rejected_audio_file_ids: payload.rejected_audio_file_ids.into_owned(),
                         ..Default::default()
-                    }
-                }),
+                    },
+                ),
             },
             RolloutItemWire::RealtimeItem { payload } => Self::RealtimeItem(payload.into_owned()),
         }

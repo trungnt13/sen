@@ -268,12 +268,15 @@ impl Session {
         {
             self.publish_system1_enabled(/*enabled*/ false, "provider_handoff")
                 .await;
-            self.send_event_raw_without_materializing_rollout(Event {
-                id: super::new_submission_id(),
-                msg: EventMsg::Warning(WarningEvent {
-                    message: reason.to_owned(),
-                }),
-            })
+            self.send_event_raw_without_materializing_rollout(
+                Event {
+                    id: super::new_submission_id(),
+                    msg: EventMsg::Warning(WarningEvent {
+                        message: reason.to_owned(),
+                    }),
+                },
+                /*metadata*/ None,
+            )
             .await;
         }
         drop(active);
