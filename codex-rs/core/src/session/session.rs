@@ -204,6 +204,13 @@ pub(crate) struct SessionConfiguration {
 }
 
 impl SessionConfiguration {
+    pub(super) fn environment_defaults(&self) -> ThreadEnvironmentDefaults {
+        ThreadEnvironmentDefaults::new(
+            self.inferred_environment_config(),
+            self.windows_sandbox_type,
+        )
+    }
+
     pub(super) fn cwd(&self) -> &AbsolutePathBuf {
         &self.legacy_fallback_cwd
     }
@@ -1257,11 +1264,13 @@ impl Session {
             } else {
                 let mut local_guard = LiveThreadInitGuard::default();
                 let mut resume_context = None;
-                let mut managed_guard = match &startup {
-                    Some(startup) => Some(startup.persistence.lock().await),
-                    None => None,
+                let mut managed = startup
+                    .as_deref()
+                    .map(startup::SessionStartup::begin_persistence);
+                let guard = match &mut managed {
+                    Some(persistence) => &mut persistence.guard,
+                    None => &mut local_guard,
                 };
-                let guard = managed_guard.as_deref_mut().unwrap_or(&mut local_guard);
                 let live_thread = match &initial_history {
                     InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => {
                         let ids = new_thread_ids.as_ref().ok_or_else(|| {
@@ -1446,6 +1455,7 @@ impl Session {
                         environments: McpEnvironmentScope::Selected(environment_selections),
                     },
                     /*ready_selected_capability_roots*/ Vec::new(),
+                    /*resolved_roots*/ &[],
                     /*executor_capability_discovery*/ None,
                     /*executor_capability_discovery_v2*/ None,
                 )
@@ -1727,10 +1737,7 @@ impl Session {
             let turn_environments = Arc::new(ThreadEnvironments::from_selections(
                 environment_manager,
                 default_shell.clone(),
-                ThreadEnvironmentDefaults::new(
-                    session_configuration.inferred_environment_config(),
-                    session_configuration.windows_sandbox_type,
-                ),
+                session_configuration.environment_defaults(),
                 shell_snapshot,
                 environment_selections,
                 inherited_environments,
@@ -2379,6 +2386,7 @@ impl Session {
                             ),
                         },
                         /*ready_selected_capability_roots*/ Vec::new(),
+                        /*resolved_roots*/ &[],
                         /*executor_capability_discovery*/ None,
                         /*executor_capability_discovery_v2*/ None,
                     )
