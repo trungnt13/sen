@@ -53,6 +53,7 @@ use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreFuture;
 use codex_thread_store::ThreadStoreResult;
 use codex_thread_store::UpdateThreadMetadataParams;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
@@ -946,6 +947,7 @@ async fn cancelled_spawn_discards_provisional_child() -> anyhow::Result<()> {
         next_flush: Mutex::default(),
     });
     let test = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_thread_store(store)
         .with_history_mode(ThreadHistoryMode::Legacy)
         .with_config(move |config| {
@@ -961,7 +963,7 @@ async fn cancelled_spawn_discards_provisional_child() -> anyhow::Result<()> {
         })
         .build_with_auto_env(&server)
         .await?;
-    let namespace = "collaboration";
+    let namespace = "agents";
     let arguments =
         json!({"message":"child startup task", "task_name":"worker", "fork_turns":"all"});
     responses::mount_sse_once(

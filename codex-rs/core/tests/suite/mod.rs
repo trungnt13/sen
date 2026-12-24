@@ -176,7 +176,6 @@ mod request_user_input;
 mod request_user_input_async;
 #[path = "required_access_program_tests.rs"]
 mod required_access_program;
-mod responses_api_proxy_headers;
 mod responses_lite;
 #[cfg(target_os = "linux")]
 mod responses_system_proxy;

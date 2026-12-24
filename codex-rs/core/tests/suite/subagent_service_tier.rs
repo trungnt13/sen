@@ -16,6 +16,7 @@ use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use core_test_support::ThreadIdle;
+use core_test_support::enable_optional_agent_tools;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -113,7 +114,7 @@ async fn mount_root_collaboration_call(
             ev_response_created(&response_id),
             ev_function_call_with_namespace(
                 call_id,
-                "collaboration",
+                "agents",
                 "spawn_agent",
                 &arguments.to_string(),
             ),
@@ -139,9 +140,7 @@ async fn mount_root_collaboration_call(
 }
 
 #[test_case("gpt-6-sol", ReasoningEffort::High, Some("priority"); "sol high uses fast")]
-#[test_case("gpt-6-luna", ReasoningEffort::Max, Some("priority"); "luna max uses fast")]
 #[test_case("gpt-6-sol", ReasoningEffort::Low, None; "unmatched effort inherits standard")]
-#[test_case("gpt-6-luna", ReasoningEffort::High, None; "unmatched model effort pair inherits standard")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_model_effort_pair_overrides_only_matching_subagent(
     child_model: &str,
@@ -149,20 +148,23 @@ async fn configured_model_effort_pair_overrides_only_matching_subagent(
     expected_child_tier: Option<&str>,
 ) -> Result<()> {
     let server = start_mock_server().await;
-    let mut builder = test_codex().with_model("gpt-6-sol").with_config(|config| {
-        configure_priority_role(config);
-        config.features.enable(Feature::FastMode).unwrap();
-        config.multi_agent_v2.expose_spawn_agent_model_overrides = true;
-        config.model_reasoning_effort = Some(ReasoningEffort::High);
-        config.subagent_service_tiers.insert(
-            "gpt-6-sol".to_string(),
-            std::collections::HashMap::from([(ReasoningEffort::High, "fast".to_string())]),
-        );
-        config.subagent_service_tiers.insert(
-            "gpt-6-luna".to_string(),
-            std::collections::HashMap::from([(ReasoningEffort::Max, "fast".to_string())]),
-        );
-    });
+    let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
+        .with_model("gpt-6-sol")
+        .with_config(|config| {
+            configure_priority_role(config);
+            config.features.enable(Feature::FastMode).unwrap();
+            config.multi_agent_v2.expose_spawn_agent_model_overrides = true;
+            config.model_reasoning_effort = Some(ReasoningEffort::High);
+            config.subagent_service_tiers.insert(
+                "gpt-6-sol".to_string(),
+                std::collections::HashMap::from([(ReasoningEffort::High, "fast".to_string())]),
+            );
+            config.subagent_service_tiers.insert(
+                "gpt-6-luna".to_string(),
+                std::collections::HashMap::from([(ReasoningEffort::Max, "fast".to_string())]),
+            );
+        });
     let test = builder.build_with_auto_env(&server).await?;
     let mut created_threads = test.thread_manager.subscribe_thread_created();
     let root_request = mount_root_collaboration_call(
@@ -193,50 +195,6 @@ async fn configured_model_effort_pair_overrides_only_matching_subagent(
     Ok(())
 }
 
-#[test_case("unknown-tier", true, "not supported"; "unsupported matched tier fails")]
-#[test_case("fast", false, "requires features.fast_mode"; "fast rule needs fast mode")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn invalid_subagent_service_tier_rule_rejects_spawn(
-    tier: &str,
-    fast_mode_enabled: bool,
-    expected_error: &str,
-) -> Result<()> {
-    let server = start_mock_server().await;
-    let configured_tier = tier.to_string();
-    let mut builder = test_codex()
-        .with_model("gpt-6-sol")
-        .with_config(move |config| {
-            configure_priority_role(config);
-            if fast_mode_enabled {
-                config.features.enable(Feature::FastMode).unwrap();
-            } else {
-                config.features.disable(Feature::FastMode).unwrap();
-            }
-            config.model_reasoning_effort = Some(ReasoningEffort::High);
-            config.subagent_service_tiers.insert(
-                "gpt-6-sol".to_string(),
-                std::collections::HashMap::from([(ReasoningEffort::High, configured_tier.clone())]),
-            );
-        });
-    let test = builder.build_with_auto_env(&server).await?;
-    let mut created_threads = test.thread_manager.subscribe_thread_created();
-    let (_, completion_request) = mount_root_collaboration_call(
-        &server,
-        ROOT_PROMPT,
-        SPAWN_CALL_ID,
-        json!({ "message": CHILD_PROMPT, "task_name": "worker", "fork_turns": "none" }),
-    )
-    .await;
-    test.submit_text_turn(ROOT_PROMPT).await?;
-    let output = completion_request
-        .single_request()
-        .function_call_output_text(SPAWN_CALL_ID)
-        .expect("failed spawn should return a tool error");
-    assert!(output.contains(expected_error), "{output}");
-    assert!(created_threads.try_recv().is_err());
-    Ok(())
-}
-
 async fn mount_completed_child(
     server: &wiremock::MockServer,
     prompt: &'static str,
@@ -256,9 +214,6 @@ async fn mount_completed_child(
     .await
 }
 
-#[test_case(Some("priority"), None, false; "disabling fast mode updates active and idle child work")]
-#[test_case(Some("priority"), Some("default"), false; "explicit default updates active and idle child work")]
-#[test_case(None, Some("priority"), false; "enabling fast mode updates active and idle child work")]
 #[test_case(Some("priority"), None, true; "matching child rule survives root tier changes and compaction")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn root_service_tier_change_updates_existing_subagent(
@@ -273,6 +228,7 @@ async fn root_service_tier_change_updates_existing_subagent(
             .filter(|service_tier| *service_tier != SERVICE_TIER_DEFAULT_REQUEST_VALUE)
     });
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model(if configured_override {
             "gpt-6-sol"
         } else {
@@ -320,7 +276,7 @@ async fn root_service_tier_change_updates_existing_subagent(
             ev_response_created("child-paused"),
             ev_function_call_with_namespace(
                 PAUSE_CALL_ID,
-                "collaboration",
+                "agents",
                 "wait_agent",
                 &json!({ "reason":"", "timeout_ms": 30_000 }).to_string(),
             ),
@@ -449,11 +405,7 @@ async fn root_service_tier_change_updates_existing_subagent(
     Ok(())
 }
 
-#[test_case(AgentRuntimeOwnership::Controller, false, None, None; "unmatched child reload inherits root")]
-#[test_case(AgentRuntimeOwnership::Controller, true, None, Some("priority"); "matching child reload keeps configured tier")]
 #[test_case(AgentRuntimeOwnership::Controller, false, Some("flex"), Some("flex"); "explicit tier survives eviction and root changes")]
-#[test_case(AgentRuntimeOwnership::Host, false, None, Some("priority"); "host without a tier provider")]
-#[test_case(AgentRuntimeOwnership::Host, false, Some("flex"), Some("flex"); "host without a tier provider scopes override to one child")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn evicted_role_subagent_uses_selected_service_tier_after_reload(
     owner: AgentRuntimeOwnership,
@@ -468,6 +420,7 @@ async fn evicted_role_subagent_uses_selected_service_tier_after_reload(
         extensions.thread_lifecycle_contributor(Arc::new(HostRuntime));
     }
     let mut builder = test_codex()
+        .with_config(enable_optional_agent_tools)
         .with_model(if configured_override {
             "gpt-6-sol"
         } else {

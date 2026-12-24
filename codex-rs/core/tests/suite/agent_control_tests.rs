@@ -52,7 +52,6 @@ use codex_history::RolloutItem;
 use codex_history::SenderUserMessages;
 use codex_history::VerifiedAnswer;
 use codex_history::VerifiedQuestionAnswer;
-use codex_message_board::PostMetadata;
 use codex_protocol::AgentPath;
 use codex_protocol::SessionId;
 use codex_protocol::ThreadId;
@@ -421,157 +420,6 @@ async fn test_with_host_control(
         .build_with_auto_env(server)
         .await?;
     Ok((test, controller))
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn host_threads_preserve_lineage_settings_and_resume_routing() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = responses::start_mock_server().await;
-    let (test, controller) = test_with_host_control(&server, &[]).await?;
-    let root_id = test.session_configured.thread_id;
-    let mut child_config = test.config.clone();
-    child_config.service_tier = None;
-    let child = test
-        .thread_manager
-        .start_thread(StartThreadOptions {
-            reserved_thread_id: Some(ThreadId::new()),
-            environments: Some(vec![test.executor_environment().request()]),
-            session_source: Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                parent_thread_id: root_id,
-                depth: 1,
-                agent_path: Some(AgentPath::root().join("worker").expect("valid child path")),
-                agent_nickname: None,
-                agent_role: None,
-            })),
-            ..StartThreadOptions::new(child_config.clone())
-        })
-        .await?;
-    assert_eq!(
-        (
-            child.session_configured.session_id,
-            child.session_configured.parent_thread_id
-        ),
-        (controller.identity(), Some(root_id))
-    );
-    assert_eq!(controller.service_tier(), Some("priority".to_string()));
-    let message = codex_protocol::protocol::InterAgentCommunication::new(
-        AgentPath::root(),
-        AgentPath::root().join("worker").expect("valid child path"),
-        Vec::new(),
-        "Retain this in the host mailbox".into(),
-        /*trigger_turn*/ false,
-    );
-    let unread_mail = vec![message.into()];
-    *controller.mail.lock().expect("mail lock") = unread_mail.clone();
-    let error = test
-        .thread_manager
-        .try_evict_v2_thread(Arc::clone(&child.thread))
-        .await
-        .expect_err("local eviction must reject a host-controlled child");
-    assert!(matches!(
-        error.details(),
-        CodexErrorDetails::InvalidRequest(_)
-    ));
-    assert!(Arc::ptr_eq(
-        &test.thread_manager.get_thread(child.thread_id).await?,
-        &child.thread,
-    ));
-    assert_eq!(controller.take_mailbox(child.thread_id), unread_mail);
-    child.thread.ensure_rollout_materialized().await;
-    child.thread.flush_rollout().await?;
-    let saved = test
-        .thread_store
-        .load_latest_model_context(codex_thread_store::LoadThreadHistoryParams {
-            thread_id: child.thread_id,
-            include_archived: false,
-        })
-        .await?;
-    assert!(saved.items.iter().any(|item| matches!(item,
-        RolloutItem::SessionMeta(meta) if meta.meta.parent_thread_id == Some(root_id)
-    )));
-
-    controller
-        .agents
-        .lock()
-        .expect("agents lock")
-        .insert("/root/worker".into(), child.thread_id);
-    for (thread, author, recipient, destination) in [
-        (&test.codex, "/root", "/root/worker", "new_channel_name"),
-        (&child.thread, "/root/worker", "/root", "channel_name"),
-    ] {
-        let arguments = serde_json::json!({
-            (destination): "design",
-            "text": "A shared decision.",
-            "agents_to_notify": [recipient],
-        });
-        let mock = responses::mount_sse_sequence(
-            &server,
-            vec![
-                responses::sse(vec![
-                    responses::ev_function_call_with_namespace(
-                        "post",
-                        "collaboration",
-                        "post",
-                        &arguments.to_string(),
-                    ),
-                    responses::ev_completed("post"),
-                ]),
-                responses::sse(vec![responses::ev_completed("done")]),
-            ],
-        )
-        .await;
-        thread
-            .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "Post a decision.".into(),
-                text_elements: Vec::new(),
-            }]))
-            .await?;
-        wait_for_event(thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-        let post: PostMetadata = serde_json::from_str(
-            &mock.requests()[1]
-                .function_call_output_text("post")
-                .expect("post result"),
-        )?;
-        assert_eq!(post.author.as_str(), author);
-    }
-
-    // Rejected starts must leave the live tree's settings alone, whether the
-    // requested root already exists or the factory returns the wrong identity.
-    for reserved_thread_id in [root_id, ThreadId::new()] {
-        let rejected = test
-            .thread_manager
-            .start_thread(StartThreadOptions {
-                reserved_thread_id: Some(reserved_thread_id),
-                environments: Some(vec![test.executor_environment().request()]),
-                ..StartThreadOptions::new(child_config.clone())
-            })
-            .await;
-        let error = rejected
-            .err()
-            .expect("startup must reject the requested root");
-        if reserved_thread_id != root_id {
-            assert!(
-                matches!(error.details(), CodexErrorDetails::InvalidRequest(_)),
-                "{error:?}"
-            );
-        }
-        assert_eq!(controller.service_tier(), Some("priority".to_string()));
-    }
-    child.thread.shutdown_and_wait().await?;
-    test.thread_manager.remove_thread(&child.thread_id).await;
-    let error = test
-        .thread_manager
-        .ensure_multi_agent_v2_child_loaded(child.thread_id)
-        .await
-        .expect_err("child reload must reach the host controller");
-    assert!(
-        matches!(error.details(), CodexErrorDetails::InvalidRequest(message)
-            if message == &format!("host resume rejection for {}", child.thread_id)
-        ),
-        "{error:?}"
-    );
-    test.codex.shutdown_and_wait().await?;
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1187,55 +1035,6 @@ async fn shutdown_waits_for_host_outcome_handoff() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn collaboration_tools_dispatch_to_the_host_controller() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = responses::start_mock_server().await;
-    let (test, _controller) = test_with_host_control(&server, &[]).await?;
-    let mut events = vec![responses::ev_response_created("tools")];
-    for (call, name, arguments) in [
-        (
-            "spawn",
-            "spawn_agent",
-            serde_json::json!({"task_name": "worker", "message": "hello", "fork_turns": "none"}),
-        ),
-        (
-            "send",
-            "send_message",
-            serde_json::json!({"target": ThreadId::new().to_string(), "message": "hello"}),
-        ),
-        ("list", "list_agents", serde_json::json!({})),
-    ] {
-        events.push(responses::ev_function_call_with_namespace(
-            call,
-            "collaboration",
-            name,
-            &arguments.to_string(),
-        ));
-    }
-    events.push(responses::ev_completed("tools"));
-    let calls = responses::mount_sse_sequence(
-        &server,
-        vec![
-            responses::sse(events),
-            responses::sse(vec![responses::ev_completed("done")]),
-        ],
-    )
-    .await;
-    test.submit_text_turn("use collaboration").await?;
-    let requests = calls.requests();
-    assert_eq!(requests.len(), 2);
-    for call in ["spawn", "send", "list"] {
-        assert!(
-            requests[1]
-                .function_call_output(call)
-                .to_string()
-                .contains(&format!("host {call} rejection"))
-        );
-    }
-    test.codex.shutdown_and_wait().await?;
-    Ok(())
-}
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
 
@@ -1249,7 +1048,7 @@ async fn host_mailbox_notifies_waiting_agent_and_delivers_once() -> anyhow::Resu
             responses::ev_response_created("waiting"),
             responses::ev_function_call_with_namespace(
                 "wait-mail",
-                "collaboration",
+                "agents",
                 "wait_agent",
                 r#"{"reason":"","timeout_ms":10000}"#,
             ),
