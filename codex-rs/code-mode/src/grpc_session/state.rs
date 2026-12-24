@@ -142,7 +142,11 @@ impl SessionState {
         if request.execution_id.is_empty() || self.executions.contains_key(&request.execution_id) {
             return Err("code-mode execution ID was empty or reused".to_string());
         }
-        super::validate_identifier(&request.tool_call_id, "tool call ID")?;
+        super::validate_identifier_with_limit(
+            &request.tool_call_id,
+            "tool call ID",
+            grpc::MAX_TOOL_CALL_ID_BYTES,
+        )?;
         self.executions.insert(
             request.execution_id.clone(),
             ExecutionRecord {
@@ -266,7 +270,11 @@ impl SessionState {
         self.require_open()?;
         Uuid::parse_str(&notification.notification_id)
             .map_err(|_| "code-mode notification ID must be a UUID".to_string())?;
-        super::validate_identifier(&notification.call_id, "notification call ID")?;
+        super::validate_identifier_with_limit(
+            &notification.call_id,
+            "notification call ID",
+            grpc::MAX_TOOL_CALL_ID_BYTES,
+        )?;
         self.check_cell_ownership(&notification.execution_id, &notification.cell_id)?;
         let Some(execution) = self.executions.get_mut(&notification.execution_id) else {
             return Ok(CallbackAdmission::Closed);

@@ -71,6 +71,7 @@ pub(super) struct WarmupRequest {
     turn_waiting: AtomicBool,
     decision: OnceLock<WarmupDecision>,
     socket_only: Option<Notify>,
+    base_consumer: Option<Notify>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,7 +125,7 @@ impl FirstTurnClient {
                 SessionStartupPrewarmResolution::Ready(client) => client,
                 SessionStartupPrewarmResolution::Cancelled => return Err(CodexErr::TurnAborted),
                 SessionStartupPrewarmResolution::Unavailable { .. } => {
-                    Self::Ready(Box::new(session.services.model_client.new_session()))
+                    Self::Ready(Box::new(session.services.inference().client.new_session()))
                 }
             };
         }
@@ -343,11 +344,15 @@ impl Session {
             });
         }
 
-        let Some(websocket_generation) = self.services.model_client.active_websocket_generation()
+        let Some(websocket_generation) = self
+            .services
+            .inference()
+            .client
+            .active_websocket_generation()
         else {
             // Without websocket prewarm, resolve auth once so Agent Identity bootstrap can
             // register or engage this session's bearer fallback before the first user request.
-            let model_client = self.services.model_client.clone();
+            let model_client = self.services.inference().client.clone();
             tokio::spawn(async move {
                 if let Err(err) = model_client.prewarm_auth().await {
                     warn!("startup auth prewarm failed: {err:#}");
@@ -370,6 +375,7 @@ impl Session {
         let producer_span_link = SpanLink::capture(&prewarm_span);
         let request = Arc::new(WarmupRequest {
             socket_only: matches!(input, PrewarmInput::FreshChatgpt).then(Notify::new),
+            base_consumer: matches!(input, PrewarmInput::Base).then(Notify::new),
             ..Default::default()
         });
         if explicit {
@@ -385,7 +391,8 @@ impl Session {
                 }
                 let client_session = startup_prewarm_session
                     .services
-                    .model_client
+                    .inference()
+                    .client
                     .new_session_with_websocket_generation(Some(websocket_generation));
                 let result = schedule_startup_prewarm_inner(
                     startup_prewarm_session,
@@ -475,6 +482,9 @@ impl Session {
                     prewarm_duration: None,
                 }
             });
+        }
+        if let Some(consumer) = &request.base_consumer {
+            consumer.notify_one();
         }
         startup_prewarm.resolve(telemetry, cancellation_token).await
     }
@@ -573,7 +583,7 @@ async fn schedule_startup_prewarm_inner(
             .await?;
         Ok::<_, CodexErr>(client_session)
     };
-    let (mut client_session, (step_context, socket_only)) = tokio::try_join!(
+    let (mut client_session, prompt) = tokio::try_join!(
         async {
             if fresh_chatgpt {
                 AbortOnDropHandle::new(tokio::spawn(preconnect.in_current_span())).await?
@@ -597,9 +607,25 @@ async fn schedule_startup_prewarm_inner(
                 Arc::clone(&startup_turn_context)
             };
             let built_tools_started_at = Instant::now();
-            let step_context = session
-                .capture_step_context(prompt_context, &startup_cancellation_token)
-                .await?;
+            let prepare = session
+                .capture_step_context(Arc::clone(&prompt_context), &startup_cancellation_token);
+            tokio::pin!(prepare);
+            let step_context = if let Some(consumer) = &request.base_consumer
+                && prompt_context.provider.runtime_auth().is_none()
+            {
+                tokio::select! {
+                    biased;
+                    () = consumer.notified() => {
+                        if request.commit(WarmupDecision::Skip) == WarmupDecision::Skip {
+                            return Ok(None);
+                        }
+                        prepare.await?
+                    }
+                    step = &mut prepare => step?,
+                }
+            } else {
+                prepare.await?
+            };
             startup_turn_context.session_telemetry.record_startup_phase(
                 "startup_prewarm_build_tools",
                 built_tools_started_at.elapsed(),
@@ -622,9 +648,13 @@ async fn schedule_startup_prewarm_inner(
                 // by an explicit caller until its handshake completes.
                 ready.notify_one();
             }
-            Ok((step_context, socket_only))
+            Ok(Some((step_context, socket_only)))
         },
     )?;
+    let Some((step_context, socket_only)) = prompt else {
+        tracing::debug!("skipping speculative tool capture for a waiting turn");
+        return Ok(client_session);
+    };
     // A foreground compaction may have replaced this generation while tools loaded.
     if !client_session.is_websocket_generation_active() {
         return Ok(client_session);
@@ -635,7 +665,8 @@ async fn schedule_startup_prewarm_inner(
         && session.system1_enabled(step_context.turn.config.system1.enabled)
         && !session
             .services
-            .model_client
+            .inference()
+            .client
             .reasoning_effort_override_enabled(&step_context.settings.model_info)
         && session.system1_model_eligible(
             &step_context.turn.config.system1,

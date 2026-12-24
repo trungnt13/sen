@@ -2,6 +2,7 @@
 
 use crate::backend::Handle;
 use crate::backend::Request;
+use crate::notes::NoteResponse;
 use crate::requests::HISTORY;
 use crate::requests::HistoryListItems;
 use crate::requests::HistoryListWindows;
@@ -14,6 +15,7 @@ use crate::requests::NotesListFilesByPrefix;
 use crate::requests::NotesReadFile;
 use crate::requests::NotesSearchContents;
 use crate::requests::NotesWriteFile;
+use codex_core::config::HistoryNotesConfig;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::FunctionCallError;
 use codex_extension_api::ResponsesApiTool;
@@ -25,6 +27,7 @@ use codex_extension_api::ToolOutput;
 use codex_extension_api::ToolPayload;
 use codex_extension_api::ToolSpec;
 use codex_extension_api::parse_tool_input_schema;
+use codex_protocol::items::MemoRecord;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
@@ -40,7 +43,6 @@ use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolExposure;
 use codex_tools::ToolOutputSchema;
 use codex_tools::with_catalog_tool_message;
-use codex_utils_output_truncation::TruncationPolicy;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaSettings;
 use serde::de::DeserializeOwned;
@@ -63,22 +65,26 @@ macro_rules! register_tools {
         })+)+
 
         pub(crate) fn history_notes_tools<B>(
-            backend: Option<&B>,
-            step: Option<&ExtensionData>,
+            backend: &B,
+            selection: HistoryNotesConfig,
+            step: &ExtensionData,
         ) -> Vec<Executor>
         where
             $($(B: Handle<$request>,)+)+
         {
-            let Some(backend) = backend else { return Vec::new() };
-            $(let $catalog = step.and_then(ExtensionData::get::<$messages>);)+
-            vec![$($(Arc::new(HistoryNotesTool::<$request, B> {
-                request: PhantomData,
-                backend: backend.clone(),
-                spec: tool_spec::<$request, <B as Handle<$request>>::Output>(
-                    $catalog.as_deref().and_then(|messages| messages.namespace_description.as_deref()),
-                    $catalog.as_deref().and_then(|messages| messages.$name.as_ref()),
-                ),
-            }) as Executor,)+)+]
+            let mut executors: Vec<Executor> = Vec::new();
+            $(if selection.$catalog {
+                let $catalog = step.get::<$messages>();
+                $(executors.push(Arc::new(HistoryNotesTool::<$request, B> {
+                    request: PhantomData,
+                    backend: backend.clone(),
+                    spec: tool_spec::<$request, <B as Handle<$request>>::Output>(
+                        $catalog.as_deref().and_then(|messages| messages.namespace_description.as_deref()),
+                        $catalog.as_deref().and_then(|messages| messages.$name.as_ref()),
+                    ),
+                }));)+
+            })+
+            executors
         }
     };
 }
@@ -188,7 +194,7 @@ impl<R: Request, B: Handle<R>> ToolExecutor for HistoryNotesTool<R, B> {
                 .handle(call.truncation_policy, input)
                 .await
                 .map_err(FunctionCallError::RespondToModel)?;
-            response.into_tool_output(call.truncation_policy)
+            response.into_tool_output()
         })
     }
 }
@@ -215,22 +221,26 @@ pub(crate) trait ToolResponse {
         with_catalog_tool_message(tool, message)
     }
 
-    fn into_tool_output(
-        self,
-        budget: TruncationPolicy,
-    ) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
+    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError>;
 }
 
 impl ToolResponse for Value {
-    fn into_tool_output(
-        self,
-        _budget: TruncationPolicy,
-    ) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
+    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
         Ok(Box::new(HistoryNotesToolOutput::new(self)?))
     }
 }
 
+impl ToolResponse for NoteResponse {
+    fn into_tool_output(self) -> Result<Box<dyn ToolOutput>, FunctionCallError> {
+        let (result, memo) = self;
+        let mut output = HistoryNotesToolOutput::new(result)?;
+        output.memo = memo;
+        Ok(Box::new(output))
+    }
+}
+
 struct HistoryNotesToolOutput {
+    memo: Option<MemoRecord>,
     result: Value,
     output: FunctionCallOutputPayload,
 }
@@ -274,11 +284,19 @@ impl HistoryNotesToolOutput {
             }
             output = FunctionCallOutputPayload::from_content_items(content);
         }
-        Ok(Self { result, output })
+        Ok(Self {
+            result,
+            output,
+            memo: None,
+        })
     }
 }
 
 impl ToolOutput for HistoryNotesToolOutput {
+    fn memo_record(&self) -> Option<MemoRecord> {
+        self.memo
+    }
+
     fn log_output(&self) -> String {
         JsonToolOutput::new(self.result.clone()).log_output()
     }

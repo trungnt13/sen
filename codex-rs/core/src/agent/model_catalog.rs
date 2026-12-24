@@ -4,6 +4,7 @@ use super::child_config::MAX_SPAWN_AGENT_MODEL_OVERRIDES;
 use super::child_config::model_supports_multi_agent_backend;
 use crate::config::Config;
 use crate::config::SubagentModelRoute;
+use crate::session::step_settings::ModelInfoOverrides;
 use codex_features::Feature;
 use codex_models_manager::bundled_model;
 use codex_models_manager::manager::ModelsManager;
@@ -82,7 +83,7 @@ pub(crate) fn turn_model_catalog(
     active_models.retain(
         |info| match config.resolve_subagent_model_route(&info.slug) {
             Ok(SubagentModelRoute::Provider(id)) => Some(id) != base_provider,
-            Ok(SubagentModelRoute::NativeRuntime) => !info.slug.starts_with("agy/"),
+            Ok(SubagentModelRoute::NativeRuntime) => true,
             Ok(SubagentModelRoute::BaseProvider(_)) | Err(_) => false,
         },
     );
@@ -104,19 +105,22 @@ pub(crate) fn turn_model_catalog(
             |info| match config.resolve_subagent_model_route(&info.slug) {
                 Ok(SubagentModelRoute::BaseProvider(_)) => true,
                 Ok(SubagentModelRoute::Provider(id)) => Some(id) == base_provider,
-                Ok(SubagentModelRoute::NativeRuntime) => {
-                    !info.slug.starts_with("agy/") && !active_ids.contains(info.slug.as_str())
-                }
+                Ok(SubagentModelRoute::NativeRuntime) => !active_ids.contains(info.slug.as_str()),
                 Err(_) => false,
             },
         );
     }
+    let windows = ModelInfoOverrides::default().with_child_windows(config, Some(version));
     let metadata = active_models
         .iter()
         .chain(base_catalog.iter().flat_map(|(_, models)| models))
         .map(|info| {
-            let window =
-                info.usable_context_window_with_override(configured_window(config, &info.slug));
+            let window = windows.context_window_for(info);
+            let window = if NativeRuntime::for_model(&info.slug).is_some() {
+                window
+            } else {
+                info.usable_context_window_with_override(window)
+            };
             (info.slug.clone(), (info.priority, window))
         })
         .collect::<HashMap<_, _>>();
@@ -143,6 +147,7 @@ pub(crate) fn turn_model_catalog(
         let id = &model.model;
         let route = config.resolve_subagent_model_route(id).ok();
         let mut label = resolved_context_window_label(
+            &windows,
             config,
             id,
             metadata.get(id).and_then(|(_, window)| *window),
@@ -165,19 +170,12 @@ pub(crate) fn turn_model_catalog(
     (presets, Arc::new(details))
 }
 
-fn configured_window(config: &Config, model: &str) -> Option<i64> {
-    config
-        .subagent_model_context_windows
-        .get(model)
-        .copied()
-        .or_else(|| config.inherited_subagent_context_window())
-}
-
 pub(crate) fn model_catalog_details<'a>(details: &'a HashMap<String, String>, id: &str) -> &'a str {
     details.get(id).map_or("Context: unknown.", String::as_str)
 }
 
 fn resolved_context_window_label(
+    windows: &ModelInfoOverrides,
     config: &Config,
     model: &str,
     active_window: Option<i64>,
@@ -186,15 +184,19 @@ fn resolved_context_window_label(
 ) -> String {
     match route {
         Some(SubagentModelRoute::NativeRuntime) => match NativeRuntime::for_model(model) {
-            Some((NativeRuntime::ClaudeCode, _)) => config
-                .subagent_model_context_windows
-                .get(model)
-                .map_or_else(
-                    || "Context: runtime-managed.".to_string(),
-                    |tokens| format!("Claude auto-compaction setting: {tokens}."),
-                ),
-            Some((NativeRuntime::CursorAgent, _)) => "Context: runtime-managed.".to_string(),
-            Some((NativeRuntime::Agy, _)) | None => "Context: unknown.".to_string(),
+            Some((NativeRuntime::ClaudeCode, _)) => active_window.map_or_else(
+                || "Context: unknown.".to_string(),
+                |tokens| format!("Claude auto-compaction setting: {tokens}."),
+            ),
+            Some((NativeRuntime::CursorAgent, _)) => active_window.map_or_else(
+                || "Context: runtime-managed.".to_string(),
+                |tokens| format!("Context: runtime-managed; SEN reference: {tokens}."),
+            ),
+            Some((NativeRuntime::Agy, _)) => format!(
+                "{} Requires local Full Access.",
+                context_window_text(active_window)
+            ),
+            None => "Context: unknown.".to_string(),
         },
         Some(SubagentModelRoute::Provider(provider_id))
             if provider_id != config.model_provider_id
@@ -206,7 +208,8 @@ fn resolved_context_window_label(
                 .is_ok_and(|provider| provider.model_catalog_url.is_none())
             {
                 bundled_model(model).and_then(|metadata| {
-                    metadata.usable_context_window_with_override(configured_window(config, model))
+                    metadata
+                        .usable_context_window_with_override(windows.context_window_for(metadata))
                 })
             } else {
                 None

@@ -372,7 +372,7 @@ impl App {
             self.agents_overview.usage_disabled = false;
             self.statusline_picker = None;
             self.chat_widget
-                .dismiss_provider_view(super::statusline_picker::PICKER);
+                .dismiss_view_by_id(super::statusline_picker::PICKER);
             self.reconnect.presentation = if self
                 .chat_widget
                 .selected_index_for_active_view(agents_overview::AGENTS_OVERVIEW_VIEW_ID)
@@ -582,6 +582,8 @@ impl App {
                 *release = agents_overview::BlankRelease::Released;
             }
         }
+        self.pending_toggles
+            .retain(|(backend, _), _| *backend != reconnecting);
         self.threads.forget_parked_stores(reconnecting);
         // The displayed task was resumed above. Keep offscreen selections pending until those
         // tasks can be resumed from the server too; their old confirmations cannot arrive.
@@ -606,8 +608,6 @@ impl App {
                     .is_some_and(|owner| owner != reconnecting)
             });
         self.thread_views.current_mut().startup_events.clear();
-        self.pending_plugin_enabled_writes.clear();
-        self.pending_hook_enabled_writes.clear();
         self.threads
             .temporary_structured_requests
             .retain(|thread, _| {

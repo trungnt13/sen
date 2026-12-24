@@ -45,10 +45,20 @@ pub struct MementoCheckpoint {
     seen: bool,
     paginated: bool,
     plain: Option<(u64, [u8; 32])>,
+    /// Required so indexes saved without it are rebuilt.
+    may_name_source_window: bool,
+}
+
+/// Recovery can reuse a validated index. Inspection reads the original evidence
+/// without flushing the writer or changing the recovery index.
+pub enum MementoScan {
+    Recovery(Option<MementoCheckpoint>),
+    Inspect,
 }
 
 /// One record in the thread's own recoverable context history.
-pub enum MementoHistoryRecord {
+pub enum MementoHistoryRecord<'a> {
+    Original(&'a RolloutLine),
     /// The caller can replay its index for the supplied checkpoint before visiting the tail.
     Resume,
     /// This source cannot produce a reusable checkpoint. Stream without indexing.
@@ -71,11 +81,13 @@ impl LocalThreadStore {
         let (seen, _) = self
             .scan_memento_history(
                 thread_id,
-                checkpoint,
+                MementoScan::Recovery(checkpoint),
                 /*output*/ false,
                 move |seen, record| match record {
                     MementoHistoryRecord::Resume => *seen = seen_before,
-                    MementoHistoryRecord::Window(_) | MementoHistoryRecord::Uncached => {}
+                    MementoHistoryRecord::Window(_)
+                    | MementoHistoryRecord::Uncached
+                    | MementoHistoryRecord::Original(_) => {}
                     MementoHistoryRecord::Item { .. } => *seen = true,
                 },
             )
@@ -179,13 +191,28 @@ impl LocalThreadStore {
     pub async fn scan_memento_history<T: Send + 'static>(
         &self,
         thread_id: ThreadId,
-        previous: Option<MementoCheckpoint>,
+        scan: MementoScan,
         mut output: T,
-        mut visit: impl FnMut(&mut T, MementoHistoryRecord) + Send + 'static,
+        mut visit: impl FnMut(&mut T, MementoHistoryRecord<'_>) + Send + 'static,
     ) -> ThreadStoreResult<(T, Option<MementoCheckpoint>)> {
+        let writer = async || {
+            self.live_recorders
+                .lock()
+                .await
+                .get(&thread_id)
+                .map(|entry| Arc::downgrade(&entry.writer_lock))
+                .ok_or(ThreadStoreError::ThreadNotFound { thread_id })
+        };
+        let (previous, initial) = match scan {
+            MementoScan::Recovery(previous) => (previous, None),
+            MementoScan::Inspect => (None, Some(writer().await?)),
+        };
+        let inspect = initial.is_some();
         let resolved = {
             let _guard = self.live_writer_locks.lock(thread_id).await;
-            if let Ok((recorder, _, _)) = live_writer::live_writer_parts(self, thread_id).await {
+            if !inspect
+                && let Ok((recorder, _, _)) = live_writer::live_writer_parts(self, thread_id).await
+            {
                 recorder.flush().await.map_err(history_error)?;
             }
             thread_rollout_resolver::resolve_current_including_archived(self, thread_id)
@@ -215,8 +242,11 @@ impl LocalThreadStore {
             Vec::new()
         };
         let ancestors = Arc::new(ancestors);
-        let revisions: Option<Arc<[AncestorRevision]>> =
-            ancestor_revisions(&ancestors).await.map(Arc::from);
+        let revisions: Option<Arc<[AncestorRevision]>> = if inspect {
+            None // Display neither reads nor populates the recovery index.
+        } else {
+            ancestor_revisions(&ancestors).await.map(Arc::from)
+        };
         let revision = if revisions.is_some() {
             super::history_revision::read(&leaf).await
         } else {
@@ -276,6 +306,9 @@ impl LocalThreadStore {
                 });
             let leaf = std::iter::once(Ok::<_, io::Error>((leaf_rollout, source, None)));
             let mut active_window = None;
+            // Root forks once continued the source's window, so their first checkpoint
+            // names it instead of the window in their own header.
+            let mut may_name_source_window = false;
             let mut seen = false;
             let mut expected_base = None;
             for segment in ancestors.chain(leaf) {
@@ -294,9 +327,11 @@ impl LocalThreadStore {
                     },
                 );
                 let mut bytes = Vec::new();
+                let mut awaiting_owner = false;
                 let (paginated, mut next, start) = if let Some(old) = resume {
                     active_window = Some(old.window.clone());
                     seen = old.seen;
+                    may_name_source_window = old.may_name_source_window;
                     visit(&mut output, MementoHistoryRecord::Resume);
                     // The previous scan reached the child's owned boundary.
                     (old.paginated, old.next, None)
@@ -335,7 +370,13 @@ impl LocalThreadStore {
                             || (meta.meta.history_base.is_none()
                                 && meta.meta.subagent_history_start_ordinal.is_none()))
                     {
-                        return Err(io::Error::other("fork has no owned history boundary"));
+                        // Portable handoffs start with destination-owned settings and
+                        // carry only marked reference text. For older copied forks skip
+                        // the entire prefix until a host record proves ownership.
+                        if !inspect {
+                            return Err(io::Error::other("fork has no owned history boundary"));
+                        }
+                        awaiting_owner = true;
                     }
                     let first = meta
                         .meta
@@ -348,16 +389,24 @@ impl LocalThreadStore {
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("history ordinal overflow"))?;
                     if active_window.is_none() {
+                        // A referenced fork can continue its parent's active window even
+                        // though its own header allocates a fresh ID. Name the owned
+                        // prefix locally for display, not as a recovery window.
+                        let inherited_window = inspect
+                            && meta.meta.forked_from_id.is_some()
+                            && meta.meta.history_base.is_some();
                         let id = meta
                             .meta
                             .context_window
                             .as_ref()
+                            .filter(|_| !inherited_window)
                             .and_then(|window| window.window_id.validated())
                             .map_or_else(
                                 || format!("local:{rollout_id}:initial"),
                                 |id| id.to_string(),
                             );
                         active_window = Some(id.clone());
+                        may_name_source_window = meta.meta.forked_from_id.is_some();
                         visit(&mut output, MementoHistoryRecord::Window(id));
                     }
                     (paginated, next, meta.meta.subagent_history_start_ordinal)
@@ -368,12 +417,8 @@ impl LocalThreadStore {
                     if stop.is_closed() {
                         return Err(io::Error::other("scan cancelled"));
                     }
-                    let Some(line) = read_record(&mut reader, &mut bytes, compressed_to_eof)?
-                    else {
+                    if !read_bytes(&mut reader, &mut bytes, compressed_to_eof)? {
                         break;
-                    };
-                    if paginated && line.ordinal != Some(next) {
-                        return Err(io::Error::other("noncontiguous rollout history"));
                     }
                     let ordinal = next;
                     let record_offset = end_byte_offset;
@@ -381,8 +426,25 @@ impl LocalThreadStore {
                     next = next
                         .checked_add(1)
                         .ok_or_else(|| io::Error::other("history ordinal overflow"))?;
+                    // Validate ordinals but skip large display-only bodies on explicit reads.
+                    if inspect && skip_display_record(&bytes, paginated.then_some(ordinal)) {
+                        continue;
+                    }
+                    let line = decode_record(&bytes)?;
+                    if paginated && line.ordinal != Some(ordinal) {
+                        return Err(io::Error::other("noncontiguous rollout history"));
+                    }
                     if start.is_some_and(|start| ordinal < start) {
                         continue;
+                    }
+                    if awaiting_owner {
+                        if !matches!(line.item.event_msg(), Some(EventMsg::ThreadSettingsApplied(event)) if event.thread_id == Some(thread_id)) {
+                            continue;
+                        }
+                        awaiting_owner = false;
+                    }
+                    if inspect {
+                        visit(&mut output, MementoHistoryRecord::Original(&line));
                     }
                     match line.item {
                         RolloutItem::Compacted(checkpoint) => {
@@ -396,6 +458,7 @@ impl LocalThreadStore {
                                 );
                             if active_window.as_ref() != Some(&id) {
                                 if paginated
+                                    && !std::mem::take(&mut may_name_source_window)
                                     && let Some(previous) = checkpoint
                                         .previous_window_id
                                         .as_ref()
@@ -419,7 +482,7 @@ impl LocalThreadStore {
                         } => {
                             return Err(io::Error::other("history contains a legacy rollback"));
                         }
-                        RolloutItem::ResponseItem(item) => {
+                        RolloutItem::ResponseItem(item) if !inspect => {
                             seen = true;
                             visit(
                                 &mut output,
@@ -435,6 +498,9 @@ impl LocalThreadStore {
                         }
                         _ => {}
                     }
+                }
+                if awaiting_owner {
+                    return Err(io::Error::other("fork has no confirmed local settings"));
                 }
                 if let Some(cutoff) = cutoff {
                     if reader.get_ref().source.limit() != 0 || next != cutoff.end_ordinal_exclusive
@@ -470,6 +536,7 @@ impl LocalThreadStore {
                             .prefix
                             .as_ref()
                             .map(|prefix| (leaf_end, prefix.digest())),
+                        may_name_source_window,
                     }),
                     _ => None,
                 };
@@ -482,6 +549,13 @@ impl LocalThreadStore {
         let (output, mut checkpoint) = result
             .map_err(|_| history_error(io::Error::other("scan worker failed")))?
             .map_err(history_error)?;
+        if let Some(initial) = initial
+            && !initial.ptr_eq(&writer().await?)
+        {
+            return Err(history_error(io::Error::other(
+                "writer changed during inspection",
+            )));
+        }
         if let Some(candidate) = &mut checkpoint {
             if ancestor_revisions(&ancestors).await.as_deref() != Some(candidate.ancestors.as_ref())
             {
@@ -540,22 +614,66 @@ fn read_record(
     bytes: &mut Vec<u8>,
     compressed_to_eof: bool,
 ) -> io::Result<Option<RolloutLine>> {
+    read_bytes(reader, bytes, compressed_to_eof)?
+        .then(|| decode_record(bytes))
+        .transpose()
+}
+
+fn read_bytes(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    compressed_to_eof: bool,
+) -> io::Result<bool> {
     if compressed_to_eof {
-        if !read_complete_rollout_record(reader, bytes)? {
-            return Ok(None);
-        }
-    } else {
-        bytes.clear();
-        if reader.read_until(b'\n', bytes)? == 0 {
-            return Ok(None);
-        }
-        if !bytes.ends_with(b"\n") {
-            return Err(io::Error::other("incomplete rollout history record"));
-        }
+        return read_complete_rollout_record(reader, bytes);
     }
-    parse_rollout_line_bytes(bytes)
-        .map(Some)
-        .map_err(|_| io::Error::other("invalid rollout history record"))
+    bytes.clear();
+    if reader.read_until(b'\n', bytes)? == 0 {
+        return Ok(false);
+    }
+    if !bytes.ends_with(b"\n") {
+        return Err(io::Error::other("incomplete rollout history record"));
+    }
+    Ok(true)
+}
+
+fn decode_record(bytes: &[u8]) -> io::Result<RolloutLine> {
+    parse_rollout_line_bytes(bytes).map_err(|_| io::Error::other("invalid rollout history record"))
+}
+
+fn skip_display_record(bytes: &[u8], expected: Option<u64>) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Header<'a> {
+        ordinal: Option<u64>,
+        r#type: &'a str,
+        #[serde(borrow)]
+        payload: Payload<'a>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Payload<'a> {
+        r#type: &'a str,
+        role: Option<&'a str>,
+    }
+    let Ok(Header {
+        ordinal,
+        r#type,
+        payload,
+    }) = serde_json::from_slice(bytes)
+    else {
+        return false;
+    };
+    if expected.is_some() && ordinal != expected {
+        return false;
+    }
+    match (r#type, payload.r#type) {
+        ("event_msg", "item_completed" | "task_started" | "task_complete" | "token_count") => true,
+        ("response_item", "message") => matches!(payload.role, Some("user" | "assistant")),
+        (
+            "response_item",
+            "reasoning" | "agent_message" | "custom_tool_call" | "custom_tool_call_output",
+        ) => true,
+        _ => false,
+    }
 }
 
 fn history_error(err: io::Error) -> ThreadStoreError {

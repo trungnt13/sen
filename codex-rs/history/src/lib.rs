@@ -5,11 +5,18 @@ pub use heartbeat::HEARTBEAT_CONTENT_KIND;
 pub use heartbeat::Heartbeat;
 pub use heartbeat::UserInputOrigin;
 
+mod context_counts;
+pub use context_counts::ContextCounts;
+
 mod compaction_resume_metadata;
+pub use codex_protocol::items::ContextTransition;
+pub use codex_protocol::items::ContextTransitionActor;
+pub use codex_protocol::items::ContextTransitionKind;
 pub use codex_protocol::turn_input::TurnAttribution;
 pub use compaction_resume_metadata::CompactionResumeMetadata;
 pub use compaction_resume_metadata::DynamicToolsSnapshot;
 pub use compaction_resume_metadata::PreviousTurnSettings;
+pub use compaction_resume_metadata::ProviderWindowSettings;
 pub use compaction_resume_metadata::SpawnEnvironmentGrant;
 pub use compaction_resume_metadata::resume_multi_agent_version;
 
@@ -90,6 +97,9 @@ pub struct RequestEffort {
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 pub struct CodexHarnessMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memo: Option<Box<codex_protocol::items::MemoRecord>>,
+
     /// Original spawn arguments for transcript display, never model input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_arguments: Option<String>,
@@ -121,6 +131,12 @@ pub struct CodexHarnessMetadata {
     /// Original inline images to sanitize again on resume or fork.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_replay_sources: Vec<ImageReplaySource>,
+
+    /// Trusted prepared dimensions keyed by the upload result, local to this envelope.
+    /// Only used until server usage arrives. Replayed references without dimensions
+    /// retain the conservative estimate.
+    #[serde(skip)]
+    pub prepared_file_image_dimensions: BTreeMap<String, (u32, u32)>,
 
     /// Completed file-audio transcripts keyed by the final upload file ID.
     /// Persisted with the item and never model-visible.
@@ -224,7 +240,8 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_output: bool,
 
-    /// Copied parent user/assistant context must not become child-local authorization.
+    /// Marks copied parent context so Guardian can distinguish it from the child's
+    /// own authorization evidence and hook output.
     /// The serialized field name is retained for compatibility with saved history.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherited_user_message: bool,
@@ -517,6 +534,17 @@ impl RolloutItem {
         }
     }
 
+    pub fn provider_window_settings(&self) -> Option<&ProviderWindowSettings> {
+        let Self::Compacted(compacted) = self else {
+            return None;
+        };
+        compacted
+            .resume_metadata
+            .as_ref()?
+            .provider_window_settings
+            .as_ref()
+    }
+
     /// Returns the handoff ID only when the rollout item is a valid acceptance receipt.
     pub fn realtime_handoff_id(&self) -> Option<&str> {
         match self {
@@ -566,9 +594,11 @@ impl RolloutItem {
     }
 }
 
-/// Host-only data saved with a rollout event to support recovery.
-#[derive(Debug, Clone)]
+/// Host-only data for rollout persistence and recovery.
+#[derive(Debug, Clone, Default)]
 pub struct RolloutEventMetadata {
+    /// Write-time policy only. This flag is never serialized.
+    pub persist_full_mcp_arguments: bool,
     /// Exact audio file identities rejected by the provider for the failed turn.
     pub rejected_audio_file_ids: Vec<String>,
 }
@@ -658,6 +688,13 @@ pub struct CompactedItem {
     /// Resume metadata for values not represented by the companion rollout records.
     /// Presence distinguishes explicitly persisted values from legacy fallback reconstruction.
     pub resume_metadata: Option<CompactionResumeMetadata>,
+}
+
+impl CompactedItem {
+    /// `None` means the checkpoint did not record an audit classification.
+    pub fn context_transition(&self) -> Option<ContextTransition> {
+        self.resume_metadata.as_ref()?.context_transition
+    }
 }
 
 impl Serialize for CompactedItem {
@@ -872,6 +909,46 @@ impl InitialHistory {
                 ..
             } if event.thread_id == Some(resumed.conversation_id) => Some(&event.thread_settings),
             _ => None,
+        })
+    }
+
+    /// Only use a handoff's embedded selection when no newer owned settings were saved.
+    pub fn resumed_provider_window_settings(&self) -> Option<&ProviderWindowSettings> {
+        let Self::Resumed(resumed) = self else {
+            return None;
+        };
+        for item in resumed.history.iter().rev() {
+            if matches!(item.event_msg(), Some(EventMsg::ThreadSettingsApplied(event))
+                if event.thread_id == Some(resumed.conversation_id))
+            {
+                return None;
+            }
+            if let Some(settings) = item.provider_window_settings()
+                && settings.thread_id == resumed.conversation_id
+            {
+                return Some(settings);
+            }
+        }
+        None
+    }
+
+    /// Returns the canonical model and provider of the owning thread in this history slice.
+    pub fn saved_model_route(&self) -> Option<(&str, &str)> {
+        let owner = match self {
+            Self::Resumed(resumed) => resumed.conversation_id,
+            Self::Forked(_) => self.get_session_meta()?.id,
+            Self::New | Self::Cleared => return None,
+        };
+        self.get_rollout_items().iter().rev().find_map(|item| {
+            if let Some(EventMsg::ThreadSettingsApplied(event)) = item.event_msg()
+                && event.thread_id == Some(owner)
+            {
+                let settings = &event.thread_settings;
+                return Some((settings.model.as_str(), settings.model_provider_id.as_str()));
+            }
+            let settings = item.provider_window_settings()?;
+            (settings.thread_id == owner)
+                .then_some((settings.model.as_str(), settings.model_provider_id.as_str()))
         })
     }
 

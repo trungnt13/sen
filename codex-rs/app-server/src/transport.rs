@@ -1,4 +1,5 @@
 use crate::outgoing_message::OutgoingEnvelope;
+use crate::transcript_compat::Presentation;
 use codex_app_server_protocol::ExperimentalApi;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequest;
@@ -57,6 +58,7 @@ impl ConnectionRouting {
 #[derive(Debug)]
 pub(crate) struct DeliveryPolicy {
     pub(crate) experimental_api: bool,
+    pub(crate) desktop: bool,
     opted_out: HashSet<String>,
     broadcasts_open: AtomicBool,
 }
@@ -66,6 +68,7 @@ impl DeliveryPolicy {
         Self {
             experimental_api,
             opted_out,
+            desktop: false,
             broadcasts_open: AtomicBool::new(/*v*/ false),
         }
     }
@@ -100,7 +103,7 @@ struct Recipient {
     connection_id: ConnectionId,
     writer: mpsc::Sender<QueuedOutgoingMessage>,
     disconnect_on_full: bool,
-    asm_transcript_enabled: bool,
+    presentation: Presentation,
     experimental_api: bool,
 }
 
@@ -131,8 +134,21 @@ impl OutboundConnectionState {
             return None;
         }
         let experimental_api = policy.is_some_and(|policy| policy.experimental_api);
+        let presentation = if self.routing.asm_transcript_enabled.load(Ordering::Acquire) {
+            Presentation::AsmV1
+        } else if policy.is_some_and(|policy| policy.desktop) {
+            Presentation::Desktop
+        } else {
+            Presentation::Standard
+        };
         if let OutgoingMessage::AppServerNotification(event) = message {
             let notification = &event.notification;
+            if presentation == Presentation::Standard
+                && let ServerNotification::ItemCompleted(item) = notification
+                && item.item.payload.as_context_activity().is_some()
+            {
+                return None;
+            }
             if !experimental_api && notification.experimental_reason().is_some() {
                 return None;
             }
@@ -147,7 +163,7 @@ impl OutboundConnectionState {
             connection_id,
             writer: self.writer.clone(),
             disconnect_on_full: self.disconnect_sender.is_some(),
-            asm_transcript_enabled: self.routing.asm_transcript_enabled.load(Ordering::Acquire),
+            presentation,
             experimental_api,
         })
     }
@@ -178,10 +194,10 @@ async fn send_message_to_connection(
         connection_id,
         writer,
         disconnect_on_full,
-        asm_transcript_enabled,
+        presentation,
         experimental_api,
     } = recipient;
-    if !asm_transcript_enabled && !crate::transcript_compat::filter(&mut message) {
+    if !crate::transcript_compat::filter(&mut message, presentation) {
         return;
     }
     if !experimental_api

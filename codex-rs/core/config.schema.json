@@ -863,6 +863,9 @@
           "default": null,
           "description": "Optional feature toggles scoped to this profile.",
           "properties": {
+            "additional_context_getter": {
+              "type": "boolean"
+            },
             "agent_message_board": {
               "type": "boolean"
             },
@@ -914,6 +917,9 @@
                   "type": "object"
                 }
               ]
+            },
+            "apps_resource_links": {
+              "type": "boolean"
             },
             "async_compaction": {
               "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
@@ -1122,6 +1128,9 @@
             "executor_capability_discovery_v2": {
               "type": "boolean"
             },
+            "executor_plugin_reconciliation": {
+              "type": "boolean"
+            },
             "experimental_use_unified_exec_tool": {
               "type": "boolean"
             },
@@ -1132,6 +1141,9 @@
               "type": "boolean"
             },
             "file_backed_tool_audio": {
+              "type": "boolean"
+            },
+            "file_image_token_accounting": {
               "type": "boolean"
             },
             "gateway_setup_wizard": {
@@ -1210,6 +1222,12 @@
               "type": "boolean"
             },
             "image_generation_animation": {
+              "type": "boolean"
+            },
+            "image_generation_minimal_rewrite": {
+              "type": "boolean"
+            },
+            "image_generation_prompt_guidance": {
               "type": "boolean"
             },
             "image_resize_notice": {
@@ -1567,6 +1585,9 @@
               "type": "boolean"
             },
             "transcript_v2": {
+              "type": "boolean"
+            },
+            "truncate_mcp_arguments": {
               "type": "boolean"
             },
             "tui_app_server": {
@@ -4206,6 +4227,24 @@
       },
       "type": "object"
     },
+    "NotesToolConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Expose the local notes tools (`memo`). Overrides `features.token_budget.use_history_notes_extension`.",
+          "type": "boolean"
+        },
+        "recent": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RecentNotes"
+            }
+          ],
+          "description": "What to preload when a managed context window opens, independent of tool access. Defaults to `names` when notes tools are enabled, otherwise `none`."
+        }
+      },
+      "type": "object"
+    },
     "Notice": {
       "additionalProperties": false,
       "properties": {
@@ -5060,6 +5099,31 @@
           "description": "Option to disable reasoning summaries.",
           "enum": [
             "none"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "RecentNotes": {
+      "oneOf": [
+        {
+          "description": "Skip the recent notes lookup.",
+          "enum": [
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "List paths and sizes.",
+          "enum": [
+            "names"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Include bounded note text where supported, otherwise list paths and sizes.",
+          "enum": [
+            "content"
           ],
           "type": "string"
         }
@@ -6021,8 +6085,15 @@
         "experimental_request_user_input": {
           "$ref": "#/definitions/ExperimentalRequestUserInput"
         },
+        "history": {
+          "description": "Expose the local history tools (`recall`). Overrides `features.token_budget.use_history_notes_extension`.",
+          "type": "boolean"
+        },
         "image_generation": {
           "$ref": "#/definitions/ImageGenerationToolConfig"
+        },
+        "notes": {
+          "$ref": "#/definitions/NotesToolConfig"
         },
         "update_plan": {
           "$ref": "#/definitions/UpdatePlanToolConfig"
@@ -8928,6 +8999,9 @@
       "default": null,
       "description": "Centralized feature flags (new). Prefer this over individual toggles.",
       "properties": {
+        "additional_context_getter": {
+          "type": "boolean"
+        },
         "agent_message_board": {
           "type": "boolean"
         },
@@ -8979,6 +9053,9 @@
               "type": "object"
             }
           ]
+        },
+        "apps_resource_links": {
+          "type": "boolean"
         },
         "async_compaction": {
           "$ref": "#/definitions/FeatureToml_for_AsyncCompactionConfigToml"
@@ -9187,6 +9264,9 @@
         "executor_capability_discovery_v2": {
           "type": "boolean"
         },
+        "executor_plugin_reconciliation": {
+          "type": "boolean"
+        },
         "experimental_use_unified_exec_tool": {
           "type": "boolean"
         },
@@ -9197,6 +9277,9 @@
           "type": "boolean"
         },
         "file_backed_tool_audio": {
+          "type": "boolean"
+        },
+        "file_image_token_accounting": {
           "type": "boolean"
         },
         "gateway_setup_wizard": {
@@ -9275,6 +9358,12 @@
           "type": "boolean"
         },
         "image_generation_animation": {
+          "type": "boolean"
+        },
+        "image_generation_minimal_rewrite": {
+          "type": "boolean"
+        },
+        "image_generation_prompt_guidance": {
           "type": "boolean"
         },
         "image_resize_notice": {
@@ -9632,6 +9721,9 @@
           "type": "boolean"
         },
         "transcript_v2": {
+          "type": "boolean"
+        },
+        "truncate_mcp_arguments": {
           "type": "boolean"
         },
         "tui_app_server": {

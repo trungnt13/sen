@@ -317,6 +317,7 @@ use self::skills::find_skill_mentions_with_tool_mentions;
 use self::skills::is_app_mentionable;
 mod plugin_catalog;
 mod plugins;
+pub(crate) use self::plugins::PluginChoice;
 use self::plugins::PluginInstallAuthFlowState;
 use self::plugins::PluginListFetchState;
 use self::plugins::PluginsCacheState;
@@ -393,6 +394,7 @@ mod windows_sandbox_prompts;
 use self::status_state::StatusIndicatorState;
 use self::status_state::StatusState;
 use self::status_state::TerminalTitleStatusKind;
+mod memento_status;
 mod status_controls;
 mod status_surface_commands;
 mod status_surfaces;
@@ -599,6 +601,7 @@ pub(crate) struct ChatWidget {
     token_usage_pending: bool,
     // Cached display text; status-line refreshes do not recalculate throughput.
     output_tps: Option<String>,
+    memento_status: memento_status::MementoStatus,
     active_agents: (usize, usize, usize),
     // ChatGPT limits are shared across chats. Gateway spend belongs to this widget’s thread.
     rate_limit_snapshots_by_limit_id: BTreeMap<String, RateLimitSnapshotDisplay>,
@@ -677,6 +680,7 @@ pub(crate) struct ChatWidget {
     ide_context: IdeContextState,
     plugins_cache: PluginsCacheState,
     plugins_fetch_state: PluginListFetchState,
+    pending_plugin_choices: Vec<std::sync::Weak<PluginChoice>>,
     plugin_remote_sections_loading: bool,
     plugin_remote_sections_loaded: bool,
     plugin_remote_section_errors: Vec<crate::app_event::PluginRemoteSectionError>,

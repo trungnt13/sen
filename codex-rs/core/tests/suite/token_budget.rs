@@ -971,6 +971,7 @@ async fn new_context_tool_skips_auto_compact_fallback() -> Result<()> {
             config.update_plan_enabled = true;
             config.model_context_window = Some(10_000);
             config.token_budget = Some(TokenBudgetConfig {
+                use_history_notes_extension: true,
                 auto_compact_fallback_prompt: Some(AUTO_COMPACT_FALLBACK_PROMPT.to_string()),
                 auto_compact_fallback_buffer_tokens: Some(4_000),
                 ..TokenBudgetConfig::default()

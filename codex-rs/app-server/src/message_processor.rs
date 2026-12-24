@@ -1,3 +1,4 @@
+use codex_core_plugins::CompositePluginProvider;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -447,6 +448,7 @@ impl MessageProcessor {
                 config.as_ref(),
                 startup,
                 codex_core::CodexAppsToolsCache::default(),
+                Arc::new(CompositePluginProvider::local_and_remote()),
                 session_source,
                 environment_manager,
                 thread_extensions(
@@ -910,6 +912,8 @@ impl MessageProcessor {
                 ServerNotification::RemoteControlStatusChanged(status),
             )
             .await;
+        // Embedded clients can supply a catalog in memory that a config reload would discard.
+        self.catalog_processor.connection_initialized().await;
         self.connection_initialized(activation.id, activation.request_attestation)
             .await;
         activation.broadcasts.open();
@@ -1307,8 +1311,11 @@ impl MessageProcessor {
                         .asm_transcript_enabled
                         .store(/*val*/ true, Ordering::Release);
                     Ok(Some(
-                        codex_app_server_protocol::AsmTranscriptEnableResponse { version: 1 }
-                            .into(),
+                        codex_app_server_protocol::AsmTranscriptEnableResponse {
+                            version: 1,
+                            context_audit: true,
+                        }
+                        .into(),
                     ))
                 }
             }
@@ -1822,6 +1829,15 @@ impl MessageProcessor {
             }
             ClientRequest::ThreadLoadedList { params, .. } => {
                 self.thread_processor.thread_loaded_list(params).await
+            }
+            ClientRequest::ThreadContextAudit { params, .. } => {
+                if transcript_support == crate::transcript_compat::TranscriptSupport::AsmV1 {
+                    self.thread_processor.thread_context_audit(params).await
+                } else {
+                    Err(crate::error_code::method_not_found(
+                        "context audit requires asmTranscript v1",
+                    ))
+                }
             }
             ClientRequest::ThreadSystem1StatsRead { params, .. } => {
                 self.thread_processor

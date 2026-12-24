@@ -43,6 +43,7 @@ pub use local::LocalThreadStore;
 pub use local::LocalThreadStoreConfig;
 pub use local::MementoCheckpoint;
 pub use local::MementoHistoryRecord;
+pub use local::MementoScan;
 pub use local::RolloutMigrationFailureReason;
 pub use local::RolloutMigrationMode;
 pub use local::RolloutMigrationOptions;

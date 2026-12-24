@@ -13,7 +13,6 @@ use serde_json::json;
 pub(super) struct ActivityStream {
     calls: HashMap<String, Value>,
     seen: HashSet<String>,
-    pub(super) messaging: bool,
     /// Native runtime ID shown as the activity server, such as `claude-code`.
     pub(super) server: &'static str,
     agent_tasks: HashSet<String>,
@@ -132,7 +131,7 @@ impl ActivityStream {
             return Ok(());
         };
         // The bridge records its own calls; every tool on the `asm` server is bridged.
-        if self.messaging && name.starts_with("mcp__asm__") {
+        if name.starts_with("mcp__asm__") {
             return Ok(());
         }
         let key = format!("{scope}:{id}");

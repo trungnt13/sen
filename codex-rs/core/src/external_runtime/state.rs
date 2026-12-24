@@ -2,6 +2,7 @@ use super::Session;
 use super::TurnContext;
 use super::bridge::ExternalMessageBridge;
 use super::cursor_resume;
+use super::events::RequestContext;
 use super::native_runtime_directory;
 use crate::context::world_state::WorldStateSnapshot;
 use anyhow::Context;
@@ -21,19 +22,22 @@ use std::path::PathBuf;
 #[derive(Serialize, Deserialize)]
 pub(super) struct Checkpoint {
     pub(super) format_version: u8,
+    /// Never reopen the retired process if SEN committed a new Memento window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reset_from: Option<codex_protocol::ContextWindowId>,
+    /// Keep linkage usable if a provider handoff fails before installing its window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) retired_in: Option<codex_protocol::ContextWindowId>,
     pub(super) model: String,
     /// Configured effort, kept separate from the native selection across resume.
     pub(super) effort: Option<String>,
-    #[serde(default)]
+    /// Fixed when a Claude or Cursor chat starts; later config edits must not break resume.
     pub(super) auto_compact_window: Option<i64>,
     pub(super) cwd: PathBuf,
     pub(super) session_id: String,
-    pub(super) messaging: bool,
     pub(super) in_flight: bool,
     pub(super) input_count: usize,
-    pub(super) input_prefix: String,
-    /// Final native message of the last successful turn; older checkpoints lack it.
-    #[serde(default)]
+    /// Final native message of the last successful turn.
     pub(super) fork_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cursor_checkpoint: Option<String>,
@@ -63,16 +67,19 @@ impl Checkpoint {
             .join(format!("{}.json", session.thread_id()))
     }
 
-    pub(super) fn lock(path: &Path) -> anyhow::Result<File> {
+    /// Returns `None` when another SEN process is using the native session.
+    pub(super) fn lock(path: &Path) -> anyhow::Result<Option<File>> {
         std::fs::create_dir_all(path.parent().context("missing native runtime directory")?)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .open(path.with_extension("lock"))?;
-        lock.try_lock()
-            .context("native session is already owned by another SEN process")?;
-        Ok(lock)
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     pub(super) fn read(path: &Path) -> anyhow::Result<Option<Self>> {
@@ -83,6 +90,12 @@ impl Checkpoint {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub(super) fn is_retired(&self, current: &codex_protocol::ContextWindowId) -> bool {
+        self.retired_in
+            .as_ref()
+            .is_some_and(|window| window != current)
     }
 
     pub(super) fn format_version_for(runtime: NativeRuntime) -> u8 {
@@ -103,37 +116,15 @@ impl Checkpoint {
         Ok(())
     }
 
-    pub(super) fn validate_completed(&self) -> anyhow::Result<()> {
-        self.validate_version()?;
+    pub(super) fn validate_model(&self, model: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.in_flight,
-            "SEN could not confirm that the native runtime finished the previous turn. This chat is blocked to prevent duplicate execution; start a new chat."
+            self.model == model,
+            "this chat was started with {}, not {model}; start a new chat to change models",
+            self.model
         );
         Ok(())
     }
 
-    pub(super) fn validate_live(
-        &self,
-        model: &str,
-        auto_compact_window: Option<i64>,
-        cwd: &std::path::Path,
-        messaging: bool,
-        messages: &[serde_json::Value],
-    ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.model == model
-                && self.auto_compact_window == auto_compact_window
-                && self.cwd == cwd
-                && self.messaging == messaging,
-            "saved native model, compaction window, directory, or messaging configuration changed; start a new chat"
-        );
-        anyhow::ensure!(
-            self.input_count <= messages.len()
-                && self.input_prefix == super::input_prefix(&messages[..self.input_count])?,
-            "saved user input does not match the native session checkpoint; refusing replay"
-        );
-        Ok(())
-    }
     pub(super) fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
         let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
         let mut options = std::fs::OpenOptions::new();
@@ -197,7 +188,7 @@ pub(crate) struct ExternalSession {
     pub(super) checkpoint: Checkpoint,
     pub(super) checkpoint_path: PathBuf,
     pub(super) linkage: Linkage,
-    pub(super) _lock: File,
+    pub(super) _lock: Option<File>,
     pub(super) diagnostic_capture: bool,
     pub(super) verify_resumed_usage: bool,
 }
@@ -454,6 +445,68 @@ struct SlotState {
     discard_on_return: bool,
 }
 
+// TokenCount has no model identity; never apply its capacity to a different model.
+struct ReportedContextModel {
+    configured: String,
+    reported: String,
+}
+
+impl Session {
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn record_native_context_usage(
+        &self,
+        turn: &TurnContext,
+        model: Option<&str>,
+        usage: TokenUsage,
+        window: Option<i64>,
+    ) {
+        self.set_reported_context_usage(usage, window).await;
+        self.set_native_context_model(turn, model.filter(|_| window.is_some()));
+    }
+
+    pub(crate) fn set_native_context_model(&self, turn: &TurnContext, reported: Option<&str>) {
+        let store = &self.services.thread_extension_data;
+        if let Some(model) = reported {
+            store.insert(ReportedContextModel {
+                configured: turn.model_info().slug.clone(),
+                reported: model.to_owned(),
+            });
+        } else {
+            store.remove::<ReportedContextModel>();
+        }
+    }
+
+    #[tracing::instrument(skip_all)]
+    pub(crate) async fn native_context_tokens_remaining(
+        &self,
+        turn: &TurnContext,
+        runtime: NativeRuntime,
+        model: &str,
+    ) -> Option<i64> {
+        let reported = self
+            .services
+            .thread_extension_data
+            .get::<ReportedContextModel>()?;
+        if reported.configured != model {
+            return None;
+        }
+        let snapshot = self.token_usage_info().await?;
+        let window = snapshot.model_context_window?;
+        let input = if runtime == NativeRuntime::ClaudeCode
+            && let Some(live) = turn.extension_data.get::<RequestContext>()
+        {
+            // Only a completed result verifies the capacity of Claude's active model.
+            if reported.reported != live.model {
+                return None;
+            }
+            live.usage.input_tokens
+        } else {
+            snapshot.last_token_usage.input_tokens
+        };
+        (window > 0 && input > 0).then(|| window.saturating_sub(input).max(0))
+    }
+}
+
 impl RuntimeSlot {
     /// Reports a parent busy with an ASM-owned turn or live native background work.
     pub(crate) fn is_busy(&self) -> bool {
@@ -528,10 +581,6 @@ impl<'a> RuntimeLease<'a> {
             .lock()
             .map_err(|_| anyhow::anyhow!("native session lock was poisoned"))?;
         anyhow::ensure!(!state.leased, "native runtime is already in use");
-        anyhow::ensure!(
-            !state.discard_on_return,
-            "native runtime shutdown timed out; start a new chat"
-        );
         state.leased = true;
         let runtime = state.runtime.take();
         Ok(Self { slot, runtime })
@@ -545,8 +594,10 @@ impl Drop for RuntimeLease<'_> {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.discard_on_return {
-            state.runtime = self.runtime.take();
+        let runtime = self.runtime.take();
+        // A discarded process stops here, so the next lease can reopen the saved session.
+        if !std::mem::take(&mut state.discard_on_return) {
+            state.runtime = runtime;
         }
         state.leased = false;
         self.slot.returned.notify_waiters();

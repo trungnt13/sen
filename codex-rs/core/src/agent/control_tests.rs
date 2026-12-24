@@ -44,6 +44,7 @@ use crate::tools::registry::ToolExecutor;
 use assert_matches::assert_matches;
 use codex_config::System1Backend;
 use codex_config::System1Profile;
+use codex_core_plugins::CompositePluginProvider;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::Instructions;
 use codex_extension_api::LoadInstructionsFuture;
@@ -3109,6 +3110,9 @@ async fn spawn_agent_fork_sanitizes_inherited_compaction_metadata() {
 
     let (parent_thread_id, parent_thread) = harness.start_paginated_thread().await;
     let parent_resume_metadata = codex_history::CompactionResumeMetadata {
+        provider_window_settings: None,
+        context_transition: None,
+        context_counts: None,
         next_item_ordinal: None,
         rejected_audio_file_ids: Default::default(),
         spawn_environment_grant: None,
@@ -4218,6 +4222,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
                 )),
             ),
             crate::CodexAppsToolsCache::default(),
+            Arc::new(CompositePluginProvider::local_and_remote()),
             SessionSource::Exec,
             Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
             empty_extension_registry(),
@@ -4286,6 +4291,9 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
                 compaction_response_id: None,
                 latest_token_usage_record: None,
                 resume_metadata: Some(codex_history::CompactionResumeMetadata {
+                    provider_window_settings: None,
+                    context_transition: None,
+                    context_counts: None,
                     next_item_ordinal: None,
                     rejected_audio_file_ids: Default::default(),
                     spawn_environment_grant: None,
@@ -4429,6 +4437,9 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
         assert_eq!(
             inherited_state,
             Some(codex_history::CompactionResumeMetadata {
+                provider_window_settings: None,
+                context_transition: None,
+                context_counts: None,
                 next_item_ordinal: None,
                 rejected_audio_file_ids: Default::default(),
                 spawn_environment_grant: None,
@@ -5211,6 +5222,7 @@ async fn resume_thread_subagent_restores_stored_metadata() {
             Arc::new(ModelCatalogSettings::disk(config.codex_home.to_path_buf())),
         ),
         crate::CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         Arc::new(codex_exec_server::EnvironmentManager::default_for_tests()),
         empty_extension_registry(),

@@ -19,14 +19,15 @@ pub(super) struct MessageStream {
     pub(super) id: Option<String>,
     pub(super) text: String,
     pub(super) submitted_steering_count: usize,
-    pub(super) claude_steering_starts: Vec<(usize, String)>,
+    pub(super) claude_steering_starts: Vec<usize>,
+    /// Session ID the runtime reported instead of the saved one.
+    pub(super) session_id: Option<String>,
     pub(super) started: bool,
     pub(super) phase: Option<MessagePhase>,
     pub(super) final_answer: Option<String>,
     generation_started_at: Option<Instant>,
     non_reasoning_tokens: Option<i64>,
     pub(super) output_tps: Option<f64>,
-    pub(super) context: Option<RequestContext>,
     pub(super) pending_steer: Option<u64>,
     pub(super) steer_declined: bool,
     pub(super) cursor_thinking: Option<super::cursor::CursorThinking>,
@@ -108,7 +109,7 @@ pub(super) async fn record_assistant_frame(
         None
     };
     if let Some(message) = message {
-        stream.context = (|| {
+        let context = (|| {
             let model = message["model"].as_str()?.to_owned();
             let usage = &message["usage"];
             let uncached = usage["input_tokens"]
@@ -133,6 +134,11 @@ pub(super) async fn record_assistant_frame(
                 },
             })
         })();
+        if let Some(context) = context {
+            turn.extension_data.insert(context);
+        } else {
+            turn.extension_data.remove::<RequestContext>();
+        }
     }
     if frame["type"] == "stream_event" {
         let event = &frame["event"];
@@ -201,7 +207,12 @@ pub(super) async fn complete_message(
         .take()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let text = std::mem::take(&mut stream.text);
-    let phase = stream.phase.take().unwrap_or(MessagePhase::Commentary);
+    // A vendor acknowledgement before rollover is not the SEN turn's final answer.
+    let phase = stream
+        .phase
+        .take()
+        .filter(|_| !turn.reset_pending())
+        .unwrap_or(MessagePhase::Commentary);
     if text.is_empty() {
         stream.started = false;
         return Ok(None);

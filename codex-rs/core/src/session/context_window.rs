@@ -2,6 +2,7 @@ use super::session::Session;
 use super::turn_context::TurnContext;
 use crate::config::Config;
 use crate::config::TokenBudgetConfig;
+use codex_features::Feature;
 use codex_protocol::ContextWindowId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::models::ResponseItem;
@@ -10,6 +11,12 @@ use codex_protocol::openai_models::ModelInfo;
 // Do not carry a request from a cancelled execution into its replacement.
 struct RequestedReset(ContextWindowId);
 
+impl TurnContext {
+    pub(crate) fn reset_pending(&self) -> bool {
+        self.extension_data.get::<RequestedReset>().is_some()
+    }
+}
+
 impl Session {
     pub(crate) async fn request_new_context_window(&self, turn: &TurnContext) {
         let state = self.state.lock().await;
@@ -17,7 +24,16 @@ impl Session {
         turn.extension_data.insert(RequestedReset(window));
     }
 
-    pub(super) async fn take_new_context_window_request(&self, turn: &TurnContext) -> bool {
+    pub(crate) async fn previous_window_id(&self) -> Option<ContextWindowId> {
+        self.state
+            .lock()
+            .await
+            .auto_compact_window_ids()
+            .previous_window_id
+            .clone()
+    }
+
+    pub(crate) async fn take_new_context_window_request(&self, turn: &TurnContext) -> bool {
         let Some(request) = turn.extension_data.remove::<RequestedReset>() else {
             return false;
         };
@@ -95,7 +111,9 @@ async fn context_window_token_status_with_config(
     model_info: &ModelInfo,
 ) -> ContextWindowTokenStatus {
     let state = sess.state.lock().await;
-    let active_context_tokens = state.get_total_token_usage();
+    let active_context_tokens = state.history.total_token_usage_for_compaction(
+        config.features.enabled(Feature::FileImageTokenAccounting),
+    );
 
     // Count either the full active context or only the tokens added after the initial prefix.
     let (auto_compact_scope_tokens, auto_compact_scope_limit, auto_compact_window_prefill_tokens) =

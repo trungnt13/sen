@@ -329,23 +329,14 @@ async fn prepare_paginated_read(
     }
     if project_unindexed && store.live_recorders.lock().await.contains_key(&thread_id) {
         // The index can appear even if projecting the first append failed. Recheck
-        // access under the writer lock, then catch up the live rollout either way.
+        // access under the writer lock; the lineage walk will catch up the rollout.
         let _guard = store.live_writer_locks.lock(thread_id).await;
         let indexed = check_index().await?;
-        if let Ok((recorder, rollout_id, ThreadHistoryMode::Paginated)) =
+        if let Ok((recorder, _, ThreadHistoryMode::Paginated)) =
             crate::local::live_writer::live_writer_parts(store, thread_id).await
             && recorder.has_flushed_creation_meta()
         {
-            // LineageWalk already projects each history page in rollback mode.
-            if store.config.sqlite.prefers_rollback_journal().await {
-                return Ok(());
-            }
-            return crate::local::thread_history_materialization::materialize_to_sqlite(
-                store,
-                rollout_id,
-                recorder.rollout_path(),
-            )
-            .await;
+            return Ok(());
         }
         if indexed {
             return Ok(());

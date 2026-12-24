@@ -5,6 +5,7 @@ mod collaboration_mode;
 mod command_sessions;
 mod compact_permissions;
 mod context_window_guidance;
+mod deferred_world_state_keys;
 mod environment;
 mod environments_instructions;
 mod managed_developer_instructions;
@@ -23,9 +24,11 @@ mod top_level_tools;
 use crate::AgentSessionReader;
 use crate::context::ContextualUserFragment;
 use crate::context::TokenBudgetContext;
+use crate::session::SubmittedAdditionalContext;
 use codex_extension_api::PreviousWorldStateSection;
 use codex_extension_api::RenderedWorldStateFragment;
 use codex_extension_api::WorldStateSectionContribution;
+use codex_protocol::ThreadId;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::ResponseItem;
@@ -52,6 +55,8 @@ pub(crate) use command_sessions::CommandSessionStatus;
 pub(crate) use command_sessions::CommandSessionsState;
 pub(crate) use compact_permissions::CompactPermissionsState;
 pub(crate) use context_window_guidance::ContextWindowGuidanceState;
+pub(crate) use deferred_world_state_keys::DeferredWorldState;
+use deferred_world_state_keys::DeferredWorldStateKeys;
 pub(crate) use environment::EnvironmentContextMode;
 pub(crate) use environment::EnvironmentInfo;
 pub(crate) use environment::EnvironmentState;
@@ -493,19 +498,41 @@ pub(crate) struct WorldState {
     pub(crate) host_roster_reader: Option<Arc<dyn AgentSessionReader>>,
     sections: IndexMap<&'static str, Box<dyn ErasedWorldStateSection>>,
     pub(crate) with_input: bool,
+    pub(crate) delivery: Option<DeferredWorldState>,
+    client_transition: Option<additional_context::ClientTransition>,
     input_step: Option<Arc<WorldState>>,
     // Initialized only when the step leaves an environment update for input.
     input_roster: std::sync::OnceLock<Option<String>>,
 }
 
-/// Compact comparison state for each model-visible world-state section.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContextDelivery {
+    Replace,
+    Superseded,
+    Reselect,
+}
+
+const INPUT_SECTIONS: [&str; 2] = [AdditionalContextState::ID, DeferredWorldStateKeys::ID];
+pub(crate) const DEFERRED_VALUES: &str = "deferred_world_state_values";
+
+/// Comparison state and private recovery data for the active input.
+#[derive(Clone, Default, PartialEq, Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub(crate) struct WorldStateSnapshot {
-    sections: BTreeMap<String, Value>,
+    // Cloning a baseline must not copy large, unchanged client values on every step.
+    sections: BTreeMap<String, Arc<Value>>,
     // Rendering may need a refresh while persistence still needs the exact prior state.
     #[serde(skip)]
     invalidated_sections: BTreeSet<String>,
+}
+
+impl fmt::Debug for WorldStateSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorldStateSnapshot")
+            .field("sections", &self.comparison_state())
+            .field("invalidated_sections", &self.invalidated_sections)
+            .finish()
+    }
 }
 
 impl From<&Map<String, Value>> for WorldStateSnapshot {
@@ -513,7 +540,7 @@ impl From<&Map<String, Value>> for WorldStateSnapshot {
         Self {
             sections: state
                 .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
+                .map(|(key, value)| (key.clone(), Arc::new(value.clone())))
                 .collect(),
             invalidated_sections: BTreeSet::new(),
         }
@@ -521,6 +548,48 @@ impl From<&Map<String, Value>> for WorldStateSnapshot {
 }
 
 impl WorldStateSnapshot {
+    pub(crate) fn has_input_context(&self) -> bool {
+        INPUT_SECTIONS.iter().any(|id| self.section(id).is_some())
+            || self.section(DEFERRED_VALUES).is_some()
+    }
+
+    /// Only delivered client input survives the turn. Old turn-scoped checkpoints
+    /// have no client field and cannot be promoted on resume.
+    pub(crate) fn record_client_values(
+        &mut self,
+        thread_id: ThreadId,
+        client: &SubmittedAdditionalContext,
+    ) {
+        if client.entries.is_empty() {
+            self.remove_section(DEFERRED_VALUES);
+        } else if !self.section(DEFERRED_VALUES).is_some_and(|saved| {
+            saved["thread_id"] == thread_id.to_string()
+                && saved["client"]["revision"] == client.revision
+        }) {
+            self.insert_section(
+                DEFERRED_VALUES,
+                serde_json::json!({ "thread_id": thread_id, "client": client }),
+            );
+        }
+    }
+
+    pub(crate) fn client_values(&self, thread_id: ThreadId) -> Option<SubmittedAdditionalContext> {
+        let saved = self.section(DEFERRED_VALUES)?;
+        if saved["thread_id"] != thread_id.to_string() {
+            return None;
+        }
+        SubmittedAdditionalContext::deserialize(&saved["client"]).ok()
+    }
+
+    /// Extension contributors and Guardian forks only receive comparison state.
+    pub(crate) fn comparison_state(&self) -> Map<String, Value> {
+        self.sections
+            .iter()
+            .filter(|(id, _)| id.as_str() != DEFERRED_VALUES)
+            .map(|(id, value)| (id.clone(), value.as_ref().clone()))
+            .collect()
+    }
+
     pub(crate) fn remove_section(&mut self, id: &str) {
         self.sections.remove(id);
         self.invalidated_sections.remove(id);
@@ -531,14 +600,17 @@ impl WorldStateSnapshot {
     }
 
     pub(crate) fn into_object(self) -> Map<String, Value> {
-        self.sections.into_iter().collect()
+        self.sections
+            .into_iter()
+            .map(|(id, value)| (id, Arc::unwrap_or_clone(value)))
+            .collect()
     }
 
     pub(crate) fn section(&self, id: &str) -> Option<&Value> {
         if self.invalidated_sections.contains(id) {
             return None;
         }
-        let snapshot = self.sections.get(id)?;
+        let snapshot = self.sections.get(id)?.as_ref();
         if id == PluginsInstructionsState::ID
             && snapshot == &Value::Bool(false)
             && let Some(retired) = self
@@ -558,11 +630,11 @@ impl WorldStateSnapshot {
             // Keep the original section readable by clients whose snapshot type is bool.
             self.sections.insert(
                 plugins_instructions::RETIRED_CHECKPOINT_ID.to_string(),
-                snapshot,
+                Arc::new(snapshot),
             );
             snapshot = Value::Bool(false);
         }
-        self.sections.insert(id.to_string(), snapshot);
+        self.sections.insert(id.to_string(), Arc::new(snapshot));
     }
 
     /// Returns the RFC 7386 merge patch that advances `previous` to `self`.
@@ -576,11 +648,13 @@ impl WorldStateSnapshot {
         }
         for (key, current) in &self.sections {
             if let Some(previous) = previous.sections.get(key) {
-                if let Some(value) = create_merge_patch(previous, current) {
+                if !Arc::ptr_eq(previous, current)
+                    && let Some(value) = create_merge_patch(previous, current)
+                {
                     patch.insert(key.clone(), value);
                 }
             } else {
-                patch.insert(key.clone(), current.clone());
+                patch.insert(key.clone(), current.as_ref().clone());
             }
         }
         (!patch.is_empty()).then_some(patch)
@@ -593,11 +667,11 @@ impl WorldStateSnapshot {
             if value.is_null() {
                 self.sections.remove(key);
             } else if let Some(current) = self.sections.get_mut(key) {
-                apply_merge_patch_value(current, value);
+                apply_merge_patch_value(Arc::make_mut(current), value);
             } else {
                 let mut current = Value::Null;
                 apply_merge_patch_value(&mut current, value);
-                self.sections.insert(key.clone(), current);
+                self.sections.insert(key.clone(), Arc::new(current));
             }
         }
     }
@@ -690,7 +764,10 @@ impl WorldState {
     pub(crate) fn add_extension_section(&mut self, section: WorldStateSectionContribution) {
         let id = section.id();
         assert!(
-            id != plugins_instructions::RETIRED_CHECKPOINT_ID && !self.sections.contains_key(id),
+            !matches!(
+                id,
+                plugins_instructions::RETIRED_CHECKPOINT_ID | DEFERRED_VALUES
+            ) && !self.sections.contains_key(id),
             "duplicate world-state section ID: {id}"
         );
         let section = Box::new(ExtensionWorldStateSection(section));
@@ -703,6 +780,16 @@ impl WorldState {
         }
     }
 
+    /// Drop inherited pins and the source checkpoint together. Historical
+    /// messages stay intact, but a fork without a transfer has no active map.
+    pub(crate) fn retire_inherited_input() -> Self {
+        Self {
+            delivery: Some(DeferredWorldState::default()),
+            client_transition: Some(additional_context::ClientTransition::Clear),
+            ..Self::default()
+        }
+    }
+
     /// Renders restorable sections as new, preserving update order and placement.
     pub(crate) async fn render_full_with_host_roster(
         &self,
@@ -712,11 +799,9 @@ impl WorldState {
         (snapshot, updates)
     }
 
-    pub(crate) fn for_input(step: Arc<Self>) -> Self {
-        Self {
-            input_step: Some(step),
-            ..Self::default()
-        }
+    pub(crate) fn with_input_step(mut self, step: Option<Arc<Self>>) -> Self {
+        self.input_step = step;
+        self
     }
 
     /// Input renders its own additional context first, then borrows the user
@@ -748,13 +833,29 @@ impl WorldState {
         previous: Option<&WorldStateSnapshot>,
         items: impl IntoIterator<Item = &'a ResponseItem, IntoIter: DoubleEndedIterator> + Clone,
     ) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
-        let (current, updates) = self.render_history_diff(previous, items);
-        let mut snapshot = previous.cloned().unwrap_or_default();
-        for (id, _) in self.sections() {
-            snapshot.remove_section(id);
+        // An oversized or ambiguous delta resets only client delivery. Reissue
+        // surviving values and the index, not unrelated step sections.
+        let mut baseline = previous.cloned().unwrap_or_default();
+        if matches!(
+            self.client_transition,
+            Some(
+                additional_context::ClientTransition::Clear
+                    | additional_context::ClientTransition::Reset
+            )
+        ) {
+            for id in INPUT_SECTIONS {
+                baseline.remove_section(id);
+            }
         }
-        snapshot.sections.extend(current.sections);
-        (snapshot, updates)
+        let (current, mut updates) = self.render_history_diff(Some(&baseline), items);
+        if let Some(transition) = &self.client_transition {
+            updates.insert(0, transition.update());
+        }
+        for (id, _) in self.sections() {
+            baseline.remove_section(id);
+        }
+        baseline.sections.extend(current.sections);
+        (baseline, updates)
     }
 
     pub(crate) fn render_full(&self) -> (WorldStateSnapshot, Vec<WorldStateUpdate>) {
@@ -787,16 +888,30 @@ impl WorldState {
                 .clone()
                 .into_iter()
                 .filter_map(|item| match item {
-                    ResponseItem::Message { role, content, .. } => Some((role, content)),
+                    ResponseItem::Message { role, content, .. } => {
+                        Some((role.as_str(), content.as_slice(), None))
+                    }
+                    // The window hint can be rendered as a tool output without a call.
+                    ResponseItem::FunctionCallOutput {
+                        call_id: None,
+                        namespace: Some(namespace),
+                        name: Some(name),
+                        output,
+                        ..
+                    } if namespace == "agent" && name == "thread_hint" => {
+                        Some(("tool", &[][..], output.text_content()))
+                    }
                     _ => None,
                 })
-                .flat_map(|(role, content)| {
-                    content.iter().filter_map(move |item| match item {
-                        ContentItem::InputText { text } if matches(role, text) => {
-                            Some(text.as_str())
-                        }
-                        _ => None,
-                    })
+                .flat_map(|(role, content, output)| {
+                    content
+                        .iter()
+                        .filter_map(|item| match item {
+                            ContentItem::InputText { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .chain(output)
+                        .filter(move |text| matches(role, text))
                 });
             let retained = if section.needs_latest_fragment() {
                 fragments.next_back()

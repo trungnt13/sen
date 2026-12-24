@@ -62,9 +62,10 @@ async fn audio_checkpoint_orders_realtime_carryover_for_cold_replay() -> anyhow:
     let restored = session
         .reconstruct_history_from_rollout(&step.turn, rollout.get_rollout_items())
         .await;
-    assert_eq!(live.annotated_items().len(), 2);
+    // The kept message, the new window hint, then the carryover.
+    assert_eq!(live.annotated_items().len(), 3);
     assert!(
-        serde_json::to_string(&live.annotated_items()[1].item)?.contains("remember the transcript")
+        serde_json::to_string(&live.annotated_items()[2].item)?.contains("remember the transcript")
     );
     assert_eq!(
         restored
@@ -119,9 +120,14 @@ async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_pro
     assert!(!rewrite(&stale_durations).await);
     assert_eq!(session.current_window().await, window);
     assert!(rewrite(&current).await);
-    assert_eq!(
-        session.clone_history().await.annotated_items(),
-        &current.annotated_items()[1..]
+    let installed = session.clone_history().await;
+    let (hint, kept) = installed.annotated_items().split_last().unwrap();
+    assert_eq!(kept, &current.annotated_items()[1..]);
+    let (_, _, window_id) = session.current_window().await;
+    assert!(
+        serde_json::to_string(&hint.item)
+            .unwrap()
+            .contains(&format!("Current context window id: {window_id}"))
     );
 }
 
@@ -181,7 +187,8 @@ async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    assert_eq!(ids, [vec![], vec!["shared"], vec!["newest"]]);
+    // The last item is the new window hint.
+    assert_eq!(ids, [vec![], vec!["shared"], vec!["newest"], vec![]]);
 }
 
 #[tokio::test]

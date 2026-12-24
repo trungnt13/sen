@@ -3,6 +3,7 @@
 //! This module contains the exhaustive `AppEvent` dispatcher and exit-mode handling. Large domain
 //! actions are delegated to focused app submodules so the central match remains the routing layer.
 
+use super::config_toggles::Setting;
 use super::model_defaults::DefaultSave;
 use super::rate_limit_refresh::RateLimitReadStatus;
 use super::rate_limit_refresh::RateLimitRefreshOutcome;
@@ -139,7 +140,7 @@ impl App {
         }
         if self.reconnect.offline
             && self.app_server_backend_id == Some(app_server.backend_id())
-            && matches!(&event, AppEvent::DynamicToolThreadStarted { .. } | AppEvent::TaskToolsAvailable { .. })
+            && matches!(&event, AppEvent::DynamicToolThreadStarted { .. } | AppEvent::DynamicToolResumeFailed { .. } | AppEvent::TaskToolsAvailable { .. })
         {
             return Ok(AppRunControl::Continue);
         }
@@ -162,6 +163,7 @@ impl App {
                     | AppEvent::TerminalTitleSetupCancelled
                     | AppEvent::OpenConfigEditor(_)
                     | AppEvent::Provider(_)
+                    | AppEvent::ContextAudit(_)
                     | AppEvent::SyntaxThemeSelected { .. }
                     | AppEvent::SyntaxThemePreviewed
                     | AppEvent::OpenKeymapActionMenu { .. }
@@ -209,6 +211,7 @@ impl App {
                     | AppEvent::AgentsOverviewWorktreeCreated(_)
                     | AppEvent::AgentsOverviewPinToggled { .. }
                     | AppEvent::ThreadNameSaved { .. }
+                    | AppEvent::ConfigToggleSaved(_)
                     | AppEvent::ArchivePrimaryChecked(..)
                     | AppEvent::ArchiveFinished { .. }
                     | AppEvent::OpenAgentsOverview
@@ -224,6 +227,7 @@ impl App {
                     | AppEvent::UserVerificationFinished { .. }
                     | AppEvent::DynamicToolCallCompleted { .. }
                     | AppEvent::DynamicToolThreadStarted { .. }
+                    | AppEvent::DynamicToolResumeFailed { .. }
                     | AppEvent::TaskToolsAvailable { .. }
                     | AppEvent::ThreadTitleStarted { .. }
                     | AppEvent::GeneratedThreadTitle { .. }
@@ -435,11 +439,24 @@ impl App {
                     self.chat_widget.show_misalignment_policy_precaution();
                 }
             }
-            AppEvent::StartModelSession { model, effort, service_tier, confirmed, .. } => {
+            AppEvent::StartModelSession { thread_id, model, effort, service_tier, confirmed } => {
                 if confirmed {
                     self.start_model_session(tui, app_server, FreshSessionStart::PreserveCurrentView(None), /*initial_user_message*/ None, /*new_thread_name*/ None, Some((model, effort, service_tier))).await;
+                } else if let Some(thread_id) = thread_id.filter(|id| self.can_switch_model_window(*id, &model)) {
+                    if self.chat_widget.is_user_turn_pending_or_running() {
+                        self.chat_widget.add_error_message("Finish or interrupt the current turn before switching models in this chat.".into());
+                    } else {
+                        self.chat_widget.confirm_model_window_switch(thread_id, model, effort, service_tier);
+                    }
                 } else {
                     self.chat_widget.confirm_model_session(model, effort, service_tier);
+                }
+            }
+            AppEvent::SwitchModelWindow { thread_id, from_model, model, effort, service_tier, input_hold } => {
+                if self.active_thread_id() == Some(thread_id) {
+                    crate::boxed_future!(self.switch_model_window(app_server, thread_id, &from_model, model, effort, service_tier)).await;
+                    drop(input_hold);
+                    self.chat_widget.maybe_send_next_queued_input();
                 }
             }
             AppEvent::ContinueProviderChat { thread_id } => {
@@ -627,6 +644,24 @@ impl App {
                 self.refresh_changed_agents_overview_threads(app_server);
                 self.repaint_agents_overview();
                 let _ = registered.send(());
+            }
+            AppEvent::DynamicToolResumeFailed { backend_id, thread_id, release } => {
+                let key = app_server.backend_id().thread(thread_id);
+                let live = match self.threads.thread_event_channels.get(&thread_id) {
+                    Some(channel) => channel.attachment() == ThreadEventAttachment::Live
+                        && channel.backend_id.is_none_or(|owner| owner == key.backend_id)
+                        && !self.saved_openings.created_channel(key, channel),
+                    None => self.primary_thread_id == Some(thread_id)
+                        || self.threads.side_threads.contains_key(&thread_id)
+                        || self.thread_views.current_key() == Some(key),
+                };
+                if backend_id.is_none_or(|owner| owner == key.backend_id)
+                    && !live
+                    && !self.threads.parked_stores.contains_key(&key)
+                    && !self.threads.overview.dispatched_requests.contains_key(&thread_id)
+                {
+                    let _ = release.send(app_server.resume_locks.for_thread(thread_id));
+                }
             }
             AppEvent::DynamicToolCallCompleted { backend_id, generation, request_id, response } => {
                 let key = (backend_id, request_id);
@@ -2041,7 +2076,8 @@ impl App {
                 plugin_id,
                 enabled,
             } => {
-                self.set_plugin_enabled(app_server, cwd, plugin_id, enabled);
+                let choice = self.chat_widget.track_plugin_toggle(cwd, plugin_id.clone(), enabled);
+                self.set_enabled(app_server, Setting::Plugin(plugin_id), enabled, Some(choice));
             }
             AppEvent::PluginInstallLoaded {
                 cwd,
@@ -2079,39 +2115,7 @@ impl App {
                     }
                 }
             }
-            AppEvent::PluginEnabledSet {
-                cwd,
-                plugin_id,
-                enabled,
-                result,
-            } => {
-                let queued_enabled = self
-                    .pending_plugin_enabled_writes
-                    .get_mut(&plugin_id)
-                    .and_then(Option::take);
-                let should_apply_result = if let Some(queued_enabled) = queued_enabled
-                    && (result.is_err() || queued_enabled != enabled)
-                {
-                    self.spawn_plugin_enabled_write(
-                        app_server,
-                        cwd.clone(),
-                        plugin_id.clone(),
-                        queued_enabled,
-                    );
-                    false
-                } else {
-                    true
-                };
-                if should_apply_result {
-                    self.pending_plugin_enabled_writes.remove(&plugin_id);
-                    let update_succeeded = result.is_ok();
-                    if update_succeeded {
-                        self.refresh_plugin_mentions_after_config_write();
-                    }
-                    self.chat_widget
-                        .on_plugin_enabled_set(cwd, plugin_id, enabled, result);
-                }
-            }
+            AppEvent::ConfigToggleSaved(saved) => self.finish_config_toggle(saved),
             AppEvent::FetchMcpInventory { detail, thread_id } => {
                 self.fetch_mcp_inventory(app_server, detail, thread_id);
             }
@@ -3812,7 +3816,7 @@ impl App {
                 pending.push_back(document);
                 tui.frame_requester().schedule_frame();
             }
-            AppEvent::SidebarDocumentResolved { backend_id, parent, source, focused_thread, request, original_path, path, location, } => {
+            AppEvent::SidebarDocumentResolved { backend_id, parent, source, focused_thread, request, original_path, path, target, } => {
                 let requested = self.threads.sidebars.get_mut(&Some(parent))
                     .and_then(|pane| pane.focus_document_request.take_if(|id| *id == request))
                     .is_some();
@@ -3827,7 +3831,7 @@ impl App {
                     let focus = requested
                         && self.document_request_is_current(tui, app_server, focused_thread, source);
                     match path {
-                        Ok(path) => Box::pin(self.open_resolved_document(tui, app_server, source, original_path, path, location, focus)).await?,
+                        Ok(path) => Box::pin(self.open_resolved_document(tui, app_server, source, original_path, path, target, focus)).await?,
                         Err(error) if focus => {
                             let message = format!("Could not open {original_path}: {error}");
                             if focused_thread == source {
@@ -3850,7 +3854,7 @@ impl App {
                     && doc.backend == backend_id
                 {
                     let snapshot = model_load && doc.model_loading() && app_server.backend_id() == backend_id;
-                    if snapshot || doc.watch.as_ref().is_some_and(|(id, _)| *id == request) {
+                    if snapshot || doc.watch.as_ref().is_some_and(|watch| watch.request == request) {
                         doc.path_actions.set_local_file(local_file.map(|file| file.for_preview(&result)));
                         doc.loaded(result);
                         tui.frame_requester().schedule_frame();
@@ -3976,37 +3980,13 @@ impl App {
                 }
             }
             AppEvent::SetHookEnabled { key, enabled } => {
-                self.set_hook_enabled(app_server, key, enabled);
+                self.set_enabled(app_server, Setting::Hook(key), enabled, /*plugin*/ None);
             }
             AppEvent::TrustHook { key, current_hash } => {
                 self.trust_hook(app_server, key, current_hash);
             }
             AppEvent::TrustHooks { updates } => {
                 self.trust_hooks(app_server, updates);
-            }
-            AppEvent::HookEnabledSet {
-                key,
-                enabled,
-                result,
-            } => {
-                let queued_enabled = self
-                    .pending_hook_enabled_writes
-                    .get_mut(&key)
-                    .and_then(Option::take);
-                let should_apply_result = if let Some(queued_enabled) = queued_enabled
-                    && (result.is_err() || queued_enabled != enabled)
-                {
-                    self.spawn_hook_enabled_write(app_server, key.clone(), queued_enabled);
-                    false
-                } else {
-                    true
-                };
-                if should_apply_result {
-                    self.pending_hook_enabled_writes.remove(&key);
-                    if let Err(err) = result {
-                        self.chat_widget.add_error_message(err);
-                    }
-                }
             }
             AppEvent::HookTrusted { result } => {
                 if let Err(err) = result {
@@ -4224,6 +4204,7 @@ impl App {
                 self.chat_widget.refresh_config_panel(/*notice*/ None);
             }
             AppEvent::Provider(event) => super::provider::handle(self, tui, app_server, event),
+            AppEvent::ContextAudit(event) => super::context_audit::handle(self, tui, app_server, event),
             AppEvent::OpenConfigEditor(handoff) => {
                 self.cancel_pending_key_chord();
                 if let Err(err) = tui.discard_pending_input_before_interactive_screen() {

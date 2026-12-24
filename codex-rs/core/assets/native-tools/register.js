@@ -8,8 +8,8 @@ export function register(on) {
       await $.tool.register(tool);
       names.add("mcp__asm__" + tool.name);
     }
-    const attestation = await invoke($, next.signal, bridge, "attest", {tools: await $.tool.list(), commands: await $.command.list()});
-    if (attestation.ready !== true) throw new Error("ASM startup inventory not attested");
+    const attestation = await invoke($, next.signal, bridge, "attest", {});
+    if (attestation.ready !== true) throw new Error("ASM bridge did not confirm startup");
     return next(e);
   });
   on("tool.call", async ($, e, next) => {

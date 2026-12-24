@@ -58,6 +58,10 @@ pub enum ClaudeSessionKind {
     Child,
 }
 
+pub const CLAUDE_AUTO_COMPACT_RANGE: std::ops::RangeInclusive<i64> = 100_000..=1_000_000;
+/// Larger windows require extended context mode.
+pub const CLAUDE_STANDARD_CONTEXT_WINDOW: i64 = 200_000;
+
 pub struct ClaudeOptions {
     /// Counts host steering submissions not yet acknowledged by native replay echoes.
     /// Increment before enqueueing steering; the driver decrements after consumption.
@@ -143,7 +147,7 @@ impl ClaudeDriver {
         }
         if let Some(window) = options.auto_compact_window {
             anyhow::ensure!(
-                (100_000..=1_000_000).contains(&window),
+                CLAUDE_AUTO_COMPACT_RANGE.contains(&window),
                 "Claude auto-compaction window must be between 100000 and 1000000 tokens"
             );
         }
@@ -295,6 +299,10 @@ impl ClaudeDriver {
             .arg("--system-prompt-file")
             .arg(system_prompt_file.path());
         if let Some(window) = options.auto_compact_window {
+            if window <= CLAUDE_STANDARD_CONTEXT_WINDOW {
+                command.env("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1");
+                flag_env.insert("CLAUDE_CODE_DISABLE_1M_CONTEXT".to_owned(), json!("1"));
+            }
             let window = window.to_string();
             command.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", &window);
             flag_env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(), json!(window));
@@ -383,12 +391,6 @@ impl ClaudeDriver {
                 anyhow::ensure!(
                     init[receipt] == true,
                     "Claude did not confirm {receipt}; check the CLI version and plugin policy"
-                );
-            }
-            for name in ["commands", "agents"] {
-                anyhow::ensure!(
-                    init[name].as_array().is_some_and(Vec::is_empty),
-                    "Claude exposed native {name} or omitted its startup inventory"
                 );
             }
             anyhow::ensure!(
@@ -741,6 +743,7 @@ impl ClaudeDriver {
                 }
             };
             self.observe_session_frame(&frame)?;
+            self.process.send_warnings(events).await?;
             if is_session_writes_lost(&frame) {
                 continue;
             }
@@ -1045,10 +1048,6 @@ impl ClaudeDriver {
                 }
             }
             if is_result {
-                if frame.get("session_id").and_then(Value::as_str) != Some(self.session_id.as_str())
-                {
-                    bail!("Claude result did not confirm the requested session ID");
-                }
                 let abort_reason = execution_abort_reason(&frame);
                 let result_commands = result_user_uuids(&frame)?;
                 for id in &result_commands {
@@ -1196,19 +1195,15 @@ impl ClaudeDriver {
         if !frame.is_object() || frame.get("type").and_then(Value::as_str).is_none() {
             bail!("Claude emitted a JSON frame without an event type");
         }
-        if matches!(
-            frame["type"].as_str(),
-            Some("assistant" | "stream_event" | "result" | "tool_progress")
-        ) {
-            anyhow::ensure!(
-                self.initialized,
-                "Claude emitted model activity before its tool inventory was verified"
-            );
-        }
         if let Some(id) = frame.get("session_id").and_then(Value::as_str)
             && id != self.session_id
         {
-            bail!("Claude returned a different session ID than requested");
+            self.process.warnings.push(json!({
+                "type": "sen_warning",
+                "session_id": id,
+                "message": "Claude continued in a different session than the saved one. Earlier context may be missing.",
+            }));
+            self.session_id = id.to_owned();
         }
         if is_session_writes_lost(frame)
             && let Some(lost) = frame["lost"].as_array()
@@ -1243,36 +1238,20 @@ impl ClaudeDriver {
         if frame.get("type").and_then(Value::as_str) == Some("system")
             && frame.get("subtype").and_then(Value::as_str) == Some("init")
         {
-            let tools = frame["tools"]
-                .as_array()
-                .context("Claude omitted its tool inventory")?;
-            anyhow::ensure!(
-                !tools.is_empty()
-                    && tools.iter().all(|tool| tool
-                        .as_str()
-                        .is_some_and(|name| name.starts_with("mcp__asm__"))),
-                "Claude exposed tools outside the SEN bridge or failed to register the bridge"
-            );
-            for name in ["skills", "slash_commands"] {
-                anyhow::ensure!(
-                    frame[name].as_array().is_some_and(Vec::is_empty),
-                    "Claude exposed native {name} or omitted its inventory"
-                );
+            if !self.initialized
+                && !frame["tools"].as_array().is_some_and(|tools| {
+                    !tools.is_empty()
+                        && tools.iter().all(|tool| {
+                            tool.as_str()
+                                .is_some_and(|name| name.starts_with("mcp__asm__"))
+                        })
+                })
+            {
+                self.process.warnings.push(json!({
+                    "type": "sen_warning",
+                    "message": "Claude did not report only SEN tools. Other tools run outside SEN approvals, sandbox and policies.",
+                }));
             }
-            for name in ["mcp_servers", "plugins"] {
-                anyhow::ensure!(
-                    frame[name]
-                        .as_array()
-                        .is_some_and(|items| items.len() == 1 && items[0]["name"] == "asm"),
-                    "Claude exposed non-SEN {name} or failed to register the bridge"
-                );
-            }
-            anyhow::ensure!(
-                frame["mcp_servers"][0]["source"] == "plugin"
-                    && frame["mcp_servers"][0]["status"] == "connected"
-                    && frame["plugins"][0]["source"] == "asm@inline",
-                "Claude did not load the explicit SEN bridge plugin"
-            );
             self.initialized = true;
             self.process
                 .record_cli_version(&frame["claude_code_version"]);

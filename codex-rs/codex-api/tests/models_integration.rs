@@ -182,6 +182,7 @@ async fn models_client_hits_models_endpoint() {
             compress_skill_paths: None,
             model_etag: None,
             pathless_host_skills: Some(true),
+            injected_additional_context_keys: None,
         }],
     };
 

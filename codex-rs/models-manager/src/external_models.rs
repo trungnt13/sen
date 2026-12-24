@@ -65,7 +65,7 @@ static BUNDLED_ROUTES: LazyLock<BTreeMap<String, ExternalModelRoute>> = LazyLock
 });
 
 /// Provider bindings for external model IDs.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalModels {
     routes: Cow<'static, BTreeMap<String, ExternalModelRoute>>,
 }
@@ -107,6 +107,21 @@ impl ExternalModels {
             validate_routes(routes)?;
         }
         Ok(models)
+    }
+
+    /// Keeps an existing chat on its saved provider after a route edit.
+    pub fn retain_saved_provider(&mut self, model: &str, provider: &str) {
+        if self
+            .provider_for_model(model)
+            .is_some_and(|bound| bound != provider)
+        {
+            self.routes.to_mut().insert(
+                model.to_owned(),
+                ExternalModelRoute {
+                    model_provider: Some(provider.to_owned()),
+                },
+            );
+        }
     }
 
     pub fn provider_for_model(&self, model: &str) -> Option<&str> {

@@ -252,10 +252,16 @@ pub(crate) async fn run_turn(
         };
     }
     let auto_compaction_enabled = sess.allows_auto_compaction();
-    let has_initial_input = !input.is_empty();
+    // A context-only opener needs the same first-sample boundary as text:
+    // a queued replacement must not retire its getter before it can be read.
+    let has_initial_input = !input.is_empty()
+        || turn_context
+            .extension_data
+            .get::<SubmittedAdditionalContext>()
+            .is_some();
 
     let mut client = prewarmed_client_session.unwrap_or_else(|| {
-        FirstTurnClient::Ready(Box::new(sess.services.model_client.new_session()))
+        FirstTurnClient::Ready(Box::new(sess.services.inference().client.new_session()))
     });
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
     // Reserve room for user text without preparing attachments or adding the input
@@ -400,7 +406,8 @@ pub(crate) async fn run_turn(
     )
     .await??;
 
-    let mut can_drain_pending_input = input.is_empty();
+    sess.sync_deferred_context(&first_step_context).await;
+    let mut can_drain_pending_input = !has_initial_input;
     record_input_entries(
         &sess,
         &turn_context,
@@ -413,7 +420,7 @@ pub(crate) async fn run_turn(
 
     // A same-turn reentry can have queued steering but no direct input. Decide
     // after that input is drained below, rather than classifying stale evidence.
-    let first_step_context = if input.is_empty() {
+    let first_step_context = if !has_initial_input {
         first_step_context
     } else {
         let _ = sess
@@ -554,20 +561,22 @@ pub(crate) async fn run_turn(
         Some(first_step_context)
     };
     let mut unfinished_plan_id = None;
+    let mut attempted_sampling = false;
     loop {
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.
-        let pending_input = if can_drain_pending_input
+        let can_take_input = can_drain_pending_input
             && sess
                 .work_budget()
-                .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id)
-        {
+                .can_receive_turn_input(sess.thread_id(), &turn_context.sub_id);
+        let pending_input = if can_take_input {
             sess.take_for_sampling(&turn_context).await?
         } else {
             Vec::new()
         };
 
+        // Preserve drained steers before any blocking tool discovery.
         record_input_entries(
             &sess,
             &turn_context,
@@ -582,7 +591,7 @@ pub(crate) async fn run_turn(
         sess.record_submission_context(
             &turn_context,
             &turn_context.capture_current_model_info(),
-            /*section*/ None,
+            /*input*/ None,
         )
         .await;
         turn_context
@@ -621,8 +630,25 @@ pub(crate) async fn run_turn(
         }
 
         // Capture once so context, advertised tools, and tool calls share one request view.
+        let check_late_steer = attempted_sampling
+            && can_take_input
+            && next_step_context.is_none()
+            && pending_input.is_empty()
+            && turn_context
+                .config
+                .features
+                .enabled(Feature::InstantInterrupt);
         let step_context = match next_step_context.take() {
             Some(step_context) if pending_input.is_empty() => step_context,
+            None if check_late_steer => {
+                sess.capture_speculative_step_context_with_required_mcp_servers(
+                    Arc::clone(&turn_context),
+                    &cancellation_token,
+                    required_servers,
+                    required_plugins,
+                )
+                .await?
+            }
             None if pending_input.is_empty() => {
                 sess.capture_step_context_with_required_mcp_servers(
                     Arc::clone(&turn_context),
@@ -659,6 +685,20 @@ pub(crate) async fn run_turn(
                 .await?
             }
         };
+        let input_watch = if let Some(preempt) = &step_context.preempt {
+            let watch = sess.watch_user_input(&turn_context, preempt.clone()).await;
+            if check_late_steer && preempt.is_cancelled() {
+                // The continuation's empty drain raced a steer. Do not retain or send this step.
+                continue;
+            }
+            watch
+        } else {
+            None
+        };
+        if check_late_steer {
+            sess.set_last_known_step_context(&step_context).await;
+        }
+        attempted_sampling = true;
         // A decision can arrive while the model is writing a text-only reply.
         let prompt_pending_before_sampling = turn_context
             .retained_prompts
@@ -675,6 +715,9 @@ pub(crate) async fn run_turn(
             world_state = sess
                 .record_step_world_state_if_changed(step_context.as_ref())
                 .await?;
+
+            // Reconcile the accepted view with the winning route before sampling.
+            sess.sync_deferred_context(&step_context).await;
 
             // Isolated Guardian reviewers deliberately have no skill catalog.
             if !crate::guardian::is_basic_session_source(&turn_context.session_source) {
@@ -715,6 +758,7 @@ pub(crate) async fn run_turn(
             Ok(response)
         }
         .await;
+        drop(input_watch);
         match sampling_request_result {
             Ok((sampling_request_output, notify_messages)) => {
                 let SamplingRequestResult {
@@ -1609,7 +1653,7 @@ async fn maybe_run_previous_model_inline_compact(
         return Ok(false);
     }
     let mut previous_model_turn_context = turn_context
-        .with_model(previous_model.clone(), &sess.services.models_manager)
+        .with_model(previous_model.clone(), &sess.services.inference().catalog)
         .await;
     // `with_model` preserves the current turn's access program. Restore the previous
     // turn's program so compaction uses the same model/cyber_access_program pair as that turn.
@@ -1630,7 +1674,10 @@ async fn maybe_run_previous_model_inline_compact(
         let Some(new_context_window) = turn_context.model_context_window() else {
             return Ok(false);
         };
-        let active_context_tokens = sess.get_total_token_usage().await;
+        let active_context_tokens =
+            super::context_window::context_window_token_status(sess, turn_context)
+                .await
+                .active_context_tokens;
         let previous_model_limit_reached =
             match turn_context.config.model_auto_compact_token_limit_scope {
                 AutoCompactTokenLimitScope::Total => {
@@ -1892,11 +1939,6 @@ async fn run_sampling_request(
 ) -> CodexResult<(SamplingRequestResult, Vec<String>)> {
     let turn_context = Arc::clone(&step_context.turn);
     let preempt = step_context.preempt.clone().unwrap_or_default();
-    let _input_watch = if let Some(preempt) = &step_context.preempt {
-        sess.watch_user_input(&turn_context, preempt.clone()).await
-    } else {
-        None
-    };
 
     let mut tool_runtime = ToolCallRuntime::new(
         Arc::clone(&sess),
@@ -3136,6 +3178,7 @@ async fn try_run_sampling_request(
     let mut between_items = false;
     let mut stopping_tools = false;
     let mut completed_tools = Vec::new();
+    let inference = sess.services.inference();
     let outcome: CodexResult<SamplingRequestResult> = loop {
         if response_completed {
             // A completed final retained during the drain can defer queue-only mail.
@@ -3274,8 +3317,8 @@ async fn try_run_sampling_request(
             .record_responses(&handle_responses, &event);
 
         let refresh_models = |hint| {
-            sess.services
-                .models_manager
+            inference
+                .catalog
                 .refresh_if_new_etag(hint, turn_context.config.http_client_factory())
         };
 

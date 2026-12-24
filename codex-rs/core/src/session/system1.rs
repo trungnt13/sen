@@ -734,7 +734,8 @@ impl Session {
             if native_efforts.is_none()
                 && !self
                     .services
-                    .model_client
+                    .inference()
+                    .client
                     .reasoning_effort_override_enabled(&expected.model_info)
                 && matches!(&state.reasoning_effort_pin, ReasoningEffortPin::Request(pin)
                     if pin.model == expected.model_info.slug)

@@ -54,7 +54,7 @@ pub(super) struct RemoteCompactV2Attempt {
 
 pub(super) enum RemoteCompactV2AttemptInput<'a> {
     Foreground(Option<&'a mut ModelClientSession>),
-    Background(BackgroundCompactionInput),
+    Background(Box<BackgroundCompactionInput>),
 }
 
 pub(crate) struct BackgroundCompactionCandidate {
@@ -146,7 +146,7 @@ pub(super) async fn run_remote_compact_v2_attempt(
                 .executed_tool_calls
                 .attach_to_compaction_prompt(&mut input);
             let client_session = client_session.unwrap_or_else(|| {
-                owned_client_session.insert(sess.services.model_client.new_session())
+                owned_client_session.insert(sess.services.inference().client.new_session())
             });
             (
                 model_info,
@@ -436,7 +436,7 @@ pub(crate) async fn run_background_compaction(
         &CompactionTraceContext::disabled(),
         metadata,
         &mut CompactionAnalyticsDetails::default(),
-        RemoteCompactV2AttemptInput::Background(prepared_input),
+        RemoteCompactV2AttemptInput::Background(Box::new(prepared_input)),
     )
     .await?;
     Ok(BackgroundCompactionCandidate {

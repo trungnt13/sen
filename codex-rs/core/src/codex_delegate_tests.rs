@@ -92,6 +92,7 @@ async fn forward_events_filters_private_events_before_blocked_send_is_cancelled(
             .unwrap();
     }
     let visible_msg = EventMsg::RawResponseItem(RawResponseItemEvent {
+        memo_activity: None,
         spawn_arguments: None,
         item: ResponseItem::CustomToolCall {
             encrypted_content: None,
@@ -219,7 +220,7 @@ async fn run_codex_thread_interactive_respects_pre_cancelled_spawn() {
             run_codex_thread_interactive(
                 config,
                 Arc::clone(&parent_session.services.auth_manager),
-                Arc::clone(&parent_session.services.models_manager),
+                Arc::clone(&parent_session.services.inference().catalog),
                 parent_session,
                 parent_ctx,
                 parent_environments,
@@ -305,7 +306,7 @@ async fn delegate_isolation_does_not_depend_on_attribution() {
         let (session, io) = run_codex_thread_interactive(
             config,
             Arc::clone(&parent_session.services.auth_manager),
-            Arc::clone(&parent_session.services.models_manager),
+            Arc::clone(&parent_session.services.inference().catalog),
             Arc::clone(&parent_session),
             Arc::clone(&parent_ctx),
             parent_environments.clone(),
@@ -373,7 +374,7 @@ async fn run_codex_thread_interactive_rejects_approval_policy_that_can_prompt() 
     let result = run_codex_thread_interactive(
         config,
         Arc::clone(&parent_session.services.auth_manager),
-        Arc::clone(&parent_session.services.models_manager),
+        Arc::clone(&parent_session.services.inference().catalog),
         parent_session,
         parent_ctx,
         parent_environments,
@@ -407,7 +408,7 @@ async fn tree_shutdown_waits_for_private_delegate() {
     let (_, io) = run_codex_thread_interactive(
         config,
         Arc::clone(&parent.services.auth_manager),
-        Arc::clone(&parent.services.models_manager),
+        Arc::clone(&parent.services.inference().catalog),
         Arc::clone(&parent),
         Arc::clone(&context),
         context.initial_environments.clone(),

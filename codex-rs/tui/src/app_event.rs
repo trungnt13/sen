@@ -398,6 +398,7 @@ impl std::fmt::Debug for OriginRequestHandle {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(crate) enum AppEvent {
+    ContextAudit(crate::app::context_audit::Event),
     ThreadViewEvent {
         view_id: crate::backend_id::ThreadViewId,
         event: Box<AppEvent>,
@@ -645,7 +646,7 @@ pub(crate) enum AppEvent {
         request: uuid::Uuid,
         original_path: codex_app_server_client::AppServerPath,
         path: std::result::Result<codex_utils_path_uri::PathUri, String>,
-        location: Option<crate::markdown_render::SourceLocation>,
+        target: crate::markdown_render::PreviewTarget,
     },
     SidebarDocumentLoaded {
         backend_id: crate::backend_id::BackendId,
@@ -816,6 +817,14 @@ pub(crate) enum AppEvent {
         service_tier: Option<String>,
         confirmed: bool,
     },
+    SwitchModelWindow {
+        thread_id: ThreadId,
+        from_model: String,
+        model: String,
+        effort: Option<ReasoningEffort>,
+        service_tier: Option<String>,
+        input_hold: Arc<()>,
+    },
     /// Resolve the /new host before offering choices about the displayed checkout.
     ChooseNewSessionCheckout {
         name: Option<String>,
@@ -896,6 +905,13 @@ pub(crate) enum AppEvent {
         thread: Thread,
         task_tools_available: bool,
         registered: tokio::sync::oneshot::Sender<()>,
+    },
+
+    /// Release a failed background resume only if this connection has no other owner.
+    DynamicToolResumeFailed {
+        backend_id: Option<crate::backend_id::BackendId>,
+        thread_id: ThreadId,
+        release: tokio::sync::oneshot::Sender<crate::app_server_session::ResumeLock>,
     },
 
     /// Return a completed client-owned dynamic tool call to app server.
@@ -1443,13 +1459,8 @@ pub(crate) enum AppEvent {
         enabled: bool,
     },
 
-    /// Result of enabling or disabling a plugin.
-    PluginEnabledSet {
-        cwd: PathBuf,
-        plugin_id: String,
-        enabled: bool,
-        result: Result<(), String>,
-    },
+    /// A hook or plugin write completed on its original connection.
+    ConfigToggleSaved(crate::app::config_toggles::Saved),
 
     /// Refresh plugin mention bindings from the current config.
     RefreshPluginMentions,
@@ -1910,13 +1921,6 @@ pub(crate) enum AppEvent {
     /// Trust the current definitions for one or more hooks by stable hook key.
     TrustHooks {
         updates: Vec<crate::hooks_rpc::HookTrustUpdate>,
-    },
-
-    /// Result of persisting hook enabled state.
-    HookEnabledSet {
-        key: String,
-        enabled: bool,
-        result: Result<(), String>,
     },
 
     /// Result of persisting hook trust state.

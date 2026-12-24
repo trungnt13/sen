@@ -596,7 +596,8 @@ async fn spawn_agent_service_tier_uses_root_preference_when_root_model_cannot_su
     let root_session = root.thread.session.as_ref();
     let model_info = root_session
         .services
-        .models_manager
+        .inference()
+        .catalog
         .get_model_info(child_model, &config.to_models_manager_config())
         .await;
     apply_spawn_agent_service_tier(root_session, &mut config, &model_info)
@@ -619,7 +620,7 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
     {
         let (mut session, turn) = make_session_and_context().await;
         let mut turn = turn
-            .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+            .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
             .await;
         let mut config = (*turn.config).clone();
         config.model_catalog = Some(service_tier_test_catalog());
@@ -642,11 +643,13 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
                 .local_agent_runtime
                 .control(root.thread.session.session_id()),
         );
-        session.services.models_manager = Arc::new(StaticModelsManager::new(
-            /*auth_manager*/ None,
-            service_tier_test_catalog(),
-            codex_models_manager::ModelOrigin::ExplicitConfig,
-        ));
+        session.services.inference.send_modify(|route| {
+            Arc::make_mut(route).catalog = Arc::new(StaticModelsManager::new(
+                /*auth_manager*/ None,
+                service_tier_test_catalog(),
+                codex_models_manager::ModelOrigin::ExplicitConfig,
+            ))
+        });
         session.thread_id = root.thread_id;
 
         let output = SpawnAgentHandlerV2::default()
@@ -693,7 +696,7 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
     {
         let (mut session, turn) = make_session_and_context().await;
         let mut turn = turn
-            .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+            .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
             .await;
         let mut config = (*turn.config).clone();
         config.model_catalog = Some(service_tier_test_catalog());
@@ -716,11 +719,13 @@ async fn spawn_agent_service_tier_inheritance_uses_root_preference_and_child_mod
                 .local_agent_runtime
                 .control(root.thread.session.session_id()),
         );
-        session.services.models_manager = Arc::new(StaticModelsManager::new(
-            /*auth_manager*/ None,
-            service_tier_test_catalog(),
-            codex_models_manager::ModelOrigin::ExplicitConfig,
-        ));
+        session.services.inference.send_modify(|route| {
+            Arc::make_mut(route).catalog = Arc::new(StaticModelsManager::new(
+                /*auth_manager*/ None,
+                service_tier_test_catalog(),
+                codex_models_manager::ModelOrigin::ExplicitConfig,
+            ))
+        });
         session.thread_id = root.thread_id;
 
         let output = SpawnAgentHandlerV2::default()
@@ -848,7 +853,7 @@ async fn spawn_agent_role_service_tier_cannot_override_root_preference() {
 
     let (mut session, turn) = make_session_and_context().await;
     let mut turn = turn
-        .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+        .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
         .await;
     tokio::fs::create_dir_all(&turn.config.codex_home)
         .await
@@ -943,7 +948,7 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
 
     let (mut session, turn) = make_session_and_context().await;
     let mut turn = turn
-        .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+        .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
         .await;
     let mut config = (*turn.config).clone();
     config.service_tier = Some(ServiceTier::Fast.request_value().to_string());

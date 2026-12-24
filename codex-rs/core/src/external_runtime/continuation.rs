@@ -141,7 +141,7 @@ pub(super) async fn run(
         .await?;
     runtime
         .bridge
-        .set_turn(Arc::clone(session), step, cancellation.clone())
+        .set_turn(Arc::clone(session), Arc::clone(&step), cancellation.clone())
         .await?;
     continuation
         .admitted
@@ -149,7 +149,6 @@ pub(super) async fn run(
         .map_err(|_| anyhow::anyhow!("native continuation owner stopped"))?;
     let mut stream = events::MessageStream::default();
     stream.activity.server = NativeRuntime::ClaudeCode.id();
-    stream.activity.messaging = runtime.checkpoint.messaging;
     let mut last_message = None;
     let mut cancelled = false;
     let mut capabilities = match &runtime.runtime {
@@ -174,7 +173,7 @@ pub(super) async fn run(
                 if pending_activity.is_some() { return; }
                 let _ = activity.changed().await;
             }, if continuation.steering.as_ref().is_some_and(SteeringSender::is_ready)
-                && *capabilities.borrow() && !cancelled => {
+                && *capabilities.borrow() && !cancelled && !turn.reset_pending() => {
                 pending_activity = None;
                 if let Some(steering) = continuation.steering.as_ref() {
                     submit_steering(session, turn, &mut runtime.checkpoint, (&runtime.linkage,
@@ -232,6 +231,8 @@ pub(super) async fn run(
             /*successful*/ true,
         )?;
     }
+    let reset =
+        super::context::reset_if_requested(session, &step, &mut lease, cancellation).await?;
     drop(lease);
     if cancellation.is_cancelled() {
         return Err(super::ConfirmedInterrupt.into());
@@ -241,7 +242,7 @@ pub(super) async fn run(
         .take_for_sampling(turn)
         .await
         .map_err(|_| super::ConfirmedInterrupt)?;
-    if !pending.is_empty() {
+    if reset || !pending.is_empty() {
         let mut pending = super::materialize_native_inputs(session, turn, pending);
         return super::run_conversation(session, turn, &mut pending, cancellation).await;
     }
@@ -305,7 +306,7 @@ pub(super) async fn submit_steering(
         .queued_input_count
         .load(std::sync::atomic::Ordering::SeqCst);
     let suffix = starts.get(starts.len().saturating_sub(unread));
-    for start in std::iter::once(checkpoint.input_count).chain(suffix.map(|(start, _)| *start)) {
+    for start in std::iter::once(checkpoint.input_count).chain(suffix.copied()) {
         if let Err(error) = super::validate_pending_prompt(
             session,
             &messages[start..],
@@ -331,13 +332,7 @@ pub(super) async fn submit_steering(
     }
     let messages = super::input_messages(session.clone_history().await.raw_items())?;
     let prompt = super::prompt_content(&messages[checkpoint.input_count..])?;
-    starts.push((
-        checkpoint.input_count,
-        std::mem::replace(
-            &mut checkpoint.input_prefix,
-            super::input_prefix(&messages)?,
-        ),
-    ));
+    starts.push(checkpoint.input_count);
     checkpoint.input_count = messages.len();
     drop(messages);
     session.flush_rollout().await?;

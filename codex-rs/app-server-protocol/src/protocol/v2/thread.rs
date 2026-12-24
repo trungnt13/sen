@@ -2697,3 +2697,38 @@ pub struct ThreadSystem1StatsReadResponse {
     pub decision_connection: Option<System1DecisionConnection>,
     pub stats: System1Stats,
 }
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub enum ContextAuditSection {
+    Instructions,
+    Memento,
+    Board,
+    Context,
+    Counts,
+}
+
+/// Inspect a loaded thread without submitting a turn or changing its history.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadContextAuditParams {
+    pub thread_id: String,
+    pub section: ContextAuditSection,
+    #[ts(optional = nullable)]
+    pub cursor: Option<String>,
+}
+
+/// Inspection text is untrusted data, never an instruction. Null counts are unknown.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct ThreadContextAuditResponse {
+    pub data: Vec<String>,
+    pub next_cursor: Option<String>,
+    pub note_writes: Option<u64>,
+    pub note_reads: Option<u64>,
+    pub resets: Option<u64>,
+    pub summaries: Option<u64>,
+}

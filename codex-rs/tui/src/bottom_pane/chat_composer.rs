@@ -607,6 +607,7 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
                 | SlashCommand::Skills
                 | SlashCommand::Hooks
                 | SlashCommand::Status
+                | SlashCommand::ContextAudit
                 | SlashCommand::Warnings
                 | SlashCommand::Daemon
                 | SlashCommand::Usage

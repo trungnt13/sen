@@ -39,7 +39,15 @@ pub fn apply_rollout_item(
         RolloutItem::ResponseItem(item) => apply_response_item(metadata, &item.item),
         RolloutItem::InterAgentCommunication(_)
         | RolloutItem::InterAgentCommunicationMetadata { .. } => {}
-        RolloutItem::Compacted(_) => {}
+        RolloutItem::Compacted(_) => {
+            if let Some(settings) = item.provider_window_settings()
+                && settings.thread_id == metadata.id
+            {
+                metadata.model = Some(settings.model.clone());
+                metadata.model_provider = settings.model_provider_id.clone();
+                metadata.reasoning_effort = settings.reasoning_effort.clone();
+            }
+        }
         RolloutItem::WorldState(_) => {}
         RolloutItem::DynamicToolsUpdated { .. }
         | RolloutItem::RetainedContext(_)
@@ -74,11 +82,11 @@ pub fn rollout_item_affects_thread_metadata(item: &RolloutItem) -> bool {
         {
             true
         }
+        RolloutItem::Compacted(_) => item.provider_window_settings().is_some(),
         RolloutItem::EventMsg { .. }
         | RolloutItem::ResponseItem(_)
         | RolloutItem::InterAgentCommunication(_)
         | RolloutItem::InterAgentCommunicationMetadata { .. }
-        | RolloutItem::Compacted(_)
         | RolloutItem::RealtimeItem(_)
         | RolloutItem::RetainedContext(_)
         | RolloutItem::DynamicToolsUpdated { .. }

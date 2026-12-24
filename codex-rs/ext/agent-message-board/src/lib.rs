@@ -7,6 +7,7 @@ mod mcp;
 
 pub use backend::BoardBackend;
 pub use backend::install;
+pub use extension::local_audit_board;
 
 /// Storage selected by the agent consumer for opening, setup and permanent deletion.
 pub fn local_board_options() -> codex_message_board::LocalBoardOptions {

@@ -221,6 +221,8 @@ impl App {
             && self.pending_thread_switch_resets == 0
             && (app_event_rx.is_empty()
                 || (!self.chat_widget.has_pending_submission()
+                    // Apply an earlier toggle before the next key reads the checkbox.
+                    && !self.chat_widget.plugin_list_is_active()
                     // Apply earlier effort changes before a trial can switch models.
                     && self.presented_trial().is_none()
                     && !self.backtrack.revert_queued
@@ -624,7 +626,7 @@ impl App {
         }
         let mut check_daemon_update = codex_install_context::BUILT_IN_UPDATES_ENABLED
             && matches!(app_server_target, AppServerTarget::LocalDaemon { .. })
-            && config.check_for_update_on_startup
+            && local_settings.check_for_update_on_startup
             && config.features.enabled(Feature::DaemonUpdates)
             && app_server.server_version().is_some_and(|server| {
                 crate::update_versions::server_version_notice_kind(CODEX_CLI_VERSION, server)
@@ -1239,7 +1241,10 @@ See the Codex keymap documentation for supported actions and examples."
         });
         let runtime_keymap = startup_try!(runtime_keymap);
         #[cfg(not(debug_assertions))]
-        let upgrade_version = crate::updates::get_upgrade_version(&config);
+        let upgrade_version = crate::updates::get_upgrade_version(
+            &local_settings,
+            environment_manager.http_client_factory().network_policy(),
+        );
 
         let agents_overview =
             agents_overview::AgentsOverviewState::new(local_settings.tui.agents_overview_grouping);
@@ -1353,8 +1358,7 @@ See the Codex keymap documentation for supported actions and examples."
             rate_limit_refresh_state: Default::default(),
             pending_mcp_login_start: None,
             active_mcp_login_ids: HashMap::new(),
-            pending_plugin_enabled_writes: HashMap::new(),
-            pending_hook_enabled_writes: HashMap::new(),
+            pending_toggles: Default::default(),
             #[cfg(test)]
             _test_codex_home: None,
         };
@@ -1952,6 +1956,7 @@ See the Codex keymap documentation for supported actions and examples."
                                 continue;
                             }
                             AppEvent::DynamicToolThreadStarted { backend_id: Some(backend_id), .. }
+                            | AppEvent::DynamicToolResumeFailed { backend_id: Some(backend_id), .. }
                             | AppEvent::TaskToolsAvailable { backend_id, .. }
                             | AppEvent::UserVerificationFinished { backend_id, .. }
                             | AppEvent::ThreadTitleStarted { backend_id, .. }

@@ -2202,27 +2202,6 @@ async fn catalog_lookup_records_one_final_outcome_per_caller() {
     assert_eq!(endpoint.fetch_count(), 2);
 }
 
-#[tokio::test]
-async fn unavailable_gateway_catalog_records_error_with_bundled_fallback() {
-    let endpoint = Arc::new(TestModelsEndpoint {
-        supports_gateway_catalog: true,
-        responses: Mutex::new([Err(CodexErr::RequestTimeout)].into()),
-        ..TestModelsEndpoint::default()
-    });
-    let manager = OpenAiModelsManager::new_without_cache(endpoint, /*auth_manager*/ None);
-    let outcomes = crate::lookup::observe(async {
-        let catalog = manager
-            .raw_model_catalog(
-                RefreshStrategy::OnlineIfUncached,
-                DEFAULT_HTTP_CLIENT_FACTORY,
-            )
-            .await;
-        assert_eq!(catalog.models, load_remote_models_from_file().unwrap());
-    })
-    .await;
-    assert_eq!(outcomes, vec![("error", "fallback", "foreground")]);
-}
-
 /// Interleave a second publication between loading a cache entry and selecting
 /// the snapshot for a caller. The first caller used the newer in-memory value.
 #[tokio::test]

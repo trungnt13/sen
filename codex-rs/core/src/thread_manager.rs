@@ -58,6 +58,8 @@ use codex_attachment_store::InlineAttachmentStore;
 use codex_code_mode::CodeModeSessionProvider;
 use codex_code_mode::DisabledCodeModeSessionProvider;
 use codex_context_fragments::SideConversationPolicy;
+use codex_core_plugins::CompositePluginProvider;
+use codex_core_plugins::PluginProvider;
 use codex_core_plugins::PluginsManager;
 use codex_exec_server::EnvironmentManager;
 use codex_execpolicy::Policy;
@@ -676,6 +678,7 @@ impl ThreadSpawnRequest {
             config.include_environment_context = false;
             config.notify = None;
             config.compact_prompt = None;
+            config.disable_history_notes();
             init.insert(crate::McpServersDisabled);
         }
         if fixed_tools {
@@ -837,6 +840,7 @@ impl ThreadManager {
         config: &Config,
         startup: StartupModels,
         codex_apps_tools_cache: CodexAppsToolsCache,
+        plugin_provider: Arc<dyn PluginProvider>,
         session_source: SessionSource,
         environment_manager: Arc<EnvironmentManager>,
         extensions: Arc<ExtensionRegistry<Config>>,
@@ -868,6 +872,7 @@ impl ThreadManager {
             Arc::clone(&auth_manager),
             Arc::clone(&runtime_auth),
             skills_service.clone(),
+            plugin_provider,
         ));
         let mcp_manager = Arc::new(McpManager::new_with_extensions(
             Arc::clone(&plugins_manager),
@@ -1111,6 +1116,7 @@ impl ThreadManager {
             Arc::clone(&auth_manager),
             Arc::clone(&runtime_auth),
             skills_service.clone(),
+            Arc::new(CompositePluginProvider::local_and_remote()),
         ));
         let mcp_manager = Arc::new(McpManager::new(Arc::clone(&plugins_manager)));
         // This test constructor has no Config input. Tests that need a non-local
@@ -2172,33 +2178,60 @@ impl ThreadManager {
             InitialHistory::Forked(_) => history.forked_from_id(),
             InitialHistory::New | InitialHistory::Cleared => None,
         };
-        let source_provider = options.fork_source_provider.take();
-        let source_provider = source_provider.as_deref().or_else(|| {
-            history
-                .get_session_meta()
-                .filter(|meta| Some(meta.id) == source_thread_id)
-                .and_then(|meta| meta.model_provider.as_deref())
+        let multi_agent_version = self
+            .state
+            .effective_multi_agent_version_for_spawn(
+                &history,
+                /*session_source*/ None,
+                /*parent_thread_id*/ None,
+                source_thread_id,
+                &options.config,
+            )
+            .await;
+        let source_history_mode = history.get_history_mode(match fork_persistence {
+            ForkPersistence::Referenced { .. } => ThreadHistoryMode::Paginated,
+            ForkPersistence::Copied | ForkPersistence::CopiedDeferred => ThreadHistoryMode::Legacy,
         });
-        options.config.apply_external_model_provider()?;
-        if let Some(source_model) = crate::session::recorded_history_models(&history).next_back()
+        let inherits_session = options
+            .thread_extension_init
+            .get::<InheritedSessionId>()
+            .is_some();
+        // Like native agent forks, close the copied turn without telling the child it was interrupted.
+        let interrupted_marker = if inherits_session && multi_agent_version.uses_v2_runtime() {
+            InterruptedTurnHistoryMarker::Disabled
+        } else {
+            InterruptedTurnHistoryMarker::from_config_and_version(
+                &options.config,
+                multi_agent_version,
+            )
+        };
+        let history = fork_history_from_snapshot(snapshot, history, interrupted_marker);
+        let source_provider = options.fork_source_provider.take();
+        // The current metadata can refer to a newer provider than a historical cutoff.
+        let source_route = history.saved_model_route();
+        let source_provider = source_route
+            .map(|(_, provider)| provider)
+            .or(source_provider.as_deref())
+            .or_else(|| {
+                history
+                    .get_session_meta()
+                    .filter(|meta| Some(meta.id) == source_thread_id)
+                    .and_then(|meta| meta.model_provider.as_deref())
+            });
+        if let Some((source_model, saved)) = source_route
+            .map(|(model, _)| model)
+            .or_else(|| crate::session::recorded_history_models(&history).next_back())
+            .zip(source_provider)
             && options
                 .config
                 .model
                 .as_deref()
                 .is_none_or(|target| target == source_model)
-            && source_provider.is_some_and(|saved| {
-                options
-                    .config
-                    .external_models
-                    .provider_for_model(source_model)
-                    .is_some_and(|provider| provider != saved)
-            })
         {
-            return Err(CodexErr::InvalidRequest(
-                "The saved model route has changed; choose a different model or start a fresh thread"
-                    .to_string(),
-            ));
+            Arc::make_mut(&mut options.config.external_models)
+                .retain_saved_provider(source_model, saved);
         }
+        options.config.apply_external_model_provider()?;
         let native_source = crate::session::history_native_model(&history);
         let native_target = options
             .config
@@ -2249,34 +2282,7 @@ impl ThreadManager {
             .await;
         let fork_model_id_mapping =
             source.map(|thread| Arc::clone(&thread.session.services.model_id_mapping));
-        let multi_agent_version = self
-            .state
-            .effective_multi_agent_version_for_spawn(
-                &history,
-                /*session_source*/ None,
-                /*parent_thread_id*/ None,
-                source_thread_id,
-                &options.config,
-            )
-            .await;
-        let source_history_mode = history.get_history_mode(match fork_persistence {
-            ForkPersistence::Referenced { .. } => ThreadHistoryMode::Paginated,
-            ForkPersistence::Copied | ForkPersistence::CopiedDeferred => ThreadHistoryMode::Legacy,
-        });
-        let inherits_session = options
-            .thread_extension_init
-            .get::<InheritedSessionId>()
-            .is_some();
-        // Like native agent forks, close the copied turn without telling the child it was interrupted.
-        let interrupted_marker = if inherits_session && multi_agent_version.uses_v2_runtime() {
-            InterruptedTurnHistoryMarker::Disabled
-        } else {
-            InterruptedTurnHistoryMarker::from_config_and_version(
-                &options.config,
-                multi_agent_version,
-            )
-        };
-        options.initial_history = fork_history_from_snapshot(snapshot, history, interrupted_marker);
+        options.initial_history = history;
         if portable {
             options.history_mode = Some(source_history_mode);
             let projected = if native_side {
@@ -2940,7 +2946,8 @@ impl ThreadManagerState {
                     parent
                         .session
                         .services
-                        .model_client
+                        .inference()
+                        .client
                         .prompt_cache_key_policy(),
                 )
             })

@@ -66,7 +66,16 @@ impl ToolExecutor<ToolInvocation> for NewContextWindowHandler {
                     let readable = store
                         .memento_history_readable(invocation.session.thread_id())
                         .await;
-                    if matches!(readable, Ok(true)) {
+                    if crate::external_runtime::is_native_model(
+                        &invocation.step_context.settings.model_info.slug,
+                    ) {
+                        if !matches!(readable, Ok(true)) {
+                            return Err(FunctionCallError::RespondToModel(
+                                "Local history unavailable; keeping current window.".into(),
+                            ));
+                        }
+                        "Reset queued. End this response now with no more tools. SEN will resume the task in a fresh window."
+                    } else if matches!(readable, Ok(true)) {
                         "A new context window will start without summarizing conversation history."
                     } else {
                         invocation

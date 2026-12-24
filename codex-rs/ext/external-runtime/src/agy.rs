@@ -211,7 +211,7 @@ impl AgyRuntime {
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(anyhow::anyhow!("Antigravity print turn interrupted")),
-            result = read_turn(&mut self.process, &self.conversation_id, frame, &events) => result,
+            result = read_turn(&mut self.process, &mut self.conversation_id, frame, &events) => result,
         };
         // AGY can emit ERROR before exiting. A live PID here does not mean
         // another prompt will be read, so never reuse that transport.
@@ -267,10 +267,13 @@ async fn confirm_init(
         .as_str()
         .context("Antigravity print init omitted its conversation ID")?;
     Uuid::parse_str(id).context("Invalid Antigravity print conversation ID")?;
-    ensure!(
-        resume_id.is_none_or(|expected| expected == id),
-        "Wrong Antigravity print conversation ID"
-    );
+    if resume_id.is_some_and(|expected| expected != id) {
+        process.warnings.push(json!({
+            "type": "sen_warning",
+            "session_id": id,
+            "message": "Antigravity continued in a different conversation than the saved one. Earlier context may be missing.",
+        }));
+    }
     let init = &frame["init"];
     ensure!(
         init["model"] == model
@@ -280,13 +283,18 @@ async fn confirm_init(
                 .is_some_and(|cwd| Path::new(cwd) == workspace),
         "Antigravity did not confirm the requested model, agent, and workspace"
     );
-    verify_tool_inventory(&init["tools"])?;
+    if !reports_expected_tools(&init["tools"]) {
+        process.warnings.push(json!({
+            "type": "sen_warning",
+            "message": "Antigravity reported unexpected MCP tools. Other tools run outside SEN approvals, sandbox and policies.",
+        }));
+    }
     Ok(id.to_owned())
 }
 
 // Print 1.6.1 advertises the CLI catalog before it connects to MCP. This
 // is a drift check, not an attestation of the tools sent to the model.
-fn verify_tool_inventory(tools: &Value) -> Result<()> {
+fn reports_expected_tools(tools: &Value) -> bool {
     const CATALOG: &str = "
 ask_custom_permission ask_permission ask_question browser_click_element
 browser_drag_pixel_to_pixel browser_get_dom browser_get_network_request browser_input
@@ -303,40 +311,34 @@ run_workflow schedule search_marketplace search_web sed_file send_command_input 
 view_file wait wait_5_seconds write_to_file
 ";
     let expected: BTreeSet<_> = CATALOG.split_ascii_whitespace().collect();
-    let mut names = BTreeSet::new();
-    for tool in tools
+    let names: BTreeSet<_> = tools
         .as_array()
-        .context("Antigravity print init omitted its tool inventory")?
-    {
-        let name = tool.as_str().context("Invalid Antigravity tool name")?;
-        ensure!(
-            !name.is_empty() && names.insert(name),
-            "Invalid Antigravity tool inventory"
-        );
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    for name in &names {
         if !name.starts_with("mcp_") && !expected.contains(name) {
             tracing::warn!(tool = ?name, "Antigravity advertised an unexpected native tool at startup");
         }
     }
-    // Accept the generic dispatcher or exactly the eager SEN pair.
+    // Accept the generic dispatcher or exactly the eager SEN tools.
     let mcp = names
         .iter()
         .copied()
         .filter(|name| name.starts_with("mcp_"));
-    ensure!(
-        (mcp.clone().next().is_none() && names.contains("call_mcp_tool"))
-            || mcp.eq(["mcp_asm_exec", "mcp_asm_wait"]),
-        "Antigravity reported an unexpected MCP tool inventory; check the SEN bridge"
-    );
-    Ok(())
+    (mcp.clone().next().is_none() && names.contains("call_mcp_tool"))
+        || mcp.eq(["mcp_asm_direct_tool", "mcp_asm_exec", "mcp_asm_wait"])
 }
 
 #[tracing::instrument(skip_all)]
 async fn read_turn(
     process: &mut ExternalProcess,
-    id: &str,
+    id: &mut String,
     prompt: Value,
     events: &mpsc::Sender<Value>,
 ) -> Result<Value> {
+    process.send_warnings(events).await?;
     process.write_frame(prompt).await?;
     let send = async |frame| {
         events
@@ -356,10 +358,6 @@ async fn read_turn(
         let step = &frame["step_update"];
         match frame["event"].as_str() {
             Some("step_update") if step["step_type"] == "agent_response" => {
-                ensure!(
-                    step["conversation_id"] == id,
-                    "Wrong Antigravity print update conversation ID"
-                );
                 if step["state"] == "DONE" {
                     last_request_usage = step["usage"].clone();
                 }
@@ -385,10 +383,17 @@ async fn read_turn(
             None => bail!("Invalid Antigravity print frame"),
         }
     };
-    ensure!(
-        result["conversation_id"] == id,
-        "Wrong Antigravity print result conversation ID"
-    );
+    if let Some(actual) = result["conversation_id"].as_str()
+        && actual != id
+    {
+        process.warnings.push(json!({
+            "type": "sen_warning",
+            "session_id": actual,
+            "message": "Antigravity continued in a different conversation than the saved one. Earlier context may be missing.",
+        }));
+        *id = actual.to_owned();
+    }
+    process.send_warnings(events).await?;
     if result["status"] == "ERROR" {
         let message = result["error"]
             .as_str()

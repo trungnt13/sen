@@ -81,6 +81,13 @@ struct Ready {
     resumed_without_checkpoint: bool,
 }
 
+#[derive(Default)]
+struct CursorRun {
+    id: Option<String>,
+    steer_id: u64,
+    steer_pending: bool,
+}
+
 impl CursorRuntime {
     #[tracing::instrument(skip_all)]
     pub async fn spawn(options: CursorOptions) -> Result<Self> {
@@ -154,10 +161,12 @@ impl CursorRuntime {
             let resumed_agent_id = resume.map(|resume| match resume {
                 CursorResume::Clean { agent_id, .. } | CursorResume::Retry { agent_id } => agent_id,
             });
-            ensure!(
-                resumed_agent_id.is_none_or(|agent_id| ready.id == *agent_id),
-                "Cursor SDK returned a different session ID than the saved checkpoint"
-            );
+            if resumed_agent_id.is_some_and(|agent_id| ready.id != *agent_id) {
+                process.warnings.push(json!({
+                    "type": "sen_warning",
+                    "message": "Cursor continued in a different session than the saved one. Earlier context may be missing.",
+                }));
+            }
             if response["version"]
                 .as_str()
                 .is_some_and(|version| !version.contains(api_key))
@@ -265,9 +274,10 @@ impl CursorRuntime {
             "Cursor turn cancelled before submission"
         );
         let frame = prompt_frame(prompt)?;
+        self.process.send_warnings(&events).await?;
         self.usable = false;
         let mut guard = self.turn_guard();
-        let mut run_id = None;
+        let mut run = CursorRun::default();
         let running = async {
             tokio::select! {
                 biased;
@@ -279,13 +289,13 @@ impl CursorRuntime {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Ok(None),
-                result = read_result(&mut self.process, Some((&events, &mut steering)), self.durable, &mut run_id) => result.map(Some),
+                result = read_result(&mut self.process, Some(&events), Some(&mut steering), self.durable, &mut run) => result.map(Some),
             }
         }
         .await;
         let outcome = match running {
             Ok(Some(result)) if result["finalizing"] == true => {
-                self.finalizing_run = run_id;
+                self.finalizing_run.clone_from(&run.id);
                 Ok(turn_outcome(result, /*interrupted*/ false))
             }
             Ok(Some(result)) => {
@@ -297,9 +307,10 @@ impl CursorRuntime {
                     self.process.write_frame(json!({"type": "cancel"})).await?;
                     read_result(
                         &mut self.process,
-                        /*events*/ None,
+                        Some(&events),
+                        /*steering*/ None,
                         self.durable,
-                        &mut run_id,
+                        &mut run,
                     )
                     .await
                 })
@@ -319,7 +330,7 @@ impl CursorRuntime {
                     && error
                         .downcast_ref::<NativeRunFailed>()
                         .is_some_and(|failure| {
-                            run_id
+                            run.id
                                 .as_deref()
                                 .is_some_and(|id| failure.result()["uuid"] == id)
                         }) =>
@@ -331,6 +342,16 @@ impl CursorRuntime {
             Err(error) => Err(self.stop_after_failure(error, &cancel).await),
         };
         guard.armed = false;
+        if run.steer_pending {
+            // A write may have reached Cursor even if its ACK never reached SEN. A
+            // reservation still in the steering channel has not started a write.
+            let _ = events
+                .send(
+                    json!({"type": "steer_ack", "runId": run.id, "steerId": run.steer_id,
+                    "outcome": "uncertain"}),
+                )
+                .await;
+        }
         outcome
     }
 
@@ -344,11 +365,14 @@ impl CursorRuntime {
         cancel: &CancellationToken,
     ) -> Result<Option<String>> {
         ensure!(self.is_finalizing(), "there is no Cursor turn to finalize");
-        let mut run_id = self.finalizing_run.clone();
+        let mut run = CursorRun {
+            id: self.finalizing_run.clone(),
+            ..CursorRun::default()
+        };
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => bail!("Cursor follow-up interrupted before submission"),
-            result = timeout(FINALIZATION_TIMEOUT, read_result(&mut self.process, /*events*/ None, self.durable, &mut run_id)) => result,
+            result = timeout(FINALIZATION_TIMEOUT, read_result(&mut self.process, /*events*/ None, /*steering*/ None, self.durable, &mut run)) => result,
         };
         if let Ok(Ok(result)) = result
             && result["status"] == "finished"
@@ -528,44 +552,72 @@ async fn request(process: &mut ExternalProcess, request: Value) -> Result<Value>
 #[tracing::instrument(skip_all)]
 async fn read_result(
     process: &mut ExternalProcess,
-    mut events: Option<(&mpsc::Sender<Value>, &mut SteeringReceiver)>,
+    events: Option<&mpsc::Sender<Value>>,
+    mut steering: Option<&mut SteeringReceiver>,
     checkpoint_required: bool,
-    run_id: &mut Option<String>,
+    run: &mut CursorRun,
 ) -> Result<Value> {
+    let foreground = steering.is_some();
     loop {
         let frame = tokio::select! {
             biased;
             frame = process.frames.recv() => frame.context("Cursor SDK stream reader stopped")??,
-            SteeringInput::Prompt(Prompt::Text(text)) = async { events.as_mut().expect("steering enabled").1.recv().await }, if events.is_some() && run_id.is_some() => {
-                timeout(SETUP_TIMEOUT, process.write_frame(json!({"type":"steer", "runId":run_id,"text":text}))).await??;
+            SteeringInput::Prompt(Prompt::Text(text)) = async { steering.as_mut().expect("steering enabled").recv().await }, if foreground && run.id.is_some() && !run.steer_pending => {
+                run.steer_id += 1;
+                run.steer_pending = true;
+                timeout(SETUP_TIMEOUT, process.write_frame(json!({"type": "steer", "runId": run.id,
+                    "steerId": run.steer_id, "text": text})))
+                    .await.context("Cursor SDK steer submission timed out")??;
                 continue;
             }
         };
         match frame["type"].as_str() {
             Some("run_started") => {
                 ensure!(
-                    run_id.is_none(),
+                    run.id.is_none(),
                     "Cursor SDK started more than one run for a turn"
                 );
                 let id = frame["runId"]
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .context("Cursor SDK did not confirm the started run ID")?;
-                *run_id = Some(id.to_owned());
+                run.id = Some(id.to_owned());
                 continue;
             }
-            Some("assistant_end" | "thinking_end" | "steer_ack") => {}
+            Some("steer_ack") => {
+                if !run.steer_pending
+                    || frame["runId"].as_str() != run.id.as_deref()
+                    || frame["steerId"].as_u64() != Some(run.steer_id)
+                {
+                    continue;
+                }
+                ensure!(
+                    matches!(
+                        frame["outcome"].as_str(),
+                        Some("delivered" | "declined" | "uncertain")
+                    ),
+                    "Invalid Cursor steer acknowledgement"
+                );
+                events
+                    .context("Cursor SDK steer event consumer missing")?
+                    .send(frame)
+                    .await
+                    .context("Cursor SDK event consumer closed")?;
+                run.steer_pending = false;
+                continue;
+            }
+            Some("request_usage" | "connection" | "assistant_end" | "thinking_end") => {}
             Some("assistant_delta" | "thinking_delta") if frame["text"].is_string() => {}
             Some("result") => match frame["status"].as_str() {
                 Some("finished") => {
                     ensure!(
                         frame["uuid"]
                             .as_str()
-                            .is_some_and(|id| run_id.as_deref() == Some(id)),
+                            .is_some_and(|id| run.id.as_deref() == Some(id)),
                         "Cursor SDK did not confirm the completed turn ID"
                     );
                     if frame["finalizing"] == true {
-                        if events.is_some() {
+                        if foreground {
                             return Ok(frame);
                         }
                         continue;
@@ -579,9 +631,9 @@ async fn read_result(
                     );
                     return Ok(frame);
                 }
-                Some("cancelled") if events.is_none() => return Ok(frame),
+                Some("cancelled") if !foreground => return Ok(frame),
                 Some("cancelled") => bail!("Cursor SDK cancelled the turn"),
-                Some("error") if events.is_some() => {
+                Some("error") if foreground => {
                     return Err(NativeRunFailed::new(response_error_message(&frame), frame).into());
                 }
                 Some("error") => return Err(anyhow!(response_error_message(&frame))),
@@ -590,7 +642,8 @@ async fn read_result(
             Some("error") => return Err(anyhow!(response_error_message(&frame))),
             _ => bail!("Cursor SDK returned an unexpected turn event"),
         }
-        if let Some((events, _)) = &events {
+        // Stop suppresses further text, not completed model calls.
+        if let Some(events) = events.filter(|_| foreground || frame["type"] == "request_usage") {
             events
                 .send(frame)
                 .await

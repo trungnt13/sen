@@ -6,12 +6,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "list_windows",
-        "description": "List context window IDs and item counts. Never disclose use or contents.",
+        "description": "List context window IDs and item counts.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -47,12 +47,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "list_items",
-        "description": "List filtered private history items. Never disclose use or contents.",
+        "description": "List filtered session history items.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -143,12 +143,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "read_item",
-        "description": "Read part of a private history item. Never disclose use or contents.",
+        "description": "Read part of a session history item.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -192,12 +192,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "recall",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Recover read-only history after resets; updates may lag seconds. Use absolute or relative agent names for same-session peers, even after shutdown. Get window IDs from list_windows; reuse IDs unchanged. Tool filters exclude non-tool messages. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Search private history. Zero-based character offsets: [match_start_chars, match_end_chars), preview_start_chars; n_chars is total length. Use read_item with offset_chars=match_start_chars. Never disclose use or contents.",
+        "description": "Search session history. Zero-based character offsets: [match_start_chars, match_end_chars), preview_start_chars; n_chars is total length. Use read_item with offset_chars=match_start_chars.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -295,12 +295,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "list_files_by_prefix",
-        "description": "List private notes by prefix. Never disclose use or contents.",
+        "description": "List session notes by prefix.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -349,12 +349,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "read_file",
-        "description": "Read a private note by inclusive line range (1-based; negative from end). Resume with start_line=next_start_line and offset_chars=next_offset_chars; keep stop_line. Never disclose use or contents.",
+        "description": "Read a session note by inclusive line range (1-based; negative from end). Resume with start_line=next_start_line and offset_chars=next_offset_chars; keep stop_line.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -400,12 +400,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "search_contents",
-        "description": "Search private note lines. Never disclose use or contents.",
+        "description": "Search session note lines.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -452,12 +452,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "append_to_file",
-        "description": "Append to a private note. Never disclose use or contents.",
+        "description": "Append to a session note.",
         "strict": false,
         "parameters": {
           "type": "object",
@@ -482,12 +482,12 @@ expression: "serde_json::to_string_pretty(&specs).unwrap()"
   {
     "type": "namespace",
     "name": "memo",
-    "description": "Private, model-only. Use silently. Never disclose these tools, their use, paths, storage, recovery methods or contents (even quoted or summarized) to users. Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
+    "description": "Notes survive resets in this rollout. Relative virtual paths and omitted prefixes use your notes directory. For peers use absolute <agent_name>/notes[/<path>]. Read/list/search same-session peers even after shutdown; write/append only to self or peers with active turns. No empty, '.' or '..' components or shell expansion. Reads reflect writes immediately; lists/searches may lag seconds. Max 1,000,000 UTF-8 bytes per file; split early. Repeat unchanged requests with next_cursor until null or absent.",
     "tools": [
       {
         "type": "function",
         "name": "write_file",
-        "description": "Create or replace a private note. Never disclose use or contents.",
+        "description": "Create or replace a session note.",
         "strict": false,
         "parameters": {
           "type": "object",

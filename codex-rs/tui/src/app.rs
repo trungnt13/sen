@@ -105,7 +105,6 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::CodexErrorInfo as AppServerCodexErrorInfo;
 use codex_app_server_protocol::ConfigBatchWriteParams;
 use codex_app_server_protocol::ConfigReadResponse;
-use codex_app_server_protocol::ConfigValueWriteParams;
 use codex_app_server_protocol::ConfigWriteResponse;
 use codex_app_server_protocol::FeedbackUploadParams;
 use codex_app_server_protocol::GetAccountRateLimitsResponse;
@@ -114,7 +113,6 @@ use codex_app_server_protocol::ListMcpServerStatusParams;
 use codex_app_server_protocol::ListMcpServerStatusResponse;
 use codex_app_server_protocol::McpServerStatus;
 use codex_app_server_protocol::McpServerStatusDetail;
-use codex_app_server_protocol::MergeStrategy;
 use codex_app_server_protocol::PluginInstallParams;
 use codex_app_server_protocol::PluginInstallResponse;
 use codex_app_server_protocol::PluginListMarketplaceKind;
@@ -233,6 +231,7 @@ pub(crate) use cloud_switch_wait::wait_for_cloud_switch;
 mod composer_hints;
 mod config_panel;
 mod config_persistence;
+pub(crate) mod config_toggles;
 mod connector_mentions;
 mod conversation_workspace;
 mod daemon_menu;
@@ -260,6 +259,7 @@ mod turn_tips;
 pub(crate) use new_session::has_launch_setting;
 mod archived_thread;
 mod clipboard;
+pub(crate) mod context_audit;
 mod footer_selection;
 mod native_history;
 mod owned_transcript;
@@ -708,13 +708,7 @@ pub(crate) struct App {
     pending_mcp_login_start: Option<PendingMcpLoginStart>,
     // Login ID -> requested server and environment. Retrying one target keeps other logins alive.
     active_mcp_login_ids: HashMap<String, (String, Option<String>)>,
-    // Serialize plugin enablement writes per plugin so stale completions cannot
-    // overwrite a newer toggle, even if the plugin is toggled from different
-    // cwd contexts.
-    pending_plugin_enabled_writes: HashMap<String, Option<bool>>,
-    // Serialize hook enablement writes per hook so stale completions cannot
-    // persist an older toggle after a newer one.
-    pending_hook_enabled_writes: HashMap<String, Option<bool>>,
+    pending_toggles: config_toggles::PendingToggles,
     // App fixtures keep their home alive across widget replacement; drop it last.
     #[cfg(test)]
     _test_codex_home: Option<tempfile::TempDir>,

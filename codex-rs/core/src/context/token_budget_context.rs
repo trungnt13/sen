@@ -1,11 +1,13 @@
 use super::ContextualUserFragment;
 use super::world_state::PreviousSectionState;
 use super::world_state::WorldStateSection;
-use crate::config::TokenBudgetConfig;
+use crate::config::HistoryNotesConfig;
+use crate::config::RecentNotes;
 use crate::context::world_state::Placement;
 use crate::context::world_state::SectionTransition;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::WorldStateUpdateContent;
+use crate::session::step_context::StepContext;
 use crate::state::AutoCompactWindowIds;
 use codex_context_fragments::AnnotatedContent;
 use codex_context_fragments::message_from_parts;
@@ -20,6 +22,9 @@ use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_CLOSE_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_GUIDANCE_OPEN_TAG;
 use codex_protocol::protocol::CONTEXT_WINDOW_OPEN_TAG;
 
+const AGENT_LINE: &str = "Agent name: ";
+const CURRENT_WINDOW_LINE: &str = "Current context window id: ";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TokenBudgetContext {
     agent_path: AgentPath,
@@ -28,25 +33,34 @@ pub(crate) struct TokenBudgetContext {
 }
 
 impl TokenBudgetContext {
-    pub(crate) fn new(
-        agent_path: AgentPath,
-        ids: AutoCompactWindowIds,
-        token_budget: Option<&TokenBudgetConfig>,
-    ) -> Self {
-        Self {
-            agent_path,
+    /// Returns no hint when the step cannot use window IDs.
+    pub(crate) fn for_step(step: &StepContext, ids: AutoCompactWindowIds) -> Option<Self> {
+        step.includes_window_metadata().then(|| Self {
+            agent_path: step
+                .turn
+                .session_source
+                .get_agent_path()
+                .unwrap_or_else(AgentPath::root),
             ids,
-            as_tool_output: token_budget.is_some_and(|budget| budget.context_window_as_tool_output),
-        }
+            as_tool_output: step
+                .token_budget
+                .as_ref()
+                .is_some_and(|budget| budget.context_window_as_tool_output)
+                // Saved note text must not gain developer authority.
+                || step
+                    .extension_data
+                    .get::<HistoryNotesConfig>()
+                    .is_some_and(|selection| selection.recent_notes == RecentNotes::Content),
+        })
     }
 
     fn description(&self) -> String {
         let first_window_id = &self.ids.first_window_id;
         let window_id = &self.ids.window_id;
         let mut lines = vec![
-            format!("Agent name: {}", self.agent_path),
+            format!("{AGENT_LINE}{}", self.agent_path),
             format!("First context window id: {first_window_id}"),
-            format!("Current context window id: {window_id}"),
+            format!("{CURRENT_WINDOW_LINE}{window_id}"),
         ];
         if let Some(previous_window_id) = &self.ids.previous_window_id {
             lines.push(format!("Previous context window id: {previous_window_id}"));
@@ -113,16 +127,47 @@ impl WorldStateSection for TokenBudgetContext {
     const ID: &'static str = "context_window";
     type Snapshot = AgentPath;
 
+    // The snapshot omits the window, so compare the last ID the model was shown. Forks
+    // inherit the source's hint. Append a new one to keep their cached prefix.
+    const NEEDS_LATEST_FRAGMENT: bool = true;
+
+    fn matches_legacy_fragment(role: &str, text: &str) -> bool {
+        matches!(role, "developer" | "tool")
+            && text
+                .strip_prefix(CONTEXT_WINDOW_OPEN_TAG)
+                .unwrap_or(text)
+                .trim_start()
+                .starts_with(AGENT_LINE)
+            && text.contains(CURRENT_WINDOW_LINE)
+    }
+
+    fn has_retained_fragment_matcher() -> bool {
+        true
+    }
+
+    fn matches_retained_fragment(role: &str, text: &str) -> bool {
+        Self::matches_legacy_fragment(role, text)
+    }
+
     fn render_diff(
         &self,
         previous: PreviousSectionState<'_, Self::Snapshot>,
     ) -> SectionTransition<Self::Snapshot> {
+        self.render_retained_diff(previous, /*retained*/ None)
+    }
+
+    fn render_retained_diff(
+        &self,
+        previous: PreviousSectionState<'_, Self::Snapshot>,
+        retained: Option<&str>,
+    ) -> SectionTransition<Self::Snapshot> {
         let mut updates = Vec::new();
-        let needs_window = match previous {
-            PreviousSectionState::Absent => true,
-            PreviousSectionState::Known(path) => path != &self.agent_path,
-            PreviousSectionState::Unknown => false,
-        };
+        let shown = retained.and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(CURRENT_WINDOW_LINE))
+        });
+        let needs_window = shown != Some(self.ids.window_id.to_string().as_str())
+            || matches!(previous, PreviousSectionState::Known(path) if path != &self.agent_path);
         if needs_window {
             updates.push(if self.as_tool_output {
                 WorldStateUpdate {

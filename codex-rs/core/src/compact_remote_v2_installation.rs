@@ -162,7 +162,8 @@ async fn build_and_install_compaction(
             client.retry_websocket_at_request_start();
         } else {
             sess.services
-                .model_client
+                .inference()
+                .client
                 .retry_websocket_at_request_start();
         }
         let attempt = run_remote_compact_v2_attempt(
@@ -251,6 +252,7 @@ async fn build_and_install_compaction(
         },
         crate::session::file_audio::snapshot(sess).await.as_ref(),
     );
+    let transition = compaction_metadata.summary_transition();
     let installed = if let Some((prefix, model_info, cutoff_world_state)) = prefix {
         // Render token-budget metadata for the destination without advancing a
         // window until the prepared result passes validation under the state lock.
@@ -294,6 +296,7 @@ async fn build_and_install_compaction(
                 model_info: &model_info,
                 compaction_response_id,
                 reviewer_compaction_hash: None,
+                transition,
                 turn_context,
                 started_item: needs_start.then_some(&compaction_item),
             }),
@@ -314,6 +317,7 @@ async fn build_and_install_compaction(
             input_goal_ids,
             message: String::new(),
             window: CompactionWindow::Planned(window_ids),
+            transition,
             compaction_response_id: Some(compaction_response_id),
             compaction_model_hash: compaction_turn_context.model_info().comp_hash.clone(),
             reviewer_compaction_hash: None,
@@ -355,7 +359,10 @@ async fn build_and_install_compaction(
     }
     sess.recompute_token_usage(&replacement_step_context.turn)
         .await;
-    sess.emit_turn_item_completed(compaction_turn_context, compaction_item)
-        .await;
+    sess.emit_turn_item_completed(
+        compaction_turn_context,
+        compaction_item.with_installed_transition(transition),
+    )
+    .await;
     Ok(true)
 }

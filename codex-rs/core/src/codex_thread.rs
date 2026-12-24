@@ -1432,7 +1432,7 @@ impl CodexThread {
             self.session.validate_injected_response_item(&item.item)?;
         }
         Self::validate_item_retention(&items)?;
-        let turn_context = self.session.history_injection_context().await?;
+        let (turn_context, _injection) = self.session.history_injection_context().await?;
         self.session
             .inject_client_response_items(items, &turn_context)
             .await
@@ -1624,7 +1624,8 @@ impl CodexThread {
     pub async fn model_info(&self, model: &str, config: &ModelsManagerConfig) -> CatalogModel {
         self.session
             .services
-            .models_manager
+            .inference()
+            .catalog
             .get_model_info(model, config)
             .await
     }
@@ -1691,6 +1692,18 @@ impl CodexThread {
         self.session.services.client_mcp_extensions.clone()
     }
 
+    /// Session counters restored with model history; this does not open the rollout.
+    pub async fn context_counts(&self) -> codex_history::ContextCounts {
+        self.session.context_counts().await
+    }
+
+    /// Read the applied instructions without reloading files or running providers.
+    pub async fn applied_instructions(&self) -> (String, Option<String>) {
+        let base = self.session.get_base_instructions().await;
+        let loaded = self.session.services.agents_md_manager.get_loaded().await;
+        (base.text, loaded.map(|instructions| instructions.text()))
+    }
+
     /// Returns the files that supplied the thread's loaded model instructions.
     pub async fn instruction_sources(&self) -> Vec<PathUri> {
         self.session.instruction_sources().await
@@ -1732,7 +1745,8 @@ impl CodexThread {
     pub fn managed_inference_allowlist_active(&self) -> bool {
         self.session
             .services
-            .model_client
+            .inference()
+            .client
             .managed_inference_allowlist_active()
     }
 
@@ -1883,7 +1897,15 @@ impl CodexThread {
     /// consumer reloads it; unchanged turns and other reads share the cached inventory.
     /// Environment/session, cwd, and sandbox changes also trigger discovery independently.
     pub fn invalidate_executor_discovery(&self) {
-        self.session.invalidate_executor_discovery();
+        self.session.invalidate_executor_discovery(|cache| {
+            cache.invalidate_discovery(/*session*/ None)
+        });
+    }
+
+    /// Refresh plugins using this session's reconciliation setting.
+    pub fn invalidate_executor_plugins(&self) {
+        self.session
+            .invalidate_executor_discovery(|cache| cache.invalidate_plugins(/*session*/ None));
     }
 
     /// Refreshes this thread's Apps tools before returning their runtime state.
@@ -1891,6 +1913,13 @@ impl CodexThread {
         &self,
     ) -> anyhow::Result<codex_mcp::CodexAppsToolSnapshot> {
         self.session.refresh_codex_apps_tools().await
+    }
+
+    /// Populate the initial cloud skill and plugin catalogs using the current resource keys.
+    /// Waits for discovery in progress. A regular step or explicit refresh supersedes this
+    /// request, even if the refresh is still queued. Later steps handle failed discovery.
+    pub async fn ensure_cloud_catalogs(&self) -> anyhow::Result<()> {
+        self.session.ensure_cloud_catalogs().await
     }
 
     /// Refreshes cloud plugin and skill catalogs before input admission, without starting a turn.

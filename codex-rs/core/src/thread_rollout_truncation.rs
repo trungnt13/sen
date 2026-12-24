@@ -222,13 +222,16 @@ pub fn truncate_rollout_after_turn_id(
         .enumerate()
         .skip(target_start_index.saturating_add(1))
         .find_map(|(index, item)| {
-            matches!(
+            // An idle handoff belongs to the next provider window, not this turn.
+            (matches!(
                 item,
                 RolloutItem::EventMsg {
                     event: EventMsg::TurnStarted(_),
                     ..
                 }
-            )
+            ) || item
+                .provider_window_settings()
+                .is_some_and(|settings| settings.starts_provider_window))
             .then_some(index)
         })
         .unwrap_or(items.len());

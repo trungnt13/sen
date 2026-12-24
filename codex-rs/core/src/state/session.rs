@@ -96,6 +96,7 @@ pub(crate) struct SessionState {
     /// Newly recorded files awaiting best-effort lookup after the input batch is durable.
     pub(crate) pending_audio_duration_ids: BTreeSet<String>,
     pub(crate) latest_rate_limits: Option<RateLimitSnapshot>,
+    pub(crate) context_counts: codex_history::ContextCounts,
     pub(crate) latest_token_usage_record: Option<TokenUsageRecord>,
     pub(crate) mcp_dependency_prompted: HashSet<String>,
     /// Settings used by the latest regular user turn, used for turn-to-turn
@@ -154,6 +155,7 @@ impl SessionState {
             pending_audio_duration_ids: BTreeSet::new(),
             pending_recorded_mail_sequence: 0,
             latest_rate_limits: None,
+            context_counts: Default::default(),
             latest_token_usage_record: None,
             last_sampling_cot_removed: None,
             mcp_dependency_prompted: HashSet::new(),

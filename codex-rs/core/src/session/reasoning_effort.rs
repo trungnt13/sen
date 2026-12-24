@@ -46,7 +46,8 @@ impl Session {
         let Some(effort) = self.effort_for_configuration_update(settings) else {
             if !self
                 .services
-                .model_client
+                .inference()
+                .client
                 .reasoning_effort_override_enabled(&settings.model_info)
                 && settings.model_info.supported_reasoning_levels.len() >= 2
             {
@@ -155,7 +156,8 @@ impl Session {
             && self.system1_enabled(turn.config.system1.enabled)
             && !self
                 .services
-                .model_client
+                .inference()
+                .client
                 .reasoning_effort_override_enabled(&settings.model_info)
             && super::system1::allowed_efforts(
                 &turn.config.system1,
@@ -178,7 +180,8 @@ impl Session {
         let selected_effort = settings.reasoning_effort().cloned();
         if !self
             .services
-            .model_client
+            .inference()
+            .client
             .reasoning_effort_override_enabled(&settings.model_info)
         {
             let mut state = self.state.lock().await;
@@ -260,7 +263,8 @@ impl Session {
     ) -> Option<ReasoningEffort> {
         if !self
             .services
-            .model_client
+            .inference()
+            .client
             .reasoning_effort_override_enabled(&settings.model_info)
         {
             return None;

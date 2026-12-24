@@ -311,7 +311,7 @@ impl App {
             return;
         }
         self.statusline_picker = None;
-        self.chat_widget.dismiss_provider_view(PICKER);
+        self.chat_widget.dismiss_view_by_id(PICKER);
         self.chat_widget.suppress_current_view_key_until_release(
             key,
             Instant::now(),

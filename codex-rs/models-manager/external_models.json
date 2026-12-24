@@ -104,7 +104,9 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
-      "node_repl_disabled": true
+      "node_repl_disabled": true,
+      "context_window": 420000,
+      "max_context_window": 1000000
     },
     {
       "slug": "claude-code/opus-5-6",
@@ -156,7 +158,9 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
-      "node_repl_disabled": true
+      "node_repl_disabled": true,
+      "context_window": 420000,
+      "max_context_window": 1000000
     },
     {
       "slug": "claude-code/claude-haiku-5-5",
@@ -208,12 +212,14 @@
       },
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
-      "node_repl_disabled": true
+      "node_repl_disabled": true,
+      "context_window": 200000,
+      "max_context_window": 1000000
     },
     {
-      "slug": "cursor-agent/claude-opus-5-5",
+      "slug": "cursor-agent/claude-opus-5-6",
       "tool_mode": "code_mode_only",
-      "display_name": "Opus 5.5 · Cursor",
+      "display_name": "Opus 5.6 · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
       "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
@@ -261,12 +267,12 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 372000
+      "context_window": 420000
     },
     {
-      "slug": "cursor-agent/claude-sonnet-5-5",
+      "slug": "cursor-agent/claude-sonnet-5-6",
       "tool_mode": "code_mode_only",
-      "display_name": "Sonnet 5.5 · Cursor",
+      "display_name": "Sonnet 5.6 · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
       "default_reasoning_level": "high",
       "supported_reasoning_levels": [
@@ -314,7 +320,7 @@
       "experimental_supported_tools": ["clock_on_demand"],
       "supports_reasoning_summary_parameter": false,
       "node_repl_disabled": true,
-      "context_window": 372000
+      "context_window": 420000
     },
     {
       "slug": "cursor-agent/claude-haiku-5-5",
@@ -547,11 +553,11 @@
       "node_repl_disabled": true
     },
     {
-      "slug": "cursor-agent/gpt-6.2-astra",
+      "slug": "cursor-agent/gpt-6.3-astra",
       "tool_mode": "code_mode_only",
-      "display_name": "GPT-6.2 Astra · Cursor",
+      "display_name": "GPT-6.3 Astra · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -940,6 +946,7 @@
       "supported_in_api": false,
       "priority": 112,
       "model_messages": { "instructions_template": "Use the ASM Code Mode tools for workspace work and collaboration." },
+      "include_apps_usage_instructions": false,
       "supports_reasoning_summary_parameter": false,
       "support_verbosity": false,
       "truncation_policy": { "mode": "tokens", "limit": 10000 },

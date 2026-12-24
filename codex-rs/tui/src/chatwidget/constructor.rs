@@ -13,6 +13,10 @@ impl ChatWidget {
             welcome.park();
         }
         self.statusline_read = None;
+        // Nonvisible threads can complete turns without delivering them to this widget.
+        self.memento_status = Default::default();
+        self.dismiss_view_by_id(crate::app::context_audit::LOADING);
+        self.dismiss_view_by_id(crate::app::context_audit::MENU);
     }
 
     pub(crate) fn event_sender(&self) -> &AppEventSender {
@@ -197,6 +201,7 @@ impl ChatWidget {
             token_info: None,
             token_usage_pending: false,
             output_tps: None,
+            memento_status: memento_status::MementoStatus::default(),
             active_agents: Default::default(),
             rate_limit_snapshots_by_limit_id: BTreeMap::new(),
             provider_usage_unavailable_for: None,
@@ -261,6 +266,7 @@ impl ChatWidget {
             ide_context: IdeContextState::default(),
             plugins_cache: PluginsCacheState::default(),
             plugins_fetch_state: PluginListFetchState::default(),
+            pending_plugin_choices: Vec::new(),
             plugin_remote_sections_loading: false,
             plugin_remote_sections_loaded: false,
             plugin_remote_section_errors: Vec::new(),

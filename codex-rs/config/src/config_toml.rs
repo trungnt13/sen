@@ -934,6 +934,33 @@ pub struct ToolsToml {
     pub experimental_request_user_input: Option<ExperimentalRequestUserInput>,
     pub update_plan: Option<UpdatePlanToolConfig>,
     pub image_generation: Option<ImageGenerationToolConfig>,
+    /// Expose the local history tools (`recall`). Overrides
+    /// `features.token_budget.use_history_notes_extension`.
+    pub history: Option<bool>,
+    pub notes: Option<NotesToolConfig>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct NotesToolConfig {
+    /// Expose the local notes tools (`memo`). Overrides
+    /// `features.token_budget.use_history_notes_extension`.
+    pub enabled: Option<bool>,
+    /// What to preload when a managed context window opens, independent of tool access.
+    /// Defaults to `names` when notes tools are enabled, otherwise `none`.
+    pub recent: Option<RecentNotes>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecentNotes {
+    /// Skip the recent notes lookup.
+    #[default]
+    None,
+    /// List paths and sizes.
+    Names,
+    /// Include bounded note text where supported, otherwise list paths and sizes.
+    Content,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]

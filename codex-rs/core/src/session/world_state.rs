@@ -10,13 +10,14 @@ use crate::agent::host::AgentRuntimeServices;
 use crate::agent::host::AgentSessionReader;
 use crate::connectors;
 use crate::context::TokenBudgetContext;
-use crate::context::world_state::AdditionalContextState;
 use crate::context::world_state::AgentsMdState;
 use crate::context::world_state::AppsInstructionsState;
 use crate::context::world_state::CollaborationModeState;
 use crate::context::world_state::CompactPermissionsState;
+use crate::context::world_state::ContextDelivery;
 use crate::context::world_state::ContextWindowGuidanceState;
 use crate::context::world_state::CurrentAgentState;
+use crate::context::world_state::DeferredWorldState;
 use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
@@ -40,6 +41,7 @@ use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::format_agent_paths;
 use crate::mcp_tool_call::allows_mcp_elicitation;
+use crate::session::SubmittedAdditionalContext;
 use crate::tools::handlers::ENVIRONMENT_INFO_TOOL_NAME;
 use crate::tools::handlers::list_agent_models::agent_model_listing;
 use codex_connectors::AppToolPolicyEvaluator;
@@ -61,20 +63,56 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolName;
 
 impl Session {
+    /// The committed history checkpoint, not a second thread store, owns the map.
+    pub(crate) async fn active_client_context(&self) -> Option<SubmittedAdditionalContext> {
+        self.state
+            .lock()
+            .await
+            .history
+            .world_state_baseline()?
+            .client_values(self.thread_id())
+    }
+
+    pub(super) async fn sync_deferred_context(&self, step: &StepContext) {
+        let turn = &step.turn;
+        let model = &step.settings.model_info;
+        let available = turn
+            .config
+            .features
+            .enabled(Feature::AdditionalContextGetter)
+            && !self.preserve_parent_tool_declarations()
+            && step.tool_router.supports_additional_context();
+        if DeferredWorldState::prepare(turn, available.then_some(model.as_ref()))
+            && turn
+                .extension_data
+                .get::<SubmittedAdditionalContext>()
+                .is_none()
+            && let Some(client) = self.active_client_context().await
+        {
+            let input = WorldState::input_state(
+                self.services.extensions.context_only_input_source(),
+                turn,
+                model,
+                client,
+                /*previous*/ None,
+                &self.context_ids,
+                ContextDelivery::Reselect,
+            );
+            self.record_input_world_state(turn, model, input).await;
+        }
+    }
+
     pub(super) async fn record_submission_context(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
-        section: Option<AdditionalContextState>,
+        input: Option<WorldState>,
     ) {
-        let input = turn_context.extension_data.remove::<WorldState>();
-        if input.is_none() && section.is_none() {
+        let step = turn_context.extension_data.remove::<WorldState>();
+        if step.is_none() && input.is_none() {
             return;
         }
-        let mut input = input.map(WorldState::for_input).unwrap_or_default();
-        if let Some(section) = section {
-            input.add_section(section);
-        }
+        let input = input.unwrap_or_default().with_input_step(step);
         self.record_input_world_state(turn_context, model_info, input)
             .await;
     }
@@ -90,7 +128,7 @@ impl Session {
             .lock()
             .await
             .history
-            .render_input_world_state(&input);
+            .render_input_world_state(&input, self.thread_id());
         input.resolve_host_roster(&mut updates).await;
         let items = self
             .annotated_additional_context_updates(updates)
@@ -100,6 +138,9 @@ impl Session {
                 .await;
         }
         self.commit_world_state(snapshot, patch).await;
+        if let Some(view) = input.delivery {
+            turn_context.extension_data.insert(view);
+        }
     }
 
     pub(crate) fn annotated_additional_context_updates(
@@ -327,26 +368,10 @@ impl Session {
         }
         world_state.add_section(model_state);
         let token_budget_enabled = turn_context.config.features.enabled(Feature::TokenBudget)
-            && step_context
-                .settings
-                .model_info
-                .resolved_context_window()
-                .is_some();
-        if token_budget_enabled
-            && turn_context
-                .config
-                .features
-                .enabled(Feature::ContextManagement)
-        {
-            let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
-            world_state.add_section(TokenBudgetContext::new(
-                turn_context
-                    .session_source
-                    .get_agent_path()
-                    .unwrap_or_else(codex_protocol::AgentPath::root),
-                window_ids,
-                step_context.token_budget.as_ref(),
-            ));
+            && step_context.has_managed_context_window();
+        let window_ids = self.state.lock().await.auto_compact_window_ids().clone();
+        if let Some(window) = TokenBudgetContext::for_step(step_context, window_ids) {
+            world_state.add_section(window);
         }
         let guidance = token_budget_enabled
             .then(|| super::token_budget::window_guidance(step_context))
@@ -358,11 +383,11 @@ impl Session {
             realtime
                 .mode_instructions
                 .as_ref()
-                .and_then(|instructions| instructions.start.as_deref())
-                .or(turn_context
-                    .config
-                    .experimental_realtime_start_instructions
-                    .as_deref()),
+                .and_then(|instructions| instructions.start.as_deref()),
+            turn_context
+                .config
+                .experimental_realtime_start_instructions
+                .as_deref(),
             realtime
                 .mode_instructions
                 .as_ref()

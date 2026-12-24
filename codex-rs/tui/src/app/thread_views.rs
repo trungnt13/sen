@@ -178,6 +178,20 @@ impl ThreadViews {
             .map(Box::as_mut)
     }
 
+    pub(super) fn get_editor_mut(
+        &mut self,
+        owner: BackendId,
+        editor: &crate::backend_id::ThreadViewId,
+    ) -> Option<&mut ThreadView> {
+        self.views.iter_mut().find_map(|(address, view)| {
+            let backend = match address {
+                ViewAddress::Pending(backend) => *backend,
+                ViewAddress::Thread(key) => key.backend_id,
+            };
+            (backend == owner && view.chat_widget.view_id() == editor).then_some(view.as_mut())
+        })
+    }
+
     pub(super) fn insert(&mut self, key: ThreadKey, mut view: ThreadView) {
         if self.current_key() != Some(key) {
             view.chat_widget.park_view(key);

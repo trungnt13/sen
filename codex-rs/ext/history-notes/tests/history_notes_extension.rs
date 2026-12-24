@@ -79,7 +79,9 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
             .await;
     }
 
-    let tools = exposed_tools(&registry, &session_store, &thread_store);
+    let step_store = ExtensionData::new("step-1");
+    step_store.insert(config.history_notes());
+    let tools = exposed_tools(&registry, &session_store, &thread_store, &step_store);
     assert_eq!(
         tools
             .iter()
@@ -99,7 +101,6 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
     );
 
     // Existing executors retain the catalog snapshot selected for their step.
-    let step_store = ExtensionData::new("step-1");
     let mut messages = NotesToolMessages {
         read_file: Some(ToolMessage {
             description: Some("Catalog read instructions".into()),
@@ -174,10 +175,9 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
 
     let mut disabled_config = config.clone();
     disabled_config.token_budget = None;
-    for contributor in registry.config_contributors() {
-        contributor.on_config_changed(&session_store, &thread_store, &config, &disabled_config);
-    }
-    assert!(exposed_tools(&registry, &session_store, &thread_store).is_empty());
+    let step_store = ExtensionData::new("step-2");
+    step_store.insert(disabled_config.history_notes());
+    assert!(exposed_tools(&registry, &session_store, &thread_store, &step_store).is_empty());
     assert!(
         registry.context_contributors()[0]
             .contribute_thread_context(&session_store, &thread_store, &step_store)
@@ -192,11 +192,12 @@ fn exposed_tools(
     registry: &ExtensionRegistry<Config>,
     session_store: &ExtensionData,
     thread_store: &ExtensionData,
+    step_store: &ExtensionData,
 ) -> Vec<Arc<dyn ToolExecutor>> {
     registry
         .tool_contributors()
         .iter()
-        .flat_map(|contributor| contributor.tools(session_store, thread_store))
+        .flat_map(|contributor| contributor.tools_for_step(session_store, thread_store, step_store))
         .collect()
 }
 

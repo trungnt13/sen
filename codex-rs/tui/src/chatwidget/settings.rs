@@ -678,6 +678,9 @@ impl ChatWidget {
             &self.current_workspace_roots,
         );
         self.current_cwd = cwd;
+        if replay_kind.is_none() && self.model_selection_needs_new_session(&settings.model) {
+            self.invalidate_memento_counts();
+        }
         self.set_model_provider(&settings.model_provider);
         self.set_daybreak_enabled(self.daybreak_enabled);
         if let Err(err) = self

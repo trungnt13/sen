@@ -30,6 +30,7 @@ pub(in crate::local) struct LineageWalk<'a> {
     store: &'a LocalThreadStore,
     requested_thread_id: ThreadId,
     mode: LineageResolutionMode,
+    project_history: bool,
     next: Option<NextRollout>,
     seen: HashSet<ThreadId>,
     prefetched_paths: HashMap<ThreadId, PathBuf>,
@@ -51,6 +52,7 @@ impl<'a> LineageWalk<'a> {
             store,
             requested_thread_id,
             mode,
+            project_history: false,
             next: Some(NextRollout::Selected(initial_path)),
             seen: HashSet::new(),
             prefetched_paths: HashMap::new(),
@@ -64,13 +66,15 @@ impl<'a> LineageWalk<'a> {
         store: &'a LocalThreadStore,
         thread_id: ThreadId,
     ) -> Self {
-        Self::new(
+        let mut walk = Self::new(
             store,
             thread_id,
             LineageResolutionMode::HistoryPage,
             /*initial_path*/ None,
             /*excluded*/ None,
-        )
+        );
+        walk.project_history = true;
+        walk
     }
 
     /// Opens all remaining ancestors, oldest first in the resulting lineage.
@@ -168,12 +172,6 @@ impl<'a> LineageWalk<'a> {
                         bounds
                             .read_history_page_bounds(&path, requested_thread_id)
                             .await?;
-                        if store.config.sqlite.prefers_rollback_journal().await {
-                            super::super::thread_history_materialization::materialize_to_sqlite(
-                                store, rollout_id, &path,
-                            )
-                            .await?;
-                        }
                     }
                     LineageResolutionMode::PlainForReference if bounds.parent.is_none() => {
                         // A newly shared standalone source must remain readable by older binaries.
@@ -238,7 +236,7 @@ impl<'a> LineageWalk<'a> {
             end,
             hides_parent: bounds.hides_parent,
         };
-        if matches!(self.mode, LineageResolutionMode::HistoryPage) {
+        if self.project_history {
             store.ensure_history_projection(&segment).await?;
         }
         self.segments.push(segment);

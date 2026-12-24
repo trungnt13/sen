@@ -484,12 +484,16 @@ async fn record_initial_history_restores_world_state_baseline(input: BaselineTur
     let (session, turn_context) = make_session_and_context().await;
     let turn_context = Arc::new(turn_context);
     let world_state = build_world_state_from_turn_context(&session, &turn_context).await;
-    let expected_history = world_state
-        .render_full_fragments()
-        .1
-        .into_iter()
-        .map(ContextualUserFragment::into_boxed_response_item)
-        .collect::<Vec<_>>();
+    let (snapshot, updates) = world_state.render_full();
+    let mut expected_history = crate::context_manager::updates::merge_world_state_updates(updates);
+    // Full context renders the window hint separately from the other sections.
+    let window_ids = session.state.lock().await.auto_compact_window_ids().clone();
+    let step_context = StepContext::for_test(Arc::clone(&turn_context));
+    expected_history.push(
+        crate::context::TokenBudgetContext::for_step(&step_context, window_ids)
+            .unwrap()
+            .render_with_hints(Vec::new()),
+    );
     let mut world_state_items = expected_history
         .iter()
         .cloned()
@@ -497,7 +501,7 @@ async fn record_initial_history_restores_world_state_baseline(input: BaselineTur
         .map(RolloutItem::ResponseItem)
         .collect::<Vec<_>>();
     world_state_items.push(RolloutItem::WorldState(WorldStateItem::full(
-        world_state.render_full().0.into_object(),
+        snapshot.into_object(),
     )));
     let context_item = turn_context.to_turn_context_item();
     let rollout_items = match input {
@@ -531,7 +535,6 @@ async fn record_initial_history_restores_world_state_baseline(input: BaselineTur
             Some(context_item),
         )
     );
-    let step_context = StepContext::for_test(Arc::clone(&turn_context));
     session
         .record_step_context(&step_context, /*with_input*/ false)
         .await
@@ -1218,6 +1221,9 @@ async fn bounded_replay_matches_full_replay_after_empty_turn_compactions(
                     compaction_response_id: None,
                     latest_token_usage_record: None,
                     resume_metadata: current.then(|| codex_history::CompactionResumeMetadata {
+                        provider_window_settings: None,
+                        context_transition: None,
+                        context_counts: None,
                         next_item_ordinal: None,
                         rejected_audio_file_ids: Default::default(),
                         spawn_environment_grant: None,

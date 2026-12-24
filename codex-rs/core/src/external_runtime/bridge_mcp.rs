@@ -14,9 +14,10 @@ use super::MAX_IMAGE_RESULT_BYTES;
 use super::dispatch_tool;
 use super::tool_inventory;
 
-pub(super) const CODE_MODE_TOOLS: [&str; 2] = [
+pub(super) const BRIDGE_TOOLS: [&str; 3] = [
     codex_code_mode::PUBLIC_TOOL_NAME,
     codex_code_mode::WAIT_TOOL_NAME,
+    "direct_tool",
 ];
 
 #[tracing::instrument(level = "trace", skip_all)]
@@ -39,7 +40,7 @@ pub(super) async fn serve_request(state: &BridgeState, bytes: &[u8]) -> Response
         "tools/list" => tool_inventory(state).await,
         "tools/call" => {
             let params = &request["params"];
-            if !CODE_MODE_TOOLS.contains(&params["name"].as_str().unwrap_or_default()) {
+            if !BRIDGE_TOOLS.contains(&params["name"].as_str().unwrap_or_default()) {
                 return StatusCode::BAD_REQUEST.into_response();
             }
             let (mut parts, body) = dispatch_tool(state, params.clone()).await.into_parts();

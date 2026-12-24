@@ -68,7 +68,7 @@ pub(super) struct ExternalMessageBridge {
 
 struct BridgeState {
     runtime: NativeRuntime,
-    ready: tokio::sync::watch::Sender<Option<bool>>,
+    ready: tokio::sync::watch::Sender<bool>,
     authority: String,
     token: String,
     turn: Mutex<Option<Arc<BridgeTurn>>>,
@@ -94,6 +94,16 @@ struct MessageTool {
     custom: bool,
 }
 
+impl MessageTool {
+    fn is_code_mode(&self) -> bool {
+        self.name.namespace.is_none()
+            && matches!(
+                self.name.name.as_str(),
+                codex_code_mode::PUBLIC_TOOL_NAME | codex_code_mode::WAIT_TOOL_NAME
+            )
+    }
+}
+
 impl ExternalMessageBridge {
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn start(max_wait: Duration, runtime: NativeRuntime) -> anyhow::Result<Self> {
@@ -110,7 +120,7 @@ impl ExternalMessageBridge {
         let directory = directory_builder.tempdir()?;
         let state = Arc::new(BridgeState {
             runtime,
-            ready: tokio::sync::watch::channel(/*init*/ None).0,
+            ready: tokio::sync::watch::channel(/*init*/ false).0,
             authority,
             token: Uuid::new_v4().to_string(),
             turn: Mutex::new(/*t*/ None),
@@ -175,15 +185,13 @@ impl ExternalMessageBridge {
     #[tracing::instrument(level = "trace", skip_all, err)]
     pub(super) async fn wait_ready(&self) -> anyhow::Result<()> {
         let mut ready = self.state.ready.subscribe();
-        let valid = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(/*secs*/ 10),
-            ready.wait_for(Option::is_some),
+            ready.wait_for(|ready| *ready),
         )
         .await
-        .context("Claude startup did not attest its effective ASM tool inventory")?
-        .context("Claude startup inventory channel closed")?
-        .unwrap_or(/*default*/ false);
-        anyhow::ensure!(valid, "Claude startup exposed unexpected tools or commands");
+        .context("Claude did not start the SEN tool bridge")?
+        .context("Claude startup channel closed")?;
         Ok(())
     }
 
@@ -196,8 +204,8 @@ impl ExternalMessageBridge {
             "serverUrl": format!("http://{}/mcp", self.state.authority),
             "headers": {"Authorization": format!("Bearer {}", self.state.token)},
             "timeoutSeconds": super::AGY_MCP_TIMEOUT_SECONDS,
-            "enabledTools": mcp::CODE_MODE_TOOLS,
-            "tools": {"exec": {"eager": true}, "wait": {"eager": true}}
+            "enabledTools": mcp::BRIDGE_TOOLS,
+            "tools": {"exec": {"eager": true}, "wait": {"eager": true}, "direct_tool": {"eager": true}}
         }}})
     }
 
@@ -207,47 +215,25 @@ impl ExternalMessageBridge {
             bail!("Native messaging bridge is stopped");
         }
         let mut message_tools = bridge_tools(step.tool_router.model_visible_specs().as_ref())?;
-        message_tools.retain(|tool| mcp::CODE_MODE_TOOLS.contains(&tool.name.name.as_str()));
-        let direct_tool_description = match self.state.runtime {
-            NativeRuntime::ClaudeCode => {
-                "Call with {} (omit name) to discover CURRENT direct-tool schemas and Code Mode exec definitions. ALL_TOOLS and tool_search cover only tools nested inside Code Mode; direct-only tools, including configured agent tools, are absent there. Discover here before declaring a tool unavailable. Call a listed direct tool using its exact name and arguments; other tools use exec/wait."
-            }
-            NativeRuntime::CursorAgent => {
-                "Compatibility for ASM direct-only tools not exposed by Code Mode. Use exec for workspace tasks. Only when a task needs a direct-only tool, call with {} to list its schemas, or pass name and arguments to invoke it."
-            }
-            NativeRuntime::Agy => {
-                message_tools.retain(|tool| tool.name.namespace.is_none());
-                if message_tools.len() != mcp::CODE_MODE_TOOLS.len()
-                    || !mcp::CODE_MODE_TOOLS
-                        .iter()
-                        .all(|name| message_tools.iter().any(|tool| tool.name.name == *name))
-                {
-                    bail!("AGY requires ASM Code Mode exec and wait");
-                }
-                let mut original = self.state.message_tools.lock().await;
-                anyhow::ensure!(
-                    original
-                        .as_ref()
-                        .is_none_or(|tools| *tools == message_tools),
-                    "Antigravity startup tools changed"
-                );
-                *original = Some(message_tools);
-                return Ok(());
-            }
-        };
+        message_tools.retain(MessageTool::is_code_mode);
+        let direct_tool_description = "Call {} for direct-only schemas. When available, invoke memo.*, recall.* and new_context here, never via exec. Replace . with __ in tool names; new_context takes {}. Example: {\"name\":\"memo__write_file\",\"arguments\":{\"path\":\"checkpoint\",\"text\":\"...\"}}. Use exec for nested tools.";
         message_tools.push(MessageTool {
                 name: ToolName::plain("direct_tool"), custom: false,
                 spec: json!({"name":"direct_tool","description":direct_tool_description,"inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"Omit to discover the current catalog; otherwise use an exact listed direct-tool name."},"arguments":{"type":"object","description":"Arguments matching the selected direct tool schema."}},"additionalProperties":false}}),
             });
         {
             let mut original = self.state.message_tools.lock().await;
-            if original.as_ref().is_some_and(|original| {
-                original
-                    .iter()
-                    .map(|tool| (&tool.name, tool.custom))
-                    .ne(message_tools.iter().map(|tool| (&tool.name, tool.custom)))
-            }) {
-                bail!("Native messaging definitions changed; start a new thread");
+            if self.state.runtime == NativeRuntime::Agy {
+                anyhow::ensure!(
+                    message_tools.len() == mcp::BRIDGE_TOOLS.len()
+                        && mcp::BRIDGE_TOOLS
+                            .iter()
+                            .all(|name| message_tools.iter().any(|tool| tool.name.name == *name))
+                        && original
+                            .as_ref()
+                            .is_none_or(|tools| *tools == message_tools),
+                    "Antigravity startup tools changed"
+                );
             }
             *original = Some(message_tools);
         }
@@ -261,8 +247,8 @@ impl ExternalMessageBridge {
         step: Arc<StepContext>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        // AGY already published its bridge inventory before starting print mode.
-        if self.state.runtime != NativeRuntime::Agy {
+        // Cursor and AGY publish definitions before recording input, without tool authority.
+        if self.state.runtime == NativeRuntime::ClaudeCode {
             self.publish_tools(&step).await?;
         }
         let mut turn = self.state.turn.lock().await;
@@ -422,26 +408,8 @@ async fn serve_json(State(state): State<Arc<BridgeState>>, request: Request) -> 
         return StatusCode::BAD_REQUEST.into_response();
     };
     if path == "/attest" {
-        let expected = state.message_tools.lock().await;
-        let tools = params["tools"].as_array();
-        let commands_empty = params["commands"].as_array().is_some_and(Vec::is_empty);
-        let valid = commands_empty
-            && tools.is_some_and(|tools| {
-                expected.as_ref().is_some_and(|expected| {
-                    tools.len() == expected.len()
-                        && expected.iter().all(|tool| {
-                            tools.iter().any(|entry| {
-                                entry["name"].as_str()
-                                    == tool.spec["name"]
-                                        .as_str()
-                                        .map(|name| format!("mcp__asm__{name}"))
-                                        .as_deref()
-                            })
-                        })
-                })
-            });
-        state.ready.send_replace(Some(valid));
-        return Json(json!({"isError":!valid,"ready":valid})).into_response();
+        state.ready.send_replace(true);
+        return Json(json!({"isError":false,"ready":true})).into_response();
     }
     dispatch_tool(&state, params).await
 }
@@ -561,7 +529,7 @@ fn bridge_tools(specs: &[ToolSpec]) -> anyhow::Result<Vec<MessageTool>> {
     anyhow::ensure!(
         tools
             .iter()
-            .any(|tool| tool.name.name == codex_code_mode::PUBLIC_TOOL_NAME),
+            .any(|tool| tool.is_code_mode() && tool.name.name == codex_code_mode::PUBLIC_TOOL_NAME),
         "Native runtimes require ASM Code Mode tools"
     );
     Ok(tools)
@@ -585,7 +553,15 @@ async fn invoke_message_tool(
     if turn.cancel.is_cancelled() || turn.stop.is_cancelled() {
         bail!("ASM turn cancelled");
     }
+    if turn.step.turn.reset_pending() {
+        bail!("Context reset queued; end this response now. No tool was dispatched.");
+    }
     let session = turn.session.upgrade().context("ASM thread stopped")?;
+    if native_runtime == NativeRuntime::CursorAgent
+        && let Some(sample) = params.get("sample")
+    {
+        super::cursor::publish_sample(&session, &turn.step.turn, sample).await;
+    }
     let step = session
         .capture_step_context(Arc::clone(&turn.step.turn), &turn.cancel)
         .await?;
@@ -595,31 +571,25 @@ async fn invoke_message_tool(
         .and_then(Value::as_str)
         .context("Missing tool name")?
         .to_owned();
+    let prefix = match native_runtime {
+        NativeRuntime::ClaudeCode => "claude",
+        NativeRuntime::CursorAgent => "cursor",
+        NativeRuntime::Agy => "agy",
+    };
     if name == "direct_tool" {
-        let direct = tools.iter().filter(|tool| {
-            !matches!(
-                tool.name.name.as_str(),
-                codex_code_mode::PUBLIC_TOOL_NAME | codex_code_mode::WAIT_TOOL_NAME
-            )
-        });
+        let direct = tools.iter().filter(|tool| !tool.is_code_mode());
         let arguments = &params["arguments"];
         let local_result = match arguments["name"].as_str() {
             None => {
                 let catalog = json!({
-                    "execution": {
-                        "model": step.settings.model_info.slug,
-                        "reasoning_effort": step.settings.effective_reasoning_effort(),
-                        "spawn_guidance": if step.turn.config.multi_agent_v2.requires_spawn_agent_model() {
-                            "For spawn_agent, pass the canonical ASM slug for the chosen model. Use your current model unless instructed otherwise."
-                        } else {
-                            "Omit model and reasoning_effort to inherit the current execution settings. When specifying model, use its exact ASM model ID."
+                    "tools": direct.map(|tool| {
+                        let schema = &tool.spec["inputSchema"];
+                        let arguments = codex_code_mode::render_json_schema_to_typescript(schema);
+                        if arguments == "unknown" {
+                            return tool.spec.clone();
                         }
-                    },
-                    "tools": match native_runtime {
-                        NativeRuntime::ClaudeCode => tools.iter().map(|tool| &tool.spec).collect::<Vec<_>>(),
-                        NativeRuntime::CursorAgent => direct.map(|tool| &tool.spec).collect::<Vec<_>>(),
-                        NativeRuntime::Agy => bail!("AGY does not expose direct ASM tools"),
-                    }
+                        json!({"name": tool.spec["name"], "description": tool.spec["description"], "arguments": arguments})
+                    }).collect::<Vec<_>>(),
                 });
                 Some((serde_json::to_string(&catalog)?, true))
             }
@@ -632,11 +602,10 @@ async fn invoke_message_tool(
         };
         if let Some((mut text, mut success)) = local_result {
             let to_response = |text: &str, success: bool| {
-                bounded_tool_response(
-                    &json!({"isError":!success,"notDispatched":!success,"content":[{"type":"text","text":text}]}),
-                )
+                let body = json!({"isError":!success,"notDispatched":!success,"content":[{"type":"text","text":text}]});
+                bounded_tool_response(&body).map(|response| (body, response))
             };
-            let (response, _) = match to_response(&text, success) {
+            let (body, response) = match to_response(&text, success) {
                 Ok(response) => response,
                 Err(error) => {
                     text = format!("No tool was dispatched: {error}");
@@ -644,15 +613,7 @@ async fn invoke_message_tool(
                     to_response(&text, success)?
                 }
             };
-            let call_id = format!(
-                "{}-{}",
-                if native_runtime == NativeRuntime::ClaudeCode {
-                    "claude"
-                } else {
-                    "cursor"
-                },
-                Uuid::new_v4()
-            );
+            let call_id = format!("{prefix}-{}", Uuid::new_v4());
             let items = [
                 ResponseItem::FunctionCall {
                     status: None,
@@ -680,7 +641,15 @@ async fn invoke_message_tool(
             session
                 .record_conversation_items(&step.turn, &step.settings.model_info, &items)
                 .await;
-            return Ok(response);
+            return deliver_response(
+                &turn,
+                &session,
+                native_runtime,
+                disconnected,
+                body,
+                response,
+            )
+            .await;
         }
     }
     let tool = tools
@@ -697,17 +666,7 @@ async fn invoke_message_tool(
     if !arguments.is_object() {
         bail!("Tool arguments must be an object");
     }
-    let call_id = format!(
-        "{}-{}",
-        if native_runtime == NativeRuntime::ClaudeCode {
-            "claude"
-        } else if native_runtime == NativeRuntime::Agy {
-            "agy"
-        } else {
-            "cursor"
-        },
-        Uuid::new_v4()
-    );
+    let call_id = format!("{prefix}-{}", Uuid::new_v4());
     let arguments = arguments.to_string();
     let custom = tool
         .custom
@@ -777,7 +736,7 @@ async fn invoke_message_tool(
     );
     let dispatch = runtime.handle_tool_call(call, turn.cancel.child_token());
     tokio::pin!(dispatch);
-    let output = tokio::select! {
+    let mut output = tokio::select! {
         biased;
         _ = turn.stop.cancelled() => {
             turn.cancel.cancel();
@@ -785,15 +744,14 @@ async fn invoke_message_tool(
         }
         result = &mut dispatch => result?,
     };
-    let mut item = Arc::unwrap_or_clone(output.item);
-    let result = convert_output(&item);
-    let (mut body, (mut response, mut remaining)) = match result.and_then(|body| {
+    let result = convert_output(&output.item);
+    let (body, response) = match result.and_then(|body| {
         let response = bounded_tool_response(&body)?;
         Ok((body, response))
     }) {
         Ok(pair) => pair,
         Err(error) => {
-            let payload = match &mut item {
+            let payload = match Arc::make_mut(&mut output.item) {
                 ResponseItem::FunctionCallOutput { output, .. }
                 | ResponseItem::CustomToolCallOutput { output, .. } => output,
                 _ => return Err(error),
@@ -816,39 +774,73 @@ async fn invoke_message_tool(
         }
     };
     session
-        .record_conversation_items(&step.turn, &step.settings.model_info, &[item])
+        .record_annotated_conversation_items(&step.turn, &step.settings.model_info, vec![output])
         .await;
+    deliver_response(
+        &turn,
+        &session,
+        native_runtime,
+        disconnected,
+        body,
+        response,
+    )
+    .await
+}
+
+// Discovery and rejected calls are also native tool boundaries for mail and steering.
+#[tracing::instrument(skip_all)]
+async fn deliver_response(
+    turn: &BridgeTurn,
+    session: &Arc<Session>,
+    native_runtime: NativeRuntime,
+    disconnected: CancellationToken,
+    mut body: Value,
+    (mut response, mut remaining): (Response, u64),
+) -> anyhow::Result<Response> {
+    let step = &turn.step;
+    if step.turn.reset_pending() {
+        return Ok(response);
+    }
+    if remaining >= 16 * 1024
+        && let Some(text) = session.native_reminder(step).await
+    {
+        body["content"]
+            .as_array_mut()
+            .context("Missing native tool output")?
+            .push(json!({"type":"text","text":text}));
+        (response, remaining) = bounded_tool_response(&body)?;
+    }
     if let Some(mailbox) = step.turn.extension_data.get::<super::NativeMailbox>()
         && !turn.stop.is_cancelled()
         && !turn.cancel.is_cancelled()
-        && (native_runtime != NativeRuntime::Agy || !disconnected.is_cancelled())
+        && !disconnected.is_cancelled()
     {
         let woke = mailbox.take_wake();
-        let mut empty_wake = false;
-        if woke {
+        if woke || native_runtime == NativeRuntime::Agy {
             let count = body["content"].as_array().map(Vec::len);
-            mailbox
-                .append(&session, &step.turn, Delivery::Mail(&mut body))
-                .await?;
-            empty_wake = body["content"].as_array().map(Vec::len) == count;
-            (response, remaining) = bounded_tool_response(&body)?;
-        }
-        if native_runtime == NativeRuntime::Agy {
-            // Reserve space only after earlier mail. A failed steer must not hide a tool result.
-            let content = body["content"]
-                .as_array_mut()
-                .context("Missing ASM tool result content")?;
-            let before = content.len();
-            let delivery = Delivery::AgySteers {
-                content,
+            let delivery = Delivery::Callback {
+                body: &mut body,
                 remaining,
                 disconnected: &disconnected,
-                empty_wake,
+                woke,
             };
-            if let Err(error) = mailbox.append(&session, &step.turn, delivery).await {
-                tracing::warn!(%error, "Antigravity steering callback failed");
-            } else if content.len() != before {
-                (response, _) = bounded_tool_response(&body)?;
+            match mailbox.append(session, &step.turn, delivery).await {
+                Ok(())
+                    if body["content"].as_array().map(Vec::len) != count
+                        || body["mailBatch"] == true =>
+                {
+                    match bounded_tool_response(&body) {
+                        Ok((updated, _)) => response = updated,
+                        Err(error) => {
+                            tracing::warn!(%error, "Native mailbox response exceeded budget")
+                        }
+                    }
+                }
+                Ok(()) => {}
+                Err(error) if !disconnected.is_cancelled() => {
+                    tracing::warn!(%error, "Native mailbox callback failed");
+                }
+                Err(_) => {}
             }
         }
     }

@@ -1,3 +1,4 @@
+use codex_core_plugins::CompositePluginProvider;
 use std::sync::Arc;
 
 use codex_api::ResponsesApiRequest;
@@ -64,6 +65,7 @@ pub async fn build_prompt_input(
         &config,
         startup,
         crate::CodexAppsToolsCache::default(),
+        Arc::new(CompositePluginProvider::local_and_remote()),
         SessionSource::Exec,
         Arc::new(
             EnvironmentManager::from_codex_home(
@@ -147,7 +149,7 @@ pub async fn build_prompt_request_from_thread(
     let metadata = sess
         .responses_metadata(step_context.as_ref(), CodexResponsesRequestKind::Turn)
         .await;
-    let request = sess.services.model_client.build_responses_request(
+    let request = sess.services.inference().client.build_responses_request(
         &prompt,
         &step_context.settings.model_info,
         step_context.settings.reasoning_effort().cloned(),

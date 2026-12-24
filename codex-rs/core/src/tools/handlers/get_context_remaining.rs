@@ -11,6 +11,7 @@ use crate::tools::registry::ToolExecutor;
 use codex_code_mode::CodeModeToolResult;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseInputItem;
+use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ToolMessage;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
@@ -19,14 +20,20 @@ use serde_json::json;
 #[derive(Debug, Clone)]
 struct GetContextRemainingOutput {
     tokens_left: Option<i64>,
+    native: bool,
 }
 
 impl GetContextRemainingOutput {
-    fn new(tokens_left: Option<i64>) -> Self {
-        Self { tokens_left }
-    }
-
     fn fragment(&self) -> ContentItem {
+        if self.native {
+            let text = match self.tokens_left {
+                Some(tokens_left) => format!(
+                    "Estimated headroom against the native or configured reference window: {tokens_left} tokens at the latest reported request."
+                ),
+                None => "Native context usage or capacity is unavailable.".to_owned(),
+            };
+            return ContentItem::InputText { text };
+        }
         match self.tokens_left {
             Some(tokens_left) => {
                 crate::context::TokenBudgetRemainingContext::new(tokens_left).render()
@@ -62,10 +69,15 @@ pub struct GetContextRemainingHandler {
 }
 
 impl GetContextRemainingHandler {
-    pub(crate) fn new(messages: Option<&ToolMessage>) -> Self {
-        Self {
-            spec: super::get_context_remaining_spec::create_get_context_remaining_tool(messages),
+    pub(crate) fn new(messages: Option<&ToolMessage>, model: &str) -> Self {
+        let mut spec =
+            super::get_context_remaining_spec::create_get_context_remaining_tool(messages);
+        if crate::external_runtime::is_native_model(model)
+            && let ToolSpec::Function(tool) = &mut spec
+        {
+            tool.description = "Estimated headroom: Claude capacity or configured Cursor/AGY reference minus latest reported request input. Null until known; not a compaction threshold or spending limit.".into();
         }
+        Self { spec }
     }
 }
 
@@ -90,15 +102,24 @@ impl ToolExecutor<ToolInvocation> for GetContextRemainingHandler {
                 ));
             }
 
-            let token_status = crate::session::context_window::context_window_token_status(
-                invocation.session.as_ref(),
-                invocation.step_context.turn.as_ref(),
-            )
-            .await;
+            let session = invocation.session.as_ref();
+            let turn = invocation.step_context.turn.as_ref();
+            let model = invocation.step_context.settings.model_info.slug.as_str();
+            let runtime = NativeRuntime::for_model(model).map(|(runtime, _)| runtime);
+            let tokens_left = if let Some(runtime) = runtime {
+                session
+                    .native_context_tokens_remaining(turn, runtime, model)
+                    .await
+            } else {
+                crate::session::context_window::context_window_token_status(session, turn)
+                    .await
+                    .base_window_tokens_remaining
+            };
 
-            Ok(boxed_tool_output(GetContextRemainingOutput::new(
-                token_status.base_window_tokens_remaining,
-            )))
+            Ok(boxed_tool_output(GetContextRemainingOutput {
+                tokens_left,
+                native: runtime.is_some(),
+            }))
         })
     }
 }

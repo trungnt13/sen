@@ -2,6 +2,18 @@
 
 Read [the fork guide](docs/porting-from-codex.md) first. It is authoritative for fork intent, workflow, validation, platforms, CI, releases, and installation; it overrides conflicting upstream instructions. Keep fork-specific intent there rather than duplicating it here.
 
+## Transparency and information ownership
+
+Maximize truth-seeking through transparency, observability, and verifiability. The owner should be able to inspect SEN-managed data, decisions, actions, persisted state, and execution history. Never deliberately obscure application behavior from the owner.
+
+Distinguish presentation from access control. Information may be collapsed or hidden by default for usability, but application-managed records should remain inspectable on demand.
+
+Treat personal and local data as confidential outside the owner's authorized environment. Never publish or transmit it to unauthorized destinations. Owner visibility does not constitute permission to share externally.
+
+Clearly disclose unavailable information, technical limitations, incomplete records, and uncertainty. Never fabricate transparency.
+
+These principles are mandatory for all SEN work.
+
 ## Rust
 
 Rust code lives in `codex-rs`; crate names use the `codex-` prefix.
@@ -47,11 +59,11 @@ Preserve inherited Linux, macOS, Windows, and mixed app-server/exec-server OS co
 
 ## Validation and tests
 
-Follow the fork guide's narrow validation rules. Use `just test -p <crate> <test-filter>`, not direct `cargo test`; do not default to whole-crate, workspace, or `--all-features` runs. Explain any coverage gap before asking to expand checks.
+Validate behavior with end-to-end live checks as described in the [fork guide](docs/porting-from-codex.md#validate-narrowly). Start with one small, real scenario that matches the PR. Broaden and deepen the scenarios only on unexpected degradation. Write or run other tests only when explicitly requested, or to repair existing cases and update required snapshots.
 
 - After code changes, run `just fmt` from `codex-rs`. For large Rust changes, use scoped `just fix -p <crate>`; avoid workspace-wide Clippy by default.
 - Allow Rust commands to finish; a build lock can explain a delay. Do not kill them by PID.
-- Prefer integration tests for agent changes. Features changing agent logic require integration coverage; identify the major logic changes and user-visible behaviors to cover.
+- Prefer integration tests for agent changes. Cover the major logic changes and user-visible behaviors.
 - Reuse existing helpers. Avoid tests for static values or negative tests for removed logic.
 - Prefer `pretty_assertions::assert_eq` on whole objects rather than separate field assertions.
 - Avoid mutating process environment in tests; pass environment-derived flags or dependencies instead.

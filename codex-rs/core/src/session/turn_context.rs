@@ -480,12 +480,14 @@ impl TurnContext {
         Arc::ptr_eq(&self.extension_data, &other.extension_data)
     }
 
+    // Native drivers can start a fresh conversation, not run Responses summary compaction.
+    pub(crate) fn supports_context_action(&self, model: &ModelInfo) -> bool {
+        !crate::external_runtime::is_native_model(&model.slug)
+            || self.context_window_action(model) == ContextWindowAction::ResetWithNotes
+    }
+
     pub(crate) fn context_window_action(&self, model_info: &ModelInfo) -> ContextWindowAction {
-        if self.local_notes_available && model_info.resolved_context_window().is_some() {
-            ContextWindowAction::ResetWithNotes
-        } else {
-            ContextWindowAction::Summarize
-        }
+        ContextWindowAction::for_model(model_info, self.local_notes_available)
     }
 
     pub(super) fn token_budget_for_model(
@@ -865,13 +867,9 @@ impl TurnContext {
 
     /// Cursor owns its native context limit; the SEN window is only a display reference.
     pub(crate) fn cursor_status_context_window(&self) -> Option<i64> {
-        let model = self.model_info();
-        let window = if model.origin == ModelOrigin::Synthetic {
-            self.config.model_context_window
-        } else {
-            model.resolved_context_window()
-        };
-        window.filter(|window| *window > 0)
+        self.model_info()
+            .resolved_context_window()
+            .filter(|window| *window > 0)
     }
 
     pub(crate) fn apps_enabled(&self) -> bool {
@@ -897,8 +895,9 @@ impl TurnContext {
             &self.session_source,
             Some(self.multi_agent_version),
         );
-        let model_info = models_manager
-            .get_model_info(
+        let model_info = overrides
+            .resolve(
+                models_manager.as_ref(),
                 model.as_str(),
                 &overrides.models_manager_config(&model, config.personality),
             )
@@ -1212,6 +1211,7 @@ impl Session {
         let use_model_token_budget_defaults = self.isolation != SessionIsolation::Explicit
             && per_turn_config.features.enabled(Feature::TokenBudget)
             && !has_explicit_settings(&per_turn_config);
+        let history_notes = per_turn_config.history_notes();
         let mut configured_token_budget = per_turn_config.token_budget.take();
         // Both the config layers and the model catalog can supply instruction text.
         if self.isolation == SessionIsolation::Explicit
@@ -1224,17 +1224,15 @@ impl Session {
             budget.auto_compact_fallback_buffer_tokens = None;
         }
         let local_notes_available = self.isolation != SessionIsolation::Explicit
+            && per_turn_config.features.enabled(Feature::TokenBudget)
             && per_turn_config.features.enabled(Feature::ContextManagement)
+            && history_notes.supports_reset()
             && thread_store.get::<HistoryNotesAvailable>().is_some();
         per_turn_config.token_budget = resolve_token_budget(
             configured_token_budget.as_ref(),
             use_model_token_budget_defaults,
             model_info,
-            if local_notes_available && model_info.resolved_context_window().is_some() {
-                ContextWindowAction::ResetWithNotes
-            } else {
-                ContextWindowAction::Summarize
-            },
+            ContextWindowAction::for_model(model_info, local_notes_available),
         );
         let persistent = per_turn_config
             .features
@@ -1384,7 +1382,8 @@ impl Session {
         // An auth refresh may change allowed settings; finish it before capturing this turn.
         if let Some(http_client_factory) = refresh_client {
             self.services
-                .models_manager
+                .inference()
+                .catalog
                 .refresh_after_auth_change(http_client_factory)
                 .await;
         }
@@ -1433,15 +1432,17 @@ impl Session {
             turn_environments,
             options,
             TurnContextBuildMode::Full,
+            &self.services.inference().catalog,
             self.git_enrichment_policy,
         ))
         .await
     }
 
-    async fn new_startup_prewarm_turn_from_configuration(
+    pub(super) async fn new_startup_prewarm_turn_from_configuration(
         &self,
         sub_id: String,
         session_configuration: SessionConfiguration,
+        catalog: &SharedModelsManager,
     ) -> Arc<TurnContext> {
         let turn_environments = self.services.turn_environments.snapshot().await;
         Box::pin(self.new_turn_context_from_configuration(
@@ -1450,6 +1451,7 @@ impl Session {
             turn_environments,
             NewTurnContextOptions::default(),
             TurnContextBuildMode::StartupPrewarm,
+            catalog,
             GitEnrichmentPolicy::Skip,
         ))
         .await
@@ -1467,6 +1469,7 @@ impl Session {
         turn_environments: TurnEnvironmentSnapshot,
         options: NewTurnContextOptions,
         build_mode: TurnContextBuildMode,
+        catalog: &SharedModelsManager,
         git_enrichment_policy: GitEnrichmentPolicy,
     ) -> Arc<TurnContext> {
         let default_turn_environment = turn_environments.resolve_env(/*target*/ None).ok();
@@ -1494,7 +1497,7 @@ impl Session {
         let model_info = session_configuration
             .step_settings
             .resolve_model_info(
-                self.services.models_manager.as_ref(),
+                catalog.as_ref(),
                 &session_configuration.model_info_overrides,
             )
             .await;
@@ -1615,7 +1618,7 @@ impl Session {
             multi_agent_version,
             per_turn_config,
             step_settings,
-            &self.services.models_manager,
+            catalog,
             base_catalog,
             self.services
                 .network_proxy
@@ -1740,6 +1743,7 @@ impl Session {
             turn_environments,
             NewTurnContextOptions::default(),
             build_mode,
+            &self.services.inference().catalog,
             // Replay, history injection and shutdown never submit this context to the model.
             GitEnrichmentPolicy::Skip,
         ))
@@ -1776,8 +1780,12 @@ impl Session {
         sub_id: String,
     ) -> Arc<TurnContext> {
         let session_configuration = self.default_turn_configuration().await;
-        self.new_startup_prewarm_turn_from_configuration(sub_id, session_configuration)
-            .await
+        self.new_startup_prewarm_turn_from_configuration(
+            sub_id,
+            session_configuration,
+            &self.services.inference().catalog,
+        )
+        .await
     }
 
     async fn default_turn_configuration(&self) -> SessionConfiguration {

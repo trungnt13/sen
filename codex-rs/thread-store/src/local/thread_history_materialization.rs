@@ -31,6 +31,7 @@ const BATCH_SOURCE_BYTES: u64 = 1024 * 1024;
 const BATCH_STEPS: usize = 256;
 const BULK_BATCH_EFFECTIVE_STEPS: usize = 2048;
 
+#[derive(Clone)]
 struct ProjectionRollout {
     path: PathBuf,
     reads: AncestorReads,
@@ -91,7 +92,11 @@ async fn materialize_projection(
     if store.state_db.is_none() {
         return Ok(());
     }
-    let result = materialize_to_sqlite_with_state_db(store, thread_id, rollout, flushed_len).await;
+    let result = store
+        .with_history_recovery(|| {
+            materialize_to_sqlite_with_state_db(store, thread_id, rollout.clone(), flushed_len)
+        })
+        .await;
     record_projection_outcome(&result);
     result
 }
@@ -107,13 +112,6 @@ async fn materialize_to_sqlite_with_state_db(
         .as_ref()
         .map_or(0, |state| state.next_byte_offset);
     if start_offset > 0 && Some(start_offset) == flushed_len {
-        return Ok(());
-    }
-    if rollout
-        .reads
-        .cutoff(&rollout.path)
-        .is_some_and(|end| start_offset >= end.end_byte_offset)
-    {
         return Ok(());
     }
     if projection_state.is_none()
@@ -178,6 +176,9 @@ fn read_projection_batches(
         Err(err) => return Err(thread_store_io_error(err)),
     };
     let file_end_offset = match rollout.reads.cutoff(rollout_path) {
+        // A checkpoint can run past the fork bookmark, but it does not prove that the
+        // selected copy still contains it. AncestorReads::open checked that above.
+        Some(end) if start_offset >= end.end_byte_offset => return Ok(()),
         Some(end) => end.end_byte_offset,
         None => file.seek(SeekFrom::End(0)).map_err(thread_store_io_error)?,
     };

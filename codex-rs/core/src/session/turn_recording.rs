@@ -2,13 +2,14 @@
 //! A failed write must not discard unrelated input from a drained batch.
 
 use crate::context::world_state::AdditionalContextState;
+use crate::context::world_state::ContextDelivery;
+use crate::context::world_state::WorldState;
 use crate::session::InputQueueEntry;
 use crate::session::SubmittedAdditionalContext;
 use crate::session::TurnInput;
 use crate::session::TurnInputQueue;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use codex_features::Feature;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::FunctionCallOutputItem;
@@ -95,6 +96,7 @@ impl TurnInputQueue {
                     context,
                     &model_info,
                     &additional_context,
+                    ContextDelivery::Replace,
                 )
                 .await;
             }
@@ -125,9 +127,10 @@ pub(crate) async fn record_input_entries(
     {
         let sections = std::mem::take(&mut *pending.lock().await);
         for section in sections {
-            let mut input = crate::context::world_state::WorldState::default();
-            input.add_section(section);
-            sess.record_input_world_state(turn_context, model_info, input)
+            // Tool-produced updates are ordinary history, not active client IDs.
+            let (_, updates) = WorldState::render_section(section, /*previous*/ None, []);
+            let items = sess.annotated_additional_context_updates(updates).collect();
+            sess.record_annotated_conversation_items(turn_context, model_info, items)
                 .await;
         }
     }
@@ -135,12 +138,28 @@ pub(crate) async fn record_input_entries(
     let initial_context = turn_context
         .extension_data
         .remove::<SubmittedAdditionalContext>();
+    // A single sample can only look up the last delivered map. Render earlier
+    // maps beside their requests, including when the final map is an explicit clear.
+    let mut remaining_maps = pending_input
+        .iter()
+        .filter(|entry| entry.additional_context.is_some())
+        .count()
+        + usize::from(initial_input.is_some() && initial_context.is_some());
+    let mut delivery = || {
+        remaining_maps -= 1;
+        if remaining_maps == 0 {
+            ContextDelivery::Replace
+        } else {
+            ContextDelivery::Superseded
+        }
+    };
     // An empty original submission can deliver context by itself; missing input
     // means its original submission is no longer available for delivery.
     if matches!(initial_input, Some([]))
         && let Some(context) = initial_context.as_deref()
     {
-        record_delivered_additional_context(sess, turn_context, model_info, context).await;
+        record_delivered_additional_context(sess, turn_context, model_info, context, delivery())
+            .await;
         record_context_only_prompt(sess, turn_context, context).await;
     }
     let initial_input = initial_input.unwrap_or_default();
@@ -163,9 +182,16 @@ pub(crate) async fn record_input_entries(
     ) {
         let (input_item, additional_context) = input_item?;
         if let Some(context) = additional_context {
-            record_delivered_additional_context(sess, turn_context, model_info, context).await;
+            record_delivered_additional_context(
+                sess,
+                turn_context,
+                model_info,
+                context,
+                delivery(),
+            )
+            .await;
         } else if !interrupted {
-            sess.record_submission_context(turn_context, model_info, /*section*/ None)
+            sess.record_submission_context(turn_context, model_info, /*input*/ None)
                 .await;
         }
         if batch_hosted_mail && let TurnInput::InterAgentCommunication(mail) = input_item.as_ref() {
@@ -317,14 +343,19 @@ pub(crate) async fn record_delivered_additional_context(
     turn_context: &TurnContext,
     model_info: &ModelInfo,
     context: &SubmittedAdditionalContext,
+    delivery: ContextDelivery,
 ) {
-    let section = AdditionalContextState::new(
-        &context.0,
-        sess.enabled(Feature::UntrustedAsToolOutput),
-        &turn_context.session_telemetry,
+    let previous = sess.active_client_context().await;
+    let input = WorldState::input_state(
+        sess.services.extensions.context_only_input_source(),
+        turn_context,
+        model_info,
+        context.clone(),
+        previous.as_ref(),
         &sess.context_ids,
+        delivery,
     );
-    sess.record_submission_context(turn_context, model_info, Some(section))
+    sess.record_submission_context(turn_context, model_info, Some(input))
         .await;
 }
 
@@ -336,7 +367,7 @@ pub(crate) async fn record_context_only_prompt(
     context: &SubmittedAdditionalContext,
 ) {
     if let Some(source) = sess.services.extensions.context_only_input_source()
-        && let Some(entry) = context.0.get(source)
+        && let Some(entry) = context.entries.get(source)
         && entry.kind == AdditionalContextKind::Untrusted
     {
         let item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
