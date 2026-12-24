@@ -314,6 +314,7 @@ impl StepContext {
             },
             turn: Arc::clone(&turn),
             inherited_environments: environments.clone(),
+            environment_names: codex_environment_id::EnvironmentNames::Registered,
             environments,
             executor_hook_sources: Vec::new(),
             serving_assessment: None,
@@ -4420,6 +4421,7 @@ async fn open_thread_persistence(session: &mut Session) -> PathBuf {
             dynamic_tools: session.dynamic_tools().await.to_vec(),
             selected_capability_roots: Vec::new(),
             multi_agent_version: None,
+            short_environment_ids: false,
             history_mode,
             subagent_history_start_ordinal: None,
             history_base: None,
@@ -8120,6 +8122,7 @@ async fn shutdown_complete_does_not_append_to_thread_store_after_shutdown() {
             dynamic_tools: Vec::new(),
             selected_capability_roots: Vec::new(),
             multi_agent_version: None,
+            short_environment_ids: false,
             history_mode: Default::default(),
             subagent_history_start_ordinal: None,
             history_base: None,
@@ -8219,6 +8222,7 @@ async fn submission_loop_channel_close_runs_full_thread_teardown() {
             dynamic_tools: Vec::new(),
             selected_capability_roots: Vec::new(),
             multi_agent_version: None,
+            short_environment_ids: false,
             history_mode: Default::default(),
             subagent_history_start_ordinal: None,
             history_base: None,
@@ -11154,6 +11158,7 @@ async fn attach_in_memory_thread_store(
             dynamic_tools: Vec::new(),
             selected_capability_roots: Vec::new(),
             multi_agent_version: None,
+            short_environment_ids: false,
             history_mode: Default::default(),
             subagent_history_start_ordinal: None,
             history_base: None,
@@ -12361,7 +12366,13 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
         &tc.sub_id,
     )
     .await;
-    assert!(matches!(submission, TurnInputSubmission::Steered { .. }));
+    let TurnInputSubmission::Steered {
+        user_item_uuid: Some(id),
+        ..
+    } = submission
+    else {
+        panic!("expected a steer with a user item ID");
+    };
 
     assert_eq!(
         sess.input_queue.get_pending_input(&sess.active_turn).await,
@@ -12369,6 +12380,7 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
                     acceptance_order: Some(0),
+                    user_item_uuid: Some(id),
                     native_realtime_origin: codex_extension_api::NativeRealtimeOrigin::Typed,
                     ..Default::default()
                 },
@@ -12410,7 +12422,13 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
         &tc.sub_id,
     )
     .await;
-    assert!(matches!(submission, TurnInputSubmission::Steered { .. }));
+    let TurnInputSubmission::Steered {
+        user_item_uuid: Some(id),
+        ..
+    } = submission
+    else {
+        panic!("expected a steer with a user item ID");
+    };
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
 
@@ -12420,6 +12438,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
                     acceptance_order: Some(0),
+                    user_item_uuid: Some(id),
                     native_realtime_origin: codex_extension_api::NativeRealtimeOrigin::Typed,
                     ..Default::default()
                 },

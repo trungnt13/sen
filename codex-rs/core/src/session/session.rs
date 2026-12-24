@@ -1075,45 +1075,27 @@ impl Session {
                 .runtime()
                 .root_thread_instructions_provider(thread_id, instructions.thread_provider);
         }
-        let fork_meta = match &initial_history {
-            InitialHistory::Forked(items)
-                if !session_configuration.session_source.is_non_root_agent() =>
-            {
-                items.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta) => Some(&meta.meta),
-                    _ => None,
-                })
-            }
-            _ => None,
-        };
+        let source_meta = initial_history
+            .get_rollout_items()
+            .iter()
+            .find_map(|item| match item {
+                RolloutItem::SessionMeta(meta) => Some(&meta.meta),
+                _ => None,
+            });
+        let fork_meta = source_meta.filter(|_| {
+            matches!(initial_history, InitialHistory::Forked(_))
+                && !session_configuration.session_source.is_non_root_agent()
+        });
         let fork_source = fork_meta.map(|meta| meta.session_id);
+        let resumed_meta =
+            source_meta.filter(|_| matches!(initial_history, InitialHistory::Resumed(_)));
         // Persist cache routing separately so root forks retain independent session identities.
         let prompt_cache_key = if session_configuration.session_source.is_non_root_agent() {
             None
         } else {
-            match &initial_history {
-                InitialHistory::Forked(_) => {
-                    fork_meta.map(|meta| meta.prompt_cache_key.unwrap_or(meta.session_id))
-                }
-                InitialHistory::Resumed(resumed) => resumed
-                    .history
-                    .iter()
-                    .find_map(|item| match item {
-                        RolloutItem::SessionMeta(meta) => Some(meta.meta.prompt_cache_key),
-                        _ => None,
-                    })
-                    .flatten(),
-                InitialHistory::New | InitialHistory::Cleared => None,
-            }
-        };
-        let resumed_meta = match &initial_history {
-            InitialHistory::Resumed(resumed) => {
-                resumed.history.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta_line) => Some(&meta_line.meta),
-                    _ => None,
-                })
-            }
-            InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
+            fork_meta
+                .map(|meta| meta.prompt_cache_key.unwrap_or(meta.session_id))
+                .or_else(|| resumed_meta.and_then(|meta| meta.prompt_cache_key))
         };
         // Recover a legacy V1 child's owner even if the current config disables agents.
         let resumed_session_id = if let Some(meta) = resumed_meta
@@ -1157,11 +1139,12 @@ impl Session {
                     config.ephemeral && mapping_session_id == SessionId::from(thread_id);
                 super::model_id_mapping::for_session(
                     mapping_session_id,
+                    source_meta,
                     agent_control.runtime(),
                     thread_store.as_ref(),
                     ephemeral,
                 )
-                .await
+                .await?
             }
         };
         let inherited_items = agent_control
@@ -1321,6 +1304,7 @@ impl Session {
                             dynamic_tools: session_configuration.dynamic_tools.to_vec(),
                             selected_capability_roots: selected_capability_roots.clone(),
                             multi_agent_version: initial_multi_agent_version,
+                            short_environment_ids: model_id_mapping.short_environment_ids(),
                             history_mode: session_configuration.history_mode,
                             history_base,
                             last_inherited_turn_id,
@@ -1498,6 +1482,10 @@ impl Session {
                 if let Some(history) = resume_context {
                     resumed.history = history;
                     resumed.history_revision = None;
+                }
+                // Refresh after acquiring the writer, before startup prewarm can capture a step.
+                if model_id_mapping.short_environment_ids() {
+                    model_id_mapping.refresh_environment_ids().await?;
                 }
                 let version = initial_multi_agent_version
                     .unwrap_or_else(|| config.multi_agent_version_from_features());
@@ -1973,13 +1961,15 @@ impl Session {
                     RolloutItem::EventMsg { event, .. } => {
                         mcp_runtime.observe_event(event);
                     }
+                    RolloutItem::WorldState(state) => {
+                        crate::context::world_state::ModelIds::validate(state, &model_id_mapping)?;
+                    }
                     RolloutItem::DynamicToolsUpdated { .. }
                     | RolloutItem::SessionMeta(_)
                     | RolloutItem::ResponseItem(_)
                     | RolloutItem::InterAgentCommunication(_)
                     | RolloutItem::InterAgentCommunicationMetadata { .. }
                     | RolloutItem::TurnContext(_)
-                    | RolloutItem::WorldState(_)
                     | RolloutItem::RealtimeItem(_)
                     | RolloutItem::TokenUsageRecord(_)
                     | RolloutItem::RetainedContext(_)

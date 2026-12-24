@@ -126,10 +126,10 @@ impl ChatWidget {
     }
 
     pub(crate) fn restore_rejected_user_message(&mut self, client_id: &str, message: String) {
-        if let Some((draft, history, _)) = self.take_submitted_message(client_id) {
+        if let Some((draft, history, source)) = self.take_submitted_message(client_id) {
             // A rejected model turn (e.g. a /side question) is not a shell command on retry.
             let mut composer =
-                self.composer_state_with_user_message(user_message_for_restore(draft, &history));
+                self.composer_state_with_user_message(draft.for_retry(&history, source));
             composer.command_prefix = CommandPrefixHandling::NO_SHELL;
             self.restore_composer_state(composer);
         }

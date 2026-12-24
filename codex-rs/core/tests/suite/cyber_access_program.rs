@@ -157,6 +157,7 @@ async fn recover_turn_restores_start_options_without_making_them_sticky(
     assert_eq!(
         submission,
         StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: turn_id.clone(),
             turn_id: turn_id.clone()
         }

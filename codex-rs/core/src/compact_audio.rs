@@ -1,5 +1,6 @@
 //! Bound decoded audio at a context-window boundary. Sampling installs its
-//! replacement through the normal compaction checkpoint and replay path.
+//! replacement through the normal compaction checkpoint and replay path
+//! without announcing a conversation compaction to clients.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -7,13 +8,12 @@ use std::sync::Arc;
 
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
+use codex_features::Feature;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::error::AudioInputErrorKind;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::items::ContextCompactionItem;
-use codex_protocol::items::TurnItem;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -65,6 +65,12 @@ fn audio_parts(item: &ResponseItem) -> impl DoubleEndedIterator<Item = (usize, &
                     _ => None,
                 }),
         )
+}
+
+pub(crate) fn proactive_trimming_enabled(turn: &TurnContext) -> bool {
+    turn.config
+        .features
+        .enabled(Feature::ProactiveAudioHistoryTrimming)
 }
 
 pub(crate) fn has_audio(prompt: &[ResponseItemEnvelope]) -> bool {
@@ -287,26 +293,18 @@ pub(crate) async fn install_checkpoint(
     snapshot: &ContextManager,
     items: Vec<ResponseItemEnvelope>,
 ) -> bool {
-    let turn = &step.turn;
-    let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
-    let installation = CompactedHistoryInstallation::AudioBudget {
-        snapshot,
-        step,
-        started_item: &item,
-    };
     if !sess
         .replace_compacted_history(
             items,
             step.to_turn_context_item(),
             snapshot.world_state_baseline().cloned().unwrap_or_default(),
             BTreeSet::new(),
-            installation,
+            CompactedHistoryInstallation::AudioBudget { snapshot, step },
         )
         .await
     {
         return false;
     }
-    sess.recompute_token_usage(turn).await;
-    sess.emit_turn_item_completed(turn, item).await;
+    sess.recompute_token_usage(&step.turn).await;
     true
 }

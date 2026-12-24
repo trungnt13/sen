@@ -755,16 +755,16 @@ impl App {
                 let result = tui.copy_transcript_selection(&text, crate::clipboard_copy::CopyFormat::PlainText);
                 self.chat_widget.show_selection_copy_result(result);
             }
-            AppEvent::OpenTranscriptExportFilePrompt { alternative_to } => {
+            AppEvent::OpenTranscriptExportFilePrompt { alternative_to, loaded_only } => {
                 match alternative_to {
-                    Some(path) => self.chat_widget.show_transcript_checkpoint_prompt(&path),
-                    None => self.chat_widget.show_transcript_export_file_prompt(),
+                    Some(path) => self.chat_widget.show_transcript_checkpoint_prompt(&path, loaded_only),
+                    None => self.chat_widget.show_transcript_export_file_prompt(loaded_only),
                 }
             }
-            AppEvent::ExportTranscript { destination } => {
-                if let Err(error) = self.export_transcript(tui, app_server, destination).await {
+            AppEvent::ExportTranscript { destination, loaded_only } => {
+                if let Err(error) = self.export_transcript(tui, app_server, destination, loaded_only).await {
                     self.chat_widget
-                        .add_error_message(format!("Export failed: {error}"));
+                        .add_command_feedback(Err(format!("Export failed: {error}")));
                 }
                 if self.chat_widget.no_modal_or_popup_active() {
                     self.chat_widget
@@ -796,9 +796,7 @@ impl App {
                 if self.reject_pending_permission_root_switch() {
                     return Ok(AppRunControl::Continue);
                 }
-                self.clear_terminal_ui(tui, /*redraw_header*/ false)?;
-                self.reset_app_ui_state_after_clear();
-
+                // Fresh attachment clears the terminal only after saving the source view.
                 crate::boxed_future!(self.start_fresh_session(
                     tui,
                     app_server,
@@ -1097,7 +1095,7 @@ impl App {
                                     ThreadAttachPresentation::SessionLineage,
                                     /*initial_user_message*/ None,
                                     /*account*/ None,
-                                    if switching_model {
+                                    if switching_model || !from_locked_thread {
                                         super::session_lifecycle::OutgoingInput::SaveDraft(thread_id)
                                     } else {
                                         super::session_lifecycle::OutgoingInput::AlreadyHandled
@@ -3140,17 +3138,6 @@ impl App {
             AppEvent::PersistDaybreakSelection { thread_id, enabled } => {
                 Box::pin(self.persist_daybreak_selection(app_server, thread_id, enabled)).await;
             }
-            AppEvent::DisableUnavailableDaybreak { thread_id, model } => {
-                if self.chat_widget.current_model() == model
-                    && self.chat_widget.should_disable_daybreak(&model)
-                    && Box::pin(self.persist_daybreak_selection(app_server, thread_id, /*enabled*/ false)).await
-                {
-                    self.chat_widget.add_info_message(
-                        format!("Daybreak has been turned off for new turns because it is not available for {model} with your current account and server. Prior cybersecurity context in this thread may cause a refusal. You can switch back to a model where you have Daybreak access and use /daybreak to re-enable it."),
-                        /*hint*/ None,
-                    );
-                }
-            }
             AppEvent::SelectSessionModel { model, effort, service_tier } => {
                 self.request_follow_transcript();
                 self.select_session_model(app_server, model, effort, service_tier).await;
@@ -4325,13 +4312,7 @@ impl App {
             }
             AppEvent::GenerateRecap { thread_id } => {
                 if self.current_displayed_thread_id() == Some(thread_id) {
-                    if self.chat_widget.is_user_turn_pending_or_running() {
-                        self.chat_widget.add_error_message(
-                            "Wait for the current task to finish before running /recap.".to_string(),
-                        );
-                    } else {
-                        self.request_recap(app_server, thread_id, RecapTrigger::Manual);
-                    }
+                    self.request_recap(app_server, thread_id, RecapTrigger::Manual);
                 }
             }
             AppEvent::CheckRecap { thread_id } => {

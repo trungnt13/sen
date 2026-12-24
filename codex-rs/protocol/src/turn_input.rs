@@ -118,9 +118,6 @@ impl From<ResponseItem> for InjectedResponseItem {
 #[derive(Clone, Debug)]
 pub struct TurnInputRequest<I = UserInput> {
     pub input: TurnInput<I>,
-    /// Optional host-assigned UUID for the Responses message created from [`TurnInput::UserInput`].
-    /// Ignored for all other inputs, including raw user-role Responses items.
-    pub user_item_uuid: Option<uuid::Uuid>,
     /// Host-supplied, extension-keyed data for this user input's completion.
     /// Travels with the individual input and is never included in model input.
     pub user_input_extension_data: BTreeMap<String, Value>,
@@ -188,7 +185,6 @@ impl<I> TurnInputRequest<I> {
     pub fn new(input: TurnInput<I>) -> Self {
         Self {
             input,
-            user_item_uuid: None,
             user_input_extension_data: BTreeMap::new(),
             thread_settings: ThreadSettingsOverrides::default(),
             start: TurnStartOptions::default(),
@@ -345,6 +341,8 @@ pub enum TurnInputSubmission {
     Started {
         turn_id: String,
         root_turn_id: String,
+        /// User message item ID for a nonempty [`TurnInput::UserInput`], if submitted.
+        user_item_uuid: Option<uuid::Uuid>,
     },
     /// Core steered an active turn. Persistent thread settings were applied for
     /// subsequent turns. No new turn was created, so lineage metadata was not
@@ -353,6 +351,8 @@ pub enum TurnInputSubmission {
     Steered {
         turn_id: String,
         root_turn_id: String,
+        /// User message item ID for a nonempty [`TurnInput::UserInput`], if submitted.
+        user_item_uuid: Option<uuid::Uuid>,
     },
     /// Core rejected the input without applying settings or start options.
     NotSubmitted { reason: NotSubmittedReason },
@@ -365,6 +365,8 @@ pub enum StartIfIdleSubmission {
     Started {
         turn_id: String,
         root_turn_id: String,
+        /// User message item ID for a nonempty [`TurnInput::UserInput`], if submitted.
+        user_item_uuid: Option<uuid::Uuid>,
     },
     /// Core rejected the input without applying settings or start options.
     NotSubmitted { reason: NotSubmittedReason },
@@ -375,7 +377,11 @@ pub enum StartIfIdleSubmission {
 pub enum SteerSubmission {
     /// Core steered an active turn. Persistent thread settings were applied for
     /// subsequent turns.
-    Steered { turn_id: String },
+    Steered {
+        turn_id: String,
+        /// User message item ID for a nonempty [`TurnInput::UserInput`], if submitted.
+        user_item_uuid: Option<uuid::Uuid>,
+    },
     /// Core rejected the input without applying settings.
     NotSubmitted { reason: NotSubmittedReason },
 }

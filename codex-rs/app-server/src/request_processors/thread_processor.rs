@@ -459,9 +459,19 @@ fn has_permission_override(
 
 fn apply_persisted_permissions(
     settings: Option<&PersistedResumeSettings>,
+    source_history: &InitialHistory,
     request_overrides: Option<&HashMap<String, serde_json::Value>>,
     config_overrides: &mut ConfigOverrides,
 ) {
+    // A crash can separate a checkpoint from its settings record. Resolve user
+    // chats from config like a new chat; workers could lose a narrower grant.
+    if settings.is_none()
+        && source_history
+            .get_resumed_session_sources()
+            .is_some_and(|(source, thread_source)| source.is_user_session(thread_source.as_ref()))
+    {
+        return;
+    }
     if let Some(settings) = settings {
         if config_overrides.approvals_reviewer.is_none()
             && !request_overrides
@@ -501,8 +511,8 @@ fn apply_persisted_permissions(
             })
         })
     {
-        // A named but unstarted thread or a legacy checkpoint may have no
-        // reusable grant. Never substitute the new-session default.
+        // A legacy checkpoint or a worker without one may have no reusable
+        // grant. Never substitute the new-session default.
         config_overrides.persisted_permission_profile = Some(
             settings
                 .and_then(|settings| settings.unnamed_permission_profile.clone())
@@ -1913,6 +1923,8 @@ impl ThreadRequestProcessor {
             super::desktop_side::SideOrigin::Start,
         );
         super::app_context_filter::apply(&mut config);
+        let plugin_scan = Arc::default();
+        config.config_layer_stack.startup_plugin_scan = Arc::downgrade(&plugin_scan);
         let mut start_options = StartThreadOptions::new(config);
         if let Some(instructions) = explicit_instructions {
             start_options.set_explicit_isolation(instructions);
@@ -2076,6 +2088,7 @@ impl ThreadRequestProcessor {
             thread_response_active_permission_profile(config_snapshot.active_permission_profile);
         let thread_originator = config_snapshot.originator.clone();
 
+        drop(plugin_scan);
         let response = ThreadStartResponse {
             system1_enabled: config_snapshot.system1_enabled,
             system1_revision: config_snapshot.system1_revision,
@@ -5155,7 +5168,12 @@ impl ThreadRequestProcessor {
         let InitialHistory::Resumed(resumed_history) = thread_history else {
             return None;
         };
-        apply_persisted_permissions(persisted_settings, request_overrides, typesafe_overrides);
+        apply_persisted_permissions(
+            persisted_settings,
+            thread_history,
+            request_overrides,
+            typesafe_overrides,
+        );
         let state_db_ctx = self.state_db.clone()?;
         state_db_ctx
             .get_thread(resumed_history.conversation_id)
@@ -6244,7 +6262,6 @@ impl ThreadRequestProcessor {
                 .as_ref()
                 .and_then(|parent| parent.multi_agent_version())
         });
-        drop(source_history);
         let persisted_settings = loaded_parent_settings.or_else(|| {
             let history = latest_settings_history
                 .as_deref()
@@ -6253,9 +6270,12 @@ impl ThreadRequestProcessor {
         });
         apply_persisted_permissions(
             persisted_settings.as_ref(),
+            &source_history,
             request_overrides.as_ref(),
             &mut typesafe_overrides,
         );
+        // Release the shared history so the fork can take ownership without a copy.
+        drop(source_history);
         let mut history_items = if prepared_fork.is_some() {
             source_history_items
         } else {

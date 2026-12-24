@@ -26,7 +26,6 @@ use codex_user_input::ResolvedUserInput;
 use std::borrow::Cow;
 use std::sync::Arc;
 use tracing::instrument;
-use uuid::Uuid;
 
 #[derive(Debug)]
 pub(crate) struct RecordedInputs {
@@ -371,7 +370,7 @@ pub(crate) async fn record_context_only_prompt(
         && entry.kind == AdditionalContextKind::Untrusted
     {
         let item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
-            id: Uuid::now_v7().to_string(),
+            id: sess.context_ids.next_turn_item_id().to_string(),
             name: source.to_owned(),
             namespace: Some("agent".to_owned()),
             output: FunctionCallOutputBody::Text(entry.value.clone()),

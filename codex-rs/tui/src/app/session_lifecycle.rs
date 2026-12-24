@@ -1870,7 +1870,8 @@ impl App {
                 .overview
                 .blank_sessions
                 .contains_key(&thread_id)
-                || self.chat_widget.has_unsent_input())
+                || self.chat_widget.has_unsent_input()
+                || self.chat_widget.needs_question_answer_history())
             && let Some(input) = self.chat_widget.capture_thread_input_state()
         {
             self.agents_overview.input_states.insert(thread_id, input);
