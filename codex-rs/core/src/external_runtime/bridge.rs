@@ -492,6 +492,19 @@ fn bridge_tools(specs: &[ToolSpec]) -> anyhow::Result<Vec<MessageTool>> {
         );
         let input = match parameters {
             Some(schema) => serde_json::to_value(schema)?,
+            None if wire_name == codex_code_mode::PUBLIC_TOOL_NAME => json!({
+                "type": "object",
+                "properties": {
+                    "input": {"type": "string"},
+                    "yield_time_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Longest wait for the whole script, including its nested waits. Returns as soon as the script finishes. If time runs out, the script keeps running and the result has a cell ID for wait.",
+                    },
+                },
+                "required": ["input", "yield_time_ms"],
+                "additionalProperties": false,
+            }),
             None => {
                 json!({"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false})
             }
@@ -667,14 +680,22 @@ async fn invoke_message_tool(
     let custom = tool
         .custom
         .then(|| {
-            params["arguments"]["input"]
+            let input = params["arguments"]["input"]
                 .as_str()
-                .context("Freeform tool requires an input string")
+                .context("Freeform tool requires an input string")?;
+            // Record the limit in the pragma that Code Mode and saved history already use.
+            let pragma = codex_code_mode::CODE_MODE_PRAGMA_PREFIX;
+            anyhow::Ok(match params["arguments"]["yield_time_ms"].as_u64() {
+                Some(ms) if tool.is_code_mode() && !input.trim_start().starts_with(pragma) => {
+                    format!("{pragma} {{\"yield_time_ms\":{ms}}}\n{input}")
+                }
+                _ => input.to_owned(),
+            })
         })
         .transpose()?;
-    let payload = match custom {
+    let payload = match &custom {
         Some(input) => ToolPayload::Custom {
-            input: input.to_owned(),
+            input: input.clone(),
         },
         None => ToolPayload::Function {
             arguments: arguments.clone(),
@@ -687,7 +708,7 @@ async fn invoke_message_tool(
             id: None,
             name: tool.name.name.clone(),
             namespace: tool.name.namespace.clone(),
-            input: input.to_owned(),
+            input,
             call_id: call_id.clone(),
             internal_chat_message_metadata_passthrough: None,
         }
@@ -732,13 +753,38 @@ async fn invoke_message_tool(
     );
     let dispatch = runtime.handle_tool_call(call, turn.cancel.child_token());
     tokio::pin!(dispatch);
-    let mut output = tokio::select! {
-        biased;
-        _ = turn.stop.cancelled() => {
-            turn.cancel.cancel();
-            dispatch.await?
+    // Claude reads queued input only after a tool result. Yield once SEN has submitted
+    // it, not on enqueue: input held for the next turn must not cut short every call.
+    let mut claude_preempt = step
+        .preempt
+        .as_ref()
+        .filter(|_| native_runtime == NativeRuntime::ClaudeCode);
+    let mut activity = session.input_queue.subscribe_activity();
+    let mut output = loop {
+        tokio::select! {
+            biased;
+            _ = turn.stop.cancelled() => {
+                turn.cancel.cancel();
+                break dispatch.await?;
+            }
+            _ = async {
+                while session
+                    .external_runtime
+                    .queued_input_count
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    == 0
+                {
+                    if activity.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            }, if claude_preempt.is_some() => {
+                if let Some(preempt) = claude_preempt.take() {
+                    preempt.cancel();
+                }
+            }
+            result = &mut dispatch => break result?,
         }
-        result = &mut dispatch => result?,
     };
     let result = convert_output(&output.item);
     let (body, response) = match result.and_then(|body| {

@@ -356,11 +356,12 @@ fn native_yield_time_ms(model: &codex_protocol::openai_models::ModelInfo, reques
     }
 }
 
-// AGY steering yields the outer observation, never the nested work.
+// Native steering yields the outer observation, never the nested work. A cancelled
+// nested poll returns at once, so a script polling in a loop would spin.
 fn nested_preempt(step: &StepContext) -> Option<&CancellationToken> {
     step.preempt
         .as_ref()
-        .filter(|_| !is_agy(&step.settings.model_info))
+        .filter(|_| !crate::external_runtime::is_native_model(&step.settings.model_info.slug))
 }
 
 fn is_agy(model: &codex_protocol::openai_models::ModelInfo) -> bool {
