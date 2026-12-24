@@ -126,7 +126,6 @@ impl WorldState {
             let mut usable = available && delivery != ContextDelivery::Superseded;
             let mut volume = AdditionalContextVolume::default();
             let mut remaining = EAGER_BUDGET_BYTES;
-            let mut medium = None;
             let mut displaced = false;
             for (key, entry) in input.entries.iter() {
                 usable = usable && !additional_context::shadows_index(turn, key, entry);
@@ -156,17 +155,9 @@ impl WorldState {
                         continue;
                     }
                     displaced = true;
-                } else if cost <= remaining && entry.value.len() <= limit {
-                    medium.get_or_insert((key, cost));
                 }
                 view.keys.insert(key.clone());
                 volume.deferred_bytes += entry.value.len();
-            }
-            if let Some((key, cost)) = medium
-                && cost <= remaining
-            {
-                view.keys.remove(key);
-                volume.deferred_bytes -= input.entries[key].value.len();
             }
             if usable && !view.keys.is_empty() {
                 // Only changed values in the final deferred view need a revision.
