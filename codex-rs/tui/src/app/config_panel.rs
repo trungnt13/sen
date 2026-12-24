@@ -109,7 +109,7 @@ impl App {
                 // /new falls back to cached launch layers if execution settings fail to load.
                 let projected = |layers: &ConfigLayerStack| {
                     launch_value(layers, "model_reasoning_summary")
-                        .and_then(|value| value.clone().try_into().ok())
+                        .and_then(|value| codex_config::decode_toml(value.clone()).ok())
                         .or(server_summary)
                 };
                 let fallback = projected(&self.config.config_layer_stack);

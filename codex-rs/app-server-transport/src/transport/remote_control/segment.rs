@@ -9,10 +9,11 @@ use crate::transport::response_serialization_error;
 use base64::DecodeSliceError;
 use base64::Engine;
 use codex_app_server_protocol::JSONRPCMessage;
+use codex_utils_string::serialized_json_bytes;
+use codex_utils_string::to_compact_json_vec;
 use std::collections::HashMap;
 use std::io;
 use std::io::ErrorKind;
-use std::io::Write;
 use tokio::time::Instant;
 use tracing::warn;
 
@@ -305,7 +306,7 @@ pub(super) fn split_server_envelope_for_transport(
         return Ok(vec![envelope]);
     }
 
-    let envelope_size_bytes = match serialized_len(&envelope) {
+    let envelope_size_bytes = match serialized_json_bytes(&envelope).map_err(io::Error::other) {
         Ok(envelope_size_bytes) => envelope_size_bytes,
         Err(err) => {
             let ServerEvent::ServerMessage { message } = envelope.event else {
@@ -331,7 +332,7 @@ pub(super) fn split_server_envelope_for_transport(
     let ServerEvent::ServerMessage { message } = envelope.event.clone() else {
         unreachable!("server message variant checked above");
     };
-    let raw = serde_json::to_vec(message.as_ref()).map_err(io::Error::other)?;
+    let raw = to_compact_json_vec(message.as_ref()).map_err(io::Error::other)?;
     let message_size_bytes = raw.len();
     if message_size_bytes > REMOTE_CONTROL_REASSEMBLED_MAX_BYTES {
         warn!("dropping remote-control server envelope that exceeds reassembled size limit");
@@ -411,35 +412,14 @@ fn serialized_chunk_len(
     message_size_bytes: usize,
     chunk: &[u8],
 ) -> io::Result<usize> {
-    serialized_len(&build_chunk_envelope(
+    serialized_json_bytes(&build_chunk_envelope(
         envelope,
         segment_id,
         segment_count,
         message_size_bytes,
         chunk,
     )?)
-}
-
-#[derive(Default)]
-struct CountingWriter {
-    len: usize,
-}
-
-impl Write for CountingWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.len += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-fn serialized_len(value: &impl serde::Serialize) -> io::Result<usize> {
-    let mut writer = CountingWriter::default();
-    serde_json::to_writer(&mut writer, value).map_err(io::Error::other)?;
-    Ok(writer.len)
+    .map_err(io::Error::other)
 }
 
 fn build_chunk_envelope(

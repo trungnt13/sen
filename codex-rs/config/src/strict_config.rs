@@ -1,4 +1,4 @@
-//! Strict config validation built on top of serde's ignored-field tracking.
+//! Strict config validation built on the keys that [`decode_toml`](crate::decode_toml) ignores.
 
 use crate::CONFIG_TOML_FILE;
 use crate::ConfigLayerStack;
@@ -16,6 +16,9 @@ use crate::diagnostics::span_for_toml_key_path;
 use crate::diagnostics::text_range_from_span;
 use crate::format_config_layer_source;
 use crate::requirements_layers::strip_cloud_auth_requirements;
+use crate::toml_decode::DecodeError;
+use crate::toml_decode::decode_toml;
+use crate::toml_decode::decode_toml_with_ignored;
 use crate::types::Tui;
 use codex_features::is_known_feature_key;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
@@ -86,7 +89,7 @@ fn config_error_from_ignored_toml_value_fields_for_source<T: DeserializeOwned + 
 }
 
 pub(crate) fn unknown_tui_toml_value_path(value: &TomlValue) -> Vec<Vec<String>> {
-    // `serde_ignored` cannot observe keys consumed by the flattened notification settings.
+    // Decoding cannot observe keys consumed by the flattened notification settings.
     // Round-trip the TUI config so accepted input keys stay derived from `Tui` itself.
     let Some(tui_value) = value.as_table().and_then(|root| root.get("tui")) else {
         return Vec::new();
@@ -94,7 +97,7 @@ pub(crate) fn unknown_tui_toml_value_path(value: &TomlValue) -> Vec<Vec<String>>
     let Some(configured_tui) = tui_value.as_table() else {
         return Vec::new();
     };
-    let Ok(tui) = tui_value.clone().try_into::<Tui>() else {
+    let Ok(tui) = decode_toml::<Tui>(tui_value.clone()) else {
         return Vec::new();
     };
     let Ok(TomlValue::Table(serialized_tui)) = TomlValue::try_from(tui) else {
@@ -110,33 +113,14 @@ pub(crate) fn unknown_tui_toml_value_path(value: &TomlValue) -> Vec<Vec<String>>
 
 pub(crate) fn ignored_toml_value_fields<T: DeserializeOwned>(
     value: TomlValue,
-) -> Result<Vec<Vec<String>>, serde_path_to_error::Error<toml::de::Error>> {
-    let mut ignored_paths = Vec::new();
-    deserialize_toml_value::<T>(value, Some(&mut ignored_paths))?;
+) -> Result<Vec<Vec<String>>, DecodeError> {
+    let (_, mut ignored_paths) = decode_toml_with_ignored::<T>(value)?;
+    // Accept old memory configuration without reviving version selection.
+    ignored_paths.retain(|path| {
+        !matches!(path.as_slice(), [table, key]
+            if table == "memories" && matches!(key.as_str(), "version" | "dual_write"))
+    });
     Ok(ignored_paths)
-}
-
-// Share the generated deserializer for reads, strict checks, and diagnostics
-// so each schema needs only one typed decoder, even for file diagnostics.
-#[inline(never)]
-pub(crate) fn deserialize_toml_value<T: DeserializeOwned>(
-    value: TomlValue,
-    mut ignored_paths: Option<&mut Vec<Vec<String>>>,
-) -> Result<T, serde_path_to_error::Error<toml::de::Error>> {
-    let mut record_path = |path: serde_ignored::Path<'_>| {
-        if let Some(paths) = &mut ignored_paths {
-            let segments = ignored_path_segments(&path);
-            // Accept old memory configuration without reviving version selection.
-            if !segments.is_empty()
-                && !matches!(segments.as_slice(), [table, key]
-                    if table == "memories" && matches!(key.as_str(), "version" | "dual_write"))
-            {
-                paths.push(segments);
-            }
-        }
-    };
-    let deserializer = serde_ignored::Deserializer::new(value, &mut record_path);
-    serde_path_to_error::deserialize(deserializer)
 }
 
 pub(crate) fn unknown_feature_toml_value_field(value: &TomlValue) -> Option<String> {
@@ -204,31 +188,6 @@ fn push_unknown_feature_paths(
             .collect::<Vec<_>>();
         path.push(feature_key.to_string());
         paths.push(path);
-    }
-}
-
-fn ignored_path_segments(path: &serde_ignored::Path<'_>) -> Vec<String> {
-    let mut segments = Vec::new();
-    push_ignored_path_segments(path, &mut segments);
-    segments
-}
-
-fn push_ignored_path_segments(path: &serde_ignored::Path<'_>, segments: &mut Vec<String>) {
-    match path {
-        serde_ignored::Path::Root => {}
-        serde_ignored::Path::Seq { parent, index } => {
-            push_ignored_path_segments(parent, segments);
-            segments.push(index.to_string());
-        }
-        serde_ignored::Path::Map { parent, key } => {
-            push_ignored_path_segments(parent, segments);
-            segments.push(key.clone());
-        }
-        serde_ignored::Path::Some { parent }
-        | serde_ignored::Path::NewtypeStruct { parent }
-        | serde_ignored::Path::NewtypeVariant { parent } => {
-            push_ignored_path_segments(parent, segments);
-        }
     }
 }
 

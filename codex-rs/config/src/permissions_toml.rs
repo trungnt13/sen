@@ -1,3 +1,4 @@
+use crate::toml_decode::decode_toml;
 use std::collections::BTreeMap;
 
 use crate::merge::merge_toml_values;
@@ -194,8 +195,7 @@ fn merge_permission_profiles(
     let child = TomlValue::try_from(child)
         .map_err(|source| PermissionProfileResolutionError::SerializeProfileToml { source })?;
     merge_toml_values(&mut merged, &child);
-    merged
-        .try_into()
+    decode_toml(merged)
         .map_err(|source| PermissionProfileResolutionError::DeserializeProfileToml { source })
 }
 

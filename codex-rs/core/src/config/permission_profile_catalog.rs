@@ -35,7 +35,7 @@ pub fn permission_profile_catalog(
         .effective_config()
         .get("permissions")
         .cloned()
-        .map(toml::Value::try_into::<PermissionsToml>)
+        .map(codex_config::decode_toml::<PermissionsToml>)
         .transpose()
         .map_err(std::io::Error::other)?;
     let requirements_toml = config_layer_stack.requirements_toml();

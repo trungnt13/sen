@@ -88,7 +88,7 @@ impl StartupLaunchChoices {
             codex_config::build_cli_overrides_layer(cli_overrides).get("approval_policy")
         {
             if value.is_str()
-                && let Ok(policy) = value.clone().try_into::<CoreAskForApproval>()
+                && let Ok(policy) = codex_config::decode_toml::<CoreAskForApproval>(value.clone())
             {
                 StartupApprovalPolicy::Invocation(Some(policy.into()))
             } else {
@@ -135,7 +135,9 @@ impl StartupLaunchChoices {
             approvals_reviewer: StartupApprovalsReviewer::Invocation(
                 harness_overrides
                     .approvals_reviewer
-                    .or_else(|| value("approvals_reviewer")?.clone().try_into().ok())
+                    .or_else(|| {
+                        codex_config::decode_toml(value("approvals_reviewer")?.clone()).ok()
+                    })
                     .map(Into::into),
             ),
         }

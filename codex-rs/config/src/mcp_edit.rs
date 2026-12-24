@@ -1,3 +1,4 @@
+use crate::toml_decode::decode_toml;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -24,9 +25,7 @@ pub async fn load_global_mcp_servers(
 
     ensure_no_inline_bearer_tokens(servers_value)?;
 
-    let mut servers: BTreeMap<String, McpServerConfig> = servers_value
-        .clone()
-        .try_into()
+    let mut servers: BTreeMap<String, McpServerConfig> = decode_toml(servers_value.clone())
         .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err))?;
     let file = crate::AbsolutePathBuf::from_absolute_path(std::path::absolute(config_path)?)?;
     let stack = crate::ConfigLayerStack::default().with_user_config(&file, parsed)?;

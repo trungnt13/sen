@@ -8,6 +8,7 @@ use crate::NetworkRequirementsToml;
 use crate::RequirementSource;
 use crate::Sourced;
 use crate::merge::merge_toml_values;
+use crate::toml_decode::decode_toml;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::net::Ipv6Addr;
@@ -32,12 +33,10 @@ fn parse(
     value: Value,
     source: &RequirementSource,
 ) -> Result<NetworkRequirementsToml, RequirementsCompositionError> {
-    value
-        .try_into()
-        .map_err(|err: toml::de::Error| RequirementsCompositionError::Parse {
-            layer_source: source.clone(),
-            message: err.to_string(),
-        })
+    decode_toml(value).map_err(|err| RequirementsCompositionError::Parse {
+        layer_source: source.clone(),
+        message: err.to_string(),
+    })
 }
 
 fn empty_list(fields: &toml::Table, key: &str) -> bool {

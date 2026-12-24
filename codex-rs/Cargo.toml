@@ -406,7 +406,7 @@ insta = "1.46.3"
 inventory = "0.3.19"
 itertools = "0.14.0"
 jsonptr = { version = "0.7.1", default-features = false }
-jsonwebtoken = { version = "9.3.1", default-features = false }
+jsonwebtoken = { version = "10.4.0", default-features = false, features = ["aws_lc_rs"] }
 keyring = { version = "3.6", default-features = false }
 landlock = "0.4.4"
 lazy_static = "1"
@@ -477,7 +477,6 @@ semver = "1.0"
 serde = { version = "1", features = ["rc"] }
 serde_ignored = "0.1.14"
 serde_json = "1.0.157"
-serde_path_to_error = "0.1.20"
 serde_with = "3.17"
 serde_yaml = "0.9"
 serial_test = "3.2.0"
@@ -512,6 +511,7 @@ tempfile = "3.23.0"
 test-log = "0.2.19"
 textwrap = "0.16.2"
 thiserror = "2.0.17"
+tikv-jemalloc-sys = { version = "0.7.1", default-features = false }
 tikv-jemallocator = "=0.7.0"
 time = "0.3.47"
 tiny_http = "0.12"

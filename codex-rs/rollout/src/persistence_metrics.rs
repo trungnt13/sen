@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::io::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -9,6 +8,7 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_utils_string::serialized_json_bytes;
 
 use crate::ResponseItemEnvelope;
 use crate::RolloutItem;
@@ -135,10 +135,10 @@ pub fn measure_and_filter_rollout_items(
         } else {
             PersistenceDecision::Dropped
         };
-        let payload_bytes = serialized_len(item).ok();
+        let payload_bytes = serialized_len(item);
         let persisted_payload_bytes = match projected.as_ref() {
             Some(Cow::Borrowed(_)) => payload_bytes,
-            Some(Cow::Owned(item)) => serialized_len(item).ok(),
+            Some(Cow::Owned(item)) => serialized_len(item),
             None => None,
         };
         add_to_totals(&mut measurement.pre_filter, payload_bytes);
@@ -232,26 +232,8 @@ fn add_item_to_turn(totals: &mut TurnSizeTotals, item: &RolloutItemMeasurement) 
     }
 }
 
-fn serialized_len(item: &RolloutItem) -> serde_json::Result<u64> {
-    let mut writer = CountingWriter::default();
-    serde_json::to_writer(&mut writer, item)?;
-    Ok(writer.bytes)
-}
-
-#[derive(Default)]
-struct CountingWriter {
-    bytes: u64,
-}
-
-impl Write for CountingWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.bytes = self.bytes.saturating_add(buf.len() as u64);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+fn serialized_len(item: &RolloutItem) -> Option<u64> {
+    serialized_json_bytes(item).ok().map(|bytes| bytes as u64)
 }
 
 fn rollout_item_type(item: &RolloutItem) -> String {

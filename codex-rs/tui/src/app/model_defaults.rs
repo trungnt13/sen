@@ -104,7 +104,7 @@ fn picker_matches_saved_provider(
         };
         codex_config::merge_toml_values(&mut saved, &overlay);
     }
-    saved.try_into().is_ok_and(|config| matches(&config))
+    codex_config::decode_toml(saved).is_ok_and(|config| matches(&config))
 }
 
 impl App {

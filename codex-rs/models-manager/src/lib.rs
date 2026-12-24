@@ -26,7 +26,10 @@ pub use originator::ModelCatalogOriginator;
 /// Load the bundled model catalog shipped with `codex-models-manager`.
 pub fn bundled_models_response()
 -> std::result::Result<codex_protocol::openai_models::ModelsResponse, serde_json::Error> {
-    serde_json::from_str(include_str!("../models.json"))
+    const LEN: usize = include_bytes!("../models.json").len();
+    let models = include_bytes!(concat!(env!("OUT_DIR"), "/models.json.zst"));
+    let models = zstd::bulk::decompress(models, LEN).map_err(serde::de::Error::custom)?;
+    serde_json::from_slice(&models)
 }
 
 /// Convert the client version string to a whole version string (e.g. "1.2.3-alpha.4" -> "1.2.3").

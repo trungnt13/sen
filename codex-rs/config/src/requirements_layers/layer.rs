@@ -4,6 +4,7 @@ use crate::ManagedHooksRequirementsToml;
 use crate::OtelRequirementsToml;
 use crate::RequirementSource;
 use crate::RequirementsExecPolicyToml;
+use crate::toml_decode::decode_toml;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use toml::Value as TomlValue;
@@ -170,7 +171,7 @@ impl ComposableRequirementsLayer {
                         .and_then(|auth| auth.get_mut("cwd"))
                     {
                         let resolved: AbsolutePathBuf =
-                            cwd.clone().try_into().map_err(|err: toml::de::Error| {
+                            decode_toml(cwd.clone()).map_err(|err| {
                                 RequirementsCompositionError::Parse {
                                     layer_source: source.clone(),
                                     message: format!("model_providers.{id}.auth.cwd: {err}"),
@@ -284,11 +285,9 @@ fn parse_layer_requirements(
             })
         }
         RequirementsLayerToml::Value(value) => {
-            value.clone().try_into().map_err(|err: toml::de::Error| {
-                RequirementsCompositionError::Parse {
-                    layer_source: source.clone(),
-                    message: err.to_string(),
-                }
+            decode_toml(value.clone()).map_err(|err| RequirementsCompositionError::Parse {
+                layer_source: source.clone(),
+                message: err.to_string(),
             })
         }
     }

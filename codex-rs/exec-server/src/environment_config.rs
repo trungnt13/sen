@@ -274,8 +274,7 @@ impl Environment {
                     && (http_header_env_vars || server.get("bearer_token_env_var").is_none())
             });
         }
-        let servers = servers
-            .try_into::<HashMap<String, McpServerConfig>>()
+        let servers = codex_config::decode_toml::<HashMap<String, McpServerConfig>>(servers)
             .map_err(|error| {
                 ExecServerError::Protocol(format!("invalid executor-local MCP servers: {error}"))
             })?;

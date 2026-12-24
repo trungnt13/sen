@@ -22,6 +22,7 @@ use crate::RequirementSource;
 use crate::Sourced;
 use crate::config_requirements::merge_otel_requirements;
 use crate::merge::merge_toml_values;
+use crate::toml_decode::decode_toml;
 use std::cell::OnceCell;
 use std::io;
 use thiserror::Error;
@@ -183,12 +184,11 @@ impl RequirementsLayerStack {
             merge_toml_values(&mut merged_toml, &layer.regular_toml);
         }
 
-        let requirements: ConfigRequirementsToml =
-            merged_toml.try_into().map_err(|err: toml::de::Error| {
-                RequirementsCompositionError::ComposedParse {
-                    message: err.to_string(),
-                }
-            })?;
+        let requirements: ConfigRequirementsToml = decode_toml(merged_toml).map_err(|err| {
+            RequirementsCompositionError::ComposedParse {
+                message: err.to_string(),
+            }
+        })?;
         let mut output = ConfigRequirementsWithSources::default();
         populate_merged_regular_fields_with_sources(&mut output, requirements, &layers);
         output.permissions_network = network;

@@ -36,6 +36,7 @@ codex-utils-absolute-path = { workspace = true }
 codex-utils-home-dir = { workspace = true }
 codex-utils-path = { workspace = true }
 codex-utils-rustls-provider = { workspace = true }
+codex-utils-string = { workspace = true }
 codex-websocket-auth = { workspace = true }
 futures = { workspace = true }
 gethostname = { workspace = true }
