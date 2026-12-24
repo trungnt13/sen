@@ -1,5 +1,6 @@
 use codex_protocol::config_types::ExternalModelRoute;
 use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::is_native_runtime_model;
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -40,6 +41,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
                 slug: "agy/gemini-4-hydrogen".into(),
                 display_name: "Gemini 4 Hydrogen · Agy".into(),
                 priority: 114,
+                default_reasoning_level: Some(ReasoningEffort::Medium),
                 ..neon.model.clone()
             },
         });

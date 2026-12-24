@@ -231,6 +231,7 @@ SEN does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud V
 
 - Keep [`codex-rs/models-manager/models.json`](../codex-rs/models-manager/models.json) upstream-owned. Accept upstream sync changes. Do not freeze it or make personal/fork edits.
 - Keep personal edits only in `/home/trungnt13/codes/tngo-workflow/configs/model-catalogs/models.json`, never in the built-in catalog.
+- Across bundled external routes, default GPT-6.3 Astra to Medium; GPT-6.2 Sol, GPT-6.1 Terra, Sonnet 5.6, and Gemini 4 Neon to High; and Opus 5.6 to Low. These defaults are separate from [System1 choice limits](porting-from-codex.md#effort-selection).
 
 ### Session HTTP transport reuse
 
@@ -276,7 +277,7 @@ Claude and Cursor share SEN tool execution, process ownership, framing, checkpoi
 **Selection and settings**
 
 - Explicit `claude-code/<model>` selects official persistent `claude -p` for mains and SEN children. At launch, expand versioned `sonnet-`/`opus-` suffixes to native `claude-` names. Pass others unchanged. Keep saved IDs. Other models retain upstream inference.
-- Bundled Sonnet and Opus 5.6 use `claude-code/sonnet-5-6` and `claude-code/opus-5-6` (medium effort). Use `claude-code/claude-haiku-5-5` (low effort) for inexpensive delegation. Do not rewrite saved 5.5 IDs or change the separate Cursor catalog.
+- Bundled Sonnet and Opus 5.6 use `claude-code/sonnet-5-6` and `claude-code/opus-5-6`. Use `claude-code/claude-haiku-5-5` (Low) for inexpensive delegation. Do not rewrite saved 5.5 IDs or merge the separate Claude Code and Cursor IDs.
 - Allow SEN-only workspace-root, config, and capability metadata updates. Keep the original native executor unless starting a fresh thread. A cwd change keeps the native session: reopen an idle saved Claude process in the new cwd, or wait until its background work ends.
 - Keep upstream `models.json` unchanged. Bundle native entries in [`external_models.json`](../codex-rs/models-manager/external_models.json). Append entries to default catalogs, including cached/remote catalogs. Override duplicate IDs without changing cached payloads. Provider-owned catalogs stay authoritative. Custom catalogs retain their metadata for duplicate IDs. Native model/effort access stays native-owned; metadata grants no access.
 - Show CC entries without OpenAI login. Do not mark them API-supported to bypass filtering. Keep ordinary model defaults.
