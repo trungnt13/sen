@@ -4,7 +4,6 @@ use super::System1State;
 use super::ordinary_agent_session;
 use crate::session::session::Session;
 use crate::session::session::SessionConfiguration;
-use codex_features::Feature;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::Event;
@@ -116,9 +115,7 @@ impl Session {
                     "System1 is unavailable for internal worker sessions".to_string(),
                 ));
             }
-            if !config.features.enabled(Feature::StepModelSwitching)
-                || !config.features.enabled(Feature::ReasoningEffortOverride)
-            {
+            if !self.system1_features_enabled() {
                 return Err(CodexErr::InvalidRequest(
                     "System1 requires step_model_switching and reasoning_effort_override"
                         .to_string(),

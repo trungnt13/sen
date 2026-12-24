@@ -29,7 +29,6 @@ pub(super) struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) retired_in: Option<codex_protocol::ContextWindowId>,
     pub(super) model: String,
-    /// Configured effort, kept separate from the native selection across resume.
     pub(super) effort: Option<String>,
     /// Fixed when a Claude or Cursor chat starts; later config edits must not break resume.
     pub(super) auto_compact_window: Option<i64>,
@@ -45,23 +44,9 @@ pub(super) struct Checkpoint {
     pub(super) agy_usage: Option<[i64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) claude_usage: Option<BTreeMap<String, ModelUsage>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) adaptive_effort: Option<String>,
 }
 
 impl Checkpoint {
-    pub(super) fn native_effort(&self) -> Option<&str> {
-        self.adaptive_effort.as_deref().or(self.effort.as_deref())
-    }
-
-    pub(super) fn retained_effort(&self, model: &str, baseline: &Option<String>) -> Option<String> {
-        if self.model == model && &self.effort == baseline {
-            self.adaptive_effort.clone()
-        } else {
-            None
-        }
-    }
-
     pub(super) fn path(session: &Session, turn: &TurnContext) -> PathBuf {
         native_runtime_directory(turn.config.codex_home.as_path())
             .join(format!("{}.json", session.thread_id()))
@@ -181,7 +166,6 @@ pub(crate) struct ExternalSession {
     pub(super) initial_context: Option<serde_json::Value>,
     pub(super) runtime: RuntimeProcess,
     pub(super) foreground_idle: bool,
-    pub(super) reconfirm_effort: bool,
     pub(super) cursor_input_confirmed: bool,
     pub(super) page_context: codex_config::PageContextPolicy,
     pub(super) bridge: ExternalMessageBridge,
@@ -261,8 +245,8 @@ impl ExternalSession {
     pub(super) async fn spawn_runtime(
         bridge: &ExternalMessageBridge,
         system_instructions: String,
-        host: &Session,
-        turn: &TurnContext,
+        session_kind: codex_external_runtime::ClaudeSessionKind,
+        queued_input_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         checkpoint: &Checkpoint,
         session: SessionStart,
         saved_checkpoint_path: Option<&Path>,
@@ -290,7 +274,7 @@ impl ExternalSession {
             };
             let runtime = CursorRuntime::spawn(codex_external_runtime::CursorOptions {
                 model: model.to_owned(),
-                effort: checkpoint.native_effort().map(str::to_owned),
+                effort: checkpoint.effort.clone(),
                 system_instructions,
                 bridge_directory: bridge.directory().to_owned(),
                 store_directory,
@@ -315,23 +299,13 @@ impl ExternalSession {
             executable: PathBuf::from("claude"),
             cwd: checkpoint.cwd.clone(),
             model,
-            effort: checkpoint.native_effort().map(str::to_owned),
+            effort: checkpoint.effort.clone(),
             auto_compact_window: checkpoint.auto_compact_window,
-            session_kind: if super::is_thread_spawn_child(turn) {
-                codex_external_runtime::ClaudeSessionKind::Child
-            } else {
-                codex_external_runtime::ClaudeSessionKind::Chat
-            },
-            enable_step_effort: turn
-                .config
-                .system1
-                .update_on
-                .contains(&codex_config::System1Trigger::ToolResult)
-                && host.native_system1_eligible(turn, super::context::CLAUDE_EFFORTS),
+            session_kind,
             system_prompt: system_instructions,
             session,
             bridge_directory: bridge.directory().to_owned(),
-            queued_input_count: std::sync::Arc::clone(&host.external_runtime.queued_input_count),
+            queued_input_count,
         })
         .await?;
         if let Err(error) = bridge.wait_ready().await {

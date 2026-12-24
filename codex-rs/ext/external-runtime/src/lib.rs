@@ -3,7 +3,6 @@
 
 mod agy;
 mod claude;
-mod claude_batch;
 mod claude_owner;
 mod cleanup;
 mod cursor;
@@ -19,9 +18,7 @@ pub use claude::ClaudeOptions;
 pub use claude::ClaudeSession;
 pub use claude::ClaudeSessionKind;
 pub use claude::validate_prompt as validate_claude_prompt;
-pub use claude_batch::ClaudeToolBatch;
 pub use claude_owner::ClaudeContinuation;
-pub use claude_owner::ClaudeEffortUpdate;
 pub use claude_owner::ClaudeRuntime;
 pub use cursor::CursorOptions;
 pub use cursor::CursorReplay;

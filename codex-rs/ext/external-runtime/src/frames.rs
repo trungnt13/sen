@@ -33,10 +33,6 @@ impl FramePolicy {
 
     fn output_limit(self, frame: &Value) -> usize {
         match self {
-            // A whole batch can repeat several tool responses, including inline images.
-            Self::ClaudeImages if crate::claude_batch::post_tool_batch(frame).is_some() => {
-                IMAGE_FRAME_LIMIT
-            }
             Self::ClaudeImages
                 if frame["type"] == "user"
                     && frame["message"]["content"]

@@ -13,7 +13,6 @@ use super::system1_task::System1DecisionGuard;
 use super::system1_task::run_decision;
 use super::turn_context::TurnContext;
 use crate::config::Config;
-use crate::state::ReasoningEffortPin;
 use crate::tools::context::ToolCallSource;
 use codex_api::DecisionsClient;
 use codex_api::DecisionsError;
@@ -26,7 +25,6 @@ use codex_http_client::ClientRouteClass;
 use codex_http_client::RouteAwareClientPool;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelOrigin;
-use codex_protocol::openai_models::NativeRuntime;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::System1Error;
@@ -357,19 +355,23 @@ impl Session {
     }
 
     fn system1_model_supported(&self, config: &System1Config, model: &ModelInfo) -> bool {
-        !config.update_on.is_empty()
-            && self
-                .features
-                .enabled(codex_features::Feature::StepModelSwitching)
-            && self
-                .features
-                .enabled(codex_features::Feature::ReasoningEffortOverride)
-            && match NativeRuntime::for_model(&model.slug) {
-                None | Some((NativeRuntime::ClaudeCode, _)) => true,
-                Some((NativeRuntime::CursorAgent | NativeRuntime::Agy, _)) => {
-                    config.update_on.contains(&System1Trigger::TurnStart)
-                }
-            }
+        if crate::external_runtime::is_native_model(&model.slug) {
+            config.update_on.contains(&System1Trigger::TurnStart)
+                && self
+                    .features
+                    .enabled(codex_features::Feature::StepModelSwitching)
+                && self
+                    .features
+                    .enabled(codex_features::Feature::ReasoningEffortOverride)
+        } else {
+            !config.update_on.is_empty() && self.system1_features_enabled()
+        }
+    }
+
+    fn system1_features_enabled(&self) -> bool {
+        use codex_features::Feature;
+        self.features.enabled(Feature::StepModelSwitching)
+            && self.features.enabled(Feature::ReasoningEffortOverride)
     }
 
     pub(crate) fn native_system1_eligible(
@@ -545,7 +547,7 @@ impl Session {
     }
 
     // Advance once per ordinary main-model request, outside transport retries.
-    pub(crate) fn record_system1_model_step(
+    pub(super) fn record_system1_model_step(
         &self,
         turn: &TurnContext,
         effort: Option<ReasoningEffort>,
@@ -603,12 +605,7 @@ impl Session {
             .extension_data
             .get::<StdMutex<System1Cadence>>()
             .is_none()
-            || !self
-                .features
-                .enabled(codex_features::Feature::StepModelSwitching)
-            || !self
-                .features
-                .enabled(codex_features::Feature::ReasoningEffortOverride)
+            || !self.system1_features_enabled()
         {
             return;
         }
@@ -662,6 +659,7 @@ impl Session {
                 && cadence_state.stable > 0
                 && trigger == System1Trigger::ToolResult
                 && pending_input.is_empty()
+                && native_efforts.is_none()
             {
                 return false;
             }
@@ -736,13 +734,11 @@ impl Session {
             // Do not pay for a decision we cannot apply without changing the
             // cached prefix. Successful compaction clears the request pin.
             if native_efforts.is_none()
-                && !self
-                    .services
-                    .inference()
-                    .client
-                    .reasoning_effort_override_enabled(&expected.model_info)
-                && matches!(&state.reasoning_effort_pin, ReasoningEffortPin::Request(pin)
-                    if pin.model == expected.model_info.slug)
+                && state
+                    .reasoning_effort_pin
+                    .request_for(&expected.model_info.slug)
+                    .is_some()
+                && !self.request_supports_updates(&expected)
             {
                 return None;
             }
@@ -949,7 +945,7 @@ impl TurnContext {
         }
     }
 
-    pub(crate) fn finish_system1_tool_batch(&self, count: usize) {
+    pub(super) fn finish_system1_tool_batch(&self, count: usize) {
         // A quiet poll cannot hide an earlier batch skipped by adaptive spacing.
         self.update_adaptive_cadence(|c| c.pending_results |= c.quiet_waits != count);
     }

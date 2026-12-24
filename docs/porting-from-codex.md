@@ -274,35 +274,20 @@ Top-level `continue_when_model_at_capacity = true` enables unlimited `ServerOver
 System1 selects reasoning effort for the next eligible request, not the model, service tier, permissions or saved defaults. It runs in the shared backend, not the TUI. A client must use that backend. See [settings and default descriptions](../codex-rs/config/src/system1.rs) and [runtime eligibility](../codex-rs/core/src/session/system1.rs).
 
 - Opt in under `[system1]` with a selected profile, `features.step_model_switching` and `features.reasoning_effort_override`. Use HTTP for Decisions, not the Responses WebSocket.
-- Use the same System1 mode, selector, bounds, evidence limits and failure handling on eligible providers and runtimes. Adapt ordinary roots and spawned children, not internal workers. A selected profile can receive evidence from any eligible route.
+- Adapt ordinary roots and spawned children, not internal workers. Use the same selector and limits on all eligible routes. See [native runtime rules](model-providers.md#native-system1-adaptation).
 - Keep Ultra/Persistent and manual settings intact. With fewer than two supported choices in bounds, skip adaptation and warmup. Never clamp a manual or fallback effort.
 
 Accept former `[adaptive_reasoning]` config, including deny-only roles, and former rollout fields on resume. Emit only canonical names. Preserve layer precedence across spellings. Reject both tables in one layer. Before canonical writes, rename any old table. Reject conflicting writes without changing the file.
 
 ### Preserve the cached prefix
 
-Apply decisions at the most frequent boundary that keeps the existing prompt prefix intact. A provider accepting an effort field is not proof that changing it preserves cached tokens. Never rewrite a prefix, restart a conversation, or reset a client session to force a decision. Routing, expiry and eviction remain outside SEN's control.
+Do not rewrite the prompt or restart a session to change effort. A settings receipt does not prove cache reuse.
 
-**Disable System1 on Fireworks and Together.** Changing reasoning effort can invalidate the entire prompt cache. In direct DeepSeek V4.1 Flash 1214 Responses calls with identical 4,055-token input and cache key, warm Low reused 3,926 tokens on Fireworks and 3,968 on Together. Changing only effort to High reused zero on both. Repeating High and returning to Low each restored the warm counts. Neither route demonstrated a working append-only override.
+- **OpenAI Responses**, including the public API: if the model supports [configuration updates](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation), keep request effort fixed. Append trusted changes at eligible steps.
+- **Fireworks and Together:** disable System1. Changing effort alone caused full cache misses on both. Warn at startup and handoff. Reject activation. Keep manual settings available. Check the active HTTP route, not an unused default.
+- **Other HTTP routes:** select once per context window. Keep this effort through turns, resume and compaction. Select again after successful compaction. Do not let speculative warmup select before the task arrives.
 
-Enforce this for the resolved HTTP provider IDs `fireworks` and `together` on all transports, including children and resumed threads. A successful handoff to either provider turns the live mode off with a warning. Report mode off, skip Decisions warmup and selection, and explain the cache risk when requested at startup or through `/system1`. Keep manual effort available. Do not block a native runtime because of an unused HTTP default.
-
-| Transport | When System1 can select effort | How to apply it |
-| --- | --- | --- |
-| OpenAI Responses, including the public API, with model support for [configuration updates](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation) | Turn start and after tools, subject to cadence | Keep request effort pinned. Append only trusted configuration changes. Do not extend OpenAI authentication or private replay to other providers. |
-| Other request-only Responses, Chat Completions and Gemini Interactions | Before the first request in a context window, then after successful compaction | Use the provider's ordinary effort field. Hold the selection across tools, turns and resume. Preserve it for compaction. Skip decisions that cannot change the active prefix safely. |
-| Claude Code (`claude -p`) | Turn start and after foreground tool batches, subject to cadence and native capabilities below | Keep one process and conversation. Set effort through native controls. Do not warm up Decisions. |
-| [Cursor and AGY](model-providers.md#native-system1-adaptation) | Before the first prompt | Retain the native choice. Do not warm up Decisions. On AGY, include unread shell output and mail in the first prompt. |
-
-Keep automatic selections separate from manual defaults. For request-only routes, save the sampled effort and baseline in harness metadata. Record explicit effort edits even if the value is unchanged. On resume, use the manual choice for sampling. Keep the old effort for compaction of the old prefix. Keep speculative WebSocket setup from choosing effort before the task arrives. Honor explicit warmups and history uploads. Require evidence of cross-effort cache reuse before enabling more frequent changes; compare a warm same-effort control with a change of effort alone. [Together documents why](https://docs.together.ai/docs/inference/chat/prompt-caching#maximize-cache-hits) stable request IDs or cache keys alone are insufficient.
-
-### Claude Code step activation
-
-- Use the same System1 selector, evidence, cadence and recovery as OpenAI. Claude owns the model loop. Its [PostToolBatch hook](https://code.claude.com/docs/en/hooks#posttoolbatch) pauses once after the whole batch, before the next request. Read SEN's recorded results, not duplicate hook payloads. Include SEN children; exclude autonomous activity and Claude's internal agents.
-- Require `per_turn_effort_active` for changes after the first prompt and `interrupt_send_now_v1` for mid-turn command tracking. Use the existing stream owner. Never interrupt, restart or replay tools to change effort.
-- [Tool results alone do not activate an effort change](https://platform.claude.com/docs/en/build-with-claude/effort-per-message#when-the-new-level-starts). Only on a change, apply `effortLevel`, confirm the setting, then queue one fixed, UUID-tracked SEN tool-batch completion notice before releasing the hook. Claude wraps ordinary queued input as a message from the user. The [notice](../codex-rs/ext/external-runtime/src/claude_batch.rs) explicitly identifies itself as a runtime event, not human input. Never mark it human or include instructions, effort levels or tool data. It is visible to Claude and in its transcript. Keep it out of SEN user history, steering and decision evidence. Send no notice when effort stays the same.
-- Verify actual [request effort](https://code.claude.com/docs/en/monitoring-usage) and cache reads, not just `get_settings`, hook effort or turn totals. A settings receipt can say High while the next request still uses Low. On CLI upgrades, compare both directions with same-level steps, check the native request sequence, and verify one SEN turn with no extra user items.
-- On Claude Code 2.1.355 and Haiku 5.5, four sequential SEN Code Mode batches produced Low → High → Low → High → Low in one turn. Each follow-up read the previous request's entire cacheable prefix (reads plus writes). This verifies that combination, not future CLI behavior or server cache availability.
+Save the sampled effort and baseline separately from preferences. A manual selection takes precedence, even if the user reselects the same value before restart. Compact the old prefix at its original effort.
 
 ### Profiles and limits
 
@@ -334,43 +319,25 @@ Built-in profiles need no profile table:
 
 ### Effort selection
 
-Check the executing model at each eligible step. Keep its full ID for execution, history and selector input.
+Use the executing model ID for execution, history and selector input. For shared policy, remove the runtime prefix and optional `claude-` prefix.
 
-1. For the shared ID, remove the runtime prefix and the optional `claude-` prefix.
-2. For each setting, use the first match: full ID, shared ID, then one family.
-3. Check configured ranges. Use the [tier minimum](#capability-tiers) instead of the global minimum unless a model or family sets one.
-4. Use the global maximum and rubric unless overridden. Apply each agent’s role limits and rubric last. Role limits replace global limits but cannot widen other limits.
-5. Offer only supported levels. Skip the decision if fewer than two remain.
-
-Match either ID exactly, including case. One `*` matches zero or more characters. For example, `opus-*` covers Claude Code and Cursor. Select the pattern with the most literal UTF-8 bytes. Break ties in lexical order. Reject empty keys, whitespace, controls and multiple wildcards. Allow IDs outside the catalog.
-
-Apply policy changes next turn. Keep the connection and decision interval.
-
-For Astra and Sol, offer Max only at the start of a user-initiated root turn. Exclude steering, heartbeats and child tasks. After an increase to Max, check the next eligible step regardless of the interval or quiet waits.
+1. For each field, use the full ID, then the shared ID, then one family. Match either ID, case-sensitive. One `*` matches zero or more characters. Prefer the most literal UTF-8 bytes, then lexical order. Example: `opus-*` covers Claude Code and Cursor. Reject empty keys, whitespace, controls and multiple wildcards.
+2. Check configured bounds first. A model or family minimum replaces the tier minimum. The tier minimum replaces the global minimum. Role limits replace global bounds but cannot widen model or tier limits. Apply the role rubric last.
+3. Filter unsupported levels. For Astra and Sol, offer Max only on the first step of a user-initiated root turn. After an increase to Max, check the next eligible step regardless of the interval or quiet waits. Apply policy edits next turn.
 
 #### Capability tiers
 
-Use [one family table](../codex-rs/core/src/session/system1_tier.rs) for all providers and runtimes. New versions keep their family tier.
+Use [one family table](../codex-rs/core/src/session/system1_tier.rs) across versions and routes. These limits do not change manual effort or catalog defaults.
 
 | Tier | Families | Minimum |
 | --- | --- | --- |
 | Frontier | Astra, Opus, Fable, Neon | Low |
-| Workhorse | Sol, Sonnet, **all unlisted families** | Medium |
+| Workhorse | Sol, Sonnet, all unlisted families | Medium |
 | Cost-effective | Terra, Haiku, Luna | High |
 
-Use one rubric with tier-specific effort descriptions. Keep catalog defaults, manual effort and recovery settings unchanged.
+Use one rubric with tier-specific effort descriptions. Use custom descriptions first and general descriptions below the tier minimum. Keep `none` and `minimal` fixed. Use `rubric_instructions` verbatim instead of the built-in rubric if set.
 
-Use custom descriptions before tier descriptions. Below the tier minimum, use general descriptions unless customized. Keep `none` and `minimal` fixed. If set, use `rubric_instructions` as written instead of the built-in rubric.
-
-Give the selector these inputs:
-
-- Model ID and description as JSON strings. Limit the description to 1,024 UTF-8 bytes. Use `unavailable` for missing, blank or fallback metadata.
-- `task_baseline_effort`: the task setting or catalog default.
-- `last_effort`: the previous ordinary step in this turn. Never use it as the baseline.
-
-Use `unspecified` for missing efforts. Select effort for the next response. Steering needs no extra decision. Keep selector instructions and results out of the conversation.
-
-Verify the offered and applied efforts separately. To compare quality, repeat independently graded tasks. Keep the model, runtime, binary, tools, delegation and inputs fixed. Report correctness, regressions, time and cost.
+Give the selector the JSON-quoted model ID and description (up to 1,024 UTF-8 bytes, or `unavailable`), `task_baseline_effort` (task setting or catalog default) and `last_effort` (previous ordinary step this turn). Use `unspecified` for missing efforts. Judge the next response only. Steering needs no extra decision. Keep selector instructions and results out of the conversation.
 
 ### Evidence and privacy
 

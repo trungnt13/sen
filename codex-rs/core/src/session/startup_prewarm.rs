@@ -663,11 +663,7 @@ async fn schedule_startup_prewarm_inner(
     // effort before System1 sees the task. Keep the connected socket.
     if step_context.turn.provider.runtime_auth().is_none()
         && session.system1_enabled(step_context.turn.config.system1.enabled)
-        && !session
-            .services
-            .inference()
-            .client
-            .reasoning_effort_override_enabled(&step_context.settings.model_info)
+        && !session.request_supports_updates(&step_context.settings)
         && session.system1_model_eligible(
             &step_context.turn.config.system1,
             &step_context.settings.model_info,

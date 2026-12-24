@@ -50,7 +50,6 @@ use anyhow::Context;
 use anyhow::bail;
 use codex_async_utils::OrCancelExt;
 use codex_external_runtime::CLAUDE_STANDARD_CONTEXT_WINDOW;
-use codex_external_runtime::ClaudeEffortUpdate;
 use codex_external_runtime::CursorReplay;
 use codex_external_runtime::EffortRejected;
 use codex_external_runtime::ExternalTurnFailure;
@@ -61,6 +60,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::error::CodexErr;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::NativeRuntime;
+use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
@@ -346,13 +346,6 @@ impl std::error::Error for ConfirmedInterrupt {}
 #[error(transparent)]
 struct NativePromptRejected(anyhow::Error);
 
-fn is_thread_spawn_child(turn: &TurnContext) -> bool {
-    matches!(
-        turn.session_source,
-        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-    )
-}
-
 #[tracing::instrument(skip_all)]
 async fn run_conversation(
     session: &Arc<Session>,
@@ -403,11 +396,14 @@ async fn run_conversation(
     if native_runtime == NativeRuntime::ClaudeCode
         && effort
             .as_deref()
-            .is_some_and(|value| !context::CLAUDE_EFFORTS.contains(&value))
+            .is_some_and(|value| !matches!(value, "low" | "medium" | "high" | "xhigh" | "max"))
     {
         bail!("unsupported Claude effort; use low, medium, high, xhigh, or max");
     }
-    let thread_spawn_child = is_thread_spawn_child(turn);
+    let thread_spawn_child = matches!(
+        turn.session_source,
+        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
+    );
     let auto_compact_window = match native_runtime {
         NativeRuntime::ClaudeCode
             if !thread_spawn_child && turn.session_source.is_non_root_agent() =>
@@ -431,6 +427,7 @@ async fn run_conversation(
     };
     session.start_system1_turn(turn);
     let mut first_prompt = true;
+    let mut decision_effort: Option<ReasoningEffort> = None;
     let mut decision_eligible = false;
     let mut last_message = None;
     loop {
@@ -447,12 +444,8 @@ async fn run_conversation(
         // at dispatch because native activity can start while preparing context.
         if let Some(runtime) = &lease.runtime
             && let RuntimeProcess::Claude(process) = &runtime.runtime
+            && runtime.checkpoint.effort != effort
             && (process.has_background_work() || process.has_unprojected_activity())
-            && (runtime.reconfirm_effort
-                || runtime.checkpoint.effort != effort
-                || (first_prompt
-                    && runtime.checkpoint.native_effort() != effort.as_deref()
-                    && !session.system1_enabled(turn.config.system1.enabled)))
         {
             return Err(EffortRejected::ClaudeBusy.into());
         }
@@ -525,7 +518,6 @@ async fn run_conversation(
             lease.runtime = None;
         }
         let needs_binding = lease.runtime.is_some();
-        let mut new_conversation = false;
         let input_rejection = |error| {
             if needs_binding && native_runtime != NativeRuntime::ClaudeCode {
                 // No prompt or tool authority has been sent to the warm runtime yet.
@@ -534,7 +526,7 @@ async fn run_conversation(
                 error
             }
         };
-        let (prepared_step, prepared_context) = if needs_binding {
+        let prepared_context = if needs_binding {
             let prepared = context::capture(
                 session,
                 Arc::clone(turn),
@@ -552,7 +544,7 @@ async fn run_conversation(
                     .await
                     .map_err(input_rejection)?;
             }
-            (Arc::clone(&prepared.step), Some(prepared))
+            prepared
         } else {
             let mut initial_context = None;
             let restored_role = if thread_spawn_child
@@ -591,7 +583,6 @@ async fn run_conversation(
             let mut saved = Checkpoint::read(&checkpoint_path)?
                 .filter(|saved| !saved.is_retired(&current_window));
             let mut fresh_window = false;
-            let mut adaptive_effort = None;
             let mut launch_window = auto_compact_window;
             if let Some(saved) = &mut saved
                 && let Some(previous) = saved.reset_from.take()
@@ -604,9 +595,6 @@ async fn run_conversation(
                         "Could not confirm the native context reset; refusing to replay history."
                     );
                     fresh_window = true;
-                    if session.system1_enabled(turn.config.system1.enabled) {
-                        adaptive_effort = saved.retained_effort(&settings.model_info.slug, &effort);
-                    }
                     if native_runtime == NativeRuntime::ClaudeCode {
                         launch_window = saved.auto_compact_window;
                     }
@@ -627,7 +615,6 @@ async fn run_conversation(
                     (checkpoint, resume, Linkage::Saved)
                 }
                 None => {
-                    new_conversation = true;
                     let inherited = portable::inherited_prefix(original_history.annotated_items())?;
                     let local = original_history.raw_items().skip(inherited.len());
                     if !fresh_window && has_prior_native_input(local)? {
@@ -682,7 +669,6 @@ async fn run_conversation(
                             agy_usage: agy.then(Default::default),
                             claude_usage: (native_runtime == NativeRuntime::ClaudeCode)
                                 .then(Default::default),
-                            adaptive_effort,
                         },
                         SessionStart::New { id },
                         linkage,
@@ -706,8 +692,6 @@ async fn run_conversation(
             };
             checkpoint.cwd.clone_from(&cwd);
             if agy {
-                checkpoint.adaptive_effort =
-                    checkpoint.retained_effort(&settings.model_info.slug, &effort);
                 checkpoint.format_version = Checkpoint::format_version_for(native_runtime);
                 checkpoint.model.clone_from(&settings.model_info.slug);
                 checkpoint.effort.clone_from(&effort);
@@ -751,8 +735,6 @@ async fn run_conversation(
                 cancellation,
             )
             .await?;
-            let prepared_step = Arc::clone(&prepared.step);
-            let mut prepared = Some(prepared);
             let message = match native_runtime {
                 NativeRuntime::ClaudeCode => Some(
                     "Claude Code supplies inference and conversation state. SEN owns tools, instructions, skills, sandbox and approvals.",
@@ -799,100 +781,16 @@ async fn run_conversation(
                     SessionStart::New { .. } => None,
                     SessionStart::Resume { id } => Some(id),
                 };
-                let can_adapt_launch = first_prompt
-                    && id.is_none()
-                    && effort
-                        .as_deref()
-                        .is_none_or(|value| agy_prewarm::LAUNCH_EFFORTS.contains(&value))
-                    && session.system1_enabled(turn.config.system1.enabled)
-                    && session.native_system1_eligible(turn, agy_prewarm::LAUNCH_EFFORTS);
-                let start = |launch_effort| {
-                    PrintSession::start(
-                        &prepared_step,
-                        saved_path,
-                        id,
-                        system_instructions,
-                        launch_effort,
-                        candidate,
-                    )
-                    .or_cancel(cancellation)
-                };
-                let print = if can_adapt_launch {
-                    prepare_turn_input(session, turn, input)
-                        .await
-                        .map_err(input_rejection)?;
-                    let mut launched = None;
-                    let launched_slot = &mut launched;
-                    let launch_override = &mut checkpoint.adaptive_effort;
-                    let input_count = &mut checkpoint.input_count;
-                    let boundary = initial_context.as_ref();
-                    let input = input.as_slice();
-                    let baseline = &effort;
-                    let admit = move |context_items: &[ResponseItem],
-                                      injections: &[ResponseItem]| {
-                        let generated = input_messages(context_items.iter().chain(injections));
-                        async move {
-                            // The checkpoint counts only delivered input. Standalone shell
-                            // output and mail can precede the first native prompt.
-                            let mut messages =
-                                input_messages(session.clone_history().await.raw_items())?;
-                            *input_count = (*input_count).min(messages.len());
-                            messages.extend(generated?);
-                            validate_pending_prompt(
-                                session,
-                                &messages[*input_count..],
-                                input,
-                                boundary,
-                                codex_external_runtime::AgyRuntime::validate_prompt,
-                            )?;
-                            drop(messages);
-                            context::record_system1_inputs(session, turn, input);
-                            *launch_override = session
-                                .adapt_reasoning(
-                                    turn,
-                                    codex_config::System1Trigger::TurnStart,
-                                    /*pending_input*/ &[],
-                                    cancellation,
-                                    Some(agy_prewarm::LAUNCH_EFFORTS),
-                                )
-                                .await
-                                .map(|effort| effort.to_string())
-                                .filter(|requested| {
-                                    baseline.as_deref().unwrap_or("medium") != requested
-                                });
-                            if cancellation.is_cancelled() {
-                                bail!("Antigravity turn was not submitted");
-                            }
-                            let launch_effort =
-                                launch_override.clone().or_else(|| baseline.clone());
-                            *launched_slot = Some(start(launch_effort).await.map_err(|_| {
-                                anyhow::anyhow!("Antigravity turn was not submitted")
-                            })??);
-                            Ok::<(), anyhow::Error>(())
-                        }
-                    };
-                    Box::pin(context::record(
-                        session,
-                        prepared
-                            .take()
-                            .expect("native context captured before launch"),
-                        /*refresh_project_instructions*/ false,
-                        admit,
-                    ))
-                    .await?;
-                    launched.context("Antigravity prompt admitted without starting print mode")?
-                } else {
-                    let launch_effort = checkpoint
-                        .adaptive_effort
-                        .clone()
-                        .or_else(|| effort.clone());
-                    start(launch_effort)
-                        .await
-                        .map_err(|_| anyhow::anyhow!("Antigravity turn was not submitted"))??
-                };
-                if can_adapt_launch && checkpoint.adaptive_effort.is_some() {
-                    session.record_native_system1_effort_change();
-                }
+                let print = PrintSession::start(
+                    &prepared.step,
+                    saved_path,
+                    id,
+                    system_instructions,
+                    candidate,
+                )
+                .or_cancel(cancellation)
+                .await
+                .map_err(|_| anyhow::anyhow!("Antigravity turn was not submitted"))??;
                 (print.bridge, RuntimeProcess::Agy(print.process))
             } else {
                 let max_wait = turn.config.multi_agent_v2.max_wait_timeout_ms;
@@ -902,13 +800,13 @@ async fn run_conversation(
                 )
                 .await?;
                 if native_runtime == NativeRuntime::CursorAgent {
-                    bridge.publish_tools(&prepared_step).await?;
+                    bridge.publish_tools(&prepared.step).await?;
                 } else {
                     // Claude attests its tool inventory during startup, before prompt admission.
                     bridge
                         .set_turn(
                             Arc::clone(session),
-                            Arc::clone(&prepared_step),
+                            Arc::clone(&prepared.step),
                             cancellation.clone(),
                         )
                         .await?;
@@ -916,8 +814,12 @@ async fn run_conversation(
                 let runtime = ExternalSession::spawn_runtime(
                     &bridge,
                     system_instructions,
-                    session,
-                    turn,
+                    if thread_spawn_child {
+                        codex_external_runtime::ClaudeSessionKind::Child
+                    } else {
+                        codex_external_runtime::ClaudeSessionKind::Chat
+                    },
+                    Arc::clone(&session.external_runtime.queued_input_count),
                     &checkpoint,
                     session_start,
                     saved_path,
@@ -975,7 +877,6 @@ async fn run_conversation(
             lease.runtime = Some(ExternalSession {
                 initial_context,
                 foreground_idle: true,
-                reconfirm_effort: false,
                 cursor_input_confirmed: true,
                 runtime,
                 page_context,
@@ -987,23 +888,32 @@ async fn run_conversation(
                 diagnostic_capture: turn.config.diagnostic_log_capture,
                 verify_resumed_usage,
             });
-            (prepared_step, prepared)
+            prepared
         };
-        if prepared_context.is_some() {
-            prepare_turn_input(session, turn, input)
-                .await
-                .map_err(input_rejection)?;
+        input::normalize_selections(input);
+        if input::prepare_input(input).map_err(input_rejection)? > 0 {
+            session
+                .send_event(
+                    turn,
+                    EventMsg::Warning(WarningEvent {
+                        message: "Encrypted SEN input was ignored; the user prompt is preserved."
+                            .to_owned(),
+                    }),
+                )
+                .await;
         }
         let runtime = lease
             .runtime
             .as_mut()
             .context("native session was not initialized")?;
+        let prepared_step = Arc::clone(&prepared_context.step);
         let refresh_project_instructions = runtime.checkpoint.in_flight
             && matches!(&runtime.runtime, RuntimeProcess::Cursor(process) if process.resumed_without_checkpoint());
-        if let Some(prepared_context) = prepared_context {
+        {
             let runtime = &mut *runtime;
             let input = input.as_slice();
             let effort = &effort;
+            let decision_effort = &mut decision_effort;
             let decision_eligible = &mut decision_eligible;
             let model = &settings.model_info.slug;
             let admit = move |context_items: &[ResponseItem], injections: &[ResponseItem]| {
@@ -1038,21 +948,14 @@ async fn run_conversation(
                     )
                     .map_err(input_rejection)?;
                     drop(messages);
-                    // An idle setting receipt alone does not establish prompt-cache
-                    // compatibility. Cursor has no per-message cache capability.
-                    let cache_safe = new_conversation
-                        || matches!(&runtime.runtime,
-                        RuntimeProcess::Claude(process) if process.per_turn_effort_active());
-                    let mut decision_effort = None;
-                    if !agy {
-                        context::record_system1_inputs(session, turn, input);
+                    if first_prompt {
                         let cursor_efforts;
                         let supported = match &runtime.runtime {
                             RuntimeProcess::Claude(process)
                                 if !process.has_background_work()
                                     && !process.has_unprojected_activity() =>
                             {
-                                context::CLAUDE_EFFORTS
+                                &["low", "medium", "high", "xhigh", "max"][..]
                             }
                             RuntimeProcess::Claude(_) | RuntimeProcess::Agy(_) => &[],
                             RuntimeProcess::Cursor(process) => {
@@ -1061,12 +964,19 @@ async fn run_conversation(
                             }
                         };
                         *decision_eligible = session.native_system1_eligible(turn, supported);
-                        if first_prompt
-                            && cache_safe
-                            && *decision_eligible
+                        if *decision_eligible
                             && session.system1_enabled(turn.config.system1.enabled)
                         {
-                            decision_effort = session
+                            for item in input.iter().filter(|item| {
+                                matches!(
+                                    item,
+                                    TurnInput::UserInput { .. }
+                                        | TurnInput::InterAgentCommunication(_)
+                                )
+                            }) {
+                                session.record_system1_input(turn, item);
+                            }
+                            *decision_effort = session
                                 .adapt_reasoning(
                                     turn,
                                     codex_config::System1Trigger::TurnStart,
@@ -1080,53 +990,27 @@ async fn run_conversation(
                     if cancellation.is_cancelled() {
                         bail!("turn interrupted");
                     }
-                    let mode = session
-                        .system1_state(turn.config.system1.enabled, /*initial_revision*/ 0);
-                    let requested = if mode.enabled
-                        && decision_effort.is_none()
-                        && runtime.checkpoint.effort == *effort
-                        && (mode.error.is_none() || !cache_safe || !*decision_eligible)
-                    {
-                        runtime.checkpoint.native_effort().map(str::to_owned)
-                    } else {
-                        decision_effort
-                            .as_ref()
-                            .map(ToString::to_string)
-                            .or_else(|| effort.clone())
-                    };
+                    let requested = decision_effort
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .or_else(|| effort.clone());
                     if !agy
-                        && (runtime.checkpoint.native_effort() != requested.as_deref()
-                            || runtime.checkpoint.effort != *effort
-                            || runtime.reconfirm_effort
-                            || decision_effort.is_some())
+                        && (runtime.checkpoint.effort != requested
+                            || (first_prompt && decision_effort.is_some()))
                     {
                         let changed = match &mut runtime.runtime {
                             RuntimeProcess::Claude(process) => {
-                                let update = if !new_conversation
-                                    && !runtime.reconfirm_effort
-                                    && runtime.checkpoint.effort == *effort
-                                    && session.system1_enabled(turn.config.system1.enabled)
-                                {
-                                    ClaudeEffortUpdate::PerTurn
-                                } else {
-                                    ClaudeEffortUpdate::InitialOrManual
-                                };
-                                match process.set_effort(requested.as_deref(), update).await {
-                                    Ok(true) => {
-                                        runtime.checkpoint.in_flight = true;
-                                        runtime.reconfirm_effort = false;
+                                if let Err(error) = process.set_effort(requested.as_deref()).await {
+                                    if !needs_binding && error.is::<EffortRejected>() {
+                                        runtime.bridge.clear_turn().await?;
                                     }
-                                    Ok(false) => return Ok(()),
-                                    Err(error) => {
-                                        if !needs_binding && error.is::<EffortRejected>() {
-                                            runtime.bridge.clear_turn().await?;
-                                        }
-                                        return Err(error);
-                                    }
+                                    return Err(error);
                                 }
+                                runtime.checkpoint.in_flight = true;
                                 runtime
                                     .checkpoint
-                                    .native_effort()
+                                    .effort
+                                    .as_deref()
                                     .is_some_and(|previous| Some(previous) != requested.as_deref())
                             }
                             RuntimeProcess::Cursor(process) => {
@@ -1142,9 +1026,7 @@ async fn run_conversation(
                             session.record_native_system1_effort_change();
                         }
                         tracing::debug!(runtime_name, effort = ?requested, "Native effort confirmed");
-                        runtime.checkpoint.effort.clone_from(effort);
-                        runtime.checkpoint.adaptive_effort =
-                            requested.filter(|value| Some(value) != effort.as_ref());
+                        runtime.checkpoint.effort = requested;
                         // Claude's owner already invalidated linkage; the pre-prompt save
                         // below records its new effort. An unsent handoff has no saved state.
                         if native_runtime == NativeRuntime::CursorAgent
@@ -1207,25 +1089,17 @@ async fn run_conversation(
                 )
                 .await?;
         }
-        if first_prompt || native_runtime == NativeRuntime::ClaudeCode {
-            // AGY exposes the accepted process launch argument, not server telemetry.
-            if agy {
-                decision_eligible =
-                    session.native_system1_eligible(turn, agy_prewarm::LAUNCH_EFFORTS);
-            }
+        if first_prompt {
             let applied = match &runtime.runtime {
                 RuntimeProcess::Claude(_) | RuntimeProcess::Agy(_) => {
-                    runtime.checkpoint.native_effort()
+                    runtime.checkpoint.effort.as_deref()
                 }
                 RuntimeProcess::Cursor(process) => process.current_effort(),
             }
             .and_then(|effort| effort.parse().ok());
             session
-                .report_system1_effort(turn, applied.clone(), decision_eligible)
+                .report_system1_effort(turn, applied, decision_eligible)
                 .await;
-            if native_runtime == NativeRuntime::ClaudeCode {
-                session.record_system1_model_step(turn, applied);
-            }
             first_prompt = false;
         }
         runtime.checkpoint.input_count = messages.len();
@@ -1288,14 +1162,12 @@ async fn run_conversation(
                 .await;
             let result = {
                 let (steering, receiver) = SteeringSender::channel();
-                let (batches, mut batch_rx) = tokio::sync::mpsc::channel(/*buffer*/ 1);
-                let batches = decision_eligible.then_some(batches);
                 let cancel = cancellation.clone();
                 let mut run = Box::pin(async {
                     match &mut runtime.runtime {
                         RuntimeProcess::Claude(process) => {
                             process
-                                .run_turn(&prompt, events_tx, cancel, Some(receiver), batches)
+                                .run_turn(&prompt, events_tx, cancel, Some(receiver))
                                 .await
                         }
                         RuntimeProcess::Cursor(process) => {
@@ -1348,12 +1220,6 @@ async fn run_conversation(
                             if frame["type"] == "steer_ack" {
                                 pending_activity = Some(crate::session::InputQueueActivity::Steer);
                             }
-                        }
-                        Some(batch) = batch_rx.recv() => {
-                            context::after_claude_tools(
-                                session, turn, &mut runtime.checkpoint, &mut runtime.reconfirm_effort,
-                                batch, cancellation,
-                            ).await;
                         }
                     }
                 }
@@ -1487,27 +1353,6 @@ async fn run_conversation(
         }
         *input = materialize_native_inputs(session, turn, pending);
     }
-}
-
-#[tracing::instrument(skip_all)]
-async fn prepare_turn_input(
-    session: &Session,
-    turn: &TurnContext,
-    input: &mut Vec<TurnInput>,
-) -> anyhow::Result<()> {
-    input::normalize_selections(input);
-    if input::prepare_input(input)? > 0 {
-        session
-            .send_event(
-                turn,
-                EventMsg::Warning(WarningEvent {
-                    message: "Encrypted SEN input was ignored; the user prompt is preserved."
-                        .to_owned(),
-                }),
-            )
-            .await;
-    }
-    Ok(())
 }
 
 fn materialize_native_inputs(

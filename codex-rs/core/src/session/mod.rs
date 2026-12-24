@@ -2816,30 +2816,24 @@ impl Session {
                 .rev()
                 .find_map(|item| item.metadata.as_ref()?.request_effort.as_ref())
             {
-                let mut pin = Arc::clone(pin);
-                // An explicit reselection can have the same value as the saved baseline.
-                // Keep the sampled effort for compaction, but do not reuse it for sampling.
-                for item in rollout_items.iter().rev() {
-                    match item {
-                        RolloutItem::ResponseItem(response)
-                            if response
-                                .metadata
-                                .as_ref()
-                                .is_some_and(|meta| meta.request_effort.is_some()) =>
-                        {
-                            break;
-                        }
-                        RolloutItem::EventMsg {
-                            event: EventMsg::ThreadSettingsApplied(_),
-                            metadata: Some(meta),
-                        } if meta.explicit_effort => {
-                            Arc::make_mut(&mut pin).baseline = pin.effort.clone();
-                            break;
-                        }
-                        _ => {}
-                    }
+                state.reasoning_effort_pin = ReasoningEffortPin::Request(Arc::clone(pin));
+                // Only edits after the last sample supersede its choice.
+                let manual = rollout_items.iter().rev().find_map(|item| match item {
+                    RolloutItem::ResponseItem(response) => response
+                        .metadata
+                        .as_ref()?
+                        .request_effort
+                        .as_ref()
+                        .map(|_| false),
+                    RolloutItem::EventMsg {
+                        metadata: Some(meta),
+                        ..
+                    } if meta.explicit_effort => Some(true),
+                    _ => None,
+                });
+                if manual == Some(true) {
+                    state.reasoning_effort_pin.manual_effort_selected();
                 }
-                state.reasoning_effort_pin = ReasoningEffortPin::Request(pin);
             }
             state.replace_annotated_history(
                 history,

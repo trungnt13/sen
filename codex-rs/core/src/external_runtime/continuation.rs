@@ -319,7 +319,6 @@ pub(super) async fn submit_steering(
         }
     }
     drop(messages);
-    super::context::record_system1_inputs(session, turn, &pending);
     for item in pending {
         super::record_pending_input(
             session,
