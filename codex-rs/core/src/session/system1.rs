@@ -44,6 +44,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
+#[path = "system1_tier.rs"]
+mod tier;
+use tier::Tier;
+
 const ORDINARY_EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::None,
     ReasoningEffort::Minimal,
@@ -705,6 +709,7 @@ impl Session {
                 return None;
             };
             let last_step = turn.extension_data.get::<System1ModelStepStarted>();
+            let tier = Tier::for_model(&expected.model_info.slug);
             let allow_max = !opening_max_only(&expected.model_info)
                 || (trigger == System1Trigger::TurnStart
                     && last_step.is_none()
@@ -875,9 +880,12 @@ impl Session {
                             },
                             choices: allowed
                                 .map(|effort| {
-                                    let guidance = config
-                                        .effort_description(effort)
-                                        .expect("System1 choices are ordinary efforts");
+                                    let guidance = match tier {
+                                        Some(tier) => tier.description(config, effort),
+                                        None => config
+                                            .effort_description(effort)
+                                            .expect("ordinary effort"),
+                                    };
                                     (effort.to_string(), guidance.to_owned())
                                 })
                                 .collect(),
@@ -972,13 +980,9 @@ pub(super) fn allowed_efforts(
     let (min, max, _) = config.model_policy(&model.slug);
     // These are choice defaults, not config constraints. An existing lower ceiling
     // can leave no choices without invalidating the config or clamping manual effort.
-    let id = System1Config::policy_model_id(&model.slug);
-    let mut min = min.unwrap_or_else(|| match id.strip_prefix("gpt-") {
-        Some(id) if id.ends_with("-astra") => &ReasoningEffort::Low,
-        Some(id) if id.ends_with("-sol") => &ReasoningEffort::Medium,
-        Some(id) if id.ends_with("-terra") => &ReasoningEffort::High,
-        _ => &config.min_effort,
-    });
+    let mut min = min
+        .or_else(|| Tier::for_model(&model.slug).map(Tier::floor))
+        .unwrap_or(&config.min_effort);
     let mut max = max.unwrap_or(&config.max_effort);
     let rank =
         |effort: &&ReasoningEffort| ORDINARY_EFFORTS.iter().position(|level| level == *effort);
