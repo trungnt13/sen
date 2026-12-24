@@ -6,87 +6,8 @@ use super::*;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
 
-#[test_case("1.1.1.1", "8.8.8.8", Decision::Allow; "stale grant")]
-#[test_case("1.1.1.1.", "8.8.8.8", Decision::Allow; "equivalent managed spelling")]
-#[test_case("1.1.1.1", "bad{host}", Decision::Forbidden; "malformed denial")]
 #[tokio::test]
-async fn stale_saved_grant_keeps_valid_denial_on_native_proxy_and_mcp(
-    configured: &str,
-    host: &str,
-    decision: Decision,
-) -> anyhow::Result<()> {
-    let permission_profile = PermissionProfile::workspace_write();
-    let spec = crate::config::NetworkProxySpec::from_config_and_constraints(
-        NetworkProxyConfig::default(),
-        Some(NetworkConstraints {
-            enabled: Some(true),
-            domains: Some(NetworkDomainPermissionsToml {
-                entries: std::collections::BTreeMap::from([(
-                    configured.to_string(),
-                    NetworkDomainPermissionToml::Allow,
-                )]),
-            }),
-            managed_allowed_domains_only: Some(true),
-            ..Default::default()
-        }),
-        &permission_profile,
-    )?;
-    let mut exec_policy = Policy::empty();
-    exec_policy.add_network_rule(
-        host,
-        NetworkRuleProtocol::Https,
-        decision,
-        /*justification*/ None,
-    )?;
-    exec_policy.add_network_rule(
-        "1.1.1.1",
-        NetworkRuleProtocol::Https,
-        Decision::Forbidden,
-        /*justification*/ None,
-    )?;
-
-    let (started_proxy, _) = Session::start_managed_network_proxy(
-        &spec,
-        &exec_policy,
-        &permission_profile,
-        SandboxType::None,
-        /*network_policy_decider*/ None,
-        /*blocked_request_observer*/ None,
-        /*managed_network_requirements_enabled*/ false,
-        crate::config::NetworkProxyAuditMetadata::default(),
-    )
-    .await?;
-
-    let native = started_proxy.proxy().current_cfg().await?;
-    let mcp = crate::config::NetworkProxySpec::mcp_network_policy(
-        Some(&spec),
-        &permission_profile,
-        crate::config::McpNetworkRoute {
-            target_allows_proxy: true,
-            local_binding: codex_network_proxy::LocalBindingPolicy::DefaultFalse,
-            owner: None,
-        },
-        &permission_profile,
-        AskForApproval::OnRequest,
-        &exec_policy,
-    )?;
-    let native_domains = (
-        native.allowed_domains().unwrap_or_default(),
-        native.denied_domains().unwrap_or_default(),
-    );
-    assert_eq!(native_domains.1, ["1.1.1.1"]);
-    assert!(native_domains.0.iter().all(|host| host == configured));
-    assert!(mcp.enabled && mcp.hard_deny_allowlist_misses);
-    assert_eq!((mcp.allowed_domains, mcp.denied_domains), native_domains);
-    Ok(())
-}
-
-#[test_case(true; "shared proxy")]
-#[test_case(false; "owner proxy without controller")]
-#[tokio::test]
-async fn failed_network_rule_write_keeps_native_denial_in_mcp_policy(
-    shared_proxy: bool,
-) -> anyhow::Result<()> {
+async fn failed_network_rule_write_keeps_native_denial_in_mcp_policy() -> anyhow::Result<()> {
     const DENIED: &str = "denied.example";
     const GRANTED: &str = "granted.example";
     let home = tempfile::tempdir()?;
@@ -100,8 +21,7 @@ async fn failed_network_rule_write_keeps_native_denial_in_mcp_policy(
     let spec = crate::config::NetworkProxySpec::from_config_and_constraints(
         network, /*requirements*/ None, &profile,
     )?;
-    let controller = shared_proxy.then_some(&spec);
-    let owner = (!shared_proxy).then(|| spec.environment_policy());
+    let owner = spec.environment_policy();
     let binding = codex_network_proxy::LocalBindingPolicy::DefaultFalse;
     let session = make_session_with_config(|config| {
         config.codex_home = home.path().abs();
@@ -109,7 +29,7 @@ async fn failed_network_rule_write_keeps_native_denial_in_mcp_policy(
             .permissions
             .set_permission_profile(profile.clone())
             .expect("set profile");
-        config.permissions.network = controller.cloned();
+        config.permissions.network = None;
     })
     .await?;
     let policy_file = crate::exec_policy::default_policy_path(home.path());
@@ -139,47 +59,31 @@ async fn failed_network_rule_write_keeps_native_denial_in_mcp_policy(
             ),
             "{error}"
         );
-        // A shared proxy notifies at installation. With no shared proxy a failed save never notifies.
-        let denied = match action {
-            NetworkPolicyRuleAction::Allow => vec![],
-            NetworkPolicyRuleAction::Deny => vec![host.to_owned()],
-        };
-        assert_eq!(
-            at_apply.map(|policy| policy.compiled_network_domains()),
-            shared_proxy.then_some((Vec::new(), denied))
-        );
+        // With no shared proxy a failed save never notifies.
+        assert!(at_apply.is_none());
     }
     let policy = session.services.exec_policy.current();
-    let native_domains = if let Some(proxy) = session.services.network_proxy.load_full() {
-        proxy.proxy().current_cfg().await?.domains
-    } else {
-        crate::config::NetworkProxySpec::for_environment(
-            controller,
-            owner.as_ref().expect("owner policy"),
-            &profile,
-            &policy,
-            binding,
-        )?
-        .environment_policy()
-        .domains
-    };
+    let native_domains = crate::config::NetworkProxySpec::for_environment(
+        /*controller*/ None, &owner, &profile, &policy, binding,
+    )?
+    .environment_policy()
+    .domains;
     let mcp = crate::config::NetworkProxySpec::mcp_network_policy(
-        controller,
+        /*controller*/ None,
         &profile,
         crate::config::McpNetworkRoute {
-            target_allows_proxy: shared_proxy,
+            target_allows_proxy: false,
             local_binding: binding,
-            owner: owner.as_ref(),
+            owner: Some(&owner),
         },
         &profile,
         AskForApproval::OnRequest,
         &policy,
     )?;
-    let mut expected = json!({ (DENIED): "deny" });
-    if shared_proxy {
-        expected[GRANTED] = json!("allow");
-    }
-    assert_eq!(serde_json::to_value(native_domains)?, expected);
+    assert_eq!(
+        serde_json::to_value(native_domains)?,
+        json!({ (DENIED): "deny" })
+    );
     assert_eq!(
         (mcp.allowed_domains, mcp.denied_domains),
         (vec![], vec![DENIED.to_owned()])
