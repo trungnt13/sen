@@ -149,7 +149,6 @@ pub(super) async fn run(
         .map_err(|_| anyhow::anyhow!("native continuation owner stopped"))?;
     let mut stream = events::MessageStream::default();
     stream.activity.server = NativeRuntime::ClaudeCode.id();
-    stream.activity.messaging = runtime.checkpoint.messaging;
     let mut last_message = None;
     let mut cancelled = false;
     let mut capabilities = match &runtime.runtime {
@@ -307,7 +306,7 @@ pub(super) async fn submit_steering(
         .queued_input_count
         .load(std::sync::atomic::Ordering::SeqCst);
     let suffix = starts.get(starts.len().saturating_sub(unread));
-    for start in std::iter::once(checkpoint.input_count).chain(suffix.map(|(start, _)| *start)) {
+    for start in std::iter::once(checkpoint.input_count).chain(suffix.copied()) {
         if let Err(error) = super::validate_pending_prompt(
             session,
             &messages[start..],
@@ -332,13 +331,7 @@ pub(super) async fn submit_steering(
     }
     let messages = super::input_messages(session.clone_history().await.raw_items())?;
     let prompt = super::prompt_content(&messages[checkpoint.input_count..])?;
-    starts.push((
-        checkpoint.input_count,
-        std::mem::replace(
-            &mut checkpoint.input_prefix,
-            super::input_prefix(&messages)?,
-        ),
-    ));
+    starts.push(checkpoint.input_count);
     checkpoint.input_count = messages.len();
     drop(messages);
     session.flush_rollout().await?;

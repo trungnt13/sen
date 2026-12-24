@@ -28,6 +28,9 @@ pub(super) async fn complete_response(
     generation: Option<u64>,
 ) -> anyhow::Result<Option<String>> {
     let interrupted = outcome.interrupted;
+    if let Some(id) = stream.session_id.take() {
+        runtime.checkpoint.session_id = id;
+    }
     if native_runtime == NativeRuntime::ClaudeCode {
         let delivered = outcome.submitted_steering_count;
         let starts = &mut stream.claude_steering_starts;
@@ -37,10 +40,7 @@ pub(super) async fn complete_response(
         );
         if delivered < starts.len() {
             // The unread suffix stays in canonical history for the next new input.
-            (
-                runtime.checkpoint.input_count,
-                runtime.checkpoint.input_prefix,
-            ) = starts.swap_remove(delivered);
+            runtime.checkpoint.input_count = starts.swap_remove(delivered);
         }
     }
     let failure = outcome.failure;

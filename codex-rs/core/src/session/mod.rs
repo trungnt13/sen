@@ -756,12 +756,15 @@ pub(crate) fn prepare_external_model_route(
     {
         config.model.get_or_insert_with(|| model.to_owned());
     }
-    config.apply_external_model_provider()?;
-    let external_models = &config.external_models;
     let mut saved_models = recorded_history_models(history).rev();
     let latest_model = saved_selection
         .map(|(model, _)| model)
         .or_else(|| saved_models.next());
+    let saved_provider = saved_selection.map(|(_, provider)| provider).or_else(|| {
+        history
+            .get_session_meta()
+            .and_then(|meta| meta.model_provider.as_deref())
+    });
     let forks_to_other_model = matches!(history, InitialHistory::Forked(_))
         && latest_model.is_some_and(|saved| {
             config
@@ -769,17 +772,18 @@ pub(crate) fn prepare_external_model_route(
                 .as_deref()
                 .is_some_and(|target| target != saved)
         });
+    if !forks_to_other_model && let Some((model, provider)) = latest_model.zip(saved_provider) {
+        Arc::make_mut(&mut config.external_models).retain_saved_provider(model, provider);
+    }
+    config.apply_external_model_provider()?;
+    let external_models = &config.external_models;
     if !forks_to_other_model && let Some(model) = latest_model {
         config
             .config_layer_stack
             .requirements_toml()
             .check_native_model(model)?;
     }
-    if let Some(saved_provider) = saved_selection.map(|(_, provider)| provider).or_else(|| {
-        history
-            .get_session_meta()
-            .and_then(|meta| meta.model_provider.as_deref())
-    }) {
+    if let Some(saved_provider) = saved_provider {
         let saved_binding =
             latest_model.and_then(|model| external_models.provider_for_model(model));
         let requested_binding = config
@@ -791,10 +795,7 @@ pub(crate) fn prepare_external_model_route(
             || saved_binding.is_some()
             || (changes_provider
                 && saved_models.any(|model| external_models.provider_for_model(model).is_some()));
-        if (!forks_to_other_model
-            && saved_binding.is_some_and(|provider| provider != saved_provider))
-            || changes_provider && (saved_selection.is_some() || uses_binding)
-        {
+        if changes_provider && (saved_selection.is_some() || uses_binding) {
             return Err(CodexErr::InvalidRequest(
                 "Cross-provider history is not supported; start a fresh thread".to_string(),
             ));
@@ -856,18 +857,15 @@ impl Session {
     pub(crate) async fn validate_agy_turn(
         &self,
         turn: &TurnContext,
-    ) -> anyhow::Result<AbsolutePathBuf> {
+    ) -> anyhow::Result<(AbsolutePathBuf, bool)> {
         let environments = turn.initial_environments.refresh_readiness();
         let environment = environments
             .resolve_env(/*target*/ None)
             .ok()
             .filter(|environment| !environment.environment().is_remote())
             .context("Antigravity requires one ready local environment")?;
-        anyhow::ensure!(
-            turn.initial_settings.approval_policy() == AskForApproval::Never
-                && environment.permission_profile() == &PermissionProfile::Disabled,
-            "Antigravity requires explicit Full Access"
-        );
+        let full_access = turn.initial_settings.approval_policy() == AskForApproval::Never
+            && environment.permission_profile() == &PermissionProfile::Disabled;
         let thread_owned = environment.config_origin
             == crate::environment_selection::EnvironmentConfigOrigin::Thread;
         if let Some(parent_id) = turn.session_source.parent_thread_id() {
@@ -883,7 +881,6 @@ impl Session {
             anyhow::ensure!(
                 parent.is_running()
                     && parent.session.session_id() == self.session_id()
-                    && owner.full_access
                     && matches!(owner.environment_selections(), [selection] if selection.has_same_workspace(&environment.selection))
                     && (thread_owned || self.is_resumed)
                     && self
@@ -891,7 +888,7 @@ impl Session {
                         .thread_extension_data
                         .get::<RestrictRootCapabilities>()
                         .is_none(),
-                "Antigravity requires a live Full Access parent in the same workspace"
+                "Antigravity requires a live parent in the same workspace"
             );
         } else {
             anyhow::ensure!(
@@ -900,9 +897,8 @@ impl Session {
             );
         }
         let cwd = environment.selection.cwd.to_abs_path()?;
-        Ok(AbsolutePathBuf::try_from(
-            tokio::fs::canonicalize(cwd.as_path()).await?,
-        )?)
+        let cwd = AbsolutePathBuf::try_from(tokio::fs::canonicalize(cwd.as_path()).await?)?;
+        Ok((cwd, full_access))
     }
 
     fn compaction_resume_metadata(

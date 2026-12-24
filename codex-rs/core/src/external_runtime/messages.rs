@@ -121,14 +121,6 @@ pub(super) fn input_messages<'a>(
     Ok(messages)
 }
 
-pub(super) fn input_prefix(messages: &[Value]) -> anyhow::Result<String> {
-    use sha1::Digest;
-    Ok(format!(
-        "{:x}",
-        sha1::Sha1::digest(serde_json::to_vec(messages)?)
-    ))
-}
-
 pub(super) fn prompt_content(messages: &[Value]) -> anyhow::Result<codex_external_runtime::Prompt> {
     use codex_external_runtime::InputBlock;
     use codex_external_runtime::Prompt;

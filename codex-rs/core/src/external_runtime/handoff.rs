@@ -11,7 +11,7 @@ use super::has_prior_native_input;
 
 pub(crate) struct NativeHandoff<'a> {
     session: &'a Session,
-    _ownership: File,
+    _ownership: Option<File>,
 }
 
 impl NativeHandoff<'_> {
@@ -63,7 +63,7 @@ pub(crate) async fn prepare_handoff<'a>(
     let mut lease = RuntimeLease::take(&session.external_runtime)?;
     if let Some(runtime) = &lease.runtime {
         anyhow::ensure!(runtime.foreground_idle, "Native turn has not drained");
-        runtime.checkpoint.validate_completed()?;
+        runtime.checkpoint.validate_version()?;
         if let RuntimeProcess::Claude(process) = &runtime.runtime {
             anyhow::ensure!(
                 !process.has_background_work() && !process.has_unprojected_activity(),
@@ -93,10 +93,13 @@ pub(crate) async fn prepare_handoff<'a>(
         let stopped = warm.process.shutdown().await;
         let drained = warm.bridge.shutdown().await;
         stopped.and(drained)?;
-        lock
+        Some(lock)
     } else {
         Checkpoint::lock(&path)?
     };
+    if ownership.is_none() {
+        super::warn_shared_session(session, turn).await;
+    }
 
     let window = session.current_window().await.2;
     if let Some(mut checkpoint) =
@@ -108,7 +111,7 @@ pub(crate) async fn prepare_handoff<'a>(
                     .is_some_and(|(saved, _)| saved == runtime),
                 "saved native linkage belongs to a different runtime"
             );
-            checkpoint.validate_completed()?;
+            checkpoint.validate_version()?;
         }
         if checkpoint.retired_in.is_none() {
             checkpoint.retired_in = Some(window);

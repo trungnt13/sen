@@ -2,8 +2,6 @@ use super::Config;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_models_manager::provider_has_model_bindings;
-use codex_protocol::models::PermissionProfile;
-use codex_protocol::protocol::AskForApproval;
 use std::io;
 
 /// Resolved execution target for a subagent model selection.
@@ -134,14 +132,6 @@ impl Config {
 
     pub(crate) fn validate_external_subagent_model(&self) -> io::Result<()> {
         let model = self.model.as_deref().unwrap_or("<default>");
-        if model.starts_with("agy/")
-            && (self.permissions.approval_policy.value() != AskForApproval::Never
-                || self.permissions.permission_profile() != &PermissionProfile::Disabled)
-        {
-            return Err(io::Error::other(
-                "Antigravity requires explicit Full Access",
-            ));
-        }
         let provider = self.model_provider_id.as_str();
         if self.has_bound_model_catalog(provider)
             && !self.model.as_deref().is_some_and(|model| {

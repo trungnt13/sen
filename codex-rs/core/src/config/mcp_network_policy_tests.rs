@@ -3,11 +3,8 @@
 //! Exercises the policy carried by MCP independently of tool-call publication.
 
 use super::*;
-use crate::config::ConfigBuilder;
-use anyhow::Context;
 use codex_execpolicy::Decision;
 use codex_execpolicy::NetworkRuleProtocol::Https;
-use codex_http_client::HttpClientBuilder;
 use codex_network_proxy::NetworkMode;
 use codex_protocol::models::PermissionProfile as Profile;
 use codex_protocol::models::PermissionProfile::Disabled;
@@ -16,11 +13,8 @@ use codex_protocol::permissions::NetworkSandboxPolicy::Enabled;
 use codex_protocol::permissions::NetworkSandboxPolicy::Restricted;
 use codex_protocol::protocol::AskForApproval::Never;
 use codex_protocol::protocol::AskForApproval::OnRequest;
-use http::StatusCode;
 use pretty_assertions::assert_eq;
-use serde_json::Value;
 use serde_json::json;
-use std::time::Duration;
 use test_case::test_case;
 
 fn saved_rules(rules: &[(&str, Decision)]) -> anyhow::Result<Policy> {
@@ -237,90 +231,5 @@ fn owner_activation_and_traffic_policy(
             );
         }
     }
-    Ok(())
-}
-
-const MIXED_DOMAINS: &str = r#"
-[permissions.profile.network.domains]
-"*" = "allow"
-"*.example" = "allow"
-"named.example" = "allow"
-"localhost" = "allow"
-"127.0.0.1:*" = "allow"
-"192.168.0.2" = "allow"
-"[::1]" = "allow"
-"#;
-
-#[test_case("domains = { 'allowed.example' = 'allow' }", "outside.invalid", true, &["allowed.example"]; "allowlist miss")]
-#[test_case(MIXED_DOMAINS, "127.0.0.1", false, &["192.168.0.2", "[::1]"]; "wildcard cannot grant loopback")]
-#[test_case(MIXED_DOMAINS, "192.168.0.1", false, &["192.168.0.2", "[::1]"]; "wildcard cannot grant private address")]
-#[tokio::test]
-async fn profile_only_allowlist_projection_matches_native_proxy_denial(
-    domains: &str,
-    blocked_host: &str,
-    allow_local_binding: bool,
-    expected_grants: &[&str],
-) -> anyhow::Result<()> {
-    let home = tempfile::tempdir()?;
-    let source = format!(
-        r#"
-default_permissions = "profile"
-features.network_proxy = true
-permissions.profile.filesystem.":root" = "read"
-[permissions.profile.network]
-enabled = true
-enable_socks5 = false
-allow_local_binding = {allow_local_binding}
-{domains}
-"#
-    );
-    std::fs::write(home.path().join("config.toml"), source)?;
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(home.path().to_path_buf())
-        .without_project_context()
-        .build()
-        .await?;
-    let spec = config
-        .permissions
-        .network
-        .as_ref()
-        .context("loaded profile proxy")?;
-    let profile = config.permissions.permission_profile();
-    let requirements = config.config_layer_stack.requirements_toml();
-    assert!(requirements.network.is_none());
-    let result = primary_controller_policy(spec, profile, &Policy::empty())?;
-    assert!(result.enabled && result.hard_deny_allowlist_misses);
-    assert_eq!(result.allowed_domains, expected_grants);
-    core_test_support::skip_if_no_network!(Ok(()));
-    let proxy = spec
-        .start_proxy(
-            profile,
-            ManagedProxyRouting::DedicatedListeners,
-            LocalBindingPolicy::DefaultFalse,
-            /*policy_decider*/ None,
-            /*blocked_request_observer*/ None,
-            /*enable_network_approval_flow*/ false,
-            NetworkProxyAuditMetadata::default(),
-        )
-        .await?;
-    let response = HttpClientBuilder::new()
-        .build_direct()?
-        .get(format!("http://{}/", proxy.proxy().http_addr()))
-        .header(http::header::HOST, blocked_host)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await?;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(response.headers()["x-proxy-error"], "blocked-by-allowlist");
-    let denial = response.json::<Value>().await?;
-    assert_eq!(denial["host"], blocked_host);
-    assert_eq!(
-        denial["reason"],
-        if allow_local_binding {
-            "not_allowed"
-        } else {
-            "not_allowed_local"
-        }
-    );
     Ok(())
 }
