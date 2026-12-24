@@ -31,7 +31,7 @@ pub struct FinalMessageSeparator {
     display_date: NaiveDate,
 }
 impl FinalMessageSeparator {
-    /// Full-screen transcripts also use untimed separators to identify completed turns.
+    /// Untimed separators mark completed turns for recaps and full-screen transcripts.
     pub(crate) fn from_turn_once(
         turn: &Turn,
         thread_id: Option<ThreadId>,

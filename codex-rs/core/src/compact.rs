@@ -97,6 +97,13 @@ pub(crate) enum CompactionWindow {
     Planned(AutoCompactWindowIds),
 }
 
+pub(crate) fn new_compaction_item(sess: &Session) -> TurnItem {
+    TurnItem::ContextCompaction(ContextCompactionItem {
+        id: sess.context_ids.next_turn_item_id().to_string(),
+        installed: None,
+    })
+}
+
 /// Renders the window prefix and ordinary context with their comparison baseline.
 pub(crate) async fn build_compaction_replacement_history(
     sess: &Session,
@@ -241,7 +248,7 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
-    let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+    let compaction_item = new_compaction_item(&sess);
     let defer_start = sess.defer_compaction_start(&turn_context, compaction_metadata.phase());
     if !defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)
@@ -295,7 +302,7 @@ async fn run_compact_task_inner_impl(
                 sess.services.image_store.as_ref(),
             )
             .await;
-        if budget_audio {
+        if budget_audio && crate::compact_audio::proactive_trimming_enabled(&turn_context) {
             crate::compact_audio::trim_request(&mut turn_input, &history.file_audio_durations);
         }
         let (mut turn_input, mut metadata): (Vec<_>, Vec<_>) = turn_input

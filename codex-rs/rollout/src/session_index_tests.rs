@@ -55,6 +55,7 @@ fn write_rollout_with_metadata(path: &Path, thread_id: ThreadId) -> std::io::Res
                 history_base: None,
                 subagent_history_start_ordinal: None,
                 multi_agent_version: None,
+                short_environment_ids: false,
                 context_window: None,
             },
             git: None,

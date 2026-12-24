@@ -102,7 +102,7 @@ Pin the baseline and upstream target. Integrate the whole range by merge to pres
 
 ### Live backend model catalog
 
-Last incorporated commit: `acf9ff28142316165befbe97536e1493bc263056`, 2026-12-22. Subject: Allow tool call IDs up to 16 KiB in code mode over gRPC (#70179).
+Last incorporated commit: `c38deaad741577294d6fc4769532ec6c3d07dc79`, 2026-12-24. Subject: Report environment readiness on demand behind a feature flag (#70444).
 
 Advance this marker only in a full sync PR after verifying commit metadata and ancestry. For every sync fetch the live authenticated catalog using the [sync procedure](../.agents/skills/sen-upstream-sync/references/procedure.md). Save private timestamped JSON and compare with bundled metadata. Report the evidence path and relevant changes, or the blocker. Neither cached data nor discovery proves inference. Do not change defaults automatically.
 

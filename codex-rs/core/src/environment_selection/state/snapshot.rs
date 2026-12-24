@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use codex_environment_id::EnvironmentIdPair;
+use codex_environment_id::EnvironmentNames;
 use codex_environment_id::RegisteredEnvironmentId;
 use codex_exec_server::Environment;
 use codex_protocol::capabilities::EnvironmentCapabilityRoots;
@@ -25,6 +26,7 @@ use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use futures::FutureExt;
 
+use super::EnvironmentStatusMode;
 use super::Lifecycle;
 use super::ResolveEnvError;
 use super::TurnEnvironmentState;
@@ -35,6 +37,7 @@ use crate::session::turn_context::TurnEnvironment;
 /// retain these bindings without resolving a different set of environments.
 #[derive(Clone, Debug, Default)]
 pub struct TurnEnvironmentSnapshot {
+    pub(crate) status_mode: EnvironmentStatusMode,
     // Keep every selected environment, including failures, in its original order.
     environments: Vec<TurnEnvironmentState>,
 }
@@ -50,6 +53,7 @@ impl TurnEnvironmentSnapshot {
         environments: impl IntoIterator<Item = StartingTurnEnvironment>,
     ) -> Self {
         Self {
+            status_mode: EnvironmentStatusMode::Inline,
             environments: environments
                 .into_iter()
                 .map(TurnEnvironmentState::starting)
@@ -71,6 +75,19 @@ impl TurnEnvironmentSnapshot {
     pub(crate) fn registered_ids(&self) -> impl Iterator<Item = RegisteredEnvironmentId> + '_ {
         self.registrations()
             .map(|state| RegisteredEnvironmentId::new(&state.selection().environment_id))
+    }
+
+    /// Preserve the session's naming mode even for an empty selection.
+    pub(crate) async fn environment_names(
+        &self,
+        mapping: &SessionModelIdMapping,
+    ) -> CodexResult<EnvironmentNames> {
+        if !mapping.short_environment_ids() {
+            return Ok(EnvironmentNames::Registered);
+        }
+        Ok(EnvironmentNames::Assigned(
+            self.environment_ids(mapping).await?.into(),
+        ))
     }
 
     /// Resolve aliases in captured selection order, including starting and failed executors.
@@ -130,7 +147,10 @@ impl TurnEnvironmentSnapshot {
                 Lifecycle::Ready(_) | Lifecycle::Failed { .. } => state.clone(),
             })
             .collect();
-        Self { environments }
+        Self {
+            environments,
+            status_mode: self.status_mode,
+        }
     }
 
     pub(crate) fn turn_environments(&self) -> impl Iterator<Item = &TurnEnvironment> {
@@ -185,19 +205,38 @@ impl TurnEnvironmentSnapshot {
             .collect()
     }
 
+    pub(crate) fn get_by_name(
+        &self,
+        names: &EnvironmentNames,
+        name: &str,
+    ) -> Option<&TurnEnvironmentState> {
+        self.get(names.resolve(name)?)
+    }
+
     pub(crate) fn resolve_env(
         &self,
         target: Option<&str>,
     ) -> Result<&TurnEnvironment, ResolveEnvError> {
-        match (target, self.environments.as_slice()) {
-            (Some(id), _) => self
-                .get(id)
-                .ok_or_else(|| ResolveEnvError::NotSelected(id.to_owned()))?
-                .for_execution(),
-            (None, []) => Err(ResolveEnvError::NoSelection),
-            (None, [only]) => only.for_execution(),
-            (None, _) => Err(ResolveEnvError::TargetRequired),
-        }
+        self.resolve_model_env(&EnvironmentNames::Registered, target)
+    }
+
+    /// Select by the name the caller saw, then check readiness on that same binding.
+    pub(crate) fn resolve_model_env(
+        &self,
+        names: &EnvironmentNames,
+        target: Option<&str>,
+    ) -> Result<&TurnEnvironment, ResolveEnvError> {
+        let selected = match (target, self.environments.as_slice()) {
+            (Some(name), _) => self
+                .get_by_name(names, name)
+                .ok_or_else(|| ResolveEnvError::NotSelected(name.to_owned()))?,
+            (None, []) => return Err(ResolveEnvError::NoSelection),
+            (None, [only]) => only,
+            (None, _) => return Err(ResolveEnvError::TargetRequired),
+        };
+        selected
+            .for_execution(self.status_mode)
+            .map_err(|err| err.for_model(names))
     }
 
     /// Resolve file links against the environment that produced this message.
@@ -312,7 +351,11 @@ impl TurnEnvironmentSnapshot {
     }
 
     /// Select from the captured bindings, never the global executor registry.
-    pub(crate) fn select_for_child(&self, ids: &[String]) -> Result<Self, String> {
+    pub(crate) fn select_for_child(
+        &self,
+        names: &EnvironmentNames,
+        ids: &[String],
+    ) -> Result<Self, String> {
         let mut seen = HashSet::new();
         let ready = self.refresh_readiness();
         let mut environments = Vec::with_capacity(ids.len());
@@ -322,14 +365,15 @@ impl TurnEnvironmentSnapshot {
                     "duplicate environment ID at environment_ids[{index}]"
                 ));
             }
-            let environment = ready.resolve_env(Some(id)).map_err(|_| {
-                format!(
-                    "environment_ids[{index}] does not identify a ready, inheritable environment"
-                )
-            })?;
+            let environment = ready
+                .resolve_model_env(names, Some(id))
+                .map_err(|err| err.to_string())?;
             environments.push(TurnEnvironmentState::ready(environment.clone()));
         }
-        Ok(Self { environments })
+        Ok(Self {
+            environments,
+            status_mode: self.status_mode,
+        })
     }
 
     /// Requests for native children retain ready and starting attachments from their spawning step.
