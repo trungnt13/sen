@@ -33,28 +33,29 @@ pub(crate) async fn prepare_handoff<'a>(
     session: &'a Session,
     turn: &TurnContext,
 ) -> anyhow::Result<NativeHandoff<'a>> {
-    if matches!(
-        NativeRuntime::for_model(&turn.model_info().slug),
-        Some((NativeRuntime::Agy, _))
-    ) {
-        session.validate_agy_turn(turn).await?;
-    } else if matches!(
-        NativeRuntime::for_model(&turn.model_info().slug),
-        Some((NativeRuntime::ClaudeCode, _))
-    ) {
-        anyhow::ensure!(
-            turn.initial_environments.local_environment_cwd().is_some()
-                && turn.initial_environments.turn_environments().count() == 1,
-            "Claude requires one local workspace"
-        );
-        anyhow::ensure!(
-            turn.model_info()
-                .resolved_context_window()
-                .is_some_and(
-                    |window| codex_external_runtime::CLAUDE_AUTO_COMPACT_RANGE.contains(&window)
-                ),
-            "Invalid Claude compaction window"
-        );
+    match NativeRuntime::for_model(&turn.model_info().slug) {
+        Some((NativeRuntime::Agy, _)) => {
+            session.validate_agy_turn(turn).await?;
+        }
+        Some((runtime @ (NativeRuntime::ClaudeCode | NativeRuntime::CursorAgent), _)) => {
+            anyhow::ensure!(
+                turn.initial_environments.local_environment_cwd().is_some()
+                    && turn.initial_environments.turn_environments().count() == 1,
+                "{} requires one local workspace",
+                runtime.display_name()
+            );
+            anyhow::ensure!(
+                runtime != NativeRuntime::ClaudeCode
+                    || turn
+                        .model_info()
+                        .resolved_context_window()
+                        .is_some_and(|window| {
+                            codex_external_runtime::CLAUDE_AUTO_COMPACT_RANGE.contains(&window)
+                        }),
+                "Invalid Claude compaction window"
+            );
+        }
+        None => {}
     }
 
     let source_model = session.thread_settings_snapshot().await.model;

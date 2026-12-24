@@ -215,6 +215,9 @@ impl Session {
         } else {
             None
         };
+        let previous_config = Box::new(Self::build_effective_session_config(
+            &self.state.lock().await.session_configuration,
+        ));
         let mut commit = SessionSettingsCommit {
             snapshot: configuration.thread_settings_snapshot(&configuration.environments),
             configuration,
@@ -246,6 +249,11 @@ impl Session {
                 "Could not confirm provider handoff; reopen the chat".into(),
             ));
         }
+        // Extensions cache provider tools and transport. Refresh them before admitting a turn.
+        self.emit_config_changed_contributors(
+            Some(&previous_config),
+            Some(&Self::build_effective_session_config(&commit.configuration)),
+        );
         self.set_native_context_model(&turn, /*reported*/ None);
         self.invalidate_system1();
         if let Some(native) = native {

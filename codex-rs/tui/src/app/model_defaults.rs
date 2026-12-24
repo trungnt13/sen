@@ -25,7 +25,6 @@ use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::openai_models::is_native_runtime_model;
 use color_eyre::eyre::Result;
 use std::collections::HashMap;
 
@@ -220,22 +219,11 @@ impl App {
             );
             return;
         }
-        let current_service_tier = self.chat_widget.configured_service_tier();
-        let service_tier = if service_tier.is_none()
-            && is_native_runtime_model(&model)
-            && current_service_tier
-                .as_deref()
-                .is_some_and(|tier| tier != SERVICE_TIER_DEFAULT_REQUEST_VALUE)
-        {
-            Some(None)
-        } else {
-            service_tier.map(Some)
-        };
         let params = ThreadSettingsUpdateParams {
             thread_id: thread_id.to_string(),
             model: Some(model.clone()),
             effort: effort.clone(),
-            service_tier: service_tier.clone(),
+            service_tier: Some(service_tier.clone()),
             ..Default::default()
         };
         if !self.send_thread_settings_update(app_server, params).await {
@@ -254,11 +242,10 @@ impl App {
         // The next queued turn echoes these settings, even if the notification is still in flight.
         self.chat_widget.set_model(&model);
         self.chat_widget.set_reasoning_effort(effort);
-        if let Some(tier) = service_tier {
-            self.chat_widget.set_service_tier(Some(
-                tier.unwrap_or_else(|| SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_owned()),
-            ));
-        }
+        // A new window never inherits the old provider's tier.
+        self.chat_widget.set_service_tier(Some(
+            service_tier.unwrap_or_else(|| SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_owned()),
+        ));
         self.chat_widget.add_info_message(
             format!("Switched to {model} in this chat with a fresh context window."),
             /*hint*/ None,

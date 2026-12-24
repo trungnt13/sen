@@ -43,6 +43,7 @@ use codex_protocol::protocol::RealtimeVoicesList;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ReviewRequest;
 use codex_protocol::protocol::ThreadMemoryMode;
+use codex_protocol::protocol::TokenCountEvent;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::WarningEvent;
 use codex_thread_store::PersistContext;
@@ -1018,6 +1019,7 @@ pub(super) async fn submission_loop(
                     } else {
                         None
                     };
+                    let mut provider_window = false;
                     let result = async {
                         if system1_enabled.is_some() && persistent {
                             return Err(CodexErr::InvalidRequest("System1 mode must be updated separately from persistent thread settings".to_string()));
@@ -1025,6 +1027,7 @@ pub(super) async fn submission_loop(
                         let commit = if system1_enabled.is_none() && thread_settings.request.model.is_some()
                             && let Some(commit) = futures::FutureExt::boxed(sess.provider_window(&thread_settings.request)).await?
                         {
+                            provider_window = true;
                             Some(commit)
                         } else if system1_enabled.is_none() {
                             Some(thread_settings::update(&sess, thread_settings, reply.is_some()).await
@@ -1065,6 +1068,24 @@ pub(super) async fn submission_loop(
                             }
                             if let Some(commit) = commit {
                                 thread_settings::emit_applied(&sess, sub.id.clone(), commit.snapshot).await;
+                            }
+                            if provider_window {
+                                // The checkpoint already saved this reset. Only live clients need it.
+                                let info = sess.state.lock().await.token_info();
+                                sess.send_event_raw_with_persistence(
+                                    Event {
+                                        id: sub.id.clone(),
+                                        msg: EventMsg::TokenCount(TokenCountEvent {
+                                            info,
+                                            rate_limits: None,
+                                            output_tokens_per_second: None,
+                                        }),
+                                    },
+                                    /*persist*/ false,
+                                    /*metadata*/ None,
+                                    || (),
+                                )
+                                .await;
                             }
                         }
                         Err(error) => {
