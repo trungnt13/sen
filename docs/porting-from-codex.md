@@ -458,7 +458,7 @@ Include orchestration and patch-literal safety guidance in Code Mode `exec` afte
 
 Code Mode `exec` and `wait` share `features.code_mode.default_exec_yield_time_ms` (30 seconds by default). Keep explicit per-call limits, native bridge caps and terminal tool defaults separate.
 
-Native runtimes must pass `yield_time_ms` to `exec`. Keep limits and defaults out of the native descriptions. The bridge records the value as the script's `@exec` pragma; an explicit pragma wins. Keep `wait` for scripts that outlive the limit, yield on their own or are interrupted.
+Native runtimes must pass `yield_time_ms` to `exec`. Keep limits and defaults out of the native descriptions. The bridge records the value as the script's `@exec` pragma; an explicit pragma wins. Keep `wait` for scripts that outlive the limit, yield on their own or are interrupted. Inside native `exec`, let an explicit non-TTY `exec_command` wait run up to `background_terminal_max_timeout`, and build the described limit from that setting. Keep the shorter cap for TTY commands and other models. When a native model terminates a cell, also stop the commands that cell is waiting on; leave its other commands running.
 
 Top-level `background_terminal_min_timeout`/`background_terminal_max_timeout` use milliseconds; defaults 5000/1800000. Reject zero/reversed/unrepresentable bounds. Default empty `write_stdin` polls to 120 seconds when `yield_time_ms` is omitted. Clamp both default and explicit waits to the configured bounds. Show bounds in descriptions and finish early on exit. Keep nonempty writes and explicit Code Mode outer `exec`/`wait` limits. Exit alone does not resume idle model turns.
 

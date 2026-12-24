@@ -48,7 +48,9 @@ impl CodeModeService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .terminals
-            .clone();
+            .iter()
+            .map(|(done, _)| done.clone())
+            .collect::<Vec<_>>();
         if waits.iter().all(CancellationToken::is_cancelled) {
             return outcome;
         }

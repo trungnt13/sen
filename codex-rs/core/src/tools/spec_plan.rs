@@ -1459,7 +1459,7 @@ fn register_code_mode_executors(
     registry.prepend_trusted(Arc::new(CodeModeWaitHandler::new(
         turn_context.config.code_mode.default_exec_yield_time_ms,
         model_messages.code_mode_wait_description_override().or(native.then_some(
-            "Collect new output from a yielded exec cell. Use the cell ID an earlier exec result returned; never guess it or send wait with that exec. Repeat with the same ID only while running.",
+            "Collect new output from a yielded exec cell. Use the cell ID an earlier exec result returned; never guess it or send wait with that exec. Repeat with the same ID only while running. terminate also stops commands the script is waiting on.",
         )),
         model_messages.code_mode_wait_parameters_override(),
     )));
@@ -1659,6 +1659,15 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
                 .shell
                 .as_ref()
                 .is_some_and(|shell| shell.shell_type == crate::shell::ShellType::PowerShell)
+        }),
+        native_max_yield_time_ms: crate::external_runtime::is_native_model(
+            &context.model_info.slug,
+        )
+        .then(|| {
+            turn_context
+                .config
+                .background_terminal_timeout_bounds()
+                .native_exec_max_ms()
         }),
     };
     if features.enabled(Feature::UnifiedExec) {
