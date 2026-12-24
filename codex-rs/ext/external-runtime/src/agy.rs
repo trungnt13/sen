@@ -346,8 +346,9 @@ async fn read_turn(
             .await
             .context("Antigravity consumer closed")
     };
+    // The result repeats the text of every step in the turn, not only the last.
     let mut streamed = String::new();
-    let mut previous_step = None;
+    let mut text_step = None;
     let mut last_request_usage = Value::Null;
     let mut result = loop {
         let mut frame = process
@@ -367,15 +368,20 @@ async fn read_turn(
                 let index = step["step_index"]
                     .as_u64()
                     .context("Antigravity print update omitted its step index")?;
-                if previous_step
+                if text_step
                     .replace(index)
                     .is_some_and(|previous| previous != index)
                 {
                     send(json!({"type": "assistant_end"})).await?;
-                    streamed.clear();
                 }
                 streamed.push_str(text);
                 send(json!({"type": "assistant_delta", "text": text})).await?;
+            }
+            // Save a note before the tool call it introduces, and before any steer that follows.
+            Some("step_update") if step["step_type"] == "tool" && step["state"] == "ACTIVE" => {
+                if text_step.take().is_some() {
+                    send(json!({"type": "assistant_end"})).await?;
+                }
             }
             Some("result") => break frame["result"].take(),
             Some("init") => bail!("Duplicate Antigravity print init"),
