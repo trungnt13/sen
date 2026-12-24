@@ -173,17 +173,7 @@ pub(super) async fn update(
     let updates_effort = updates.persist_effort;
     let updates_model =
         updates.step_settings.model.is_some() || updates.step_settings.collaboration_mode.is_some();
-    let explicit_effort = updates.step_settings.effort.is_some();
     let commit = session.update_settings(updates).await?;
-    // Even reselecting the configured effort supersedes a cached automatic choice.
-    if explicit_effort {
-        session
-            .state
-            .lock()
-            .await
-            .reasoning_effort_pin
-            .manual_effort_selected();
-    }
     if updates_effort || updates_model {
         session.invalidate_system1();
     }

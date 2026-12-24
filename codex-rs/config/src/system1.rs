@@ -249,21 +249,12 @@ impl System1Config {
             })
             .min_by_key(|(key, _)| std::cmp::Reverse(key.len()))
             .map(|(_, policy)| policy);
-        let exact = self.models.get(id);
-        let common = self.models.get(shared);
+        let policies = [self.models.get(id), self.models.get(shared), family];
+        let mut policies = policies.into_iter().flatten();
         (
-            exact
-                .and_then(|p| p.min_effort.as_ref())
-                .or_else(|| common?.min_effort.as_ref())
-                .or_else(|| family?.min_effort.as_ref()),
-            exact
-                .and_then(|p| p.max_effort.as_ref())
-                .or_else(|| common?.max_effort.as_ref())
-                .or_else(|| family?.max_effort.as_ref()),
-            exact
-                .and_then(|p| p.rubric_instructions.as_deref())
-                .or_else(|| common?.rubric_instructions.as_deref())
-                .or_else(|| family?.rubric_instructions.as_deref()),
+            policies.clone().find_map(|p| p.min_effort.as_ref()),
+            policies.clone().find_map(|p| p.max_effort.as_ref()),
+            policies.find_map(|p| p.rubric_instructions.as_deref()),
         )
     }
 

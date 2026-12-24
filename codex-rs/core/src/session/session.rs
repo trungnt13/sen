@@ -650,6 +650,7 @@ impl SessionConfiguration {
 
 /// The configuration and public snapshot published by one settings commit.
 pub(crate) struct SessionSettingsCommit {
+    pub(super) effort_revision: Option<u64>,
     pub(crate) configuration: SessionConfiguration,
     pub(crate) snapshot: ThreadSettingsSnapshot,
     /// Receipt for the host's local acceptance of this commit, when applicable.

@@ -355,17 +355,10 @@ impl Session {
     }
 
     fn system1_model_supported(&self, config: &System1Config, model: &ModelInfo) -> bool {
-        if crate::external_runtime::is_native_model(&model.slug) {
-            config.update_on.contains(&System1Trigger::TurnStart)
-                && self
-                    .features
-                    .enabled(codex_features::Feature::StepModelSwitching)
-                && self
-                    .features
-                    .enabled(codex_features::Feature::ReasoningEffortOverride)
-        } else {
-            !config.update_on.is_empty() && self.system1_features_enabled()
-        }
+        self.system1_features_enabled()
+            && !config.update_on.is_empty()
+            && (!crate::external_runtime::is_native_model(&model.slug)
+                || config.update_on.contains(&System1Trigger::TurnStart))
     }
 
     fn system1_features_enabled(&self) -> bool {
@@ -400,17 +393,13 @@ impl Session {
         let Some(model) = self.services.thread_extension_data.get::<ModelInfo>() else {
             return false;
         };
-        if !self.system1_model_eligible(&config.system1, &model, &source.session_source)
-            || source
+        self.system1_model_eligible(&config.system1, &model, &source.session_source)
+            && source
                 .step_settings
                 .collaboration_mode
                 .reasoning_effort()
                 .or_else(|| model.default_reasoning_level.clone())
-                .is_some_and(|effort| !ORDINARY_EFFORTS.contains(&effort))
-        {
-            return false;
-        }
-        true
+                .is_none_or(|effort| ORDINARY_EFFORTS.contains(&effort))
     }
 
     pub(super) fn start_system1_warmup(
@@ -706,20 +695,6 @@ impl Session {
             let Ok(evidence) = evidence.try_lock() else {
                 return None;
             };
-            let last_step = turn.extension_data.get::<System1ModelStepStarted>();
-            let tier = Tier::for_model(&expected.model_info.slug);
-            let allow_max = !opening_max_only(&expected.model_info)
-                || (trigger == System1Trigger::TurnStart
-                    && last_step.is_none()
-                    && evidence.user_started_turn());
-            let allowed = allowed_efforts(config, &expected.model_info, &turn.session_source)
-                .filter(|effort| {
-                    (allow_max || **effort != ReasoningEffort::Max)
-                        && native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
-                });
-            if allowed.clone().nth(1).is_none() {
-                return None;
-            }
             let Ok(state) = self.state.try_lock() else {
                 return None;
             };
@@ -740,6 +715,19 @@ impl Session {
                     .is_some()
                 && !self.request_supports_updates(&expected)
             {
+                return None;
+            }
+            let last_step = turn.extension_data.get::<System1ModelStepStarted>();
+            let allow_max = !opening_max_only(&expected.model_info)
+                || (trigger == System1Trigger::TurnStart
+                    && last_step.is_none()
+                    && evidence.user_started_turn());
+            let allowed = allowed_efforts(config, &expected.model_info, &turn.session_source)
+                .filter(|effort| {
+                    (allow_max || **effort != ReasoningEffort::Max)
+                        && native_efforts.is_none_or(|levels| levels.contains(&effort.as_str()))
+                });
+            if allowed.clone().nth(1).is_none() {
                 return None;
             }
             if !cadence_due() {
@@ -795,6 +783,7 @@ impl Session {
                 return None;
             }
             drop(state);
+            let tier = Tier::for_model(&expected.model_info.slug);
             let attempt = self.system1_decision_log(&turn.config).map(|log| {
                 log.start(
                     Some(&turn.sub_id),

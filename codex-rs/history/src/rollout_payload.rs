@@ -88,8 +88,8 @@ pub(super) enum RolloutItemWire<'a> {
     EventMsg {
         #[schemars(with = "EventMsg")]
         payload: RolloutEventPayload<'a>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        explicit_effort: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort_revision: Option<u64>,
     },
     RealtimeItem {
         payload: Cow<'a, RealtimeItem>,
@@ -391,7 +391,7 @@ impl<'a> From<&'a RolloutItem> for RolloutItemWire<'a> {
                 payload: Cow::Borrowed(payload),
             },
             RolloutItem::EventMsg { event, metadata } => Self::EventMsg {
-                explicit_effort: metadata.as_ref().is_some_and(|meta| meta.explicit_effort),
+                effort_revision: metadata.as_ref().and_then(|meta| meta.effort_revision),
                 payload: RolloutEventPayload {
                     event: Cow::Borrowed(event),
                     rejected_audio_file_ids: Cow::Borrowed(
@@ -490,16 +490,16 @@ impl From<RolloutItemWire<'_>> for RolloutItem {
             }
             RolloutItemWire::EventMsg {
                 payload,
-                explicit_effort,
+                effort_revision,
             } => Self::EventMsg {
                 event: payload.event.into_owned(),
-                metadata: (explicit_effort || !payload.rejected_audio_file_ids.is_empty()).then(
-                    || RolloutEventMetadata {
-                        explicit_effort,
-                        rejected_audio_file_ids: payload.rejected_audio_file_ids.into_owned(),
-                        ..Default::default()
-                    },
-                ),
+                metadata: (effort_revision.is_some()
+                    || !payload.rejected_audio_file_ids.is_empty())
+                .then(|| RolloutEventMetadata {
+                    effort_revision,
+                    rejected_audio_file_ids: payload.rejected_audio_file_ids.into_owned(),
+                    ..Default::default()
+                }),
             },
             RolloutItemWire::RealtimeItem { payload } => Self::RealtimeItem(payload.into_owned()),
         }

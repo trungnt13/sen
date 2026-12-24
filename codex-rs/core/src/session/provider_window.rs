@@ -222,6 +222,7 @@ impl Session {
             &self.state.lock().await.session_configuration,
         ));
         let mut commit = SessionSettingsCommit {
+            effort_revision: None,
             snapshot: configuration.thread_settings_snapshot(&configuration.environments),
             configuration,
             host_acceptance: None,

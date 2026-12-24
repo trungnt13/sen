@@ -1008,7 +1008,6 @@ pub(super) async fn submission_loop(
                     mut thread_settings,
                     reply,
                 } => {
-                    let explicit_effort = thread_settings.effort.is_some();
                     let system1_enabled = thread_settings.system1_enabled.take();
                     let persistent = thread_settings != codex_protocol::protocol::ThreadSettingsOverrides::default();
                     let thread_settings = WithTurnExtensionData {
@@ -1068,8 +1067,8 @@ pub(super) async fn submission_loop(
                                 (None, _) => {}
                             }
                             if let Some(commit) = commit {
-                                let metadata = explicit_effort.then(|| codex_history::RolloutEventMetadata {
-                                    explicit_effort,
+                                let metadata = commit.effort_revision.map(|revision| codex_history::RolloutEventMetadata {
+                                    effort_revision: Some(revision),
                                     ..Default::default()
                                 });
                                 thread_settings::emit_applied_with_metadata(&sess, sub.id.clone(), commit.snapshot, metadata).await;

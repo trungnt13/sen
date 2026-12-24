@@ -2809,6 +2809,17 @@ impl Session {
         file_audio::resolve(self, file_audio::file_ids(&history).cloned().collect()).await;
         {
             let mut state = self.state.lock().await;
+            state.effort_revision = rollout_items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    RolloutItem::EventMsg {
+                        metadata: Some(meta),
+                        ..
+                    } => meta.effort_revision,
+                    _ => None,
+                })
+                .unwrap_or_default();
             if !matches!(
                 state.reasoning_effort_pin,
                 ReasoningEffortPin::Active { .. }
@@ -2817,24 +2828,9 @@ impl Session {
                 .rev()
                 .find_map(|item| item.metadata.as_ref()?.request_effort.as_ref())
             {
+                // An edit before the first prompt need not have materialized a rollout.
+                state.effort_revision = state.effort_revision.max(pin.effort_revision);
                 state.reasoning_effort_pin = ReasoningEffortPin::Request(Arc::clone(pin));
-                // Only edits after the last sample supersede its choice.
-                let manual = rollout_items.iter().rev().find_map(|item| match item {
-                    RolloutItem::ResponseItem(response) => response
-                        .metadata
-                        .as_ref()?
-                        .request_effort
-                        .as_ref()
-                        .map(|_| false),
-                    RolloutItem::EventMsg {
-                        metadata: Some(meta),
-                        ..
-                    } if meta.explicit_effort => Some(true),
-                    _ => None,
-                });
-                if manual == Some(true) {
-                    state.reasoning_effort_pin.manual_effort_selected();
-                }
             }
             state.replace_annotated_history(
                 history,
@@ -3109,6 +3105,11 @@ impl Session {
                     .update_configured_selections(&updated.environments);
             }
             state.session_configuration = updated;
+            let effort_revision =
+                (updates.persist_effort && updates.step_settings.effort.is_some()).then(|| {
+                    state.effort_revision = state.effort_revision.saturating_add(/*rhs*/ 1);
+                    state.effort_revision
+                });
             let explicit_service_tier = updates.step_settings.service_tier.is_some();
             let retry_failed_handoff = updates.host_acceptance_in_reply
                 && explicit_service_tier
@@ -3139,6 +3140,7 @@ impl Session {
             let new_config = notify_config_contributors
                 .then(|| Self::build_effective_session_config(&state.session_configuration));
             let commit = SessionSettingsCommit {
+                effort_revision,
                 configuration: state.session_configuration.clone(),
                 snapshot: state
                     .session_configuration
@@ -5598,8 +5600,7 @@ impl Session {
                 &state.session_configuration,
                 &turn_context,
             );
-            let settings =
-                self.pinned_step_settings(settings, &turn_context, &state.reasoning_effort_pin);
+            let settings = self.request_step_settings(settings, &turn_context, &state);
             if !Arc::ptr_eq(&current, &settings) {
                 turn_context.next_step_settings.store(Arc::clone(&settings));
             }
@@ -5636,6 +5637,9 @@ impl Session {
                     Arc::clone(&settings.model_info),
                     &self.features,
                 );
+                inherited_settings
+                    .request_effort
+                    .clone_from(&settings.request_effort);
                 inherited_settings.mcp_approvals_reviewer_override =
                     settings.mcp_approvals_reviewer_override;
                 settings_before_tier_inheritance = Some(std::mem::replace(

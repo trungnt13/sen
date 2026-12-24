@@ -88,6 +88,9 @@ pub struct GuardianMcpHandoff {
 /// Request-only effort that established the cached prefix, not a saved user preference.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct RequestEffort {
+    /// Last explicit thread effort edit observed when the step captured its settings.
+    #[serde(default)]
+    pub effort_revision: u64,
     pub model: String,
     pub baseline: Option<ReasoningEffort>,
     pub effort: Option<ReasoningEffort>,
@@ -598,7 +601,7 @@ impl RolloutItem {
 #[derive(Debug, Clone, Default)]
 pub struct RolloutEventMetadata {
     /// An explicit settings edit supersedes an earlier automatic request effort.
-    pub explicit_effort: bool,
+    pub effort_revision: Option<u64>,
     /// Write-time policy only. This flag is never serialized.
     pub persist_full_mcp_arguments: bool,
     /// Exact audio file identities rejected by the provider for the failed turn.
