@@ -105,7 +105,6 @@ use codex_mcp::McpResourceClient;
 use codex_mcp::McpRuntime;
 use codex_mcp::McpRuntimeContext;
 use codex_mcp::McpRuntimeInput;
-use codex_mcp::McpToolStartup;
 use codex_models_manager::manager::ModelsManager;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
@@ -6525,45 +6524,6 @@ impl Session {
         }
         // This is full-context metadata. Steady-state context diffs should not re-emit it.
         if let Some(window) = TokenBudgetContext::for_step(step_context, window_ids) {
-            // Keep the legacy bridge hint when native Notes is disabled. A failed
-            // native request must not fall back to the bridge.
-            if !turn_context.config.history_notes_enabled()
-                && let Some((text, source_tool_namespace)) = self
-                    .services
-                    .mcp_runtime
-                    .latest_call_tool(
-                        "notes",
-                        "thread_hint",
-                        /*environment_id*/ None,
-                        /*arguments*/ None,
-                        Some(serde_json::json!({
-                            "threadId": self.thread_id().to_string(),
-                        })),
-                        /*requested_timeout*/ None,
-                        McpToolStartup::Wait,
-                    )
-                    .await
-                    .ok()
-                    .and_then(|call| {
-                        let text = call
-                            .result
-                            .content
-                            .iter()
-                            .filter_map(|content| {
-                                content.get("text").and_then(serde_json::Value::as_str)
-                            })
-                            .filter(|text| !text.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        (!text.is_empty()).then_some((text, call.source_tool_namespace))
-                    })
-            {
-                context_window_hints.push(codex_context_fragments::AnnotatedContent::text(
-                    text,
-                    ContentItemKind("notes.thread_hint".to_string()),
-                    ContentItemMetadata::tool(source_tool_namespace.map(Into::into)),
-                ));
-            }
             standalone_items.push(window.render_with_hints(context_window_hints));
         }
         let (mut prefix, context) = split_prefix_updates(updates);
