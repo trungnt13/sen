@@ -108,8 +108,7 @@ struct ResolvedSystem1Profile {
 pub(super) struct System1ModelStepStarted(Option<ReasoningEffort>);
 
 fn opening_max_only(model: &ModelInfo) -> bool {
-    model
-        .slug
+    System1Config::policy_model_id(&model.slug)
         .strip_prefix("gpt-")
         .is_some_and(|id| id.ends_with("-astra") || id.ends_with("-sol"))
 }
@@ -973,7 +972,8 @@ pub(super) fn allowed_efforts(
     let (min, max, _) = config.model_policy(&model.slug);
     // These are choice defaults, not config constraints. An existing lower ceiling
     // can leave no choices without invalidating the config or clamping manual effort.
-    let mut min = min.unwrap_or_else(|| match model.slug.strip_prefix("gpt-") {
+    let id = System1Config::policy_model_id(&model.slug);
+    let mut min = min.unwrap_or_else(|| match id.strip_prefix("gpt-") {
         Some(id) if id.ends_with("-astra") => &ReasoningEffort::Low,
         Some(id) if id.ends_with("-sol") => &ReasoningEffort::Medium,
         Some(id) if id.ends_with("-terra") => &ReasoningEffort::High,
