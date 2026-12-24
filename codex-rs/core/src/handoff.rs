@@ -153,6 +153,19 @@ fn side_boundary_text(item: &ResponseItem) -> Option<&str> {
     }
 }
 
+/// Compaction pins only the fixed boundary, not a parent reference that Desktop appended.
+pub(crate) fn without_side_reference(envelope: &ResponseItemEnvelope) -> ResponseItemEnvelope {
+    let mut envelope = envelope.clone();
+    let boundary = side_conversation_boundary_text();
+    if side_boundary_text(&envelope.item)
+        .is_some_and(|text| text.len() > boundary.len() && text.starts_with(&boundary))
+        && let ResponseItem::Message { content, .. } = Arc::make_mut(&mut envelope.item)
+    {
+        *content = vec![ContentItem::InputText { text: boundary }].into();
+    }
+    envelope
+}
+
 /// Keeps a Side usable on a text-only model without hiding that an image was left out.
 pub(crate) fn omit_images(item: &mut ResponseItemEnvelope) {
     if let ResponseItem::Message { content, .. } = Arc::make_mut(&mut item.item)
@@ -283,21 +296,7 @@ fn project_history(
         {
             continue;
         }
-        let omit_images = side_images.is_some_and(|images| {
-            let bytes = content.iter().fold(0usize, |bytes, part| {
-                bytes.saturating_add(match part {
-                    ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
-                        text.len()
-                    }
-                    ContentItem::InputImage {
-                        image: ImageReference::Inline { image_url },
-                        ..
-                    } => image_url.len(),
-                    ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => 0,
-                })
-            });
-            !images || bytes > max_history_bytes
-        });
+        let omit_images = side_images == Some(false);
         let mut portable = Vec::new();
         let mut payload_bytes = 0usize;
         for (index, part) in crate::event_mapping::user_input_parts(content) {
@@ -357,7 +356,8 @@ fn project_history(
                 _ => payload_len,
             };
             payload_bytes = payload_bytes.saturating_add(payload_len);
-            if payload_bytes <= max_history_bytes {
+            // A Side can still send an oversized message without its images.
+            if payload_bytes <= max_history_bytes || side_images.is_some() {
                 portable.push(part);
             }
         }
@@ -387,7 +387,7 @@ fn project_history(
         }
     }
 
-    let materialize = |index: usize| {
+    let materialize = |index: usize, omit_images: bool| {
         let (role, phase, source, turn_id, parts, _) = &candidates[index];
         let portable = parts
             .iter()
@@ -401,6 +401,7 @@ fn project_history(
                         logprobs: None,
                     }
                 }
+                ContentItem::InputImage { .. } if omit_images => omitted.clone(),
                 part => part.clone(),
             })
             .collect::<Vec<_>>();
@@ -411,7 +412,7 @@ fn project_history(
             return Ok(Vec::new());
         }
         if candidates[0].5.saturating_add(candidates[1].5) <= max_history_bytes {
-            let pair = [materialize(1), materialize(0)];
+            let pair = [1, 0].map(|index| materialize(index, /*omit_images*/ false));
             let payload = pair.each_ref().map(|message| message.item.as_ref());
             let (_, reference) =
                 crate::external_runtime::reference_message(&pair).map_err(|error| {
@@ -450,17 +451,31 @@ fn project_history(
         if std::mem::replace(&mut tried[index], true) {
             continue;
         }
-        let payload_bytes = candidates[index].5;
         let separator = usize::from(!items.is_empty());
-        // Raw UTF-8 bounds the JSON size from below without copying an oversized message.
-        if payload_bytes.saturating_add(separator) > remaining {
-            continue;
-        }
-        let envelope = materialize(index);
-        let cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
-        if cost <= remaining {
-            remaining -= cost;
-            items.push((index, envelope));
+        let (.., parts, payload_bytes) = &candidates[index];
+        let image_bytes = parts.iter().fold(0usize, |bytes, part| match part {
+            ContentItem::InputImage {
+                image: ImageReference::Inline { image_url },
+                ..
+            } => bytes.saturating_add(image_url.len()),
+            _ => bytes,
+        });
+        let without_images = (side_images.is_some() && image_bytes > 0)
+            .then(|| (true, payload_bytes.saturating_sub(image_bytes)));
+        for (omit_images, payload_bytes) in
+            std::iter::once((false, *payload_bytes)).chain(without_images)
+        {
+            // Raw UTF-8 bounds the JSON size from below without copying an oversized message.
+            if payload_bytes.saturating_add(separator) > remaining {
+                continue;
+            }
+            let envelope = materialize(index, omit_images);
+            let cost = serialized_json_bytes(envelope.item.as_ref())?.saturating_add(separator);
+            if cost <= remaining {
+                remaining -= cost;
+                items.push((index, envelope));
+                break;
+            }
         }
     }
     items.sort_unstable_by_key(|(index, _)| *index);

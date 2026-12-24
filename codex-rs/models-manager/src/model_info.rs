@@ -22,7 +22,8 @@ pub const BASE_INSTRUCTIONS: &str = include_str!("../prompt.md");
 const PERSONALITY_SECTION_HEADER: &str = "# Personality";
 
 pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig) -> ModelInfo {
-    if NativeRuntime::for_model(&model.slug).is_some() {
+    let native = NativeRuntime::for_model(&model.slug).is_some();
+    if native {
         model.shell_type = ConfigShellToolType::UnifiedExec;
         model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
         model.tool_mode = Some(ToolMode::CodeModeOnly);
@@ -50,16 +51,19 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
     if let Some(context_window) = config.model_context_window {
         model.context_window = Some(model.clamp_context_window(context_window));
     }
-    if config.chat_completions || config.gemini_interactions {
+    // A native model keeps the chat's HTTP provider but never uses its wire format.
+    let chat_completions = config.chat_completions && !native;
+    let gemini_interactions = config.gemini_interactions && !native;
+    if chat_completions || gemini_interactions {
         model.input_modalities = vec![InputModality::Text];
         model.use_responses_lite = false;
         model.supports_search_tool = false;
         model.supports_reasoning_effort_updates = false;
     }
-    if config.chat_completions {
+    if chat_completions {
         model.tool_mode = Some(ToolMode::CodeModeOnly);
     }
-    if config.gemini_interactions {
+    if gemini_interactions {
         model.node_repl_disabled = true;
         model.supports_experimental_context = false;
         model.supports_reasoning_summary_parameter = false;

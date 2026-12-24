@@ -731,7 +731,10 @@ fn select_retained_items(
             && group.source.has_explicit_retention_pin()
             && should_retain(group.source)
         {
-            group.keep(&mut selected, group.source.clone());
+            group.keep(
+                &mut selected,
+                crate::handoff::without_side_reference(group.source),
+            );
         }
     }
     for group in newest_history_item_groups(items, is_pinned) {

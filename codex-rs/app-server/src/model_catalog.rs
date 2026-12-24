@@ -9,6 +9,7 @@ use codex_core::config::Config;
 use codex_features::Feature;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
+use codex_models_manager::CatalogModel;
 use codex_models_manager::ModelOrigin;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::manager::SharedModelsManager;
@@ -242,6 +243,17 @@ impl ModelCatalog {
             .await;
         let external_models = &config.external_models;
         let active_has_bound_catalog = config.has_bound_model_catalog(&config.model_provider_id);
+        // Gemini's own list has no other destinations, so the unscoped picker adds them.
+        if provider_scope.is_none() && active_has_bound_catalog && config.model_catalog.is_none() {
+            for model in codex_models_manager::bundled_models() {
+                if catalog.iter().all(|entry| entry.slug != model.slug) {
+                    catalog.push(CatalogModel {
+                        model: model.clone().into(),
+                        origin: ModelOrigin::Bundled,
+                    });
+                }
+            }
+        }
         // OpenAI's picker also exposes external routes. A bound provider selected
         // explicitly supplies only its own routes, not the OpenAI/global picker.
         let bound_scope = provider_scope.filter(|id| config.has_bound_model_catalog(id));
@@ -315,7 +327,10 @@ impl ModelCatalog {
             }
         }
         if config.model_provider.wire_api != WireApi::Responses {
-            for preset in &mut presets {
+            for preset in presets
+                .iter_mut()
+                .filter(|preset| NativeRuntime::for_model(&preset.model).is_none())
+            {
                 preset.input_modalities = vec![InputModality::Text];
             }
         }

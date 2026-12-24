@@ -160,6 +160,10 @@ impl ChatWidget {
     ) {
         if self.switch_models_request_id == Some(request_id) {
             self.switch_models_request_id = None;
+            // The chat may have moved to this provider, whose own refresh is newer.
+            if self.switch_catalog().as_ref() != Some(&provider) {
+                return;
+            }
             Arc::make_mut(&mut self.model_catalog).set_models_for(provider, models);
             self.refresh_open_model_picker();
         }
