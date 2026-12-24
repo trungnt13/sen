@@ -231,7 +231,7 @@ SEN does not run the native Amazon Bedrock (Mantle or Runtime) or Google Cloud V
 
 - Keep [`codex-rs/models-manager/models.json`](../codex-rs/models-manager/models.json) upstream-owned. Accept upstream sync changes. Do not freeze it or make personal/fork edits.
 - Keep personal edits only in `/home/trungnt13/codes/tngo-workflow/configs/model-catalogs/models.json`, never in the built-in catalog.
-- Across bundled external routes, default GPT-6.3 Astra to Medium; GPT-6.2 Sol, GPT-6.1 Terra, Sonnet 5.6, and Gemini 4 Neon to High; and Opus 5.6 to Low. These defaults are separate from [System1 choice limits](porting-from-codex.md#effort-selection).
+- Across bundled external routes, default GPT-6.3 Astra, Opus 5.6, and Gemini 4 Neon to Medium; GPT-6.2 Sol, GPT-6.1 Terra, and Sonnet 5.6 to High. These defaults are separate from [System1 choice limits](porting-from-codex.md#effort-selection).
 
 ### Session HTTP transport reuse
 

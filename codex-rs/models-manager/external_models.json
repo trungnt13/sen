@@ -113,7 +113,7 @@
       "tool_mode": "direct",
       "display_name": "Opus 5.6",
       "description": "Best for everyday, complex tasks",
-      "default_reasoning_level": "low",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -221,7 +221,7 @@
       "tool_mode": "code_mode_only",
       "display_name": "Opus 5.6 · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "low",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -411,7 +411,7 @@
       "tool_mode": "code_mode_only",
       "display_name": "Gemini 4 Neon · Cursor",
       "description": "Runs through the Cursor SDK with SEN tools and permissions.",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -881,7 +881,7 @@
       "slug": "gemini-4-neon",
       "display_name": "Gemini 4 Neon",
       "description": "Uses the configured Gemini Interactions provider with SEN tools.",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         {
           "effort": "low",
@@ -934,7 +934,7 @@
     {
       "slug": "agy/gemini-4-neon",
       "display_name": "Gemini 4 Neon · Agy",
-      "default_reasoning_level": "high",
+      "default_reasoning_level": "medium",
       "supported_reasoning_levels": [
         { "effort": "low", "description": "Low native reasoning effort" },
         { "effort": "medium", "description": "Medium native reasoning effort" },
