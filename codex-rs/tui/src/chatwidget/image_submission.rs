@@ -84,13 +84,8 @@ impl ChatWidget {
                 }
             }
             Err(error) => {
-                self.input_queue.recovered_queue |=
-                    self.input_queue.has_queued_follow_up_messages();
                 self.add_error_message(error);
-                self.restore_user_message_to_composer(user_message_for_restore(
-                    pending.message,
-                    &pending.history_record,
-                ));
+                self.restore_image_submission(pending);
             }
         }
         self.refresh_pending_input_preview();
@@ -117,14 +112,20 @@ impl ChatWidget {
         let Some(pending) = self.pending_image_submission.take() else {
             return false;
         };
-        self.input_queue.recovered_queue |= self.input_queue.has_queued_follow_up_messages();
-        self.restore_user_message_to_composer(user_message_for_restore(
-            pending.message,
-            &pending.history_record,
-        ));
+        self.restore_image_submission(pending);
         self.refresh_pending_input_preview();
         self.request_redraw();
         true
+    }
+
+    fn restore_image_submission(&mut self, pending: PendingImageSubmission) {
+        self.input_queue.recovered_queue |= self.input_queue.has_queued_follow_up_messages();
+        let message = pending
+            .message
+            .for_retry(&pending.history_record, pending.source);
+        let mut composer = self.composer_state_with_user_message(message);
+        composer.command_prefix = crate::bottom_pane::CommandPrefixHandling::NO_SHELL;
+        self.restore_composer_state(composer);
     }
 }
 

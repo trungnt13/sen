@@ -51,6 +51,7 @@ use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::split_prefix_updates;
 use crate::current_time::TimeProvider;
+use crate::environment_selection::EnvironmentStatusMode;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::exec_policy::BANNED_PREFIX_SUGGESTIONS;
 use crate::exec_policy::ExecPolicyManager;
@@ -84,6 +85,7 @@ use codex_attachment_store::AttachmentStore;
 use codex_attachment_store::InlineAttachmentStore;
 use codex_connectors::connector_runtime_context_key;
 use codex_context_fragments::RenderedFragment;
+use codex_environment_id::EnvironmentNames;
 use codex_exec_server::EnvironmentManager;
 use codex_execpolicy::prefix_rule_migration;
 use codex_extension_api::AgentMessageRenderer;
@@ -553,7 +555,6 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
     AudioBudget {
         snapshot: &'a ContextManager,
         step: &'a StepContext,
-        started_item: &'a TurnItem,
     },
     Complete(
         CompactedHistoryMetadata,
@@ -5621,8 +5622,34 @@ impl Session {
         };
         let token_budget = turn_context.token_budget_for_model(&settings.model_info);
         let session_telemetry = settings.telemetry(&turn_context.session_telemetry);
-        let environments = environments.or_cancel(cancellation_token).await?;
-        let inherited_environments = inherited_environments.unwrap_or_else(|| environments.clone());
+        // Use one policy for the prompt, tool descriptions and calls made by this step.
+        let mut environments = environments.or_cancel(cancellation_token).await?;
+        environments.status_mode = if turn_context
+            .config
+            .features
+            .enabled(Feature::TruthfulEnvironmentStatus)
+        {
+            EnvironmentStatusMode::OnUse
+        } else {
+            EnvironmentStatusMode::Inline
+        };
+        let mapping = &self.services.model_id_mapping;
+        let parent_names = environments
+            .environment_names(mapping)
+            .or_cancel(cancellation_token)
+            .await??;
+        let child_only = if parent_names.is_assigned()
+            && let Some(child) = &inherited_environments
+        {
+            let mut pairs = child
+                .environment_ids(mapping)
+                .or_cancel(cancellation_token)
+                .await??;
+            pairs.retain(|pair| !parent_names.can_name(pair.registered().as_str()));
+            pairs
+        } else {
+            Vec::new()
+        };
         // Keep both preparation futures off caller stacks while they are live together.
         let started = Instant::now();
         let load_agents_md = Box::pin(async {
@@ -5937,6 +5964,14 @@ impl Session {
             return Err(CodexErr::TurnAborted);
         }
         let (executor_hook_sources, mcp, tool_router, extension_data, tools) = prepared_tools??;
+        // Tool preparation sees only the parent. A spawn can also name child-only bindings.
+        let environment_names = match parent_names {
+            EnvironmentNames::Assigned(parent) if !child_only.is_empty() => {
+                EnvironmentNames::Assigned(parent.iter().cloned().chain(child_only).collect())
+            }
+            names => names,
+        };
+        let inherited_environments = inherited_environments.unwrap_or_else(|| environments.clone());
         let step = Arc::new(StepContext {
             active_collaboration_mode,
             sampled_through_sequence: None,
@@ -5958,6 +5993,7 @@ impl Session {
             turn: turn_context,
             extension_data: Arc::new(extension_data),
             environments,
+            environment_names,
             inherited_environments,
             executor_hook_sources,
             mcp,
@@ -6231,11 +6267,7 @@ impl Session {
             let complete_replacement =
                 matches!(&installation, CompactedHistoryInstallation::Complete(..));
             let replacement = match installation {
-                CompactedHistoryInstallation::AudioBudget {
-                    snapshot,
-                    step,
-                    started_item,
-                } => {
+                CompactedHistoryInstallation::AudioBudget { snapshot, step } => {
                     if !state.history.same_audio_input(snapshot) {
                         return false;
                     }
@@ -6264,7 +6296,7 @@ impl Session {
                             compaction_model_hash: None,
                             reviewer_compaction_hash: None,
                         },
-                        started_item: Some((&step.turn, started_item)),
+                        started_item: None,
                     }
                 }
                 CompactedHistoryInstallation::ProviderWindow(metadata, _, source, _) => {
@@ -7635,13 +7667,26 @@ impl Session {
             .iter()
             .map(ResolvedUserInput::to_user_input)
             .collect::<Vec<_>>();
-        let mut user_message_item = UserMessageItem::new(&display_input);
         // Emit full prompt telemetry only for inputs selected for recording.
         turn_context.session_telemetry.user_prompt(&display_input);
+        let mut user_message_item = UserMessageItem {
+            id: metadata
+                .user_item_uuid
+                .unwrap_or_else(|| self.context_ids.next_turn_item_id())
+                .to_string(),
+            client_id,
+            content: display_input,
+        };
         let (mut response_item, user_image_content_indices) =
             Self::response_item_from_user_input_with_image_positions(input);
-        if let Some(uuid) = metadata.response_item_uuid {
-            response_item.set_id(Some(ResponseItemId::for_admitted_user_input(uuid)));
+        if let Some(uuid) = metadata.user_item_uuid {
+            // Realtime already advertised this exact Responses ID in its handoff receipt.
+            let id = if metadata.realtime_handoff_id.is_some() {
+                Some(ResponseItemId::for_admitted_user_input(uuid))
+            } else {
+                self.context_ids.user_input_response_id(uuid)
+            };
+            response_item.set_id(id);
         }
         if metadata.origin == codex_history::UserInputOrigin::Heartbeat
             && let ResponseItem::Message {
@@ -7718,7 +7763,6 @@ impl Session {
         }
         // Existing clients use this accepted input item to identify delegated turns.
         // The realtime receipt adds provenance without changing that live contract.
-        user_message_item.client_id = client_id;
         let turn_item = TurnItem::UserMessage(user_message_item);
         self.emit_turn_item_started(turn_context, &turn_item).await;
         self.emit_turn_item_completed_with_metadata(

@@ -888,10 +888,12 @@ impl TurnRequestProcessor {
             TurnInputSubmission::Started {
                 turn_id,
                 root_turn_id,
+                ..
             } => (turn_id, root_turn_id, true),
             TurnInputSubmission::Steered {
                 turn_id,
                 root_turn_id,
+                ..
             } => (turn_id, root_turn_id, false),
             TurnInputSubmission::NotSubmitted { reason } => {
                 let error = if reason == NotSubmittedReason::ServerDraining {
@@ -1476,7 +1478,7 @@ impl TurnRequestProcessor {
                 error
             })?;
         let turn_id = match submission {
-            SteerSubmission::Steered { turn_id } => turn_id,
+            SteerSubmission::Steered { turn_id, .. } => turn_id,
             SteerSubmission::NotSubmitted { reason } => {
                 let (message, data, error_type) = match reason {
                     NotSubmittedReason::ServerDraining => {

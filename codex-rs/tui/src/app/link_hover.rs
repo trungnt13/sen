@@ -131,7 +131,7 @@ impl App {
             && painted_link(frame.buffer, point).is_none()
             && crate::thread_links::thread_id(url).is_none()
         {
-            // Internal actions such as “2 replies” have no painted URL to preview.
+            // A link without a terminal marker can still be clicked.
             return;
         }
 

@@ -44,7 +44,7 @@ impl App {
             return;
         }
         if !self.chat_widget.can_retry_safety_buffered_turn(&turn_id)
-            || !self.chat_widget.can_retry_with_model(&model)
+            || !self.chat_widget.can_retry_turn_with_model(&model, &turn)
         {
             return;
         }
@@ -67,6 +67,7 @@ impl App {
         let AppCommand::UserTurn {
             items,
             cloud_submission,
+            daybreak_paused,
             cwd,
             active_permission_profile,
             approval_policy,
@@ -94,7 +95,8 @@ impl App {
                 .add_error_message(format!("Failed to retry with a faster model: {err}"));
             return;
         }
-        if let Err(message) = self.daybreak_program_for_turn(thread_id, &model) {
+        if !*daybreak_paused && let Err(message) = self.daybreak_program_for_turn(thread_id, &model)
+        {
             self.chat_widget.add_error_message(message);
             return;
         }

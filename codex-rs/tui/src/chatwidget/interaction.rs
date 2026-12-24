@@ -365,7 +365,7 @@ impl ChatWidget {
                 kind: KeyEventKind::Press,
                 ..
             } if modifiers.contains(KeyModifiers::CONTROL) && c.eq_ignore_ascii_case(&'c') => {
-                if self.active_view_is(crate::bottom_pane::ARCHIVE_CONFIRMATION_VIEW_ID) {
+                if self.active_view_is(crate::bottom_pane::SESSION_CONFIRMATION_VIEW_ID) {
                     self.set_view_transition_key_guard(
                         crate::activation_key_guard::ActivationKeyGuard::for_task_action(
                             KeyBinding::from_event(key_event),
@@ -403,6 +403,12 @@ impl ChatWidget {
             && (self.has_queued_follow_up_messages() || self.pending_image_submission.is_some())
             && self.bottom_pane.no_modal_or_popup_active()
         {
+            if self.input_queue.recovered_queue && !self.composer_is_empty() {
+                self.add_warning_message(
+                    "Save or clear your draft before editing a recovered message.".to_string(),
+                );
+                return KeyEventAction::None;
+            }
             if let Some(composer) = self.pop_latest_queued_composer_state() {
                 self.restore_composer_state(composer);
                 self.refresh_startup_recovery();
@@ -645,8 +651,6 @@ impl ChatWidget {
     }
 
     pub(crate) fn can_run_ctrl_l_clear_now(&mut self) -> bool {
-        // Ctrl+L is not a slash command, but it follows /clear's current rule:
-        // block while a task is running.
         if !self.bottom_pane.is_task_running() {
             return true;
         }
