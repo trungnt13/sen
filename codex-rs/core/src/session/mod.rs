@@ -441,6 +441,7 @@ use codex_protocol::protocol::ApplyPatchApprovalRequestEvent;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::DeprecationNoticeEvent;
+use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ExecApprovalRequestEvent;
@@ -853,6 +854,11 @@ fn missing_item_id_prefix(item: &ResponseItem) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// History persists the default tool-output allowance in whole tokens.
+pub(crate) fn history_output_token_limit(model: &ModelInfo) -> usize {
+    with_serialization_allowance(model.truncation_policy.into()).token_budget()
 }
 
 impl Session {
@@ -1653,7 +1659,7 @@ impl Session {
         };
         // Replace inherited context with this thread's effective auth.
         thread_extension_init.insert(provider_auth.clone());
-        let session_configuration = SessionConfiguration {
+        let mut session_configuration = SessionConfiguration {
             turn_extension_init,
             provider: provider_auth.model_provider(config.model_provider.clone()),
             step_settings: Arc::new(StepSettings {
@@ -1667,7 +1673,7 @@ impl Session {
                 approval_policy: config.permissions.approval_policy.clone(),
                 approvals_reviewer: config.approvals_reviewer,
             }),
-            environments: environment_selections.clone(),
+            environments: environment_selections,
             model_info_overrides,
             developer_instructions: config.developer_instructions.clone(),
             base_instructions,
@@ -1697,6 +1703,25 @@ impl Session {
             dynamic_tools: Arc::from(dynamic_tools),
             user_shell_override,
         };
+        if matches!(conversation_history, InitialHistory::Resumed(_))
+            && let Some(captured) = &inherited_environments
+        {
+            // A reloaded worker can keep FromThread only if it still infers the saved grant.
+            let defaults = session_configuration.environment_defaults();
+            for slot in &mut session_configuration.environments {
+                if slot.config == EnvironmentConfigState::FromThread
+                    && let Some(bound) = captured.get(&slot.environment_id)
+                    && bound.inherited_offline()
+                    && bound.selection().config
+                        != EnvironmentConfigState::Ready(defaults.for_selection(slot))
+                {
+                    slot.config = EnvironmentConfigState::Failed(
+                        "Resumed thread defaults differ from the verified grant.".into(),
+                    );
+                }
+            }
+        }
+        let environment_selections = session_configuration.environments.clone();
         session_configuration
             .validate(&environment_selections)
             .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
@@ -1797,7 +1822,7 @@ impl Session {
 
         if let Some(startup) = startup {
             let _ = startup.io.set(io.clone());
-            startup.persistence.lock().await.commit();
+            startup.take_persistence().await.commit();
         }
         // A required MCP server must not block startup waiting for form input.
         if enable_full_access_form_input {
@@ -4982,7 +5007,7 @@ impl Session {
                 self.services.image_store.as_ref(),
                 &self.thread_id.to_string(),
                 turn_context.config.ephemeral,
-                with_serialization_allowance(model_info.truncation_policy.into()).token_budget(),
+                history_output_token_limit(model_info),
             ))
             .await;
             self.services
@@ -5104,7 +5129,7 @@ impl Session {
                     .metadata
                     .get_or_insert_default()
                     .history_truncation_token_limit
-                    .get_or_insert_with(|| with_serialization_allowance(policy).token_budget());
+                    .get_or_insert_with(|| history_output_token_limit(model_info));
             }
         }
         let has_user_turn_boundary = items
@@ -5651,10 +5676,6 @@ impl Session {
             self.emit_instruction_warnings(warnings).await;
             loaded_agents_md.map(|docs| (docs, Instant::now()))
         });
-        #[expect(
-            clippy::await_holding_invalid_type,
-            reason = "cloud snapshots require the catalog publication lock"
-        )]
         let prepare_tools = Box::pin(async {
             let selected_capability_roots = self
                 .resolve_selected_capability_roots_for_step(&environments)
@@ -5696,9 +5717,11 @@ impl Session {
                     local.selection.environment_id.clone(),
                 ));
             }
-            extension_data.insert(extension_metrics::from_session_telemetry(
-                session_telemetry.clone(),
-            ));
+            if session_telemetry.metrics_enabled() {
+                extension_data.insert(extension_metrics::from_session_telemetry(
+                    session_telemetry.clone(),
+                ));
+            }
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
             extension_data.insert_arc(Arc::clone(&turn_context.config));
             let mut history_notes = turn_context.config.history_notes();
@@ -5719,17 +5742,6 @@ impl Session {
                 .get::<codex_utils_plugins::PluginIndex>()
             {
                 extension_data.insert_arc(catalog);
-            }
-            if turn_context.config.use_search_mcp == Some(true) {
-                extension_data.insert(codex_api::SearchMcpSettings {
-                    allowed_domains: turn_context
-                        .config
-                        .web_search_config
-                        .as_ref()
-                        .and_then(|search| search.filters.as_ref())
-                        .and_then(|filters| filters.allowed_domains.clone()),
-                    ephemeral: turn_context.config.ephemeral,
-                });
             }
             extension_data.insert_arc(
                 self.host_skills_for_step(&turn_context, &environments)
@@ -5836,7 +5848,7 @@ impl Session {
             let mut plugin_config = turn_context.config.as_ref().clone();
             plugin_config.plugins = mcp.config().plugins.clone();
             plugin_config.config_layer_stack = mcp.config().config_layer_stack.clone();
-            extension_data.insert(selected_capability_roots);
+            let file_systems = crate::mcp::selected_root_file_systems(&selected_capability_roots);
             let selected_environments = environments.all_selections();
             let select_plugins = |discovery, discovery_v2| {
                 self.services.mcp_manager.selected_plugins_for_step(
@@ -5849,6 +5861,7 @@ impl Session {
                         discovery,
                         discovery_v2,
                     )
+                    .with_selected_root_file_systems(&file_systems)
                     .with_session_source(&turn_context.session_source)
                     .with_selected_environments(&selected_environments),
                     &mcp.config().plugins,
@@ -5878,6 +5891,7 @@ impl Session {
                 } else {
                     None
                 };
+            extension_data.insert(selected_capability_roots);
             let executor_hook_sources = crate::hook_runtime::prepare_executor_hook_sources(
                 &mcp,
                 session_plugins.as_ref().unwrap_or(&selected_plugins),

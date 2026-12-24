@@ -6,11 +6,12 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=ce71418cc65056a3):
-        - namespace/functions; hash=f239973adf275dea
+00:additional_tools/developer (2; hash=eb70069494810764):
+        - namespace/functions; hash=d55ecde9718d41c3
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -19,41 +20,48 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
-        - collaboration: Tools for spawning and managing sub-agents.
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-6-astra"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="root" model="gpt-6-astra"/>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user:
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+06:message/user:
     Start the command and print only its output.
-08:configuration_update:reasoning={"effort":"low"}
+07:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-09:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+08:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
-10:custom_tool_call_output:Script completed
+09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-11:message/developer:
+10:message/developer:
     <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
 -- request 3 (turn) --
-12:message/user:
+11:message/user:
     Keep the command running.
 
 ## Window 2 (after request 3: settings changed (model))
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=ce71418cc65056a3):
-        - namespace/functions; hash=f239973adf275dea
+00:additional_tools/developer (2; hash=eb70069494810764):
+        - namespace/functions; hash=d55ecde9718d41c3
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -62,56 +70,63 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
-        - collaboration: Tools for spawning and managing sub-agents.
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-6-astra"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="root" model="gpt-6-astra"/>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user:
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+06:message/user:
     Start the command and print only its output.
-08:configuration_update:reasoning={"effort":"low"}
-09:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+07:configuration_update:reasoning={"effort":"low"}
+08:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-command ]; do sleep 0.02; done; prin...inished; exit 7", login: false, yield_time_ms: 250}); [hash=836937cabebedcb5]
     text(result.output);
-10:custom_tool_call_output:Script completed
+09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-11:message/developer:
+10:message/developer:
     <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
-12:message/user:
+11:message/user:
     Keep the command running.
-13:message/developer:
+12:message/developer:
     <command_sessions>running 1000 | write_stdin unavailable</command_sessions>
-14:message/developer:
+13:message/developer:
     Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.
     - Tool: tools.exec_command
     - Tool: tools.write_stdin
-15:message/developer:
+14:message/developer:
     <model_instructions>
     The current model is no-command-polling.
     </model_instructions>
-16:message/developer:
+15:message/developer:
     <current_agent role="root" model="no-command-polling"/>
-17:message/user:
+16:message/user:
     Check the command while polling is unavailable.
-18:configuration_update:reasoning={"effort":"low"}
+17:configuration_update:reasoning={"effort":"low"}
 -- request 5 (compaction) --
-19:compaction_trigger
+18:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00, settings changed (model))
 -- request 6 (turn) --
-00:additional_tools/developer (2; hash=a277a2ea665c83de):
-        - namespace/functions; hash=941ab87468498b91
+00:additional_tools/developer (2; hash=5e37ec3fde173d13):
+        - namespace/functions; hash=198f8b2f818d2f14
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -125,82 +140,78 @@ Scenario: A Code Mode script drops its command handle. WorldState retains it whi
     [02] <PERMISSIONS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
-        - collaboration: Tools for spawning and managing sub-agents.
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-05:message/user:
+05:message/developer[3]:
+    [01] <current_agent role="root" model="no-command-polling"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+06:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/developer:
-    <current_agent role="root" model="no-command-polling"/>
-07:message/developer:
-    <MULTI_AGENT_ROLE>
-08:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.</multi_agent_guidance>
-09:message/user:
+07:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 2>
+        Previous context window id: <UUID 1>
+
+    [03] </context_window>
+08:message/user:
     Check the command while polling is unavailable.
-10:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
-11:message/developer:
+09:compaction:encrypted=true; chars=18; hash=d39d579de36e4e75
+10:message/developer:
     <command_sessions>running 1000 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=2c5ccd9acb8e72a7]
-12:message/developer:
+11:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
     ## Namespace: functions
-    ### `exec_command`
-    Runs a command in a PTY, returning output or a session ID for ongoing interaction.
+    tools.exec_command(args: { cmd: string; justification?: string; login?: boolean; max_output_tokens?: num... plain pipes. yield_time_ms: <PLATFORM_WAIT_GUIDANCE> [hash=8022f903f04e561f]
 
-    exec tool declaration:
-    ```ts
-    <OMITTED 64 LINES; ~779 TOKENS; hash=4c8fa6e55923d0aa>
-      // Session identifier to pass to write_stdin when the process is still running.
-      session_id?: number;
-      // Pending-work context, separate from command output.
-      wait_reminder?: string;
-      // Elapsed wall time spent waiting for output in seconds.
-      wall_time_seconds: number;
-    }>; };
-    ```
-13:message/developer:
+    tools.write_stdin(args: { chars?: string; max_output_tokens?: number; reason?: string; session_id: numbe..., not repeated short polls. It returns early on exit. [hash=00a430ccc26a1db8]
+12:message/developer:
     <model_instructions>
     The current model is gpt-6-astra.
     </model_instructions>
-14:message/developer:
+13:message/developer:
     <current_agent role="root" model="gpt-6-astra"/>
-15:message/user:
+14:message/user:
     Check the command after compaction with polling restored.
 -- request 7 (turn) --
-16:message/developer:
+15:message/developer:
     <command_sessions>exited; poll to collect 1000</command_sessions>
-17:message/user:
+16:message/user:
     Check the command after it exits.
 -- request 8 (turn) --
-18:message/user:
+17:message/user:
     Collect the final command result.
 -- request 9 (turn) --
-19:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: "", reason: "Collect the final command ...output: result.output, exit_code: result.exit_code}); [hash=5d701d99e2dc221d]
-20:custom_tool_call_output:Script completed
+18:custom_tool_call/exec:const result = await tools.write_stdin({session_id: 1000, chars: "", reason: "Collect the final command ...output: result.output, exit_code: result.exit_code}); [hash=5d701d99e2dc221d]
+19:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"output":"finished","exit_code":7}
-21:message/developer:
+20:message/developer:
     <command_sessions>none</command_sessions>
 -- request 10 (turn) --
-22:message/user:
+21:message/user:
     Start another command before restarting.
 -- request 11 (turn) --
-23:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
+22:custom_tool_call/exec:// @exec: {"yield_time_ms": 30000}
     const result = await tools.exec_command({cmd: "while [ ! -f release-second-command ]; do sleep 0.02; don...inished; exit 7", login: false, yield_time_ms: 250}); [hash=f914f064e7e2bfce]
     text(result.output);
-24:custom_tool_call_output:Script completed
+23:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
 
-25:message/developer:
+24:message/developer:
     <command_sessions>running 1001 | Do independent work before waiting. Use short waits when progress or in...ng write_stdin wait with a reason.</command_sessions> [hash=4f0d7291d0e3b72c]
 -- request 12 (turn) --
-26:message/developer:
+25:message/developer:
     <command_sessions>none</command_sessions>
-27:message/user:
+26:message/user:
     <ENVIRONMENT_CONTEXT>
-28:message/user:
+27:message/user:
     Check command sessions after restarting.
-29:configuration_update:reasoning={"effort":"low"}
+28:configuration_update:reasoning={"effort":"low"}

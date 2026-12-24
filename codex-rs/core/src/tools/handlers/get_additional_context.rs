@@ -8,8 +8,10 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
+use crate::tools::context::function_tool_response;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
+use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::ResponseInputItem;
 use codex_tools::JsonSchema;
 use codex_tools::ResponsesApiNamespace;
@@ -35,7 +37,10 @@ struct Read {
 }
 
 /// Treat the value as external data regardless of how an eager entry would be rendered.
-struct ContextValue(Arc<str>);
+struct ContextValue {
+    view: Arc<DeferredWorldState>,
+    key: String,
+}
 
 impl ToolOutput for ContextValue {
     fn log_output(&self) -> String {
@@ -51,8 +56,14 @@ impl ToolOutput for ContextValue {
     }
 
     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
-        FunctionToolOutput::from_text(format!("value\n{}", self.0), Some(true))
-            .to_response_item(call_id, payload)
+        // The immutable view pins the validated value across steers. Copy it only into the wire body.
+        let value = &self.view.source.entries[&self.key].value;
+        function_tool_response(
+            call_id,
+            payload,
+            FunctionCallOutputBody::Text(format!("value\n{value}")),
+            Some(true),
+        )
     }
 }
 
@@ -111,8 +122,8 @@ impl ToolExecutor<ToolInvocation> for GetAdditionalContext {
                 )));
             }
             context
-                .and_then(|context| context.get(&key))
-                .map(|value| boxed_tool_output(ContextValue(value)))
+                .filter(|view| view.contains(&key))
+                .map(|view| boxed_tool_output(ContextValue { view, key }))
                 .ok_or_else(|| {
                     FunctionCallError::RespondToModel(
                         "Additional context key is unavailable.".into(),

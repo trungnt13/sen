@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::PUBLIC_TOOL_NAME;
 use crate::json_schema_types::DEFAULT_INPUT_SCHEMA_MAX_BYTES;
 use crate::json_schema_types::SchemaComposition;
+use crate::json_schema_types::SchemaDetail;
 use crate::json_schema_types::render_json_schema_to_typescript_with_budget;
 
 const MAX_JS_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -165,6 +166,15 @@ pub struct ToolDefinition {
     #[serde(skip)]
     pub input_schema_max_bytes: Option<usize>,
     pub output_schema: Option<JsonValue>,
+}
+
+impl ToolDefinition {
+    /// Only for the prompt copy of a built-in. Keep the searchable definition intact.
+    pub fn compact_prompt(&mut self, composition: SchemaComposition) {
+        self.signature = Some(render_signature(self, composition, SchemaDetail::Compact));
+        self.input_schema = None;
+        self.output_schema = None;
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -416,7 +426,6 @@ pub fn build_exec_tool_description_and_definitions(
 
         for tool in enabled_tools {
             let name = tool.name.as_str();
-            let nested_description = render_code_mode_sample_for_definition(tool, composition);
             let namespace_description = tool
                 .tool_name
                 .namespace
@@ -453,13 +462,17 @@ pub fn build_exec_tool_description_and_definitions(
             }
 
             let global_name = normalize_code_mode_identifier(name);
-            let nested_description = nested_description.trim();
-            let description = if nested_description.is_empty() {
-                render_tool_heading(&global_name, name)
-            } else {
+            let description = if let Some(signature) = &tool.signature {
                 format!(
-                    "{}\n{nested_description}",
-                    render_tool_heading(&global_name, name)
+                    "tools.{signature} // {}",
+                    tool.description.replace('\n', "\n// ")
+                )
+            } else {
+                let sample = render_code_mode_sample_for_definition(tool, composition);
+                format!(
+                    "{}\n{}",
+                    render_tool_heading(&global_name, name),
+                    sample.trim()
                 )
             };
             if !code_mode_only {
@@ -631,6 +644,14 @@ pub fn render_code_mode_signature(
     definition: &ToolDefinition,
     composition: SchemaComposition,
 ) -> String {
+    render_signature(definition, composition, SchemaDetail::Documented)
+}
+
+fn render_signature(
+    definition: &ToolDefinition,
+    composition: SchemaComposition,
+    detail: SchemaDetail,
+) -> String {
     let input_name = match definition.kind {
         CodeModeToolKind::Function => "args",
         CodeModeToolKind::Freeform => "input",
@@ -646,6 +667,7 @@ pub fn render_code_mode_signature(
                         .input_schema_max_bytes
                         .unwrap_or(DEFAULT_INPUT_SCHEMA_MAX_BYTES),
                     composition,
+                    detail,
                     /*show_numeric_bounds*/ true,
                 )
             })
@@ -657,6 +679,11 @@ pub fn render_code_mode_signature(
             schema,
             DEFAULT_INPUT_SCHEMA_MAX_BYTES,
             composition,
+            if detail == SchemaDetail::Compact {
+                SchemaDetail::ReturnShape
+            } else {
+                detail
+            },
             /*show_numeric_bounds*/ false,
         )
     };
