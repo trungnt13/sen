@@ -1,7 +1,8 @@
 # SEN harness calibration
 
 From the repository root on Linux x86-64, use uv, Git, curl, Docker Engine with
-Compose v2, and a Linux SEN CLI with its matching `codex-code-mode-host`.
+Compose v2, and a Linux SEN or upstream Codex CLI with its matching
+`codex-code-mode-host`. Upstream runs were checked with Codex CLI 0.180.0.
 Use a dedicated local Docker daemon. Do not mount a personal SEN home.
 Use the results for local comparisons only.
 
@@ -18,8 +19,8 @@ evals/harness/run --oauth --tasks deepswe --models gpt-6.2-sol \
 ## Configuration
 
 The default is [Fixed Medium](fixed-medium.toml): Medium effort, standard tier,
-System1 and delegation off. [Five tasks](tasks.toml) × three models (Luna, Terra,
-Sol) × two rounds = 30 attempts. [SEN Optimized](sen-optimized.toml) adds adaptive
+System1 and delegation off. [Seven tasks](tasks.toml) × three models (Luna, Terra,
+Sol) × two rounds = 42 attempts. [SEN Optimized](sen-optimized.toml) adds adaptive
 effort (Medium fallback) and one direct child at a time, inheriting the model.
 
 `--configs FILE [FILE ...]` takes absolute paths or paths relative to `evals/harness/`.
@@ -30,10 +31,24 @@ and shell exclusions. Disable web search, apps and memories. Omit custom roles. 
 `SEN_EVAL_DECISIONS_KEY` exclusion and diagnostics. Use Sol or Terra: bundled Luna
 lacks live effort updates. The profile name does not imply a measured improvement.
 
-The 900-second agent deadline excludes provisioning and grading. To select a
+The `golden` group is the small suite for frequent comparisons, one task per
+duration. It currently holds csstree (about 4 minutes) and biped (10–14 minutes)
+at Medium effort. The long task is not chosen yet. Run it with:
+
+```sh
+evals/harness/run --env OPENAI_API_KEY --tasks golden \
+  --models gpt-6.1-terra gpt-6.2-sol --repeats 3 --timeout 2700
+```
+
+Tasks target a 40–50% pass rate with upstream Codex. The screens so far have two
+or three graded attempts per model, too few to establish that rate.
+
+The default 900-second agent deadline excludes provisioning and grading.
+`--timeout 2700` raises it for every selected task in that invocation. To select a
 subset, use `--tasks terminal`, `science`, `deepswe` or individual names.
-Pin an installed release with `--candidate /path/to/codex`. For a paired binary
-comparison add `--baseline /other/codex --models gpt-6-luna`.
+Pin a release with `--candidate /path/to/codex`. For upstream Codex, use Fixed
+Medium and stage the release's `codex-code-mode-host` next to `codex`. For a paired
+binary comparison add `--baseline /other/codex --models gpt-6-luna`.
 
 ## Authentication
 
@@ -53,7 +68,7 @@ the runner does not refresh it or modify your login.
   cached inputs before building. You can copy these ignored files from another
   prepared checkout to the same paths. Remove a bad cache file before retrying.
   Do not upload Docker images or private results.
-- Preparation syncs the hash-locked Harbor environment and builds ten task
+- Preparation syncs the hash-locked Harbor environment and builds fourteen task
   images and Harbor's egress sidecar. Python dependencies are version locked;
   apt inventories are checked for drift, not mirrored. A clean rebuild needs
   access to the pinned base images and packages. If a package disappears or
