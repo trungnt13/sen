@@ -593,7 +593,10 @@ async fn world_state_extension_metrics_follow_turn_model_switch() {
         "gpt-5.4"
     };
     let mut turn_context = turn_context
-        .with_model(next_model.to_string(), &session.services.models_manager)
+        .with_model(
+            next_model.to_string(),
+            &session.services.inference().catalog,
+        )
         .await;
     turn_context.session_telemetry = turn_context
         .session_telemetry
@@ -4258,11 +4261,12 @@ async fn turn_context_with_model_updates_model_fields() {
     ));
     turn_context.next_step_settings.store(Arc::clone(&current));
     let updated = turn_context
-        .with_model("gpt-5.5".to_string(), &session.services.models_manager)
+        .with_model("gpt-5.5".to_string(), &session.services.inference().catalog)
         .await;
     let expected_model_info = session
         .services
-        .models_manager
+        .inference()
+        .catalog
         .get_model_info(
             "gpt-5.5",
             &updated.config.as_ref().to_models_manager_config(),
@@ -5633,7 +5637,19 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
             .original_config_do_not_use,
     )
     .spawn_environment_ids = Some(Vec::new());
+    let expected_settings = ThreadSettingsAppliedEvent {
+        thread_id: Some(session.thread_id()),
+        thread_settings: session.thread_settings_snapshot().await,
+    };
     let expected = CompactionResumeMetadata {
+        provider_window_settings: Some(codex_history::ProviderWindowSettings {
+            thread_id: session.thread_id(),
+            model_provider_id: expected_settings.thread_settings.model_provider_id.clone(),
+            model: expected_settings.thread_settings.model.clone(),
+            reasoning_effort: expected_settings.thread_settings.reasoning_effort.clone(),
+            service_tier: expected_settings.thread_settings.service_tier.clone(),
+            starts_provider_window: false,
+        }),
         context_transition: Some(ContextTransition::default()),
         context_counts: Some((
             session.thread_id(),
@@ -5666,10 +5682,6 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
             root_turn_id: turn_context_baseline.root_turn_id.clone(),
         }),
         previous_turn_settings: Some(previous_turn_settings),
-    };
-    let expected_settings = ThreadSettingsAppliedEvent {
-        thread_id: Some(session.thread_id()),
-        thread_settings: session.thread_settings_snapshot().await,
     };
 
     session
@@ -6379,7 +6391,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         )
         .with_legacy_custom_ca_fallback(),
         session_telemetry: session_telemetry.clone(),
-        models_manager: Arc::clone(&models_manager),
         git_root_discovery: Arc::default(),
         tool_approvals: Mutex::new(ApprovalStore::default()),
         granted_permissions_by_environment_id: Arc::default(),
@@ -6417,32 +6428,35 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         )),
         attestation_provider: None,
         time_provider: Arc::new(crate::current_time::SystemTimeProvider),
-        model_client: ModelClient::new(
-            codex_model_provider::create_model_provider(
-                session_configuration.provider.info().clone(),
-                Some(auth_manager.clone()),
+        inference: tokio::sync::watch::Sender::new(Arc::new(crate::state::Inference {
+            catalog: Arc::clone(&models_manager),
+            client: ModelClient::new(
+                codex_model_provider::create_model_provider(
+                    session_configuration.provider.info().clone(),
+                    Some(auth_manager.clone()),
+                ),
+                AgentIdentityAuthPolicy::JwtOnly,
+                thread_id,
+                context_ids.clone(),
+                session_configuration.session_source.clone(),
+                session_configuration.originator.clone(),
+                config.model_verbosity,
+                config.features.enabled(Feature::ContentItemKinds),
+                config.features.enabled(Feature::ReasoningEffortOverride),
+                config.features.enabled(Feature::EnableRequestCompression),
+                config.features.enabled(Feature::RuntimeMetrics),
+                Session::build_model_client_beta_features_header(config.as_ref()),
+                /*concurrent_reasoning_summaries_enabled*/
+                config
+                    .features
+                    .enabled(Feature::ConcurrentReasoningSummaries),
+                /*output_token_replay_enabled*/ false,
+                /*attestation_provider*/ None,
+                config.http_client_factory(),
+                config.workspace_routing_context(),
+                Vec::new(),
             ),
-            AgentIdentityAuthPolicy::JwtOnly,
-            thread_id,
-            context_ids.clone(),
-            session_configuration.session_source.clone(),
-            session_configuration.originator.clone(),
-            config.model_verbosity,
-            config.features.enabled(Feature::ContentItemKinds),
-            config.features.enabled(Feature::ReasoningEffortOverride),
-            config.features.enabled(Feature::EnableRequestCompression),
-            config.features.enabled(Feature::RuntimeMetrics),
-            Session::build_model_client_beta_features_header(config.as_ref()),
-            /*concurrent_reasoning_summaries_enabled*/
-            config
-                .features
-                .enabled(Feature::ConcurrentReasoningSummaries),
-            /*output_token_replay_enabled*/ false,
-            /*attestation_provider*/ None,
-            config.http_client_factory(),
-            config.workspace_routing_context(),
-            Vec::new(),
-        ),
+        })),
         executed_tool_calls: executed_tool_calls.clone(),
         critical_path_blockers: Default::default(),
         code_mode_service: crate::tools::code_mode::CodeModeService::new(
@@ -8139,7 +8153,13 @@ async fn shutdown_complete_does_not_append_to_thread_store_after_shutdown() {
 
     assert!(handlers::shutdown(&session, "sub-1".to_string()).await);
 
-    assert!(session.services.model_client.responses_websocket_enabled());
+    assert!(
+        session
+            .services
+            .inference()
+            .client
+            .responses_websocket_enabled()
+    );
     session
         .schedule_startup_prewarm(super::startup_prewarm::PrewarmInput::Base)
         .await;
@@ -8618,7 +8638,6 @@ where
         )
         .with_legacy_custom_ca_fallback(),
         session_telemetry: session_telemetry.clone(),
-        models_manager: Arc::clone(&models_manager),
         git_root_discovery: Arc::default(),
         tool_approvals: Mutex::new(ApprovalStore::default()),
         granted_permissions_by_environment_id: Arc::default(),
@@ -8656,32 +8675,35 @@ where
         )),
         attestation_provider: None,
         time_provider: Arc::new(crate::current_time::SystemTimeProvider),
-        model_client: ModelClient::new(
-            codex_model_provider::create_model_provider(
-                session_configuration.provider.info().clone(),
-                Some(Arc::clone(&auth_manager)),
+        inference: tokio::sync::watch::Sender::new(Arc::new(crate::state::Inference {
+            catalog: Arc::clone(&models_manager),
+            client: ModelClient::new(
+                codex_model_provider::create_model_provider(
+                    session_configuration.provider.info().clone(),
+                    Some(Arc::clone(&auth_manager)),
+                ),
+                AgentIdentityAuthPolicy::JwtOnly,
+                thread_id,
+                context_ids.clone(),
+                session_configuration.session_source.clone(),
+                session_configuration.originator.clone(),
+                config.model_verbosity,
+                config.features.enabled(Feature::ContentItemKinds),
+                config.features.enabled(Feature::ReasoningEffortOverride),
+                config.features.enabled(Feature::EnableRequestCompression),
+                config.features.enabled(Feature::RuntimeMetrics),
+                Session::build_model_client_beta_features_header(config.as_ref()),
+                /*concurrent_reasoning_summaries_enabled*/
+                config
+                    .features
+                    .enabled(Feature::ConcurrentReasoningSummaries),
+                /*output_token_replay_enabled*/ false,
+                /*attestation_provider*/ None,
+                config.http_client_factory(),
+                config.workspace_routing_context(),
+                Vec::new(),
             ),
-            AgentIdentityAuthPolicy::JwtOnly,
-            thread_id,
-            context_ids.clone(),
-            session_configuration.session_source.clone(),
-            session_configuration.originator.clone(),
-            config.model_verbosity,
-            config.features.enabled(Feature::ContentItemKinds),
-            config.features.enabled(Feature::ReasoningEffortOverride),
-            config.features.enabled(Feature::EnableRequestCompression),
-            config.features.enabled(Feature::RuntimeMetrics),
-            Session::build_model_client_beta_features_header(config.as_ref()),
-            /*concurrent_reasoning_summaries_enabled*/
-            config
-                .features
-                .enabled(Feature::ConcurrentReasoningSummaries),
-            /*output_token_replay_enabled*/ false,
-            /*attestation_provider*/ None,
-            config.http_client_factory(),
-            config.workspace_routing_context(),
-            Vec::new(),
-        ),
+        })),
         executed_tool_calls: executed_tool_calls.clone(),
         critical_path_blockers: Default::default(),
         code_mode_service: crate::tools::code_mode::CodeModeService::new(
@@ -9739,7 +9761,7 @@ async fn record_context_updates_emits_environment_item_for_network_changes() {
     let mut current_context = previous_context
         .with_model(
             previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
 
@@ -9795,7 +9817,7 @@ async fn record_context_updates_emits_environment_item_for_cwd_changes() {
     let mut current_context = previous_context
         .with_model(
             previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
     let cwd = test_path_buf("/new-repo").abs();
@@ -9856,7 +9878,7 @@ async fn record_context_updates_use_environment_permission_profile_and_workspace
     let mut current_context = previous_context
         .with_model(
             previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
     let environment = current_context
@@ -9913,7 +9935,7 @@ async fn record_context_updates_emits_environment_item_for_time_changes() {
     let mut current_context = previous_context
         .with_model(
             previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
     current_context.timezone = Some("Europe/Berlin".to_string());
@@ -9937,7 +9959,7 @@ async fn record_context_updates_omits_environment_item_when_disabled() {
     let mut current_context = previous_context
         .with_model(
             previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
     let mut config = (*current_context.config).clone();
@@ -10002,7 +10024,7 @@ async fn record_context_updates_emits_realtime_start_when_session_becomes_live()
     let mut current_context = previous_context
         .with_model(
             previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
     current_context.realtime_active = true;
@@ -10026,7 +10048,7 @@ async fn record_context_updates_emits_realtime_end_when_session_stops_being_live
     let mut current_context = previous_context
         .with_model(
             previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
+            &session.services.inference().catalog,
         )
         .await;
     current_context.realtime_active = false;
@@ -10362,7 +10384,11 @@ async fn build_initial_context_adds_multi_agent_v2_root_usage_hint_as_developer_
 
     assert_eq!(
         multi_agent_role_messages(&initial_context),
-        [["<multi_agent_role>Root guidance.</multi_agent_role>"]]
+        [[
+            "<current_agent role=\"root\" model=\"gpt-5.5\"/>",
+            "<multi_agent_role>Root guidance.</multi_agent_role>",
+            "<multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>",
+        ]]
     );
 }
 
@@ -10408,7 +10434,10 @@ async fn build_initial_context_adds_multi_agent_v2_subagent_usage_hint_as_develo
     );
     assert_eq!(
         multi_agent_role_messages(&initial_context),
-        [["<multi_agent_role>Subagent guidance.</multi_agent_role>"]]
+        [[
+            "<current_agent role=\"subagent\" model=\"gpt-5.5\"/>",
+            "<multi_agent_role>Subagent guidance.</multi_agent_role>",
+        ]]
     );
 }
 
@@ -10934,7 +10963,10 @@ async fn record_context_updates_and_set_reference_context_item_persists_full_rei
         "gpt-5.4"
     };
     let turn_context = previous_context
-        .with_model(next_model.to_string(), &session.services.models_manager)
+        .with_model(
+            next_model.to_string(),
+            &session.services.inference().catalog,
+        )
         .await;
     let rollout_path = attach_thread_persistence(&mut session).await;
 
@@ -11440,7 +11472,7 @@ async fn remote_compaction_v2_retains_only_the_selected_step(first_attempt: Firs
         )
         .await;
     let primary_turn = Arc::new(
-        turn.with_model("gpt-5.4".to_string(), &session.services.models_manager)
+        turn.with_model("gpt-5.4".to_string(), &session.services.inference().catalog)
             .await,
     );
     let primary = session
@@ -11484,7 +11516,7 @@ async fn remote_compaction_v2_retains_only_the_selected_step(first_attempt: Firs
         ],
     };
     let requests = responses::mount_response_sequence(&server, replies).await;
-    let mut client_session = session.services.model_client.new_session();
+    let mut client_session = session.services.inference().client.new_session();
     crate::compact_remote_v2::run_inline_remote_auto_compact_task(
         Arc::clone(&session),
         Arc::clone(&primary),

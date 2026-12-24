@@ -3110,6 +3110,7 @@ async fn spawn_agent_fork_sanitizes_inherited_compaction_metadata() {
 
     let (parent_thread_id, parent_thread) = harness.start_paginated_thread().await;
     let parent_resume_metadata = codex_history::CompactionResumeMetadata {
+        provider_window_settings: None,
         context_transition: None,
         context_counts: None,
         next_item_ordinal: None,
@@ -4290,6 +4291,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
                 compaction_response_id: None,
                 latest_token_usage_record: None,
                 resume_metadata: Some(codex_history::CompactionResumeMetadata {
+                    provider_window_settings: None,
                     context_transition: None,
                     context_counts: None,
                     next_item_ordinal: None,
@@ -4435,6 +4437,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
         assert_eq!(
             inherited_state,
             Some(codex_history::CompactionResumeMetadata {
+                provider_window_settings: None,
                 context_transition: None,
                 context_counts: None,
                 next_item_ordinal: None,

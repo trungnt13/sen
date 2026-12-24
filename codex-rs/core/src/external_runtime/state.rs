@@ -25,6 +25,9 @@ pub(super) struct Checkpoint {
     /// Never reopen the retired process if SEN committed a new Memento window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reset_from: Option<codex_protocol::ContextWindowId>,
+    /// Keep linkage usable if a provider handoff fails before installing its window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) retired_in: Option<codex_protocol::ContextWindowId>,
     pub(super) model: String,
     pub(super) effort: Option<String>,
     #[serde(default)]
@@ -72,6 +75,12 @@ impl Checkpoint {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub(super) fn is_retired(&self, current: &codex_protocol::ContextWindowId) -> bool {
+        self.retired_in
+            .as_ref()
+            .is_some_and(|window| window != current)
     }
 
     pub(super) fn format_version_for(runtime: NativeRuntime) -> u8 {

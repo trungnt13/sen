@@ -882,6 +882,50 @@ impl ModelClient {
         }
     }
 
+    /// Keep thread-owned accounting and request policy, never a connection or
+    /// continuation from a different provider.
+    pub(crate) fn for_provider(
+        &self,
+        provider: SharedModelProvider,
+        config: &crate::config::Config,
+        policy: cyber_access_program::SessionPolicy,
+    ) -> Self {
+        let state = &self.state;
+        let make_client = |provider, attestation| {
+            Self::new(
+                provider,
+                self.agent_identity_policy,
+                state.thread_id,
+                state.context_ids.clone(),
+                state.session_source.clone(),
+                state.originator.clone(),
+                state.model_verbosity,
+                state.content_item_kinds_enabled,
+                state.reasoning_effort_override_enabled,
+                state.enable_request_compression,
+                state.include_timing_metrics,
+                state.beta_features_header.clone(),
+                state.concurrent_reasoning_summaries_enabled,
+                state.output_token_replay_enabled,
+                attestation,
+                config.http_client_factory(),
+                state.workspace_routing.clone(),
+                self.request_contributors.clone(),
+            )
+        };
+        let fresh = make_client(provider, state.attestation_provider.clone());
+        fresh.configure_openai_billing(&config.model_provider_id, |provider| {
+            make_client(provider, /*attestation*/ None)
+        });
+        Self {
+            state: fresh.state,
+            billing: fresh.billing,
+            http_client_factory: fresh.http_client_factory,
+            cyber_policy: policy,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
         self.executed_tool_calls = Some(recorder);
         self
@@ -929,7 +973,7 @@ impl ModelClient {
             config,
             &SessionSource::Internal(InternalSessionSource::MemoryConsolidation),
             codex_extension_api::SessionIsolation::Inherit,
-            &thread.session.services.models_manager,
+            &thread.session.services.inference().catalog,
         );
         self
     }

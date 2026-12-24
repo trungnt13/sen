@@ -73,7 +73,7 @@ pub(crate) async fn agent_model_listing(
     parent_model: &str,
     refresh: RefreshStrategy,
 ) -> String {
-    let manager = &session.services.models_manager;
+    let manager = &session.services.inference().catalog;
     let active_models = manager
         .raw_model_catalog(refresh, turn.config.http_client_factory())
         .await

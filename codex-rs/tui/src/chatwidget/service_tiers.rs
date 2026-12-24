@@ -115,7 +115,7 @@ impl ChatWidget {
             self.effort_before_persistent
                 .insert(self.persistent_effort_mode(), effort);
         }
-        for model in self.model_catalog.models() {
+        for model in self.model_picker_presets() {
             let tiers: Vec<_> = self
                 .model_speed_tiers(model)
                 .map(|tier| tier.id.clone())

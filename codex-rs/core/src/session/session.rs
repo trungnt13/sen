@@ -449,7 +449,6 @@ impl SessionConfiguration {
                 .requirements(),
             external_models: &self.original_config_do_not_use.external_models,
             model_provider_id: &self.original_config_do_not_use.model_provider_id,
-            session_source: &self.session_source,
             guardian_approval_enabled: self
                 .original_config_do_not_use
                 .features
@@ -741,7 +740,7 @@ impl Session {
     ) -> ThreadConfigSnapshot {
         let mut snapshot = configuration.thread_config_snapshot(environments);
         let model_info = Box::pin(configuration.step_settings.resolve_model_info(
-            self.services.models_manager.as_ref(),
+            self.services.inference().catalog.as_ref(),
             &configuration.model_info_overrides,
         ))
         .await;
@@ -928,13 +927,21 @@ impl Session {
             )
         } else if let Some(inherited_base_instructions) = initial_history.get_base_instructions() {
             let BaseInstructions { text, provenance } = inherited_base_instructions;
-            provenance.or_else(|| {
-                (text == render_model_instructions(&model_info)).then(|| {
-                    BaseInstructionsProvenance::Model {
-                        model: model_info.slug.clone(),
-                    }
+            if matches!(provenance, Some(BaseInstructionsProvenance::Model { .. }))
+                && text != session_configuration.base_instructions
+            {
+                Some(BaseInstructionsProvenance::Model {
+                    model: model_info.slug.clone(),
                 })
-            })
+            } else {
+                provenance.or_else(|| {
+                    (text == render_model_instructions(&model_info)).then(|| {
+                        BaseInstructionsProvenance::Model {
+                            model: model_info.slug.clone(),
+                        }
+                    })
+                })
+            }
         } else {
             Some(BaseInstructionsProvenance::Model {
                 model: model_info.slug.clone(),
@@ -2183,7 +2190,6 @@ impl Session {
                     .with_legacy_custom_ca_fallback()
                 },
                 session_telemetry,
-                models_manager: Arc::clone(&models_manager),
                 git_root_discovery,
                 tool_approvals: Mutex::new(ApprovalStore::default()),
                 granted_permissions_by_environment_id: Arc::default(),
@@ -2212,7 +2218,10 @@ impl Session {
                 thread_store: Arc::clone(&thread_store),
                 attestation_provider: attestation_provider.clone(),
                 time_provider,
-                model_client,
+                inference: watch::Sender::new(Arc::new(crate::state::Inference {
+                    client: model_client,
+                    catalog: Arc::clone(&models_manager),
+                })),
                 executed_tool_calls: executed_tool_calls.clone(),
                 critical_path_blockers: Default::default(),
                 code_mode_service: crate::tools::code_mode::CodeModeService::new(

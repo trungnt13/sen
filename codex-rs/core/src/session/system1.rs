@@ -364,7 +364,8 @@ impl Session {
             !config.update_on.is_empty()
                 && self
                     .services
-                    .model_client
+                    .inference()
+                    .client
                     .reasoning_effort_override_enabled(model)
         }
     }
@@ -397,7 +398,8 @@ impl Session {
         };
         if !self
             .services
-            .model_client
+            .inference()
+            .client
             .reasoning_effort_override_enabled(&model)
             || source
                 .step_settings

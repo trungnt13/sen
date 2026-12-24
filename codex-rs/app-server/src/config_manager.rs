@@ -118,6 +118,11 @@ struct ApplicationPolicySnapshot {
     cloud: Option<codex_config::CloudConfigBundle>,
 }
 
+pub(crate) enum ModelSelection<'a> {
+    CurrentWindow(Option<&'a str>),
+    Standalone(&'a str),
+}
+
 impl ConfigManager {
     pub(crate) fn new(
         codex_home: PathBuf,
@@ -577,7 +582,7 @@ impl ConfigManager {
         &self,
         thread: &CodexThread,
     ) -> std::io::Result<()> {
-        self.check_thread_model_provider_for_selection(thread, /*requested_model*/ None)
+        self.check_thread_model_provider_for_selection(thread, ModelSelection::CurrentWindow(None))
             .await
             .map(|_| ())
     }
@@ -586,12 +591,20 @@ impl ConfigManager {
     pub(crate) async fn check_thread_model_provider_for_selection(
         &self,
         thread: &CodexThread,
-        requested_model: Option<&str>,
+        selection: ModelSelection<'_>,
     ) -> std::io::Result<ConfigRequirementsToml> {
         let requirements = self.load_managed_requirements().await?;
         let (current, model) = thread.config_and_model().await;
         let requirements = Self::validate_thread_model_provider(&current, requirements)?;
         let model = model.as_str();
+        let provider = current.model_provider_id.as_str();
+        let (requested_model, destination) = match selection {
+            ModelSelection::CurrentWindow(model) => (model, provider),
+            ModelSelection::Standalone(target) => {
+                (Some(target), current.model_route_id(model, target)?)
+            }
+        };
+        requirements.check_model_provider(destination)?;
         for model in [Some(model), requested_model].into_iter().flatten() {
             requirements.check_native_model(model)?;
         }
@@ -603,7 +616,6 @@ impl ConfigManager {
                 "Managed inference policy changed. Unload and reopen this thread before continuing.",
             ));
         }
-        let provider = current.model_provider_id.as_str();
         let has_selected_routes = |routes: &ExternalModels| {
             [Some(model), requested_model]
                 .into_iter()
@@ -616,12 +628,12 @@ impl ConfigManager {
             validate_saved_model_provider(routes, model, provider)?;
             if let Some(requested_model) = requested_model
                 && let Some(bound_provider) = routes.provider_for_model(requested_model)
-                && bound_provider != provider
+                && bound_provider != destination
             {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!(
-                        "Requested model `{requested_model}` uses provider `{provider}` in this thread but is now bound to `{bound_provider}`. Restore its provider binding or start a new thread."
+                        "Requested model `{requested_model}` uses provider `{destination}` in this thread but is now bound to `{bound_provider}`. Restore its provider binding or start a new thread."
                     ),
                 ));
             }
@@ -659,6 +671,18 @@ impl ConfigManager {
             ));
         }
         validate_routes(&configured.external_models)?;
+        if destination != provider
+            && (configured.model_providers.get(destination)
+                != current.model_providers.get(destination)
+                || requested_model.is_some_and(|target| {
+                    configured.external_models.provider_for_model(target)
+                        != current.external_models.provider_for_model(target)
+                }))
+        {
+            return Err(std::io::Error::other(
+                "Destination route changed. Reopen this thread before switching providers.",
+            ));
+        }
         Ok(requirements)
     }
 

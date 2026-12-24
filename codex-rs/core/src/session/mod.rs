@@ -40,6 +40,8 @@ use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
 use crate::context::RecommendedPluginsInstructions;
 use crate::context::world_state::AgentsMdState;
+use crate::context::world_state::CurrentAgentState;
+use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::MultiAgentGuidanceState;
 use crate::context::world_state::Placement;
 use crate::context::world_state::WorldState;
@@ -307,6 +309,7 @@ mod sampling_interrupt;
 mod worker_stop;
 pub(crate) use sampling_interrupt::SamplingInterrupt;
 pub(crate) mod command_approval;
+mod provider_window;
 #[allow(clippy::module_inception)]
 pub(crate) mod session;
 pub(crate) mod startup_prewarm;
@@ -554,6 +557,13 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
         CompactedHistoryMetadata,
         Option<(&'a CompactionTraceContext, &'a ContextManager, &'a EventMsg)>,
     ),
+    /// An idle settings update owns the persistence permit and supplies the next settings.
+    ProviderWindow(
+        CompactedHistoryMetadata,
+        &'a SessionSettingsCommit,
+        &'a Arc<Config>,
+        Arc<crate::state::Inference>,
+    ),
     Prefix(PrefixCompactionInstallation<'a>),
 }
 
@@ -710,10 +720,11 @@ pub(crate) fn history_native_runtime(
 pub(crate) fn history_native_model(
     history: &InitialHistory,
 ) -> Option<(&str, codex_protocol::openai_models::NativeRuntime)> {
-    recorded_history_models(history).find_map(|model| {
-        codex_protocol::openai_models::NativeRuntime::for_model(model)
-            .map(|(runtime, _)| (model, runtime))
-    })
+    let model = history
+        .saved_model_route()
+        .map(|(model, _)| model)
+        .or_else(|| recorded_history_models(history).next_back())?;
+    NativeRuntime::for_model(model).map(|(runtime, _)| (model, runtime))
 }
 
 pub(crate) fn recorded_history_models(
@@ -737,10 +748,18 @@ pub(crate) fn prepare_external_model_route(
     history: &InitialHistory,
     session_source: &SessionSource,
 ) -> CodexResult<()> {
+    let saved_selection = history.saved_model_route();
+    if matches!(history, InitialHistory::Resumed(_))
+        && let Some((model, _)) = saved_selection
+    {
+        config.model.get_or_insert_with(|| model.to_owned());
+    }
     config.apply_external_model_provider()?;
     let external_models = &config.external_models;
     let mut saved_models = recorded_history_models(history).rev();
-    let latest_model = saved_models.next();
+    let latest_model = saved_selection
+        .map(|(model, _)| model)
+        .or_else(|| saved_models.next());
     let forks_to_other_model = matches!(history, InitialHistory::Forked(_))
         && latest_model.is_some_and(|saved| {
             config
@@ -754,10 +773,11 @@ pub(crate) fn prepare_external_model_route(
             .requirements_toml()
             .check_native_model(model)?;
     }
-    if let Some(saved_provider) = history
-        .get_session_meta()
-        .and_then(|meta| meta.model_provider.as_deref())
-    {
+    if let Some(saved_provider) = saved_selection.map(|(_, provider)| provider).or_else(|| {
+        history
+            .get_session_meta()
+            .and_then(|meta| meta.model_provider.as_deref())
+    }) {
         let saved_binding =
             latest_model.and_then(|model| external_models.provider_for_model(model));
         let requested_binding = config
@@ -771,7 +791,7 @@ pub(crate) fn prepare_external_model_route(
                 && saved_models.any(|model| external_models.provider_for_model(model).is_some()));
         if (!forks_to_other_model
             && saved_binding.is_some_and(|provider| provider != saved_provider))
-            || changes_provider && uses_binding
+            || changes_provider && (saved_selection.is_some() || uses_binding)
         {
             return Err(CodexErr::InvalidRequest(
                 "Cross-provider history is not supported; start a fresh thread".to_string(),
@@ -883,7 +903,14 @@ impl Session {
         )?)
     }
 
-    fn compaction_resume_metadata(&self, state: &SessionState) -> CompactionResumeMetadata {
+    fn compaction_resume_metadata(
+        &self,
+        state: &SessionState,
+        handoff: Option<&SessionSettingsCommit>,
+    ) -> CompactionResumeMetadata {
+        let configuration =
+            handoff.map_or(&state.session_configuration, |commit| &commit.configuration);
+        let settings = &configuration.step_settings;
         CompactionResumeMetadata {
             next_item_ordinal: None,
             rejected_audio_file_ids: state.history.rejected_audio_file_ids(),
@@ -907,6 +934,17 @@ impl Session {
             last_started_turn_id: state.last_started_turn_id.clone(),
             turn_attribution: state.turn_attribution.clone(),
             previous_turn_settings: state.previous_turn_settings(),
+            provider_window_settings: Some(codex_history::ProviderWindowSettings {
+                thread_id: self.thread_id(),
+                model_provider_id: configuration
+                    .original_config_do_not_use
+                    .model_provider_id
+                    .clone(),
+                model: settings.collaboration_mode.model().to_owned(),
+                reasoning_effort: settings.mode_on_resume().reasoning_effort(),
+                service_tier: settings.service_tier.clone(),
+                starts_provider_window: handoff.is_some(),
+            }),
             context_transition: None,
             context_counts: None,
         }
@@ -1278,9 +1316,31 @@ impl Session {
             (&conversation_history, config.model.as_deref())
             && native_runtime == Some(codex_protocol::openai_models::NativeRuntime::CursorAgent)
         {
-            let allow_unstarted_side = native_side
-                && crate::external_runtime::has_prior_native_input(
-                    resumed.history.iter().filter_map(|item| match item {
+            let provider_window =
+                resumed
+                    .history
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, item)| {
+                        let RolloutItem::Compacted(compacted) = item else {
+                            return None;
+                        };
+                        let selection = item.provider_window_settings()?;
+                        (selection.thread_id == resumed.conversation_id).then_some((
+                            index,
+                            compacted.window_id.as_ref()?,
+                            selection.starts_provider_window && selection.model == model,
+                        ))
+                    });
+            let unstarted = match provider_window {
+                Some((index, _, true)) => Some(&resumed.history[index + 1..]),
+                _ if native_side => Some(resumed.history.as_slice()),
+                _ => None,
+            };
+            let allow_unstarted = unstarted.is_some_and(|items| {
+                crate::external_runtime::has_prior_native_input(items.iter().filter_map(|item| {
+                    match item {
                         RolloutItem::ResponseItem(envelope)
                             if !envelope
                                 .metadata
@@ -1290,14 +1350,16 @@ impl Session {
                             Some(envelope.item.as_ref())
                         }
                         _ => None,
-                    }),
-                )
-                .is_ok_and(|prior| !prior);
+                    }
+                }))
+                .is_ok_and(|prior| !prior)
+            });
             crate::external_runtime::admit_cursor_resume(
                 &config.codex_home,
                 resumed.conversation_id,
                 model,
-                allow_unstarted_side,
+                provider_window.map(|(_, window, _)| window),
+                allow_unstarted,
             )?;
         }
         let configured_runtime = crate::runtime_auth::runtime_for_config(
@@ -1494,7 +1556,23 @@ impl Session {
         let base_instructions = config
             .base_instructions
             .clone()
-            .or_else(|| conversation_history.get_base_instructions().map(|s| s.text))
+            .or_else(|| {
+                conversation_history
+                    .get_base_instructions()
+                    .and_then(|saved| {
+                        if let Some(BaseInstructionsProvenance::Model { model: source }) =
+                            &saved.provenance
+                            && (NativeRuntime::model_change_requires_new_thread(source, &model)
+                                || (source != &model
+                                    && conversation_history.scan_rollout_items(|item| {
+                                        item.provider_window_settings().is_some()
+                                    })))
+                        {
+                            return None;
+                        }
+                        Some(saved.text)
+                    })
+            })
             .unwrap_or_else(|| render_model_instructions(&model_info));
 
         // A fork records its initial catalog in the new thread's creation metadata.
@@ -2783,13 +2861,23 @@ impl Session {
         turn_context: &TurnContext,
     ) -> Option<TokenUsageInfo> {
         let mut items = rollout_items.iter().rev();
-        let mut info = items.find_map(|item| match item {
-            RolloutItem::EventMsg {
-                event: EventMsg::TokenCount(ev),
-                ..
-            } => ev.info.clone(),
-            _ => None,
+        let mut crossed_handoff = false;
+        let mut info = items.find_map(|item| {
+            crossed_handoff |= item.provider_window_settings().is_some_and(|settings| {
+                settings.thread_id == self.thread_id() && settings.starts_provider_window
+            });
+            match item.event_msg() {
+                Some(EventMsg::TokenCount(event)) => event.info.clone(),
+                _ => None,
+            }
         })?;
+        if crossed_handoff {
+            // A torn checkpoint can omit the companion reset of the old headroom sample.
+            info.last_token_usage = TokenUsage::default();
+            info.last_usage_includes_reasoning = None;
+            info.model_context_window = None;
+            return Some(info);
+        }
         let model = turn_context.model_info().slug.as_str();
         if let Some((runtime @ (NativeRuntime::Agy | NativeRuntime::CursorAgent), _)) =
             NativeRuntime::for_model(model)
@@ -3048,7 +3136,7 @@ impl Session {
         updates: &SessionSettingsUpdate,
     ) -> ConstraintResult<SessionConfiguration> {
         let mut candidate = self.apply_session_settings(current, updates)?;
-        if let Some(catalog) = self.services.models_manager.refreshed_model_catalog() {
+        if let Some(catalog) = self.services.inference().catalog.refreshed_model_catalog() {
             model_catalog_settings::normalize(&mut candidate.step_settings, &catalog);
         }
         Ok(candidate)
@@ -3075,7 +3163,7 @@ impl Session {
             )
         };
         settings
-            .resolve_model_info(self.services.models_manager.as_ref(), &overrides)
+            .resolve_model_info(self.services.inference().catalog.as_ref(), &overrides)
             .await
             .model
     }
@@ -3228,7 +3316,7 @@ impl Session {
             let model = configuration
                 .step_settings
                 .resolve_model_info(
-                    self.services.models_manager.as_ref(),
+                    self.services.inference().catalog.as_ref(),
                     &configuration.model_info_overrides,
                 )
                 .await;
@@ -6069,6 +6157,7 @@ impl Session {
             CompactedHistoryInstallation::Complete(metadata, trace) => {
                 (Some(&metadata.compaction_model_hash), *trace)
             }
+            CompactedHistoryInstallation::ProviderWindow(..) => (None, None),
             CompactedHistoryInstallation::Prefix(prefix) => {
                 (Some(&prefix.model_info.comp_hash), None)
             }
@@ -6090,13 +6179,30 @@ impl Session {
         }
         // Wait for accepted updates to finish persisting, then keep later updates from
         // overtaking the current settings snapshot while its checkpoint is written.
-        let _settings_guard = thread_settings::acquire_persistence_lock(self).await;
+        let (handoff, route) = match &installation {
+            CompactedHistoryInstallation::ProviderWindow(_, commit, _, route) => {
+                (Some(*commit), Some(Arc::clone(route)))
+            }
+            _ => (None, None),
+        };
+        let _settings_guard = if handoff.is_none() {
+            Some(thread_settings::acquire_persistence_lock(self).await)
+        } else {
+            None
+        };
         let observation_clock_floor_ms = match &self.realtime_history {
             Some(history) => history.lock().await.observation_clock.floor_ms(),
             None => None,
         };
-        let reset_checkpoint = if let Some((_, _, completion)) = local_reset {
-            Some((thread_settings::applied_event(self).await, completion))
+        let reset_settings = if let Some(commit) = handoff {
+            Some(EventMsg::ThreadSettingsApplied(
+                ThreadSettingsAppliedEvent {
+                    thread_id: Some(self.thread_id()),
+                    thread_settings: commit.snapshot.clone(),
+                },
+            ))
+        } else if local_reset.is_some() {
+            Some(thread_settings::applied_event(self).await)
         } else {
             None
         };
@@ -6135,6 +6241,21 @@ impl Session {
                         started_item: Some((turn_context, started_item)),
                     }
                 }
+                CompactedHistoryInstallation::ProviderWindow(metadata, _, source, _) => {
+                    // A concurrent reload must not be overwritten by the preview.
+                    if !Arc::ptr_eq(
+                        source,
+                        &state.session_configuration.original_config_do_not_use,
+                    ) {
+                        return false;
+                    }
+                    CompactedHistoryReplacement {
+                        items,
+                        world_state_baseline,
+                        metadata,
+                        started_item: None,
+                    }
+                }
                 CompactedHistoryInstallation::Complete(metadata, _) => {
                     let mut world_state_baseline = world_state_baseline;
                     if let Some(previous) = state.history.world_state_baseline() {
@@ -6152,7 +6273,7 @@ impl Session {
                         &mut state,
                         items,
                         world_state_baseline,
-                        self.services.model_client.auth_owner(),
+                        self.services.inference().client.auth_owner(),
                     ) else {
                         return false;
                     };
@@ -6173,7 +6294,7 @@ impl Session {
                     {
                         return false;
                     }
-                    if local_reset.is_some() {
+                    if reset_settings.is_some() {
                         (state.auto_compact_window_number().saturating_add(1), ids)
                     } else {
                         state.advance_auto_compact_window_to(ids.window_id)
@@ -6222,12 +6343,16 @@ impl Session {
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);
             let mut context_counts = state.context_counts;
             context_counts.transition(metadata.transition.kind);
-            let resume_metadata = CompactionResumeMetadata {
+            let mut resume_metadata = CompactionResumeMetadata {
                 observation_clock_floor_ms,
                 context_transition: Some(metadata.transition),
                 context_counts: Some((self.thread_id(), context_counts)),
-                ..self.compaction_resume_metadata(&state)
+                ..self.compaction_resume_metadata(&state, handoff)
             };
+            if handoff.is_some() {
+                resume_metadata.previous_turn_settings = None;
+                resume_metadata.last_started_turn_id = None;
+            }
             let compacted_item = CompactedItem {
                 message: metadata.message,
                 replacement_history: Some(replacement_history),
@@ -6244,18 +6369,33 @@ impl Session {
             };
             // Serialize publication with other history writers. A failed reset must
             // leave the active window and its identifiers unchanged.
-            if let Some((settings, completion)) = reset_checkpoint {
-                // Commit the display boundary with the window, before any post-reset
-                // work can be interrupted. Publication below must not append it again.
-                let checkpoint = [
-                    RolloutItem::Compacted(Box::new(compacted_item.clone())),
-                    RolloutItem::EventMsg(completion.clone()),
-                    RolloutItem::WorldState(WorldStateItem::full(
+            if let Some(settings) = reset_settings {
+                let mut checkpoint = vec![RolloutItem::Compacted(Box::new(compacted_item.clone()))];
+                // An idle handoff has no turn yet. Leave its baseline absent on disk and
+                // in memory so first admission assembles the full destination prefix.
+                if let Some((_, _, completion)) = local_reset {
+                    checkpoint.push(RolloutItem::EventMsg(completion.clone()));
+                    checkpoint.push(RolloutItem::WorldState(WorldStateItem::full(
                         world_state_baseline.clone().into_object(),
-                    )),
-                    RolloutItem::TurnContext(reference_context_item.clone()),
-                    RolloutItem::EventMsg(settings),
-                ];
+                    )));
+                    checkpoint.push(RolloutItem::TurnContext(reference_context_item.clone()));
+                }
+                let usage = handoff.and_then(|_| state.token_info()).map(|mut usage| {
+                    usage.last_token_usage = TokenUsage::default();
+                    usage.last_usage_includes_reasoning = None;
+                    usage.model_context_window = None;
+                    checkpoint.push(RolloutItem::EventMsg(EventMsg::TokenCount(
+                        TokenCountEvent {
+                            info: Some(usage.clone()),
+                            rate_limits: None,
+                            output_tokens_per_second: None,
+                        },
+                    )));
+                    usage
+                });
+                // The compacted item already binds the route to the empty window.
+                // Keep the full settings event for ordinary history projections.
+                checkpoint.push(RolloutItem::EventMsg(settings));
                 // A failed flush (or cancellation) can leave a committed checkpoint
                 // behind. Block further turns until resume resolves the saved window.
                 let mut seal =
@@ -6266,25 +6406,55 @@ impl Session {
                     return false;
                 }
                 state.advance_auto_compact_window_to(window_ids.window_id);
+                if let (Some(commit), Some(route)) = (handoff, route) {
+                    state.session_configuration.provider =
+                        Arc::clone(&commit.configuration.provider);
+                    state.session_configuration.original_config_do_not_use =
+                        Arc::clone(&commit.configuration.original_config_do_not_use);
+                    state
+                        .session_configuration
+                        .model_info_overrides
+                        .clone_from(&commit.configuration.model_info_overrides);
+                    self.services.inference.send_replace(route);
+                    state.session_configuration.step_settings =
+                        Arc::clone(&commit.configuration.step_settings);
+                    state
+                        .session_configuration
+                        .base_instructions
+                        .clone_from(&commit.configuration.base_instructions);
+                    if let Some(BaseInstructionsProvenance::Model { model }) =
+                        &mut state.base_instructions_provenance
+                    {
+                        model.clone_from(&commit.snapshot.model);
+                    }
+                    state.last_started_turn_id = None;
+                    state.set_previous_turn_settings(None);
+                    state.set_token_info(usage);
+                }
                 seal.disarm();
             }
             state.replace_annotated_history(
                 items,
-                Some(reference_context_item.clone()),
+                handoff.is_none().then(|| reference_context_item.clone()),
                 HistoryReplacement::Compaction {
                     reviewer_compaction_hash: metadata.reviewer_compaction_hash,
                 },
             );
             state.context_counts = context_counts;
             state.reasoning_effort_pin = ReasoningEffortPin::UseFirstRequest;
-            state
-                .history
-                .set_world_state_baseline(world_state_baseline.clone());
+            if handoff.is_none() {
+                state
+                    .history
+                    .set_world_state_baseline(world_state_baseline.clone());
+            }
             (compacted_item, world_state_baseline, started_item)
         };
 
         // Use the replacement captured under the state lock, including goal edits retained
         // by the installer. A later edit or token recomputation cannot change this checkpoint.
+        if handoff.is_some() {
+            return true;
+        }
         if let Some((trace, input, _)) = local_reset
             && let Some(replacement) = &compacted_item.replacement_history
         {
@@ -6520,13 +6690,7 @@ impl Session {
             }
         }
         // This is full-context metadata. Steady-state context diffs should not re-emit it.
-        if turn_context.config.features.enabled(Feature::TokenBudget)
-            && turn_context
-                .config
-                .features
-                .enabled(Feature::ContextManagement)
-            && step_context.has_managed_context_window()
-        {
+        let window = if step_context.includes_window_metadata() {
             // Keep the legacy bridge hint when native Notes is disabled. A failed
             // native request must not fall back to the bridge.
             if !turn_context.config.history_notes_enabled()
@@ -6566,7 +6730,7 @@ impl Session {
                     ContentItemMetadata::tool(source_tool_namespace.map(Into::into)),
                 ));
             }
-            standalone_items.push(
+            Some(
                 crate::context::TokenBudgetContext::new(
                     session_source
                         .get_agent_path()
@@ -6575,14 +6739,19 @@ impl Session {
                     step_context.token_budget.as_ref(),
                 )
                 .render_with_hints(context_window_hints),
-            );
-        }
+            )
+        } else {
+            None
+        };
         let (mut prefix, context) = split_prefix_updates(updates);
+        let mut user_context = Vec::new();
         let mut items = Vec::with_capacity(4);
         let mut context = context.into_iter();
         // Keep the initial-context grouping within each fragment run, but never across an item.
         loop {
             let mut next_item = None;
+            let mut agent_guidance = None;
+            let mut agent_sections = Vec::new();
             let mut managed_developer_instructions = None;
             for update in context.by_ref() {
                 let fragment = match update.content.into_fragment() {
@@ -6605,6 +6774,27 @@ impl Session {
                     {
                         managed_developer_instructions = Some(fragment);
                     }
+                    // Managed windows send everything about this agent and its team in one message.
+                    // We observed OpenAI stop reusing AGENTS.md on rebuilt requests with six or more
+                    // developer messages before the first user message. This is not a documented limit.
+                    "developer"
+                        if window.is_some()
+                            && (fragment.content_kind().as_str() == CurrentAgentState::KIND
+                                || fragment.markers()
+                                    == MultiAgentRoleInstructions::type_markers()
+                                || fragment.markers() == MultiAgentGuidanceState::MARKERS
+                                || fragment.markers() == ModelCatalogState::type_markers()) =>
+                    {
+                        agent_sections.push(fragment.render_fragment());
+                    }
+                    "developer" if fragment.content_kind().as_str() == CurrentAgentState::KIND => {
+                        next_item = Some(fragment.into_boxed_response_item());
+                        break;
+                    }
+                    "developer" if fragment.markers() == MultiAgentGuidanceState::MARKERS => {
+                        agent_guidance = Some(fragment.into_boxed_response_item());
+                        break;
+                    }
                     "developer"
                         if fragment.markers().0 == MultiAgentRoleInstructions::type_markers().0 =>
                     {
@@ -6623,6 +6813,7 @@ impl Session {
             }
 
             if next_item.is_none()
+                && agent_guidance.is_none()
                 && let Some(recommended_plugins) =
                     recommended_plugin_candidates.and_then(|plugins| {
                         RecommendedPluginsInstructions::from_plugins(
@@ -6641,25 +6832,24 @@ impl Session {
                 items.push(developer_message);
             }
             items.append(&mut standalone_items);
+            items.extend(crate::context_manager::updates::build_rendered_message(
+                agent_sections,
+            ));
             // Keep the multi-agent concurrency guidance ahead of user context.
-            let next_item_is_agent_guidance = matches!(
-                &next_item,
-                Some(ResponseItem::Message {
-                    internal_chat_message_metadata_passthrough: Some(metadata),
-                    ..
-                }) if metadata.content_item_kinds.as_deref().is_some_and(|kinds| {
-                    matches!(kinds, [kind] if kind.as_str() == MultiAgentGuidanceState::KIND)
-                })
-            );
-            if next_item_is_agent_guidance {
-                items.extend(next_item.take());
-            }
+            let has_guidance = agent_guidance.is_some();
+            items.extend(agent_guidance);
             if let Some(contextual_user_message) =
                 crate::context_manager::updates::build_rendered_message(std::mem::take(
                     &mut contextual_user_sections,
                 ))
             {
-                items.push(contextual_user_message);
+                // Keep AGENTS.md and environment after the developer instructions,
+                // as on an ordinary first turn, even when rebuilding a window.
+                if window.is_some() {
+                    user_context.push(contextual_user_message);
+                } else {
+                    items.push(contextual_user_message);
+                }
             }
             if let Some(managed_developer_instructions) = managed_developer_instructions
                 && let Some(message) =
@@ -6672,10 +6862,14 @@ impl Session {
 
             if let Some(item) = next_item {
                 items.push(item);
-            } else if !next_item_is_agent_guidance {
+            } else if !has_guidance {
                 break;
             }
         }
+        // Window IDs and recent notes change on every reset. Keep them after the
+        // reusable instructions in both the first window and replacement windows.
+        items.extend(user_context);
+        items.extend(window);
         // New context windows and compaction install these items directly into replacement history.
         for item in prefix.iter_mut().chain(&mut items) {
             item.set_turn_id_if_missing(&turn_context.sub_id);
@@ -7010,7 +7204,14 @@ impl Session {
         let mut world_state = self
             .build_world_state_for_step(step_context, /*new_window*/ true)
             .await?;
-        world_state.with_input = with_input;
+        // Match reset layout when there is no client context to put before AGENTS.md.
+        world_state.with_input = with_input
+            && (!step_context.includes_window_metadata()
+                || step_context
+                    .turn
+                    .extension_data
+                    .get::<SubmittedAdditionalContext>()
+                    .is_some());
         let (updates, mut snapshot) = self
             .build_initial_context_with_world_state(step_context, &world_state)
             .await;

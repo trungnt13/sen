@@ -103,7 +103,7 @@ pub(crate) async fn prepare_agent_spawn_config(
     }
     let selected_by_role = options.model.is_none() && applied_role.selected_model;
     if requested_model.is_some() || selected_by_role {
-        config.apply_subagent_model_provider()
+        config.apply_model_route()
     } else {
         config.apply_external_model_provider()
     }
@@ -139,7 +139,7 @@ pub(crate) async fn prepare_agent_spawn_config(
             .models_for_child_config(&config, session)
             .await
     } else {
-        Arc::clone(&session.services.models_manager)
+        Arc::clone(&session.services.inference().catalog)
     };
     let native_model = crate::external_runtime::is_native_model(model);
     let bound_model = config.external_models.provider_for_model(model).is_some();
@@ -400,7 +400,7 @@ pub(crate) async fn resolve_spawn_agent_model_overrides(
         let mut config = config.clone();
         config.model = Some(requested_model.to_owned());
         config
-            .apply_subagent_model_provider()
+            .apply_model_route()
             .map_err(|error| error.to_string())?;
         config
             .validate_external_subagent_model()
@@ -415,7 +415,7 @@ pub(crate) async fn resolve_spawn_agent_model_overrides(
                 .models_for_child_config(&config, session)
                 .await
         } else {
-            Arc::clone(&session.services.models_manager)
+            Arc::clone(&session.services.inference().catalog)
         };
         let native_model = crate::external_runtime::is_native_model(requested_model);
         let catalog_bound_model = config

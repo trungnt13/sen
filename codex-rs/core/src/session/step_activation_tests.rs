@@ -669,7 +669,10 @@ async fn thread_metadata_and_goal_recording_do_not_resolve_the_selected_model() 
     let (tx_event, rx_event) = async_channel::unbounded();
     session.tx_event = tx_event;
     let (models, lookup) = GatedModelsManager::new(activation_models());
-    session.services.models_manager = models;
+    session
+        .services
+        .inference
+        .send_modify(|route| Arc::make_mut(route).catalog = models);
     let configuration = &mut session.state.get_mut().session_configuration;
     let settings = Arc::make_mut(&mut configuration.step_settings);
     settings.collaboration_mode = settings.collaboration_mode.with_updates(
@@ -746,7 +749,10 @@ async fn activation_fixture(models: Vec<ModelInfo>) -> ActivationFixture {
     let mut session = Arc::new(session);
     let mutable = Arc::get_mut(&mut session).expect("unshared test session");
     let (models, lookup) = GatedModelsManager::new(models);
-    mutable.services.models_manager = models;
+    mutable
+        .services
+        .inference
+        .send_modify(|route| Arc::make_mut(route).catalog = models);
     for feature in [
         Feature::SubagentThreadEnvironments,
         Feature::StepModelSwitching,

@@ -162,7 +162,8 @@ async fn build_and_install_compaction(
             client.retry_websocket_at_request_start();
         } else {
             sess.services
-                .model_client
+                .inference()
+                .client
                 .retry_websocket_at_request_start();
         }
         let attempt = run_remote_compact_v2_attempt(
