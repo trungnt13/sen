@@ -16,10 +16,11 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (3; hash=faa56e7a3d1febe1):
-    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Each `exec` runs as an async module in a ...; hash=384120dc1fc90b8d
+  tools (4; hash=ad78c91a04ee1a7b):
+    - custom/exec: Run JavaScript code to orchestrate/compose tool calls - Each `exec` runs as an async module in a ...; hash=12666c49e88f8843
     - function/wait: Waits on a yielded `exec` cell and returns new output or completion. - Use `wait` only after `exe...; args=[cell_id, max_tokens, reason, terminate, yield_time_ms]; hash=711f8b33bfff5b4c
-    - web_search; hash=f103e327c6870a46
+    - function/summarize_context: Summarize earlier conversation to free space and continue the task. When context is low, finish w...; args=[]; hash=f4e4208d350556ec
+    - web_search; hash=e214d4db1bc49e89
   type: "response.create"
 -- request 1 (request; initial warm-up) --
 00:message/developer:
@@ -34,13 +35,24 @@ Settings: relative to window 1
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-01:message/user:
+01:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.5"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+02:message/user:
     <ENVIRONMENT_CONTEXT>
-02:message/developer:
-    <current_agent role="root" model="gpt-5.5"/>
-03:message/user:
+03:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+04:message/user:
     <input_image:detail,file_id>
 
 ## Window 3 (after request 2: input diverged at item 00)
@@ -64,23 +76,34 @@ Settings: relative to window 4
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-01:message/user:
+01:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.5"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 3 available concurrency slots, meaning that up to 3 agents can be active at once, including you.</multi_agent_guidance>
+02:message/user:
     <ENVIRONMENT_CONTEXT>
-02:message/developer:
-    <current_agent role="root" model="gpt-5.5"/>
-03:message/user:
+03:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+04:message/user:
     <input_image:detail,file_id>
-04:message/assistant:
+05:message/assistant:
     seen
-05:message/user:
-    <input_image:detail,file_id>
 06:message/user:
-    <turn_aborted>
-    The user interrupted the previous turn on purpose. Any running unified exec processes may still be runni...mands were aborted, they may have partially executed. [hash=8a46c957943b77f4]
-    </turn_aborted>
-07:message/user:
     <input_image:detail,file_id>
+07:message/developer:
+    <turn_aborted>
+    The previous turn was interrupted on purpose. Any running unified exec processes may still be running in...mands were aborted, they may have partially executed. [hash=cee256d92b55ad65]
+    </turn_aborted>
 08:message/user:
+    <input_image:detail,file_id>
+09:message/user:
     continue

@@ -24,8 +24,15 @@ async fn idle_eviction_preserves_worker_context_for_followup(
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let mut test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
+        .with_config(core_test_support::enable_optional_agent_tools)
         .with_config(|config| {
             configure_scenario_catalog(config);
+            // Keep the worker identity deterministic across snapshot runs.
+            config
+                .agent_roles
+                .entry("default".to_owned())
+                .or_default()
+                .nickname_candidates = Some(vec!["Atlas".to_owned()]);
             // This scenario uses client_echo; omit platform-specific shell schemas.
             config
                 .features

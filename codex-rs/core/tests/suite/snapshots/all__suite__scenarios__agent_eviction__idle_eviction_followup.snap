@@ -6,67 +6,82 @@ Scenario: A parent with no configured environment delegates an API migration, qu
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (1; hash=679a31bdfcbddfe1):
-        - namespace/functions; hash=2a43a52fa47676fd
+00:additional_tools/developer (1; hash=2d2fd00cbb4231fa):
+        - namespace/functions; hash=d34f694a611c51d0
           - custom/exec
           - function/wait
+          - function/summarize_context
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
-        - collaboration: Tools for spawning and managing sub-agents.
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-5.6-sol"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 2 available concurrency slots, meaning that up to 2 agents can be active at once, including you.</multi_agent_guidance>
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="root" model="gpt-5.6-sol"/>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <multi_agent_guidance>There are 2 available concurrency slots, meaning that up to 2 agents can be active at once, including you.</multi_agent_guidance>
-07:message/user:
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+06:message/user:
     Run spawn_agent for the API migration.
 -- request 2 (turn) --
-08:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_name":"worker"}
-09:function_call_output:{"task_name":"/root/worker"}
+07:function_call/agents.spawn_agent:{"fork_turns":"none","message":"Check who owns the API migration.","task_name":"worker"}
+08:function_call_output:{"task_name":"/root/worker","nickname":"Atlas"}
 -- request 3 (turn) --
-10:message/user:
+09:message/user:
     Run send_message for the API migration.
 -- request 4 (turn) --
-11:function_call/agents.send_message:{"message":"Use the new API for the migration.","target":"worker"}
-12:function_call_output:
-13:agent_message
+10:function_call/agents.send_message:{"message":"Use the new API for the migration.","target":"worker"}
+11:function_call_output:
+12:agent_message
 -- request 5 (turn) --
-14:message/user:
+13:message/user:
     Run followup_task for the API migration.
 -- request 6 (turn) --
-15:function_call/agents.followup_task:{"message":"Continue the migration with the queued note.","target":"worker"}
-16:function_call_output:
+14:function_call/agents.followup_task:{"message":"Continue the migration with the queued note.","target":"worker"}
+15:function_call_output:
 
 ## Window 2 (after request 6: input diverged at item 00)
 -- request 7 (turn) --
-00:additional_tools/developer (1; hash=6b7349531c92c856):
-        - namespace/functions; hash=85fcfbde634f3b3a
+00:additional_tools/developer (1; hash=4128ea1176c7b970):
+        - namespace/functions; hash=72cc5ccd833335d8
           - custom/exec
           - function/wait
+          - function/summarize_context
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <tools>
         Deferred tool namespaces:
-        - collaboration: Tools for spawning and managing sub-agents.
+        - agents: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[2]:
+    [01] <current_agent role="subagent" model="gpt-5.6-sol"/>
+    [02] <MULTI_AGENT_ROLE>
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="subagent" model="gpt-5.6-sol"/>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root/worker
+        First context window id: <UUID 2>
+        Current context window id: <UUID 2>
+
+    [03] </context_window>
 06:agent_message
 -- request 8 (turn) --
 07:function_call/client_echo:{"message":"Mira owns the API migration."}
