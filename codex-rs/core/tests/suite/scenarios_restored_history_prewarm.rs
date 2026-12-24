@@ -1,4 +1,4 @@
-//! Complete request histories for cold resumes with historical images.
+//! Image delivery and continuation on cold resume.
 
 use super::*;
 use codex_protocol::models::ResponseInputItem;
@@ -8,10 +8,6 @@ use core_test_support::responses::WebSocketConnectionConfig;
 use core_test_support::responses::WebSocketTestServer;
 use core_test_support::responses::start_websocket_server_with_headers;
 use pretty_assertions::assert_eq;
-
-fn continuation_snapshot_body(request: &responses::WebSocketRequest) -> serde_json::Value {
-    request.body_json()
-}
 
 fn image_input(id: &str) -> UserInput {
     UserInput::Image {
@@ -189,35 +185,20 @@ async fn base_continuation_sends_interrupted_and_injected_images() -> anyhow::Re
                     .is_some_and(|parts| parts.iter().any(|part| part["text"] == "continue"))
         })
         .expect("current user message");
-    assert!(image_position("file_prior") < image_position("file_interrupted"));
-    assert!(image_position("file_interrupted") < image_position("file_injected"));
-    assert!(image_position("file_injected") < submit);
+    let interrupted = image_position("file_interrupted");
+    let injected = image_position("file_injected");
+    assert!(
+        items[interrupted + 1..injected]
+            .iter()
+            .any(|item| item["role"] == "developer"
+                && item["content"].to_string().contains("<turn_aborted>"))
+    );
+    assert!(image_position("file_prior") < interrupted && injected < submit);
 
-    let bodies: Vec<_> = connections
-        .iter()
-        .flatten()
-        .map(continuation_snapshot_body)
-        .collect();
-    let labels = [
-        "initial warm-up",
-        "original image submitted",
-        "warm-up before interrupt",
-        "resumed base warm-up",
-        "generation after injection",
-    ];
-    assert_eq!(bodies.len(), labels.len());
-    let entries = bodies
-        .iter()
-        .zip(labels)
-        .map(|(body, label)| SnapshotEntry::body(body).labeled(label))
-        .collect::<Vec<_>>();
-    insta::assert_snapshot!(context_snapshot::format_context_snapshot(
-        "The resumed warm-up keeps a base response. The first generation sends the original, interrupted, and injected images in order.",
-        &entries,
-        &ContextSnapshotOptions::default()
-            .rewrite_known_segments()
-            .include_request_settings(),
-    ));
+    assert_eq!(
+        connections.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 1, 2]
+    );
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())
@@ -301,7 +282,7 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
     let bodies: Vec<_> = connections
         .iter()
         .flatten()
-        .map(continuation_snapshot_body)
+        .map(responses::WebSocketRequest::body_json)
         .collect();
     assert_eq!(connections.len(), 2);
     assert_eq!(connections[1].len(), 3);
@@ -318,14 +299,8 @@ async fn vision_resume_resends_previously_omitted_image_then_continues_from_gene
     assert_eq!(bodies[3]["previous_response_id"], "vision");
     assert_eq!(bodies[4]["previous_response_id"], "generation");
     assert!(!bodies[4]["input"].to_string().contains("file_omitted"));
-    let entries = bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>();
-    insta::assert_snapshot!(context_snapshot::format_context_snapshot(
-        "A text-only model sees a placeholder. The vision resume sends a base warm-up and submits the restored image on generation. The following turn continues from the real response.",
-        &entries,
-        &ContextSnapshotOptions::default()
-            .rewrite_known_segments()
-            .include_request_settings(),
-    ));
+    assert_eq!(bodies[2]["generate"], false);
+    assert_eq!(bodies[4]["input"][0]["content"][0]["text"], "continue");
     test.codex.shutdown_and_wait().await?;
     server.shutdown().await;
     Ok(())

@@ -18,7 +18,6 @@ use codex_protocol::protocol::AdditionalContextKind;
 use codex_thread_context_ids::ThreadContextIds;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 /// Only the model settings that affect selection and safe rendering matter.
 #[derive(PartialEq)]
@@ -65,10 +64,8 @@ impl DeferredWorldState {
         self.route.is_some() && self.keys.is_empty()
     }
 
-    pub(crate) fn get(&self, key: &str) -> Option<Arc<str>> {
-        self.keys
-            .get(key)
-            .map(|key| Arc::from(self.source.entries[key].value.as_str()))
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.keys.contains(key)
     }
 
     fn index(&self, turn: &TurnContext) -> AdditionalContextEntry {
@@ -106,8 +103,6 @@ impl WorldState {
     ) -> Self {
         const SMALL_ENTRY_BYTES: usize = 512;
         const EAGER_BUDGET_BYTES: usize = 2048;
-        let mut remaining = EAGER_BUDGET_BYTES;
-        let mut volume = AdditionalContextVolume::default();
         if let Some(prior) = previous {
             input.revision = prior
                 .revision
@@ -117,67 +112,86 @@ impl WorldState {
             .extension_data
             .get::<DeferredWorldState>()
             .is_some_and(|view| view.route.is_some());
-        let mut usable = available && delivery != ContextDelivery::Superseded;
-        let mut keys = BTreeSet::new();
-        let mut unchanged_index = previous;
-        for (key, entry) in input.entries.iter() {
-            usable = usable && !additional_context::shadows_index(turn, key, entry);
-            if entry.kind != AdditionalContextKind::Untrusted
-                || Some(key.as_str()) == task_source
-                || matches!(key.as_str(), "automation_run" | "goal_objective")
-                || model
-                    .injected_additional_context_keys
-                    .as_ref()
-                    .is_some_and(|listed| listed.contains(key))
-            {
-                continue;
-            }
-            volume.eligible_count += 1;
-            volume.eligible_bytes += entry.value.len();
-            if !usable {
-                continue;
-            }
-            // Stable key order; include estimated framing, not just value bytes.
-            let cost =
-                64 + 2 * key.len() + entry.name.as_ref().map_or(0, String::len) + entry.value.len();
-            if cost <= remaining.min(SMALL_ENTRY_BYTES) {
-                remaining -= cost;
-                continue;
-            }
-            // Keys and aliases already affect the rendered diff. Only a value
-            // change under a surviving key needs an explicit revision bump.
-            if let Some(prior) = unchanged_index
-                && prior.revision != input.revision
-                && prior
-                    .entries
-                    .get(key)
-                    .is_some_and(|old| old.value != entry.value)
-            {
-                unchanged_index = None;
-            }
-            keys.insert(key.clone());
-            volume.deferred_bytes += entry.value.len();
-        }
-        if let Some(prior) = unchanged_index {
-            input.index_revision = Some(prior.index_revision());
-        }
+        let limit = additional_context::eager_byte_limit(turn, model);
         let mut view = DeferredWorldState {
-            keys,
-            source: input.clone(),
+            keys: BTreeSet::new(),
+            source: input,
             route: available.then(|| GetterRoute::from(model)),
         };
-        let index = (usable && !view.is_empty())
-            .then(|| view.index(turn))
-            .filter(|entry| additional_context::index_fits(turn, model, entry.value.len()));
-        if index.is_none() {
+        let mut protect_small = true;
+        let (mut volume, index) = loop {
+            let mut usable = available && delivery != ContextDelivery::Superseded;
+            let mut volume = AdditionalContextVolume::default();
+            let mut remaining = EAGER_BUDGET_BYTES;
+            let mut displaced = false;
+            for (key, entry) in view.source.entries.iter() {
+                usable = usable && !additional_context::shadows_index(turn, key, entry);
+                if entry.kind != AdditionalContextKind::Untrusted
+                    || Some(key.as_str()) == task_source
+                    || matches!(key.as_str(), "automation_run" | "goal_objective")
+                    || model
+                        .injected_additional_context_keys
+                        .as_ref()
+                        .is_some_and(|listed| listed.contains(key))
+                {
+                    continue;
+                }
+                volume.eligible_count += 1;
+                volume.eligible_bytes += entry.value.len();
+                if !usable {
+                    continue;
+                }
+                // Stable key order; include estimated framing, not just value bytes.
+                let cost = 64
+                    + 2 * key.len()
+                    + entry.name.as_ref().map_or(0, String::len)
+                    + entry.value.len();
+                if cost <= remaining.min(SMALL_ENTRY_BYTES) {
+                    if !protect_small || entry.value.len() <= limit {
+                        remaining -= cost;
+                        continue;
+                    }
+                    displaced = true;
+                }
+                view.keys.insert(key.clone());
+                volume.deferred_bytes += entry.value.len();
+            }
+            if usable && !view.keys.is_empty() {
+                // Only changed values in the final deferred view need a revision.
+                if let Some(prior) = previous {
+                    let changed = prior.revision != view.source.revision
+                        && view.keys.iter().any(|key| {
+                            prior
+                                .entries
+                                .get(key)
+                                .is_some_and(|old| old.value != view.source.entries[key].value)
+                        });
+                    view.source.index_revision = (!changed).then(|| prior.index_revision());
+                }
+                let index = view.index(turn);
+                if index.value.len() <= limit {
+                    break (volume, Some(index));
+                }
+                // Retry only when a restrictive history policy displaced small
+                // fields. Prefer clipping them to losing the entire index.
+                if displaced {
+                    protect_small = false;
+                    view.keys.clear();
+                    continue;
+                }
+            }
             view.keys.clear();
+            if let Some(prior) = previous {
+                view.source.index_revision = Some(prior.index_revision());
+            }
             volume.deferred_bytes = 0;
-        }
+            break (volume, None);
+        };
         volume.deferred_count = view.keys.len();
         let mut state = Self::default();
         if delivery != ContextDelivery::Reselect {
             volume.record();
-            state.note_client_transition(previous, &input);
+            state.note_client_transition(previous, &view.source);
         }
         let outputs = turn.config.features.enabled(Feature::UntrustedAsToolOutput);
         let index_key = DeferredWorldStateKeys::ID.to_owned();
@@ -188,7 +202,7 @@ impl WorldState {
             ids,
         )));
         state.add_section(AdditionalContextState::new(
-            input
+            view.source
                 .entries
                 .iter()
                 .filter(|(key, _)| !view.keys.contains(*key)),

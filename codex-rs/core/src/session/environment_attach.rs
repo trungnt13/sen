@@ -108,7 +108,9 @@ impl Session {
         let selection =
             TurnEnvironmentSelection::new(environment, &self.services.selected_capability_roots);
         let bindings = &self.services.turn_environments;
-        let mut current = bindings.selections();
+        let active = bindings.active_bindings();
+        let configured = bindings.configured_snapshot_now();
+        let mut current = active.all_selections();
         let mut inherited = configuration.environments.clone();
         let contains = |list: &[TurnEnvironmentSelection]| {
             list.iter().any(|existing| {
@@ -126,12 +128,21 @@ impl Session {
             }
             (false, false) => {}
         }
-        for list in [&mut current, &mut inherited] {
+        for (list, existing) in [(&mut current, &active), (&mut inherited, &configured)] {
             list.push(selection.clone());
             list.sort_by(|a, b| a.environment_id.cmp(&b.environment_id));
             validate_environment_ids_and_cwds(
                 &bindings.environment_manager(),
+                // Existing offline targets were validated when selected and
+                // remain bound even if deregistered. Always validate the new ID.
                 list.iter()
+                    .filter(|env| {
+                        env.environment_id == selection.environment_id
+                            || !existing.get(&env.environment_id).is_some_and(|bound| {
+                                bound.inherited_offline()
+                                    && bound.selection().has_same_workspace(env)
+                            })
+                    })
                     .map(|env| (env.environment_id.as_str(), &env.cwd)),
             )?;
         }

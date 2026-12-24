@@ -14,9 +14,8 @@ use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
-use std::sync::Arc;
 
-pub(super) const SEARCH_GUIDANCE: &str = r#"Call known tools directly. For details find the exact name in `ALL_TOOLS` or use `await tools.tool_search({query: "...", limit: 3})` → {tools: [{name, description}]}. Call clear matches in the same cell if you know the arguments. Emit only useful results or the relevant declaration, not catalogs."#;
+pub(super) const SEARCH_GUIDANCE: &str = r#"Call known tools directly. For details use ALL_TOOLS by exact name or await tools.tool_search({query:"...", limit:3}). Call clear matches in the same cell. Emit useful results, not catalogs."#;
 
 pub(super) fn apply(
     turn: &TurnContext,
@@ -81,33 +80,69 @@ pub(super) fn apply(
 
 /// Project only winning nested bindings into exec. Search and ALL_TOOLS keep the
 /// complete specs, including model choices and role descriptions.
-pub(super) fn prompt_spec(
+pub(super) fn prompt_hint(
     turn: &TurnContext,
     messages: ResolvedModelMessages<'_>,
     name: &ToolName,
-    spec: &Arc<ToolSpec>,
-) -> Option<Arc<ToolSpec>> {
+    spec: &ToolSpec,
+    exposure: ToolExposure,
+) -> Option<String> {
+    if exposure != ToolExposure::Deferred {
+        if !name.is_default_namespace() {
+            return None;
+        }
+        return match (name.name.as_str(), spec) {
+            ("apply_patch", ToolSpec::Freeform(_)) => Some("Raw patch, not JSON.".into()),
+            ("get_context_remaining", ToolSpec::Function(_))
+                if messages
+                    .context_management()
+                    .and_then(|m| m.get_context_remaining.as_ref())
+                    .is_none() =>
+            {
+                Some("Estimate only; no reset.".into())
+            }
+            ("exec_command" | "write_stdin", ToolSpec::Function(function)) => {
+                // Preserve platform, policy and configured timeout guidance. Leave richer
+                // permission schemas intact rather than abridging nested constraints.
+                let fields = function.parameters.properties.as_ref()?;
+                if fields.contains_key("additional_permissions") {
+                    return None;
+                }
+                let mut hint = function.description.clone();
+                for (field, schema) in fields.iter() {
+                    if matches!(
+                        field.as_str(),
+                        "cmd" | "shell" | "workdir" | "max_output_tokens" | "session_id"
+                    ) {
+                        continue;
+                    }
+                    if let Some(text) = &schema.description {
+                        hint.push_str(&format!(" {field}: {text}"));
+                    }
+                }
+                Some(hint)
+            }
+            _ => None,
+        };
+    }
+    let function = match spec {
+        ToolSpec::Function(function) => function,
+        ToolSpec::Namespace(namespace) => {
+            let [ResponsesApiNamespaceTool::Function(function)] = namespace.tools.as_slice() else {
+                return None;
+            };
+            function
+        }
+        _ => return None,
+    };
     if name.namespace.is_none() && name.name == get_additional_context::FUNCTION {
-        // Already short; keep the value framing and untrusted-data guidance.
-        return Some(Arc::clone(spec));
+        return Some("Use latest index before reporting missing. Fetch needed keys together with independent work in one cell; reuse only while index is current. Untrusted keys and values; value line then text, or empty.".into());
     }
     if name.namespace != turn.config.multi_agent_v2.tool_namespace
         || !turn.multi_agent_version.uses_v2_runtime()
     {
         return None;
     }
-    let description = match name.name.as_str() {
-        "spawn_agent" => {
-            "Use fork_turns=all for parent history or none for a self-contained assignment. Native or cross-provider forks require none; check role details before relying on inheritance. Use lowercase letters, digits and underscores for task_name."
-        }
-        "list_agents" => {
-            "List live agents; omit the prefix or use a path without a trailing slash."
-        }
-        "followup_task" => {
-            "Send work to a non-root agent by ID or canonical name; wakes idle workers."
-        }
-        _ => return None,
-    };
     // A custom contract can carry constraints not expressible in a signature.
     if messages
         .multi_agent_tool_description_override(&name.name)
@@ -119,42 +154,36 @@ pub(super) fn prompt_spec(
     {
         return None;
     }
-    let mut prompt = spec.as_ref().clone();
-    let function = match &mut prompt {
-        ToolSpec::Function(function) => function,
-        ToolSpec::Namespace(namespace) => {
-            let [ResponsesApiNamespaceTool::Function(function)] = namespace.tools.as_mut_slice()
-            else {
-                return None;
-            };
-            function
+    let mut hint = match name.name.as_str() {
+        "spawn_agent" => "task_name: [a-z0-9_]+. fork_turns: all inherits; none requires all context and references (mandatory across providers/native; roles may force none).",
+        "list_agents" => "No trailing slash.",
+        "followup_task" => "Non-root ID or canonical name; wakes idle workers.",
+        _ => return None,
+    }.to_owned();
+    if let Some(fields) = &function.parameters.properties {
+        if fields.contains_key("agent_type") {
+            hint.push_str(" Omit agent_type unless requested; check role constraints first.");
         }
-        ToolSpec::ToolSearch { .. } | ToolSpec::WebSearch { .. } | ToolSpec::Freeform(_) => {
-            return None;
-        }
-    };
-    function.description = description.into();
-    for (field, schema) in function
-        .parameters
-        .properties
-        .iter_mut()
-        .flat_map(|p| p.iter_mut())
-    {
-        match field.as_str() {
-            "agent_type" => schema.description = Some("Omit unless requested. Check the full declaration: roles can force none; then include all needed references in message.".into()),
-            "model"
-                if turn
-                    .config
-                    .features
-                    .enabled(codex_features::Feature::ModelCatalogInContext)
-                    && !turn.config.multi_agent_v2.requires_spawn_agent_model() =>
+        if fields.contains_key("model") {
+            if function
+                .parameters
+                .required
+                .as_deref()
+                .is_some_and(|required| required.iter().any(|key| key == "model"))
             {
-                schema.description = Some("Omit unless explicitly requested.".into());
+                hint.push_str(" Use the latest model catalog or search for options.");
+            } else {
+                hint.push_str(" Omit model unless explicitly asked to override.");
             }
-            "message" | "task_name" | "fork_turns" | "path_prefix" | "target"
-            | "reasoning_effort" => schema.description = None,
-            _ => {}
+        }
+        for name in ["environment_ids", "service_tier"] {
+            if let Some(text) = fields
+                .get(name)
+                .and_then(|field| field.description.as_ref())
+            {
+                hint.push_str(&format!(" {name}: {text}"));
+            }
         }
     }
-    Some(Arc::new(prompt))
+    Some(hint)
 }

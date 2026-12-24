@@ -36,11 +36,19 @@ enum SchemaContext<'a> {
     TypedComposition(&'a str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchemaDetail {
+    Documented,
+    Compact,
+    ReturnShape,
+}
+
 pub fn render_json_schema_to_typescript(schema: &JsonValue) -> String {
     render_json_schema_to_typescript_with_budget(
         schema,
         DEFAULT_INPUT_SCHEMA_MAX_BYTES,
         SchemaComposition::Legacy,
+        SchemaDetail::Documented,
         /*show_numeric_bounds*/ false,
     )
 }
@@ -49,9 +57,11 @@ pub(crate) fn render_json_schema_to_typescript_with_budget(
     schema: &JsonValue,
     max_bytes: usize,
     composition: SchemaComposition,
+    detail: SchemaDetail,
     show_numeric_bounds: bool,
 ) -> String {
     let mut renderer = JsonSchemaTypeRenderer::new(schema, max_bytes, composition);
+    renderer.detail = detail;
     renderer.show_numeric_bounds = show_numeric_bounds;
     let rendered = renderer.render(schema);
     if rendered.rendered_len() > max_bytes {
@@ -69,6 +79,7 @@ struct JsonSchemaTypeRenderer<'a> {
     remaining_local_ref_expansions: usize,
     remaining_render_work_bytes: usize,
     render_work_budget_exhausted: bool,
+    detail: SchemaDetail,
     show_numeric_bounds: bool,
 }
 
@@ -82,6 +93,7 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
             remaining_local_ref_expansions: MAX_TOTAL_LOCAL_REF_EXPANSIONS,
             remaining_render_work_bytes: max_bytes.saturating_mul(RENDER_WORK_MULTIPLIER),
             render_work_budget_exhausted: false,
+            detail: SchemaDetail::Documented,
             show_numeric_bounds: false,
         }
     }
@@ -130,6 +142,11 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
             return TypeExpression::unknown();
         }
 
+        // An output variant (e.g. agent status) can dwarf the whole call.
+        // Keep its field, not the variant catalog. Never abbreviate inputs.
+        if self.detail == SchemaDetail::ReturnShape && map.contains_key("oneOf") {
+            return TypeExpression::unknown();
+        }
         if map.contains_key("$ref") {
             return self.render_ref(map, context);
         }
@@ -517,9 +534,10 @@ impl<'a> JsonSchemaTypeRenderer<'a> {
                 sorted_properties.entry(name).or_insert(additional_property);
             }
         }
-        if sorted_properties
-            .iter()
-            .any(|(_, value)| has_property_description(value))
+        if self.detail == SchemaDetail::Documented
+            && sorted_properties
+                .iter()
+                .any(|(_, value)| has_property_description(value))
         {
             let mut lines = Vec::new();
             if !self.push_render_line(&mut lines, "{".to_string()) {

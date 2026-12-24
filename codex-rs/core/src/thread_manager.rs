@@ -3190,6 +3190,7 @@ impl ThreadManagerState {
                 }
             });
         thread_extension_init.insert(isolation);
+        let is_resumed_thread = matches!(&initial_history, InitialHistory::Resumed(_));
         let environment_requests = environment_requests
             .or_else(|| {
                 let SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. }) = &session_source
@@ -3197,8 +3198,8 @@ impl ThreadManagerState {
                     return None;
                 };
                 inherited_environments
-                    .as_ref()
-                    .map(TurnEnvironmentSnapshot::inheritable_requests)
+                    .as_mut()
+                    .map(|s| s.prepare_native_worker(is_resumed_thread))
             })
             .unwrap_or_else(|| {
                 default_thread_environment_requests(
@@ -3207,7 +3208,6 @@ impl ThreadManagerState {
                     &config.workspace_roots,
                 )
             });
-        let is_resumed_thread = matches!(&initial_history, InitialHistory::Resumed(_));
         if reserved_thread_id.is_some() && matches!(&initial_history, InitialHistory::Resumed(_)) {
             return Err(CodexErr::InvalidRequest(
                 "reserved thread ID cannot be used when resuming a thread".to_string(),

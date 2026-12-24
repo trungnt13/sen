@@ -6,11 +6,12 @@ Scenario: One approval changes both settings for this turn and later turns in th
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=ce71418cc65056a3):
-        - namespace/functions; hash=f239973adf275dea
+00:additional_tools/developer (2; hash=eb70069494810764):
+        - namespace/functions; hash=d55ecde9718d41c3
           - custom/exec
           - function/wait
           - function/request_user_input_async
+          - function/summarize_context
         - namespace/clock: Tools for reading and waiting on time.; hash=7c9fa8bed22f77c8
           - function/sleep
 01:message/developer:
@@ -20,23 +21,29 @@ Scenario: One approval changes both settings for this turn and later turns in th
     [02] <PERMISSIONS_INSTRUCTIONS>
     [03] <tools>
         Deferred tool namespaces:
+        - agents: Tools for spawning and managing sub-agents.
         - codex_settings: Inspect your Codex settings, including reasoning effort and subagent concurrency. Propose changes for the user to approve.
-        - collaboration: Tools for spawning and managing sub-agents.
         - message_user: Ask the user questions.
         </tools>
-03:message/user:
+03:message/developer[3]:
+    [01] <current_agent role="root" model="gpt-6-astra"/>
+    [02] <MULTI_AGENT_ROLE>
+    [03] <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active...o-the-task skill if available.</multi_agent_guidance> [hash=d78eeeccf48ab775]
+04:message/user:
     <ENVIRONMENT_CONTEXT>
-04:message/developer:
-    <current_agent role="root" model="gpt-6-astra"/>
-05:message/developer:
-    <MULTI_AGENT_ROLE>
-06:message/developer:
-    <multi_agent_guidance>There are 4 available concurrency slots, meaning that up to 4 agents can be active...o-the-task skill if available.</multi_agent_guidance> [hash=d78eeeccf48ab775]
-07:message/user:
+05:message/developer[3]:
+    [01] <context_window>
+    [02]
+        Agent name: /root
+        First context window id: <UUID 1>
+        Current context window id: <UUID 1>
+
+    [03] </context_window>
+06:message/user:
     Use high effort and allow eight helpers for this session.
-08:configuration_update:reasoning={"effort":"medium"}
+07:configuration_update:reasoning={"effort":"medium"}
 -- request 2 (turn) --
-09:custom_tool_call/exec:text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
+08:custom_tool_call/exec:text(ALL_TOOLS.filter(t => t.name.startsWith("codex_settings__")).map(t => t.name));
     const {supported_reasoning_efforts, ...before} = await tools.codex_settings__list({});
     function sortKeys(value) {
       if (Array.isArray(value)) return value.map(sortKeys);
@@ -48,20 +55,20 @@ Scenario: One approval changes both settings for this turn and later turns in th
     text(sortKeys(await tools.codex_settings__update({reasoning_effort: "high", max_concurrent_subagents: 8})));
     const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
     text({reasoning_effort, max_concurrent_subagents});
-10:custom_tool_call_output:Script completed
+09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | ["codex_settings__list","codex_settings__update"] | {"max_concurrent_subagents":3,"reasoning_effort":"medium","updatable":["reasoning_effort","max_concurrent_subagents"]} | ["low","medium","high","xhigh","max","ultra"] | {"saved_as_default":false,"scope":"This session, including later turns until the chat unloads.","updated...x_concurrent_subagents":8,"reasoning_effort":"high"}} [hash=a24fc0a3b9709d23] | {"reasoning_effort":"high","max_concurrent_subagents":8}
-11:message/developer:
+10:message/developer:
     <multi_agent_guidance>There are 9 available concurrency slots, meaning that up to 9 agents can be active...o-the-task skill if available.</multi_agent_guidance> [hash=bc145268c806a771]
-12:configuration_update:reasoning={"effort":"high"}
+11:configuration_update:reasoning={"effort":"high"}
 -- request 3 (turn) --
-13:message/user:
+12:message/user:
     Which settings are active now?
 -- request 4 (turn) --
-14:custom_tool_call/exec:const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
+13:custom_tool_call/exec:const {reasoning_effort, max_concurrent_subagents} = await tools.codex_settings__list({});
     text({reasoning_effort, max_concurrent_subagents});
-15:custom_tool_call_output:Script completed
+14:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"reasoning_effort":"high","max_concurrent_subagents":8}

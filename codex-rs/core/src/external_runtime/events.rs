@@ -23,6 +23,8 @@ pub(super) struct MessageStream {
     /// Session ID the runtime reported instead of the saved one.
     pub(super) session_id: Option<String>,
     pub(super) started: bool,
+    /// Claude wrote this message's thinking text as progress updates for the user.
+    thinking_is_update: bool,
     pub(super) phase: Option<MessagePhase>,
     pub(super) final_answer: Option<String>,
     generation_started_at: Option<Instant>,
@@ -146,11 +148,20 @@ pub(super) async fn record_assistant_frame(
             stream.id = event["message"]["id"].as_str().map(str::to_owned);
             stream.text.clear();
             stream.started = false;
+            stream.thinking_is_update = frame["thinking_display"] == "updates";
             return Ok(None);
         }
-        if event["delta"]["type"] == "text_delta"
-            && let (Some(id), Some(delta)) = (stream.id.as_ref(), event["delta"]["text"].as_str())
-        {
+        let delta = &event["delta"];
+        let text = match delta["type"].as_str() {
+            Some("text_delta") => delta["text"].as_str(),
+            // Claude sends either an update or ordinary text before a tool call.
+            // Private thinking arrives empty in this mode.
+            Some("thinking_delta") if stream.thinking_is_update => {
+                delta["thinking"].as_str().filter(|text| !text.is_empty())
+            }
+            _ => None,
+        };
+        if let (Some(id), Some(delta)) = (stream.id.as_ref(), text) {
             if !stream.started {
                 emit_message_started(session, turn, id).await;
                 stream.started = true;

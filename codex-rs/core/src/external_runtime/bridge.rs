@@ -479,51 +479,50 @@ fn bounded_tool_response(result: &Value) -> anyhow::Result<(Response, u64)> {
 
 fn bridge_tools(specs: &[ToolSpec]) -> anyhow::Result<Vec<MessageTool>> {
     let mut tools = Vec::new();
-    for spec in specs {
-        let entries = match spec {
-            ToolSpec::Namespace(namespace) => namespace
-                .tools
-                .iter()
-                .map(|tool| {
-                    (
-                        Some(namespace.name.clone()),
-                        match tool {
-                            ResponsesApiNamespaceTool::Function(tool) => {
-                                ToolSpec::Function(tool.clone())
-                            }
-                            ResponsesApiNamespaceTool::Custom(tool) => {
-                                ToolSpec::Freeform(tool.clone())
-                            }
-                        },
-                    )
-                })
-                .collect(),
-            spec => vec![(None, spec.clone())],
+    // Borrow the effective specs. Do not deep-clone every schema into a second
+    // flattened registry for each native call.
+    let mut add = |namespace: Option<&str>,
+                   name: &str,
+                   description: &str,
+                   parameters: Option<&codex_tools::JsonSchema>|
+     -> anyhow::Result<()> {
+        let wire_name = namespace.map_or_else(
+            || name.to_owned(),
+            |namespace| format!("{namespace}__{name}"),
+        );
+        let input = match parameters {
+            Some(schema) => serde_json::to_value(schema)?,
+            None => {
+                json!({"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false})
+            }
         };
-        for (namespace, spec) in entries {
-            let (name, description, parameters, custom) = match spec {
-                ToolSpec::Function(tool) => (
-                    tool.name,
-                    tool.description,
-                    serde_json::to_value(tool.parameters)?,
-                    false,
-                ),
-                ToolSpec::Freeform(tool) => (
-                    tool.name,
-                    tool.description,
-                    json!({"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}),
-                    true,
-                ),
-                _ => continue,
-            };
-            let wire_name = namespace
-                .as_ref()
-                .map_or_else(|| name.clone(), |namespace| format!("{namespace}__{name}"));
-            tools.push(MessageTool {
-                name: ToolName::new(namespace, name),
-                custom,
-                spec: json!({"name":wire_name,"description":description,"inputSchema":parameters}),
-            });
+        let mut spec = json!({"name":wire_name,"description":description});
+        spec["inputSchema"] = input;
+        tools.push(MessageTool {
+            name: ToolName::new(namespace.map(str::to_owned), name.to_owned()),
+            custom: parameters.is_none(),
+            spec,
+        });
+        Ok(())
+    };
+    for spec in specs {
+        match spec {
+            ToolSpec::Namespace(namespace) => {
+                let ns = Some(namespace.name.as_str());
+                for member in &namespace.tools {
+                    match member {
+                        ResponsesApiNamespaceTool::Function(t) => {
+                            add(ns, &t.name, &t.description, Some(&t.parameters))?
+                        }
+                        ResponsesApiNamespaceTool::Custom(t) => {
+                            add(ns, &t.name, &t.description, None)?
+                        }
+                    }
+                }
+            }
+            ToolSpec::Function(t) => add(None, &t.name, &t.description, Some(&t.parameters))?,
+            ToolSpec::Freeform(t) => add(None, &t.name, &t.description, None)?,
+            ToolSpec::ToolSearch { .. } | ToolSpec::WebSearch { .. } => {}
         }
     }
     anyhow::ensure!(
@@ -654,10 +653,7 @@ async fn invoke_message_tool(
     }
     let tool = tools
         .iter()
-        .find(|tool| match &tool.name.namespace {
-            Some(namespace) => name == format!("{namespace}__{}", tool.name.name),
-            None => name == tool.name.name,
-        })
+        .find(|tool| tool.spec["name"] == name)
         .context("Only exposed ASM tools are allowed")?;
     let arguments = params
         .get("arguments")

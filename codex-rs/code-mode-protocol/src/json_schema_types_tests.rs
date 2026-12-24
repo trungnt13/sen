@@ -7,6 +7,7 @@ fn render_with_siblings(schema: &JsonValue) -> String {
         schema,
         DEFAULT_INPUT_SCHEMA_MAX_BYTES,
         SchemaComposition::IntersectSiblings,
+        SchemaDetail::Documented,
         /*show_numeric_bounds*/ true,
     )
 }
