@@ -300,10 +300,17 @@ pub(crate) async fn record_pending_input(
             kind,
             is_steer,
         } => {
+            let mut model_item = item.clone();
+            // Native prompts read labeled context and skip raw tool outputs in history.
+            if crate::external_runtime::is_native_model(&model_info.slug)
+                && let Ok(context) = crate::external_runtime::context_item(&item.item)
+            {
+                model_item.item = context.into();
+            }
             sess.record_input_item(
                 turn_context,
                 model_info,
-                item.clone(),
+                model_item,
                 super::InputOrigin::UNKNOWN,
             )
             .await?;

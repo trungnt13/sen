@@ -249,19 +249,21 @@ pub(super) fn validate_pending_prompt(
     // Preview normalized pending input before recording it or advancing delivery.
     let items = pending
         .iter()
-        .map(|item| match item {
-            TurnInput::UserInput { content, .. } => {
-                Cow::Owned(session.response_item_from_user_input(content))
-            }
-            TurnInput::ResponseItem(envelope)
-            | TurnInput::FunctionCallOutput { item: envelope, .. } => {
-                Cow::Borrowed(envelope.item.as_ref())
-            }
-            TurnInput::InterAgentCommunication(message) => {
-                Cow::Owned(message.to_model_input_item())
-            }
+        .map(|item| {
+            Ok(match item {
+                TurnInput::UserInput { content, .. } => {
+                    Cow::Owned(session.response_item_from_user_input(content))
+                }
+                TurnInput::ResponseItem(envelope) => Cow::Borrowed(envelope.item.as_ref()),
+                TurnInput::FunctionCallOutput { item: envelope, .. } => {
+                    Cow::Owned(input::context_item(&envelope.item)?)
+                }
+                TurnInput::InterAgentCommunication(message) => {
+                    Cow::Owned(message.to_model_input_item())
+                }
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let pending = input_messages(items.iter().map(Cow::as_ref))?;
     validate(&prompt_content(
         boundary.into_iter().chain(messages).chain(&pending),
